@@ -1,7 +1,7 @@
 // Answering the Lead's questions and approvals, and the question sheet's draft.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalReason, questionDraft } from "../src/app/sheet";
+import { approvalView, questionDraft } from "../src/app/sheet";
 import type { QuestionOption } from "../src/native/types";
 import { opened, quiet, setup, taskView, pane } from "./support/app";
 
@@ -39,9 +39,29 @@ test("the preview follows the selected choice, and shows the first offered draft
   assert.equal(questionDraft(options.slice(1, 2), null), null);
 });
 
-test("an approval outside Claude Code's sandbox says so before the tool's description", () => {
-  assert.equal(approvalReason({ input: { command: "git push", description: "Push the branch", dangerouslyDisableSandbox: true } }),
-    "Runs outside Claude Code's sandbox. Push the branch");
-  assert.equal(approvalReason({ input: { description: "List files" } }), "List files");
-  assert.equal(approvalReason({ params: { reason: "Needs the network", input: { description: "Fetch" } } }), "Needs the network");
+test("the approval sheet shows the core's description of the request, not the provider's params", () => {
+  const request = (fields: Record<string, unknown>) =>
+    ({ params: { command: "ignored" }, request: { lines: [], cwd: null, reason: null, input: null, ...fields } }) as never;
+  const command = approvalView(request({ kind: "command", lines: [{ kind: "", target: "git push" }], cwd: "/work/app",
+    reason: "Runs outside Claude Code's sandbox. Push the branch" }));
+  assert.equal(command.title, "Run a command");
+  assert.equal(command.reason, "Runs outside Claude Code's sandbox. Push the branch");
+  assert.deepEqual(command.rows, [{ label: "app $", text: "git push", clamp: true }]);
+  assert.equal(command.copy, "git push");
+
+  const file = approvalView(request({ kind: "file", lines: [{ kind: "Write", target: "/a.rs" }] }));
+  assert.equal(file.title, "Change a file");
+  assert.deepEqual(file.rows, [{ label: "Write", text: "/a.rs", clamp: false }]);
+  assert.equal(file.copy, "Write /a.rs");
+
+  const access = approvalView(request({ kind: "access", lines: [
+    { kind: "write", target: "/out" }, { kind: "read", target: "/in" }, { kind: "network", target: "" }] }));
+  assert.equal(access.title, "Allow access");
+  assert.deepEqual(access.rows.map((row) => [row.label, row.text]), [["write", "/out"], ["read", "/in"], ["network", ""]]);
+  assert.equal(access.copy, "write /out\nread /in\nnetwork");
+
+  const tool = approvalView(request({ kind: "tool", lines: [{ kind: "mcp__docs__read", target: "" }], input: "{\n  \"id\": 7\n}" }));
+  assert.equal(tool.title, "Allow this action?");
+  assert.deepEqual(tool.rows, [{ label: "mcp__docs__read", text: "", clamp: false }, { label: "", text: "{\n  \"id\": 7\n}", clamp: true }]);
+  assert.equal(tool.copy, "mcp__docs__read\n{\n  \"id\": 7\n}");
 });

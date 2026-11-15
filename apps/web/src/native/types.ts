@@ -219,15 +219,30 @@ export type ProcessOwner = Infer<typeof ProcessOwner>;
 export type ElicitationDecision = "accept" | "decline";
 
 // Platform choices (detail.choices: [{label, response}]) are not preselected.
-// Echo response through respondNative. Codex item/permissions/requestApproval
-// carries requested paths in detail.params.permissions and an optional reason;
-// it needs no command preview. Choices carry turn/session grants or decline
-// through this contract. A permission decline has empty permissions, without a
+// Echo response through respondNative. detail.request (ApprovalRequest) says
+// what an approval asks; read it, not detail.params. Choices carry
+// turn/session grants or decline through this contract. A permission decline has empty permissions, without a
 // decision string. Question kinds use respondElicitation instead:
 // codex_user_input answers by question ID, claude_user_input by the exact
 // question text. Both retain params.
 export const ApprovalPrompt = obj({ id: int, kind: str, detail: json });
 export type ApprovalPrompt = Infer<typeof ApprovalPrompt>;
+
+// What an approval asks the user to allow, as the core reads it from the
+// provider's params; the thread's record of the answer keeps the same lines
+// joined on one line. kind is a command, a file change, access (paths or
+// network), or another tool. Each line is an access kind or tool name, such as
+// "write" or "WebFetch", and its target; a command is one line with no kind and
+// runs in cwd when the provider names it. kind or target can be empty. input is
+// the tool's whole input as JSON when no line names what the tool acts on.
+export const ApprovalRequest = obj({
+  kind: lit("command", "file", "access", "tool"),
+  lines: arr(obj({ kind: str, target: str })),
+  cwd: nullable(str),
+  reason: nullable(str),
+  input: nullable(str),
+});
+export type ApprovalRequest = Infer<typeof ApprovalRequest>;
 
 export const QuestionOption = obj({
   label: str,

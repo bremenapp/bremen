@@ -4,7 +4,7 @@ use super::recovery;
 use super::runtime::TaskRuntime;
 #[cfg(test)]
 use super::tests;
-use crate::providers::{ApprovalDecision, ApprovalResponse, NativeApproval};
+use crate::providers::{ApprovalDecision, ApprovalRequest, ApprovalResponse, NativeApproval};
 use crate::{
     orchestration as flow, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt,
     CommandPermission, CommandRequest, CommandRun, CommandStop, ModelCapabilities, Policy,
@@ -1432,7 +1432,7 @@ impl InteractiveHost {
                 } else {
                     "codex_approval"
                 },
-                json!({"attempt_id":r.attempt_id,"method":r.method,"params":r.params,"choices":crate::providers::approval_choices(&r.method,&r.params)}),
+                json!({"attempt_id":r.attempt_id,"method":r.method,"params":r.params,"request":ApprovalRequest::codex(&r.method,&r.params),"choices":crate::providers::approval_choices(&r.method,&r.params)}),
             ),
             NativeApproval::Claude(r) => (
                 if r.params["tool_name"] == "AskUserQuestion" {
@@ -1440,7 +1440,7 @@ impl InteractiveHost {
                 } else {
                     "claude_approval"
                 },
-                json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params,"choices":crate::providers::claude_approval_choices(&r.params)}),
+                json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params,"request":ApprovalRequest::claude(&r.params),"choices":crate::providers::claude_approval_choices(&r.params)}),
             ),
         };
         let accepted = self.poll_response(kind, || Ok(detail))?;

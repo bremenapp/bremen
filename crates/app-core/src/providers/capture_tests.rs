@@ -123,10 +123,19 @@ fn answered(outcome: ApprovalOutcome, verb: &str, asked: &str) -> Option<Approva
 #[test]
 fn approval_events_keep_their_titles_and_details() {
     let mut c = Capture::new();
-    let command = CodexApproval::fixture("execCommand", json!({"command":"ls","reason":"look"}));
-    let reason = CodexApproval::fixture("applyPatch", json!({"reason":"edit"}));
-    let bare = CodexApproval::fixture("permissions", json!({}));
-    for (approval, detail) in [(&command, "ls"), (&reason, "edit"), (&bare, "permissions")] {
+    let codex = |method: &str, params| {
+        CodexApproval::fixture(&format!("item/{method}/requestApproval"), params)
+    };
+    let command = codex("commandExecution", json!({"command":"ls","reason":"look"}));
+    let files = codex("fileChange", json!({"reason":"edit"}));
+    let bare = codex("permissions", json!({}));
+    let question = CodexApproval::fixture("item/tool/requestUserInput", json!({}));
+    for (approval, detail) in [
+        (&command, "ls"),
+        (&files, "file changes"),
+        (&bare, "access"),
+        (&question, "item/tool/requestUserInput"),
+    ] {
         let entries = c.send(ProviderEvent::Codex(&CodexEvent::Approval(
             approval.clone(),
         )));
@@ -163,19 +172,22 @@ fn approval_events_keep_their_titles_and_details() {
         );
     }
 
-    let params = json!({"tool_name":"Write"});
-    let claude = ClaudeApproval::fixture(params.clone());
-    let entries = c.send(ProviderEvent::Claude(&ClaudeEvent::Approval(
-        claude.clone(),
-    )));
-    assert_eq!(
-        titles(&entries),
-        [(
-            TimelineKind::Approval,
-            "Awaiting Claude tool approval",
-            params.to_string().as_str()
-        )]
-    );
+    let claude =
+        ClaudeApproval::fixture(json!({"tool_name":"Write","input":{"file_path":"/a.rs"}}));
+    let question = ClaudeApproval::fixture(json!({"tool_name":"AskUserQuestion","input":{}}));
+    for (approval, detail) in [(&claude, "Write /a.rs"), (&question, "AskUserQuestion")] {
+        let entries = c.send(ProviderEvent::Claude(&ClaudeEvent::Approval(
+            approval.clone(),
+        )));
+        assert_eq!(
+            titles(&entries),
+            [(
+                TimelineKind::Approval,
+                "Awaiting Claude tool approval",
+                detail
+            )]
+        );
+    }
     for (decision, claude_title) in [
         (Some(ApprovalDecision::Approve), "Claude approval sent"),
         (Some(ApprovalDecision::Decline), "Claude denial sent"),

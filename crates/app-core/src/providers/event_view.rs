@@ -1,6 +1,7 @@
 //! What timeline capture needs from one provider event, without its adapter
-//! type: each adapter's event shapes are read here and nowhere else.
-use super::{ApprovalDecision, Provider, ProviderEvent};
+//! type: each adapter's event shapes are read here and nowhere else. What an
+//! approval asks for comes from `ApprovalRequest`, which the sheet also uses.
+use super::{ApprovalDecision, ApprovalRequest, Provider, ProviderEvent};
 use crate::claude::{self, ClaudeEvent};
 use crate::codex::{self, CodexEvent};
 use crate::content::ContentEvent;
@@ -57,19 +58,10 @@ fn codex_view(event: &CodexEvent) -> EventView<'_> {
     match event {
         CodexEvent::Content(content) => EventView::Content(content),
         CodexEvent::Plan(plan) => EventView::Plan(plan),
-        CodexEvent::Approval(request) => {
-            let asked = request
-                .params
-                .get("command")
-                .or_else(|| request.params.get("reason"));
-            EventView::ApprovalRequested {
-                title: "Awaiting approval",
-                detail: asked
-                    .and_then(Value::as_str)
-                    .unwrap_or(&request.method)
-                    .into(),
-            }
-        }
+        CodexEvent::Approval(request) => EventView::ApprovalRequested {
+            title: "Awaiting approval",
+            detail: codex_asked(request).unwrap_or_else(|| request.method.clone()),
+        },
         // The provider settled the request elsewhere without reporting a decision.
         CodexEvent::ApprovalRevoked(request) => EventView::ApprovalResolved {
             title: "Provider resolved approval request",
@@ -115,7 +107,12 @@ fn claude_view(event: &ClaudeEvent) -> EventView<'_> {
         ClaudeEvent::Content(content) => EventView::Content(content),
         ClaudeEvent::Approval(request) => EventView::ApprovalRequested {
             title: "Awaiting Claude tool approval",
-            detail: request.params.to_string(),
+            detail: claude_asked(&request.params).unwrap_or_else(|| {
+                request.params["tool_name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into()
+            }),
         },
         ClaudeEvent::ApprovalResolved {
             request,
@@ -182,59 +179,10 @@ fn answer(
     })
 }
 
-// What a Codex approval asks for; None for a question or form.
 fn codex_asked(request: &codex::CodexApproval) -> Option<String> {
-    let params = &request.params;
-    let text = |key: &str| params.get(key).and_then(Value::as_str);
-    Some(match request.method.as_str() {
-        "item/commandExecution/requestApproval" => text("command").unwrap_or("a command").into(),
-        "item/fileChange/requestApproval" => {
-            text("grantRoot").map_or_else(|| "file changes".into(), |root| format!("write {root}"))
-        }
-        "item/permissions/requestApproval" => {
-            let permissions = &params["permissions"];
-            let files = permissions
-                .get("fileSystem")
-                .or_else(|| permissions.get("file_system"));
-            let mut access: Vec<String> = ["write", "read"]
-                .into_iter()
-                .flat_map(|kind| {
-                    files
-                        .and_then(|f| f[kind].as_array())
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(move |path| format!("{kind} {path}"))
-                })
-                .collect();
-            if !permissions["network"].is_null() {
-                access.push("network".into());
-            }
-            if access.is_empty() {
-                "access".into()
-            } else {
-                access.join(", ")
-            }
-        }
-        _ => return None,
-    })
+    ApprovalRequest::codex(&request.method, &request.params).map(|asked| asked.summary())
 }
 
-// What a Claude tool approval asks for: a command, or the tool and its target.
-// None for AskUserQuestion, which is a question.
 fn claude_asked(params: &Value) -> Option<String> {
-    let tool = params["tool_name"].as_str().unwrap_or("a tool");
-    if tool == "AskUserQuestion" {
-        return None;
-    }
-    let input = &params["input"];
-    if let Some(command) = input["command"].as_str() {
-        return Some(command.into());
-    }
-    Some(
-        ["file_path", "notebook_path", "path", "url", "pattern"]
-            .into_iter()
-            .find_map(|key| input[key].as_str())
-            .map_or_else(|| tool.into(), |target| format!("{tool} {target}")),
-    )
+    ApprovalRequest::claude(params).map(|asked| asked.summary())
 }

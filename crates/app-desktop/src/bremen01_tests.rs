@@ -622,6 +622,12 @@ fn filesystem_permissions_use_native_choices_for_grants_and_declines() -> Result
         assert_eq!(prompt.kind, "codex_approval");
         assert_eq!(prompt.detail["method"], "item/permissions/requestApproval");
         assert_eq!(prompt.detail["params"]["permissions"], permissions);
+        // The sheet reads what is asked from the core's description, not params.
+        assert_eq!(prompt.detail["request"]["kind"], "access");
+        assert_eq!(
+            prompt.detail["request"]["lines"],
+            json!([{"kind":"write","target":p.workspace}])
+        );
         let response = prompt.detail["choices"]
             .as_array()
             .context("permission choices")?
