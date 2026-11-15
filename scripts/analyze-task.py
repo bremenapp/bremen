@@ -41,9 +41,9 @@
 # the tool never converts bytes to tokens. Recorded output may be truncated,
 # so output bytes are lower bounds.
 #
-# Privacy: prints commands and file paths, relative to the task workspace and
-# with the home folder as ~, plus the first line of a failed call's output.
-# Never prints prompt text, other tool output, or account details.
+# Privacy: prints commands, file paths and the last line of a failed call's
+# output, with the task workspace as . and the home folder as ~. Never prints
+# prompt text, other tool output, or account details.
 #
 # Input attribution answers where an attempt's input bytes come from:
 # app-built pieces (task, messages, replayed role reports), command output and
@@ -53,8 +53,8 @@
 # entry, and the role attempt's start and end. spin_up_ms is request to role
 # start, run_ms the role's own run, wait_ms request to role end.
 #
-# --compare prints one summary per run and, for two runs, the second minus
-# the first. Compare only runs of the same request, fixture, team, models and
+# --compare prints one summary per run, numbered in argument order, and, for
+# two runs, the second minus the first. Compare only runs of the same request, fixture, team, models and
 # build; report uncached tokens apart from cached ones.
 import argparse
 import glob
@@ -84,6 +84,12 @@ def first_line(text, n=160):
     return (text or "").strip().split("\n")[0][:n]
 
 
+def last_line(text, n=160):
+    # A failure's last line names it (FAILED, a denial); the first is often
+    # a test's dots or a traceback's file content.
+    return ([line for line in (text or "").splitlines() if line.strip()] or [""])[-1].strip()[:n]
+
+
 @lru_cache(maxsize=None)
 def ms(stamp):
     try:
@@ -93,6 +99,13 @@ def ms(stamp):
 
 
 # Paths and shell commands.
+
+def scrub(text, workspace):
+    # Printed commands and errors: the workspace as ., the home folder as ~.
+    if workspace:
+        text = text.replace(workspace.rstrip("/"), ".")
+    return text.replace(str(Path.home()), "~")
+
 
 def show_path(path, workspace):
     path = os.path.normpath(os.path.join(workspace or "/", path))
@@ -286,7 +299,7 @@ def claude_calls(rows, workspace):
                 call["bytes"] = sum(size(t) for t in texts)
                 if block.get("is_error"):
                     call["failed"] = True
-                    call["error"] = first_line(next((t for t in texts if isinstance(t, str)), ""))
+                    call["error"] = last_line(next((t for t in texts if isinstance(t, str)), ""))
     return calls
 
 
@@ -338,7 +351,7 @@ def db_calls(tools, workspace):
             if command.get("exit_code") not in (0, None):
                 call["failed"] = True
             if call["failed"]:
-                call["error"] = first_line(command.get("output"))
+                call["error"] = last_line(command.get("output"))
         elif "FileChange" in tool:
             paths = [show_path(p, workspace) for p in tool["FileChange"].get("paths") or []]
             call.update(tool="edit", target=" ".join(paths), writes=paths or ALL)
@@ -486,6 +499,8 @@ def load(database, task_id, claude_configs):
             # the attempt's previous clocked event.
             order = attempt.get("started_ms") or 0
             for seq, call in enumerate(calls, 1):
+                call["target"] = scrub(call["target"], workspace)
+                call["error"] = call["error"] and scrub(call["error"], workspace)
                 order = call["at_ms"] or order
                 call.update(attempt=attempt_id, seq=seq, order=order)
             attempts.append({
@@ -648,7 +663,7 @@ def analyze(database, task_id, claude_configs):
     }
 
 
-def run_summary(database, task_id, claude_configs):
+def run_summary(run, database, task_id, claude_configs):
     task = load(database, task_id, claude_configs)
     attempts = task["attempts"]
     usage = Counter()
@@ -657,7 +672,7 @@ def run_summary(database, task_id, claude_configs):
     clocks = [(a["started_ms"], a["ended_ms"]) for a in attempts if type(a["ended_ms"]) is int]
     kinds = Counter(f["kind"] for f in findings(task))
     return {
-        "run": f"{database}:{task_id}",
+        "run": run,
         "state": task["state"],
         "attempts": len(attempts),
         "failed_attempts": sum(a["outcome"] not in ("Succeeded", None) for a in attempts),
@@ -676,9 +691,9 @@ def run_summary(database, task_id, claude_configs):
 
 def compare(runs, claude_configs):
     rows = []
-    for run in runs:
+    for i, run in enumerate(runs, 1):
         database, _, task_id = run.rpartition(":")
-        rows.append(run_summary(database, int(task_id), claude_configs))
+        rows.append(run_summary(i, database, int(task_id), claude_configs))
     out = {"runs": rows}
     if len(rows) == 2:
         out["second_minus_first"] = {k: rows[1][k] - rows[0][k] for k in rows[0]
@@ -699,7 +714,7 @@ def self_test():
     results = {"type": "user", "timestamp": "2026-01-01T00:00:02Z", "message": {"content": [
         {"type": "tool_result", "tool_use_id": "r1", "content": "é" * 10},
         {"type": "tool_result", "tool_use_id": "b1", "is_error": True, "content": [
-            {"type": "text", "text": "denied\nmore"}, {"type": "image", "source": {}}]},
+            {"type": "text", "text": "warning\ndenied\n"}, {"type": "image", "source": {}}]},
     ]}}
     requests = claude_requests([a, a, b, results])
     assert [(r["input_tokens"], r["uncached_tokens"]) for r in requests] == [(45839, 45839), (49215, 3378)]
@@ -708,9 +723,11 @@ def self_test():
     assert [c["request"] for c in calls] == [1, 2, 2]
     assert [(c["tool"], c["reads"], c["writes"], c["bytes"], c["failed"]) for c in calls] == [
         ("Read", ["a.py"], [], 20, False),
-        ("Bash", ["a.py", "b.py [sed -n 1,9p]"], [], 11, True),
+        ("Bash", ["a.py", "b.py [sed -n 1,9p]"], [], 15, True),
         ("Edit", [], ["a.py"], 0, False)]
     assert calls[1]["error"] == "denied"
+    home = str(Path.home())
+    assert scrub(f"cat /w/a {home}/AGENTS.md", "/w") == "cat ./a ~/AGENTS.md"
 
     # Codex: usage per response, calls counted before their record, cached
     # input inside input_tokens.
