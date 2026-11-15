@@ -2,6 +2,7 @@
 // the right column beside it with the panel, the terminal or both. Split view
 // shows two, side by side, each with its own.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { citedCall } from "../app/callLinks";
 import { callByEntry, sameCall } from "../app/directChat";
 import type { AppModel } from "../app/model";
 import { showPaneFile, type PanelFile } from "../app/pane";
@@ -10,7 +11,7 @@ import { Store, useStore } from "../app/store";
 import type { TaskView } from "../app/taskView";
 import { rowTitle } from "../app/text";
 import { Button, Glyph, Icon } from "../ui/common";
-import { PathLinksContext, type PathLinks } from "../ui/Markdown";
+import { CallLinksContext, PathLinksContext, type CallLinks, type PathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { ColumnButtons, TaskPanel } from "./panel/Panel";
@@ -62,44 +63,47 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
   const panel = open && !bare;
   const shows = panel || terminal;
   const links = usePathLinks(task, bare ? null : show);
+  const calls = useCallLinks(task, setRole);
   const screen = useRef<HTMLDivElement>(null);
   useBottomHeight(screen);
   return (
     <PaneContext.Provider value={task}>
       <PathLinksContext.Provider value={links}>
-        <div class="task-screen" ref={screen}>
-          <div class="task-center sheet-screen" data-drop-zone>
-            {/* Product decision: a screen's header is 52pt. */}
-            <header class="screen-bar">
-              <span class="task-title">{title}</span>
-              <span class="spacer" />
-              {bare ? null : (
-                <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
-                  onClick={() => task.openBrowser()}>
-                  <Glyph kind="globe" />
-                </Button>
+        <CallLinksContext.Provider value={calls}>
+          <div class="task-screen" ref={screen}>
+            <div class="task-center sheet-screen" data-drop-zone>
+              {/* Product decision: a screen's header is 52pt. */}
+              <header class="screen-bar">
+                <span class="task-title">{title}</span>
+                <span class="spacer" />
+                {bare ? null : (
+                  <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
+                    onClick={() => task.openBrowser()}>
+                    <Glyph kind="globe" />
+                  </Button>
+                )}
+                {/* Open, the column's header holds these buttons in the same window corner. */}
+                {shows ? null : <ColumnButtons column={task.panel} panel={false} terminal={false} bare={bare} />}
+                {close ? (
+                  <Button tactile="ghost" class="screen-bar-action" tip="Close" aria-label={`Close ${title}`} onClick={close}>
+                    <Icon name="xmark" size={11} />
+                  </Button>
+                ) : null}
+              </header>
+              {role !== null ? (
+                <RoleConversation task={task} entryID={role} openFile={(call, basis) => show({ call, basis })} back={() => setRole(null)} />
+              ) : (
+                <Thread task={task} alone={alone} openRole={setRole}
+                  result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
               )}
-              {/* Open, the column's header holds these buttons in the same window corner. */}
-              {shows ? null : <ColumnButtons column={task.panel} panel={false} terminal={false} bare={bare} />}
-              {close ? (
-                <Button tactile="ghost" class="screen-bar-action" tip="Close" aria-label={`Close ${title}`} onClick={close}>
-                  <Icon name="xmark" size={11} />
-                </Button>
-              ) : null}
-            </header>
-            {role !== null ? (
-              <RoleConversation task={task} entryID={role} openFile={(call, basis) => show({ call, basis })} back={() => setRole(null)} />
-            ) : (
-              <Thread task={task} alone={alone} openRole={setRole}
-                result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
-            )}
-            <TaskBottom task={task} role={role} openRole={setRole} />
+              <TaskBottom task={task} role={role} openRole={setRole} />
+            </div>
+            {shows ? (
+              <TaskPanel view={task} file={panel ? file : null} select={(next) => task.panel.set({ file: next })}
+                panel={panel} terminal={terminal} bare={bare} />
+            ) : null}
           </div>
-          {shows ? (
-            <TaskPanel view={task} file={panel ? file : null} select={(next) => task.panel.set({ file: next })}
-              panel={panel} terminal={terminal} bare={bare} />
-          ) : null}
-        </div>
+        </CallLinksContext.Provider>
       </PathLinksContext.Provider>
     </PaneContext.Provider>
   );
@@ -149,6 +153,32 @@ function TaskBottom({ task, role, openRole }: {
       </div>
     </div>
   );
+}
+
+// A role call the Lead cites opens its conversation in this pane while the
+// call is loaded. The links change with the loaded calls, so text that cites a
+// call looks again then; nothing else redraws.
+function useCallLinks(task: TaskView, open: (entry: string) => void): Store<{ links: CallLinks | null }> {
+  const links = useMemo(() => new Store<{ links: CallLinks | null }>({ links: null }), []);
+  useEffect(() => {
+    const publish = () => links.set({
+      links: {
+        role: (attempt) => citedCall(task.thread.items, attempt)?.role ?? null,
+        open: (attempt) => {
+          const call = citedCall(task.thread.items, attempt);
+          if (call) open(call.entry);
+        },
+      },
+    });
+    let version = task.store.state.threadVersion;
+    publish();
+    return task.store.subscribe(() => {
+      if (task.store.state.threadVersion === version) return;
+      version = task.store.state.threadVersion;
+      publish();
+    });
+  }, [task]);
+  return links;
 }
 
 // File paths in this task's conversation open in its panel: a changed file as

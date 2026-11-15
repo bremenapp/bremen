@@ -2,6 +2,7 @@
 // paragraphs with inline styling. Model output is untrusted, so raw HTML stays
 // text; links open in the browser through the shell, never in the window.
 // Model replies keep their line breaks; documents join wrapped lines.
+// A role call the Lead cites (app/callLinks.ts) opens in the pane instead.
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
@@ -23,7 +24,8 @@ import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { createContext } from "preact";
 import { memo } from "preact/compat";
-import { useContext, useLayoutEffect, useRef } from "preact/hooks";
+import { useContext, useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { citationsIn, citedAttempt } from "../app/callLinks";
 import type { PathMatcher, PathTarget } from "../app/paths";
 import { Store, useStore } from "../app/store";
 import { native } from "../native/host";
@@ -105,6 +107,28 @@ type PathLinksStore = Store<{ links: PathLinks | null }>;
 const noLinks: PathLinksStore = new Store<{ links: PathLinks | null }>({ links: null });
 export const PathLinksContext = createContext<PathLinksStore>(noLinks);
 
+// Role calls the Lead cites, by attempt id. Each task pane provides its own and
+// sets them when its loaded calls change.
+export interface CallLinks {
+  // The role of the loaded call with this attempt id, or null.
+  readonly role: (attempt: number) => string | null;
+  readonly open: (attempt: number) => void;
+}
+type CallLinksStore = Store<{ links: CallLinks | null }>;
+const noCalls: CallLinksStore = new Store<{ links: CallLinks | null }>({ links: null });
+export const CallLinksContext = createContext<CallLinksStore>(noCalls);
+
+// A cited call that is loaded reads as a link with a tip; any other stays text.
+function markCalls(element: HTMLElement, links: CallLinks | null): void {
+  for (const link of element.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')) {
+    const attempt = citedAttempt(link.getAttribute("href"));
+    const role = attempt === null ? null : links?.role(attempt) ?? null;
+    link.classList.toggle("call-missing", role === null);
+    if (role === null) link.removeAttribute("data-tip");
+    else link.setAttribute("data-tip", `Open ${role}'s conversation`);
+  }
+}
+
 // Marks inline code that names a file, and wraps file paths in plain text.
 // Code blocks and web links stay as they are.
 function linkPaths(element: HTMLElement, links: PathLinks): void {
@@ -136,8 +160,9 @@ function linkPaths(element: HTMLElement, links: PathLinks): void {
 }
 
 // Links in rendered text open in the browser; nothing navigates the window.
-// A code block's button copies its code, and a file path opens in the app.
-export function openLinks(event: MouseEvent, links: PathLinks | null = null): void {
+// A code block's button copies its code, and a file path or a cited call opens
+// in the app. A link within the page, cited call or not, never leaves it.
+export function openLinks(event: MouseEvent, links: PathLinks | null = null, calls: CallLinks | null = null): void {
   const target = event.target as Element | null;
   const path = target?.closest?.<HTMLElement>(".path-link");
   if (path?.dataset.path && links) {
@@ -156,6 +181,12 @@ export function openLinks(event: MouseEvent, links: PathLinks | null = null): vo
   const link = target?.closest?.("a[href]");
   if (!link) return;
   event.preventDefault();
+  const href = link.getAttribute("href") ?? "";
+  if (href.startsWith("#")) {
+    const attempt = citedAttempt(href);
+    if (attempt !== null) calls?.open(attempt);
+    return;
+  }
   void native.openURL((link as HTMLAnchorElement).href);
 }
 
@@ -164,15 +195,22 @@ export const Markdown = memo(function Markdown({ text, keepLines = true, streami
 }) {
   const box = useRef<HTMLDivElement>(null);
   const links = useStore(useContext(PathLinksContext), (p) => p.links);
+  const calls = useContext(CallLinksContext);
   const html = renderMarkdown(text, keepLines, streaming);
+  // Text that cites no call never redraws for the thread's calls.
+  const cited = useMemo(() => citationsIn(html), [html]);
+  const roles = useStore(calls, (c) => cited.map((attempt) => c.links?.role(attempt) ?? "").join("\n"));
   useLayoutEffect(() => {
     if (box.current && links && !streaming) linkPaths(box.current, links);
   }, [html, links, streaming]);
+  useLayoutEffect(() => {
+    if (box.current && !streaming) markCalls(box.current, calls.state.links);
+  }, [html, roles, streaming]);
   return (
     <div
       ref={box}
       class={`md selectable${extra ? ` ${extra}` : ""}`}
-      onClick={(event) => openLinks(event, links)}
+      onClick={(event) => openLinks(event, links, calls.state.links)}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );

@@ -968,6 +968,8 @@ impl<H: Host> Runner<'_, H> {
                 let crew = store.task_crew_revision(flow.task_id)?;
                 let request = role_request(&crew, flow, &call);
                 let review = request.as_ref().is_ok_and(|r| r.purpose == Purpose::Review);
+                // The call execute records, if it got that far, is the one to cite.
+                let cited = flow.calls.len();
                 let report = match request {
                     Err(error) => {
                         session.role_result(&call.receipt, &error.to_string(), false)?;
@@ -1015,7 +1017,10 @@ impl<H: Host> Runner<'_, H> {
                 };
                 store.save_workflow(flow)?;
                 session.before_role_result(store)?;
-                let mut result = super::prompt::role_report(&report);
+                let mut result = match flow.calls.get(cited) {
+                    Some(child) => super::prompt::cited_report(child.attempt_id, &report),
+                    None => super::prompt::role_report(&report),
+                };
                 // Bremen's own status of the review's findings, outside the report.
                 if review {
                     if let Some(problems) = store.problems_status(flow.task_id)? {

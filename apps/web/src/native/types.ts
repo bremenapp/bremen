@@ -514,6 +514,7 @@ export interface RoleReply {
   readonly attempts: readonly TrunkBranch[];
 }
 export interface TrunkBranch {
+  // The role call's id; the Lead cites the call as `#call-<attemptID>` (app/callLinks.ts).
   readonly attemptID: number;
   readonly replies?: readonly RoleReply[] | null;
   readonly title: string;
