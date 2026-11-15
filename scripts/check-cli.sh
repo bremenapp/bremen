@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Usage: scripts/check-cli.sh
+# Usage: scripts/check-cli.sh [--prepare | --tests]
 #
 # Install the locked Codex and Claude CLIs, compare their text with the
 # committed CLI contract, then run only the offline sandbox and approval
@@ -10,27 +10,38 @@ set -eu
 # No account or model calls: both drivers use isolated homes and loopback APIs.
 # The explicit --ignored list excludes subscription and account-metadata tests.
 # Node.js and npm are required. Update tools/test-cli through the Dependabot PRs.
+# --prepare only installs and compares the CLI text; --tests only runs the
+# tests. check.sh --all runs --tests under its test lock and --prepare before it.
 
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Run CLI sandbox checks on macOS.' >&2; exit 1; }
+case "${1-}" in
+  '') prepare=1 run_tests=1 ;;
+  --prepare) prepare=1 run_tests= ;;
+  --tests) prepare= run_tests=1 ;;
+  *) printf '%s\n' 'Usage: scripts/check-cli.sh [--prepare | --tests]' >&2; exit 1 ;;
+esac
 export MACOSX_DEPLOYMENT_TARGET=26.0
-# Reinstall only when the lock changed since the last install.
-if [ ! -f tools/test-cli/node_modules/.package-lock.json ] ||
-  [ tools/test-cli/package-lock.json -nt tools/test-cli/node_modules/.package-lock.json ]; then
-  npm ci --prefix tools/test-cli --include=optional --no-audit --no-fund
-fi
 cli_bin="$(pwd)/tools/test-cli/node_modules/.bin"
 export PATH="$cli_bin:$PATH"
-for cli in codex claude; do
-  printf '%s\n' "$cli_bin/$cli"
-  "$cli_bin/$cli" --version
-done
-# The committed CLI text contract and tested versions must match the locked
-# releases. When the lock moves, recapture with capture.py --write and review.
-for codex_native in tools/test-cli/node_modules/@openai/codex-darwin-*/vendor/*/bin/codex; do break; done
-[ -x "$codex_native" ] || { printf '%s\n' 'The locked native Codex binary is missing.' >&2; exit 1; }
-python3 crates/app-core/tests/cli_contracts/capture.py --codex "$(pwd)/$codex_native" \
-  --claude "$(pwd)/tools/test-cli/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+if [ -n "$prepare" ]; then
+  # Reinstall only when the lock changed since the last install.
+  if [ ! -f tools/test-cli/node_modules/.package-lock.json ] ||
+    [ tools/test-cli/package-lock.json -nt tools/test-cli/node_modules/.package-lock.json ]; then
+    npm ci --prefix tools/test-cli --include=optional --no-audit --no-fund
+  fi
+  for cli in codex claude; do
+    printf '%s\n' "$cli_bin/$cli"
+    "$cli_bin/$cli" --version
+  done
+  # The committed CLI text contract and tested versions must match the locked
+  # releases. When the lock moves, recapture with capture.py --write and review.
+  for codex_native in tools/test-cli/node_modules/@openai/codex-darwin-*/vendor/*/bin/codex; do break; done
+  [ -x "$codex_native" ] || { printf '%s\n' 'The locked native Codex binary is missing.' >&2; exit 1; }
+  python3 crates/app-core/tests/cli_contracts/capture.py --codex "$(pwd)/$codex_native" \
+    --claude "$(pwd)/tools/test-cli/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+fi
+[ -n "$run_tests" ] || exit 0
 
 tests='codex::isolation::tests::saved_command_allows_cannot_bypass_role_write_boundaries
 codex::tests::conformance::codex_a_outside_writes_ask_or_fail

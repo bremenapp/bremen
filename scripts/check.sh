@@ -13,11 +13,15 @@ set -eu
 # the debug app bundle, and lets Cargo run test
 # binaries in sequence with at most four cases at once. Short process-readiness
 # cases run separately; concurrent CLI and Git checks inside each case stay enabled.
-# It waits while another checkout on this Mac runs --all so the full runs do
-# not compete for resources used by timing-sensitive process tests.
+# It builds everything first at lower CPU priority, then runs the test steps
+# (rust-tests, serial-tests, cli-compatibility) under a lock shared by every
+# checkout on this Mac, so timing-sensitive process tests do not compete with
+# another checkout's tests. Waiters take the lock in arrival order and print
+# which checkout holds it and how many runs wait ahead.
 # Ordinary Rust tests use fixture CLIs. --all also runs scripts/check-cli.sh
-# as a separate cli-compatibility stage with the locked Codex and Claude CLIs.
-# That stage needs Node.js and npm; it records versions and uses only isolated
+# with the locked Codex and Claude CLIs: cli-prepare installs them before the
+# lock, and cli-compatibility runs their tests under it.
+# That script needs Node.js and npm; it records versions and uses only isolated
 # homes and loopback APIs. Run it directly when editing provider boundaries.
 #
 # A passing --all on a clean working tree records its tree and toolchain in
@@ -130,31 +134,57 @@ rust_tests() {
 }
 
 if [ -n "$all" ]; then
-  lock="$(git rev-parse --git-common-dir)/app-check.lock"
-  until mkdir "$lock" 2> /dev/null; do
-    owner=$(cat "$lock/pid" 2> /dev/null || :)
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2> /dev/null; then rm -rf "$lock"; continue; fi
-    [ -n "${waiting-}" ] || { waiting=1; printf '%s\n' "Waiting for the full check in $(cat "$lock/dir" 2> /dev/null || :)"; }
-    sleep 5
-  done
-  printf '%s\n' $$ > "$lock/pid"
-  pwd > "$lock/dir"
-  trap 'stop_tests; rm -rf "$lock"' EXIT
-  trap 'exit 130' INT TERM
-  # Another checkout may have passed the same tree while this one waited.
-  if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
-
+  # Builds and short checks run before the lock, at lower CPU priority so they
+  # yield to the checkout whose tests hold it. Each checkout has its own target/.
   step docs ./scripts/check-docs.sh
   step task-records python3 scripts/analyze-task.py --self-test
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
-  step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+  step clippy nice cargo clippy --workspace --all-targets --locked -- -D warnings
+  # The same selection as rust_tests, so the locked steps compile nothing.
+  step test-build nice cargo test --workspace --all-targets --locked --no-run
+  step web nice ./scripts/build-web.sh --check
+  step contract nice ./scripts/check-contract.sh
+  step app nice ./scripts/build-macos.sh --debug
+  step cli-prepare ./scripts/check-cli.sh --prepare
+
+  # Waiters take the lock in arrival order. Tickets of dead runs are dropped,
+  # and a lock whose owner died is removed.
+  common=$(git rev-parse --git-common-dir)
+  lock="$common/app-check.lock" queue="$common/app-check.queue"
+  mkdir -p "$queue"
+  ticket="$queue/$(date +%s).$$"
+  : > "$ticket"
+  trap 'stop_tests; rm -f "$ticket"' EXIT
+  trap 'exit 130' INT TERM
+  shown=
+  while :; do
+    ahead=0
+    # Ten-digit epochs sort by arrival in glob order.
+    for t in "$queue"/*; do
+      [ "$t" != "$ticket" ] || break
+      if kill -0 "${t##*.}" 2> /dev/null; then ahead=$((ahead + 1)); else rm -f "$t"; fi
+    done
+    if [ "$ahead" -eq 0 ] && mkdir "$lock" 2> /dev/null; then break; fi
+    owner=$(cat "$lock/pid" 2> /dev/null || :)
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2> /dev/null; then rm -rf "$lock"; continue; fi
+    holder=$(cat "$lock/dir" 2> /dev/null || :)
+    state="$holder runs the tests; $ahead more waiting ahead"
+    [ -z "$holder" ] || [ "$state" = "$shown" ] || { shown=$state; printf '%s\n' "Waiting: $state"; }
+    sleep 5
+  done
+  printf '%s\n' $$ > "$lock/pid"
+  pwd > "$lock/dir"
+  rm -f "$ticket"
+  trap 'stop_tests; rm -rf "$lock"' EXIT
+  # Another checkout may have passed the same tree while this one waited.
+  if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
+
   step rust-tests rust_tests
   step serial-tests serial_tests
-  step cli-compatibility ./scripts/check-cli.sh
-  step web ./scripts/build-web.sh --check
-  step contract ./scripts/check-contract.sh
-  step app ./scripts/build-macos.sh --debug
+  step cli-compatibility ./scripts/check-cli.sh --tests
+  rm -rf "$lock"
+  trap - EXIT
   # Record the pass only if no file changed during the run.
   if [ -n "$key" ] && [ "$(pass_key)" = "$key" ]; then
     { tail -n 99 "$passes" 2> /dev/null || :; printf '%s\n' "$key"; } > "$passes.new"
