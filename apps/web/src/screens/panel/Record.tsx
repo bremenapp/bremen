@@ -7,24 +7,26 @@
 // The tab reads only the report and crew the task view already keeps. It asks
 // the host for nothing until a role is chosen, then reads that role's ended
 // writing calls once each for the task view. Closed, it runs nothing.
+import { memo } from "preact/compat";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { loadAttemptFiles, noAttemptFiles, showsChanges } from "../../app/attemptFiles";
+import { loadAttemptFiles, showsChanges } from "../../app/attemptFiles";
 import { lineCounts } from "../../app/diff";
 import { activeMs, clock, counted, duration, tokenCount } from "../../app/format";
 import type { PanelFile } from "../../app/pane";
-import { recordRoles, recordScale, roleFiles, workingAttempt, type CallFiles, type RecordCall, type RecordRole, type RoleFile } from "../../app/record";
+import { recordRoles, recordScale, roleFiles, workingAttempt, type CallFiles, type RecordRole, type RoleFile } from "../../app/record";
 import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
 import type { TaskUsageReport } from "../../native/types";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { ModelName } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
-import { providerColors, Spinner, useNow } from "../../ui/common";
+import { Button, providerColors, Spinner, useNow } from "../../ui/common";
 
 // Product decision: the tallest column is 150pt and any column with tokens at least 4pt.
 const COLUMN = 150, SHORTEST = 4;
 
-// Ended calls' files never change. null: the call recorded no changes.
+// Ended calls' files never change. null: the call recorded no changes. Files
+// are kept without their patches; opening one reads its call's diff again.
 // failed holds reads that failed until the role is chosen again.
 interface CallCache { readonly files: Map<number, CallFiles | null>; readonly reading: Set<number>; readonly failed: Set<number> }
 const caches = new WeakMap<TaskView, CallCache>();
@@ -60,7 +62,7 @@ export function RecordPanel({ view, select }: { view: TaskView; select: (file: P
         {roles.map((role) => {
           const on = role === chosen;
           return (
-            <button key={role.id} type="button" role="option" aria-selected={on}
+            <Button key={role.id} tactile="plain" role="option" aria-selected={on}
               class={`record-column${chosen && !on ? " dim" : ""}${on ? " on" : ""}`}
               aria-label={`${role.name}, ${tokenCount(role.tokens)} tokens`} onClick={() => choose(role.id)}>
               <span class="record-track">
@@ -70,19 +72,19 @@ export function RecordPanel({ view, select }: { view: TaskView; select: (file: P
                 </span>
               </span>
               <RoleTile symbol={role.symbol ?? "nodes"} size={28} working={role.working} />
-            </button>
+            </Button>
           );
         })}
       </div>
       {chosen ? <RoleDetail view={view} role={chosen} start={sum.start} files={files.get(chosen.id) ?? []} select={select} />
         : roles.map((role) => (
-          <button key={role.id} type="button" class={`record-row${role.calls.length ? "" : " idle"}`} onClick={() => choose(role.id)}>
+          <Button key={role.id} class={`record-row${role.calls.length ? "" : " idle"}`} onClick={() => choose(role.id)}>
             <span class="record-name">{role.name}</span>
             {role.model ? <ModelName model={role.model} /> : null}
             <span class="spacer" />
             <FileCounts file={lineCounts((files.get(role.id) ?? []).map((entry) => entry.file))} />
             <span class="record-calls">{role.calls.length ? counted(role.calls.length, "call") : "Waiting"}</span>
-          </button>
+          </Button>
         ))}
     </div>
   );
@@ -111,16 +113,16 @@ function RoleDetail({ view, role, start, files, select }: {
         <span>{tokenCount(role.tokens)}</span>
       </div>
       <div class="panel-label">Calls</div>
-      {role.calls.length ? role.calls.map((call) => <CallRow key={call.attempt} view={view} call={call} start={start} most={most} role={role} />)
+      {role.calls.length ? role.calls.map((call, index) => (
+        <CallRow key={call.attempt} view={view} n={index + 1} started={call.started - start} ran={call.ended === null ? null : call.ended - call.started}
+          since={call.started} tokens={call.tokens} working={call.working} fill={call.tokens / most} color={color(role)} />
+      ))
         : <div class="changes-note">Not called yet</div>}
       {files.length ? (
         <>
           <div class="panel-label record-files-label"><span>Files</span><FileCounts file={lineCounts(files.map((entry) => entry.file))} /></div>
           {files.map((entry) => (
-            <FileRow key={entry.file.display_path} file={entry.file} open={() => select({
-              call: entry.file,
-              basis: { kind: "call", attempt: entry.attempt, role: role.name, start: entry.start, end: entry.end },
-            })} />
+            <FileRow key={entry.file.display_path} file={entry.file} open={() => void openFile(view, role, entry, select)} />
           ))}
         </>
       ) : null}
@@ -128,20 +130,33 @@ function RoleDetail({ view, role, start, files, select }: {
   );
 }
 
-function CallRow({ view, call, start, most, role }: { view: TaskView; call: RecordCall; start: number; most: number; role: RecordRole }) {
+// One call; drawn again only when its own numbers change.
+const CallRow = memo(function CallRow({ view, n, started, ran, since, tokens, working, fill, color }: {
+  view: TaskView; n: number; started: number; ran: number | null; since: number; tokens: number; working: boolean; fill: number; color: string;
+}) {
   return (
     <div class="record-call">
-      <span class="record-n">{call.n}</span>
+      <span class="record-n">{n}</span>
       <span class="record-when">
-        {clock(call.started - start)}<span class="record-dot">·</span>
-        {call.ended !== null ? duration(call.ended - call.started) : call.working ? "now" : <Since view={view} start={call.started} />}
+        {clock(started)}<span class="record-dot">·</span>
+        {ran !== null ? duration(ran) : working ? "now" : <Since view={view} start={since} />}
       </span>
       <span class="record-meter">
-        <span class={call.working ? "live" : ""} style={{ "--fill": call.tokens / most, backgroundColor: color(role) }} />
+        <span class={working ? "live" : ""} style={{ "--fill": fill, backgroundColor: color }} />
       </span>
-      <span class="record-tokens">{call.working ? <Spinner size={9} /> : null}{tokenCount(call.tokens)}</span>
+      <span class="record-tokens">{working ? <Spinner size={9} /> : null}{tokenCount(tokens)}</span>
     </div>
   );
+});
+
+// The file as its latest call changed it, read again for its patch.
+async function openFile(view: TaskView, role: RecordRole, entry: RoleFile, select: (file: PanelFile) => void): Promise<void> {
+  const session = view.store.state.control?.session;
+  if (!session) return;
+  const read = await loadAttemptFiles(view.id, session, entry.attempt);
+  const file = read.diff?.files.find((f) => f.display_path === entry.file.display_path);
+  if (!file) return;
+  select({ call: file, basis: { kind: "call", attempt: entry.attempt, role: role.name, start: entry.start, end: entry.end } });
 }
 
 // A Lead call waiting on a role it called: how long it has been open.
@@ -166,22 +181,23 @@ function useRoleFiles(view: TaskView, roles: readonly RecordRole[], chosen: Reco
   useEffect(() => {
     const session = view.store.state.control?.session;
     if (!session) return;
-    let mounted = true;
     for (const attempt of wanted) {
       cache.reading.add(attempt);
-      let last = noAttemptFiles;
-      void loadAttemptFiles(view.id, session, attempt, noAttemptFiles, (files) => { last = files; }, () => true).then(() => {
+      void loadAttemptFiles(view.id, session, attempt).then((read) => {
         cache.reading.delete(attempt);
-        if (last.error !== null) { cache.failed.add(attempt); return; }
-        const diff = showsChanges(last) ? last.diff : null;
-        // The patch stays out of the cache; the file rows carry their own.
-        cache.files.set(attempt, diff && { attempt_id: diff.attempt_id, start_commit: diff.start_commit, end_commit: diff.end_commit, files: diff.files });
-        if (mounted) setVersion((v) => v + 1);
+        if (read.error !== null) { cache.failed.add(attempt); return; }
+        const diff = showsChanges(read) ? read.diff : null;
+        cache.files.set(attempt, diff && {
+          attempt_id: diff.attempt_id, start_commit: diff.start_commit, end_commit: diff.end_commit,
+          files: diff.files.map((file) => ({ ...file, patch: null })),
+        });
+        setVersion((v) => v + 1);
       });
     }
-    return () => { mounted = false; };
   }, [wanted.join(",")]);
+  // The lists change only when a read lands or a call is added, not on every report.
+  const calls = roles.map((role) => `${role.id}:${role.calls.map((call) => call.attempt).join(",")}`).join(" ");
   return useMemo(() => new Map(roles.map((role) => [role.id, roleFiles(role.calls
     .map((call) => cache.files.get(call.attempt))
-    .filter((files): files is CallFiles => files != null))])), [roles, version]);
+    .filter((files): files is CallFiles => files != null))])), [calls, version]);
 }

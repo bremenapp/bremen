@@ -128,7 +128,7 @@
 .record-unit { font-size: 14px; color: var(--quiet); }
 .record-side { margin-left: auto; font-size: 12px; color: var(--fog); }
 .record-columns { display: flex; justify-content: space-between; align-items: flex-end; padding: 12px 0 16px; margin-bottom: 6px; border-bottom: 1px solid var(--rule); }
-.record-column { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 44px; padding: 0; border: 0; background: none; color: inherit; transition: opacity var(--standard) var(--ease); }
+.record-column { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 44px; transition: opacity var(--standard) var(--ease); }
 .record-column:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 8px; }
 .record-column.dim { opacity: .28; }
 .record-column:hover .role-tile { box-shadow: 0 0 0 1px var(--rule); }
@@ -142,7 +142,7 @@
 .record-bar.live::before { inset: 0 0 auto; height: 10px; }
 .record-meter .live::before { inset: 0 0 0 auto; width: 10px; }
 @keyframes record-tip { 50% { opacity: .4; } }
-.record-row { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0; border: 0; border-bottom: 1px solid var(--hair); background: none; color: inherit; font-size: 14px; text-align: left; }
+.record-row { display: flex; align-items: center; gap: 8px; height: 36px; border-bottom: 1px solid var(--hair); font-size: 14px; text-align: left; }
 .record-row.idle .record-name { color: var(--fog); }
 .record .model-name { font-size: 12px; color: var(--fog); }
 .record-calls { min-width: 44px; font-size: 12px; color: var(--fog); text-align: right; }
@@ -151,7 +151,7 @@
 .record-n { color: var(--fog); }
 .record-dot { margin: 0 5px; color: var(--faint); }
 .record-meter { height: 6px; overflow: hidden; border-radius: 3px; background: var(--gauge); }
-.record-meter > span { position: relative; display: block; height: 100%; border-radius: 3px; transform: translateX(calc((var(--fill) - 1) * 100%)); transition: transform .6s var(--ease); }
+.record-meter > span { position: relative; display: block; height: 100%; border-radius: inherit; transform: translateX(calc((var(--fill) - 1) * 100%)); transition: transform .6s var(--ease); }
 .record-tokens { display: flex; justify-content: flex-end; align-items: center; gap: 6px; color: var(--ink); }
 .record-files-label { display: flex; justify-content: space-between; padding-top: 18px; }
 @media (prefers-reduced-motion: reduce) {

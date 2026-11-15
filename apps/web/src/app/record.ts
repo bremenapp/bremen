@@ -6,8 +6,6 @@ import type { TaskCrew } from "./model";
 
 export interface RecordCall {
   readonly attempt: number;
-  // Counted from 1 within the role.
-  readonly n: number;
   readonly started: number;
   readonly ended: number | null;
   readonly tokens: number;
@@ -48,18 +46,18 @@ export function recordRoles(
 ): RecordRole[] {
   const attempts = report?.attempts ?? [];
   const byRole = new Map<string, Attempt[]>();
-  for (const member of crew?.members ?? []) byRole.set(member.id, []);
+  const members = new Map((crew?.members ?? []).map((member) => [member.id, member]));
+  for (const id of members.keys()) byRole.set(id, []);
   for (const item of attempts) {
     const role = item.attempt.assignment.role;
     const list = byRole.get(role);
     if (list) list.push(item); else byRole.set(role, [item]);
   }
   return [...byRole].map(([id, items]) => {
-    const member = crew?.members.find((m) => m.id === id);
+    const member = members.get(id);
     const named = member ?? label(id);
-    const calls = items.map((item, index): RecordCall => ({
+    const calls = items.map((item): RecordCall => ({
       attempt: item.attempt.id,
-      n: index + 1,
       started: item.attempt.started_ms,
       ended: item.attempt.ended_ms,
       tokens: attemptTokens(item),

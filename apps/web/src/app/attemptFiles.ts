@@ -41,38 +41,41 @@ export function attemptFilesKey(state: { control: ControlSnapshot | null }): str
   return `${control?.session ?? ""}:${control?.running === true}:${control?.workflow_revision ?? 0}`;
 }
 
-// Reads the call's boundaries, then its patch unless the same one is shown.
-// `update` gets each step; `current` says whether the reply still applies.
+// Reads the call's boundaries, then its patch unless the same one is shown,
+// and resolves with the last state it reached. `update` gets each step;
+// `current` says whether the reply still applies.
 export async function loadAttemptFiles(
-  task: number, session: string, attempt: number, previous: AttemptFiles,
-  update: (files: AttemptFiles) => void, current: () => boolean,
-): Promise<void> {
+  task: number, session: string, attempt: number, previous: AttemptFiles = noAttemptFiles,
+  update: (files: AttemptFiles) => void = () => {}, current: () => boolean = () => true,
+): Promise<AttemptFiles> {
   const kept = previous.snapshots?.attempt_id === attempt ? previous : noAttemptFiles;
-  update({ ...kept, error: null, loading: true });
+  let last: AttemptFiles = { ...kept, error: null, loading: true };
+  const step = (files: AttemptFiles) => { last = files; if (current()) update(files); };
+  step(last);
   let snapshots: AttemptSnapshotsReply;
   try {
     snapshots = await call(requests.attemptSnapshots(task, session, attempt));
   } catch (error) {
-    if (current()) update({ ...kept, error: message(error), loading: false });
-    return;
+    step({ ...kept, error: message(error), loading: false });
+    return last;
   }
-  if (!current()) return;
+  if (!current()) return last;
   const next: AttemptFiles = { snapshots, diff: kept.diff, error: null, loading: false };
   if (!showsChanges(next) || missingReason(next) !== null) {
-    update({ ...next, diff: null });
-    return;
+    step({ ...next, diff: null });
+    return last;
   }
   const start = snapshots.start?.workspace_snapshot?.commit;
   const end = snapshots.end?.workspace_snapshot?.commit;
   if (kept.diff && kept.diff.start_commit === start && kept.diff.end_commit === end) {
-    update(next);
-    return;
+    step(next);
+    return last;
   }
-  update({ ...next, loading: true });
+  step({ ...next, loading: true });
   try {
-    const diff = await call(requests.attemptDiff(task, session, attempt));
-    if (current()) update({ ...next, diff });
+    step({ ...next, diff: await call(requests.attemptDiff(task, session, attempt)) });
   } catch (error) {
-    if (current()) update({ ...next, error: message(error) });
+    step({ ...next, error: message(error) });
   }
+  return last;
 }

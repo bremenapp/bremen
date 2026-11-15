@@ -36,7 +36,7 @@ test("roles follow the team's order, waiting members included, and only the leas
   assert.deepEqual(roles.map((r) => r.id), ["lead", "coding", "review", "outsider"]);
   assert.deepEqual(roles.map((r) => r.tokens), [110, 275, 0, 2]);
   assert.deepEqual(roles.map((r) => r.working), [false, true, false, false]);
-  assert.deepEqual(roles[1]!.calls.map((c) => c.n), [1, 2]);
+  assert.deepEqual(roles[1]!.calls.map((c) => c.attempt), [2, 3]);
   assert.equal(roles[2]!.calls.length, 0);
 });
 
