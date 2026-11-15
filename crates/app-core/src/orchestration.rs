@@ -31,4 +31,4 @@ pub use workflow::{
     advance, advance_at, Action, Active, ActiveStep, Host, ModelRequest, QuestionOption, RoleCall,
     Status, Workflow,
 };
-pub(crate) use workflow::{session_instructions, Prompt};
+pub(crate) use workflow::{session_instructions, session_instructions_in, Prompt};

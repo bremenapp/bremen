@@ -1069,8 +1069,7 @@ fn pause_for_user(
         question: question.into(),
     };
     store.save_workflow(flow)?;
-    session.role_result(receipt, result, true)?;
-    session.pause_for_question(store)
+    session.pause_for_question(receipt, result)
 }
 
 pub(super) fn role_request(
@@ -1141,10 +1140,20 @@ pub(crate) struct Prompt {
     pub exchanges_through: Option<i64>,
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
-    let rules = if store.is_standalone_chat(attempt.task_id)? {
+    let crew = store.task_crew_revision(attempt.task_id)?;
+    session_instructions_in(store, attempt.task_id, &attempt.assignment, &crew.config)
+}
+
+/// The rules a session of `assignment` gets under one revision of the team.
+pub(crate) fn session_instructions_in(
+    store: &Store,
+    task_id: i64,
+    assignment: &Assignment,
+    crew: &crate::CrewConfig,
+) -> Result<String> {
+    let rules = if store.is_standalone_chat(task_id)? {
         let general = "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.";
-        let crew = store.task_crew_revision(attempt.task_id)?;
-        let role = crew.config.role(&attempt.assignment.role)?;
+        let role = crew.role(&assignment.role)?;
         // A role working alone keeps its own instructions. The Lead's coordinate
         // a team it does not have here, so the Lead alone gets only the general rule.
         if role.name == "Lead" || role.instructions.trim().is_empty() {
@@ -1153,11 +1162,10 @@ pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<S
             format!("{}\n\n{general}", role.instructions)
         }
     } else {
-        let crew = store.task_crew_revision(attempt.task_id)?;
-        prompt::session_rules(&attempt.assignment, &crew.config)?
+        prompt::session_rules(assignment, crew)?
     };
     Ok(format!(
         "{rules}\n{}",
-        crate::task_port::instruction(attempt.task_id)
+        crate::task_port::instruction(task_id)
     ))
 }
