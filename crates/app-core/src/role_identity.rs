@@ -1,3 +1,5 @@
+//! The role name and mark shown for a run, a pending request or a Plan entry, read from the
+//! task's pinned team rather than inferred from text.
 use crate::{RoleSymbol, Store};
 use anyhow::Result;
 use rusqlite::OptionalExtension;

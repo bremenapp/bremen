@@ -1,3 +1,11 @@
+//! The SQLite task store: tasks, calls, workspace leases, checkpoints, events and
+//! the admission that starts a call. A store with another schema version is
+//! refused, not upgraded. An older store may still hold the retired
+//! `conversations` table; its hidden execution tasks stay out of task lists.
+//! Snapshots at a call's start and end are taken under the call's lease but
+//! outside a write transaction, then saved after the lease is rechecked; the start
+//! snapshot is saved before the CLI launches. A quota authorization failure is
+//! saved as a call event and a diagnostic before the CLI is interrupted.
 use crate::policy;
 use crate::providers::ConnectionCache;
 use crate::{

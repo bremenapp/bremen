@@ -1,3 +1,7 @@
+//! Claude Code control-protocol replies: account, models, usage windows and
+//! the saved session state. An account-wide window keeps its own ID and
+//! display facts; an explicit refusal or a model-scoped window without a
+//! verified model mapping blocks admission.
 use crate::policy;
 use crate::{
     Assignment, Bucket, Cost, CostBasis, Policy, QuotaLimitReached, QuotaObservation, Speed, Usage,

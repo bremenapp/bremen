@@ -1,6 +1,7 @@
 // The page's link to the Tauri shell (apps/shell). `core` relays a host request
 // to the Rust core unchanged; the other commands ask the shell for what only
-// macOS can do. The shell talks back through events.
+// macOS can do. The shell talks back through events. `native` holds those
+// commands and `on` listens to the events.
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ContractError, validate } from "./schema";

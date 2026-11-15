@@ -1,3 +1,7 @@
+//! The host's entry for the shell: `request` answers one JSON request and
+//! `observe` forwards change notices. A notice only says what to read again;
+//! at most one per scope or task waits for the next request. A panic becomes
+//! an error reply, and after one only the quit path still reaches the host.
 use crate::host::{AppHost, Request};
 use anyhow::{Context, Result};
 use serde::Serialize;

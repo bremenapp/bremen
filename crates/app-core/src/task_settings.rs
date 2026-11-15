@@ -1,3 +1,7 @@
+//! A task's own execution settings, such as whether its CLI runs inherit the user's
+//! extensions. Desktop creation pins them in the transaction that creates the task; a headless
+//! task may pin them before its first run. Every later run of the task, a resume or a hand-off
+//! to a team included, reads the same copy. A task without a copy keeps extensions inherited.
 use crate::Store;
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};

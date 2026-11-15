@@ -1,4 +1,6 @@
-// Effort values as the wire carries them, and the limit card's rules.
+// Effort values as the wire carries them, and the limit card's rules: whether
+// checking again can help and the answer the card sends. They are pure
+// functions, kept apart from the card so tests reach them.
 import { sameModel } from "./format";
 import type { LimitChoice } from "../native/requests";
 import type { Effort, EffortSupport, LimitQuestion, ModelCapability, ModelIdentity, ProviderUsage } from "../native/types";

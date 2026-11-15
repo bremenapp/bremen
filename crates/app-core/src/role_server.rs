@@ -1,3 +1,7 @@
+//! Development servers a role started: TCP listeners that Darwin libproc reports
+//! in the call's owned process groups. Stopping one rechecks its owner, process
+//! start identity and listening socket, then waits until it exits. Detached and
+//! remote processes are not listed; the terminal lists its own servers.
 use crate::{store, supervisor, ProcessIdentity, RoleIdentity, Store};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};

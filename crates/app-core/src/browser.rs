@@ -1,6 +1,9 @@
 //! The in-app browser that the user and every role of a task share. The core
 //! checks what a call may open, runs it through the host's driver and marks
 //! what comes back as page data; the host owns the window and the page.
+//! Plain functions decide what a call may open (http, https and about:blank),
+//! what a frame may load, the profile ID of a project folder and download paths.
+//! The core calls only the `Driver` the host registers with `attach`.
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

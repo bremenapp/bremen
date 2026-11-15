@@ -1,3 +1,7 @@
+//! One Claude Code CLI execution, from discovery and spawn to confirmed stop.
+//! Before the first input it checks the CLI's own report of its sandbox,
+//! active permission deny rules and MCP servers against what it set. On a new
+//! or resumed run, an excluded tool in the init tool list ends the run.
 use super::display;
 use super::native;
 use super::protocol;

@@ -5,9 +5,9 @@ set -eu
 #
 # Checks the documents that AGENTS.md lists: the repository has only those
 # Markdown files; their relative links, anchors and images exist; every path
-# docs/architecture.md names in backticks exists; no document carries a date or
-# a pull request link; and each product-contract bullet has at most two
-# sentences. Code comments that cite docs/*.md#anchor must resolve too.
+# docs/architecture.md names in backticks exists; docs/architecture.md stays
+# within ARCHITECTURE_LIMIT bytes; no document carries a date or a pull
+# request link; and each product-contract bullet has at most two sentences. Code comments that cite docs/*.md#anchor must resolve too.
 # Prints one line, or file:line: problem for each failure.
 
 cd "$(dirname "$0")/.."
@@ -18,6 +18,9 @@ import sys
 from pathlib import Path
 
 DOCS = ["README.md", "README.ko.md", "AGENTS.md", "docs/product-contract.md", "docs/architecture.md"]
+# The architecture document holds only layers and invariants; module detail
+# belongs in each file's header comment, so a growing document is a sign of drift.
+ARCHITECTURE_LIMIT = 8 * 1024
 problems = []
 
 
@@ -94,6 +97,10 @@ for doc in sorted(set(DOCS) & markdown):
             sentences = len(re.findall(r"(?<!\d)[.!?](?=\s|$)", text))
             if sentences > 2:
                 report(doc, number, f"bullet has {sentences} sentences; keep one decision in at most two")
+
+architecture = Path("docs/architecture.md")
+if architecture.exists() and (size := architecture.stat().st_size) > ARCHITECTURE_LIMIT:
+    report(architecture, 1, f"{size} bytes, over {ARCHITECTURE_LIMIT}; move module detail into its header comment")
 
 for source in git_files("*.rs", "*.ts", "*.tsx", "*.sh"):
     for number, line in enumerate(Path(source).read_text(errors="replace").splitlines(), 1):

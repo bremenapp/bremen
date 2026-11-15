@@ -1,3 +1,11 @@
+//! A task's managed worktree: creation, retirement, recreation and the live
+//! diff. Retiring a clean checkout keeps its branch and records. New input
+//! recreates the checkout on the same branch or, after a newly observed merged
+//! PR, starts a fresh branch from the saved starting branch. A new checkout gets
+//! the source's ignored `.env` files, and the files its `.worktreeinclude` names
+//! that Git also ignores. Copies are regular files only; they never follow a link
+//! or replace a file. A `.env` copy failure fails the checkout, while a
+//! `.worktreeinclude` failure is recorded on the workspace.
 use super::creation;
 use super::creation::{GitCreationControl, GitCreationPhase};
 #[cfg(test)]

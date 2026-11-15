@@ -1,3 +1,8 @@
+//! The app's host: the store, the task runtime, the settings file and one
+//! core view for each task a pane shows (two in split view). `open_task`
+//! opens a view, `close_view` closes one, and `detach` closes all of them when
+//! the window hides. New tasks copy `task_execution` when they are created, so
+//! changing it never touches a task that already exists.
 use super::notifications::NotificationPreferences;
 use anyhow::{bail, ensure, Context, Result};
 use app_core::interactive::{self, RuntimeConfig, TaskController, TaskListItem, TaskRuntime};

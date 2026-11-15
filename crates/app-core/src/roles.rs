@@ -1,5 +1,8 @@
 //! Independent role definitions. Crews pin a definition revision; editing a role
 //! advances only saved crews, never the snapshots already selected by tasks.
+//! A crew's own instructions, model and effort for a role (`RoleOverride`) are laid over the
+//! shared definition by `customize`, so they outlast edits to the shared role. The Lead leads
+//! every crew except one role working alone, which leads itself.
 use crate::store;
 use crate::store::Store;
 use crate::{

@@ -1,6 +1,8 @@
 // One task shown in a pane of the window: its view in the core, its thread,
 // panel and draft, and the requests that act on it. Split view shows two, each
-// reading and acting on its own task; the app model owns the panes.
+// reading and acting on its own task; the app model owns the panes. Task
+// screens take a TaskView instead of the app model, and a pane that shows
+// another task gets a new one.
 import { fly } from "./flight";
 import { call, NativeFailure } from "../native/host";
 import { actions, requests, type NativeRequest, type TaskAction } from "../native/requests";

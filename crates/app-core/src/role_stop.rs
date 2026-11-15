@@ -1,3 +1,6 @@
+//! Stopping one delegated role call from the screen. The call ends as cancelled;
+//! after cleanup its lease returns to the Lead, which continues. A whole-task
+//! cancel overrides this and stops the Lead too.
 use crate::{store, Outcome, Store, TaskState};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};

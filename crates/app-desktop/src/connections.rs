@@ -1,4 +1,6 @@
 //! Discover existing executables and report metadata-only connection progress.
+//! A connection uses the account the CLI is already signed in to; the app does
+//! not sign in itself.
 use anyhow::{ensure, Context, Result};
 use app_core::providers::{
     CliCompatibility, Client, CompatibilityError, ConnectionStage, Discovery, InheritanceItem,

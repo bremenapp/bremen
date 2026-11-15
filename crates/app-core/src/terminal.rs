@@ -1,5 +1,11 @@
 //! User-only PTY sessions. Bytes never enter SQLite, timelines or provider input.
 //! One bounded worker owns the PTY and unreaped shell independently of views.
+//! The shell leads its own session with the PTY as its controlling terminal. An
+//! open terminal blocks file restore, folder moves and cleanup in its folder, but
+//! not model work. Only open and close events are saved, so call snapshots and
+//! diffs never claim a sole writer while a terminal was open. A new runtime
+//! records a close for terminals a previous host left open and never restores a
+//! shell or its output.
 #[cfg(not(test))]
 use crate::login_shell::login_shell;
 use crate::{role_server, store, supervisor, ProcessIdentity, RoleServer, ServerRef, Store};

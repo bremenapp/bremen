@@ -1,3 +1,12 @@
+//! A task's saved workflow and the loop that runs it: the Lead's turn, each role it calls, and
+//! the tool calls they make within that turn.
+//!
+//! A run stopped for quota delivers its saved reason once cleanup ends. A failed authorization
+//! pauses the Lead or becomes the calling role's failure report; a reached usage limit becomes
+//! the task's limit question.
+//!
+//! A browser call runs within the turn that made it. Its profile follows the original project
+//! folder, not the task's worktree, and the driver stops waiting when the task is cancelled.
 use super::activity::Activity;
 use super::prompt;
 use super::session::Session;

@@ -1,3 +1,10 @@
+//! One task's controller and worker. Every action must come from the current
+//! runtime session, and one that names a revision must match it. A reply to a
+//! provider request passes that provider's validator, and the app never picks an
+//! answer itself. Instructions can accompany only a decline and are saved as a
+//! message that follows it. File restore is refused while the task runs or after
+//! it changed. A usage-limit wait stays in the live worker until the reset, a new
+//! message, Stop or quit; the next run checks usage again.
 use super::cleanup;
 use super::overview::TaskStatusReason;
 use super::recovery;
