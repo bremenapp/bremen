@@ -164,3 +164,33 @@ fn manager_override_uses_the_sibling_only_for_metadata_free_standalone_installs(
         resource.canonicalize().unwrap()
     );
 }
+
+#[test]
+fn task_lead_starts_only_without_subagents_and_command_tools() {
+    let mut spec = crate::supervisor::ProcessCommand::new("codex".into());
+    restrict_lead(&mut spec);
+    // Read the arguments back as Codex's effective configuration.
+    let mut features = serde_json::Map::new();
+    for pair in spec.args.windows(2) {
+        if pair[0] == "--disable" {
+            features.insert(pair[1].to_str().unwrap().into(), Value::Bool(false));
+        }
+    }
+    let agents_off = spec
+        .args
+        .windows(2)
+        .any(|pair| pair == ["-c", "agents.enabled=false"]);
+    let config = serde_json::json!({"agents": {"enabled": !agents_off}, "features": features});
+    lead_settings(&config).unwrap();
+    for feature in LEAD_DISABLED {
+        for value in [Value::Bool(true), Value::Null] {
+            let mut changed = config.clone();
+            changed["features"][feature] = value;
+            let error = lead_settings(&changed).unwrap_err().to_string();
+            assert!(error.contains(feature), "{error}");
+        }
+    }
+    let mut agents = config;
+    agents["agents"]["enabled"] = Value::Bool(true);
+    assert!(lead_settings(&agents).is_err());
+}

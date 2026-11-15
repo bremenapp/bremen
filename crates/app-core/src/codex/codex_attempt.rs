@@ -809,7 +809,7 @@ impl CodexAttempt {
         let mut spec = command(&discovery.executable, false)?;
         apply_profile(&mut spec, discovery.profile.as_deref());
         if tools.lead {
-            runtime::disable_lead_agents(&mut spec);
+            runtime::restrict_lead(&mut spec);
         } else {
             super::resume_guard::apply(&mut spec);
         }

@@ -1151,14 +1151,17 @@ impl ClaudeAttempt {
             Some(state) => state.role_tools_restricted,
             None => !tools.lead && !store.is_standalone_chat(attempt.task_id)?,
         };
-        let disallowed = native::disallowed_tools(lead_tools_restricted, role_tools_restricted);
+        let disallowed = match &previous {
+            Some(state) => native::saved_disallowed_tools(state),
+            None => native::disallowed_tools(lead_tools_restricted, role_tools_restricted),
+        };
         let addition = native::system_prompt_addition(
             &crate::orchestration::session_instructions(store, &attempt)?,
-            disallowed,
+            &disallowed,
         );
         native::configure(&mut spec, &addition)?;
         if !disallowed.is_empty() {
-            native::restrict_tools(&mut spec, disallowed);
+            native::restrict_tools(&mut spec, &disallowed);
         }
         let inherit_extensions = store.task_settings(attempt.task_id)?.inherit_cli_extensions;
         if !inherit_extensions {
@@ -1232,6 +1235,7 @@ impl ClaudeAttempt {
                 resumed: previous.is_some(),
                 lead_tools_restricted,
                 role_tools_restricted,
+                disallowed_tools: Some(disallowed.clone()),
             },
             assignment: attempt.assignment,
             policy,
@@ -1299,7 +1303,7 @@ impl ClaudeAttempt {
                 this.assignment.writes_workspace,
             )?;
             if !disallowed.is_empty() {
-                native::verify_tool_rules(&rules, disallowed)?;
+                native::verify_tool_rules(&rules, &disallowed)?;
             }
             if this.tools.enabled() {
                 wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
@@ -1707,16 +1711,13 @@ impl ClaudeAttempt {
                     v.get("tools").and_then(Value::as_array).is_some(),
                     "The Claude tool list is unavailable"
                 );
-                let disallowed = native::disallowed_tools(
-                    self.state.lead_tools_restricted,
-                    self.state.role_tools_restricted,
-                );
+                let disallowed = native::saved_disallowed_tools(&self.state);
                 if !disallowed.is_empty() {
                     // The first model request may precede this init check.
                     // Permission rules and the role's sandbox are verified
                     // before input. An unexpected tool is a protocol error,
                     // stopping the execution, including on resume.
-                    native::verify_tools(&v["tools"], disallowed)?;
+                    native::verify_tools(&v["tools"], &disallowed)?;
                 }
                 ensure!(
                     v.get("capabilities")

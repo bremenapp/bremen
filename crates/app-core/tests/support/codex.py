@@ -490,11 +490,11 @@ for line in sys.stdin:
         instructions = p.get('developerInstructions')
         if instructions is None and instructions_file.exists(): instructions = instructions_file.read_text()
         (root/'effective-developer-instructions').write_text(json.dumps(instructions))
-        # Which subagent boundary this execution launched with: the Lead runs
-        # without subagents and every other session with the resume_agent hook.
+        # Which boundary this execution launched with: the Lead runs without
+        # subagents or a shell, and every other session with the resume_agent hook.
         lead = any(tool.get('name') == 'team_call' for tool in p.get('dynamicTools') or [])
         with (root/'delegation').open('a') as log:
-            log.write(json.dumps({'lead':lead,'agents_off':'agents.enabled=false' in sys.argv and features.get('multi_agent') is False and features.get('multi_agent_v2') is False,'hook':hook is not None}) + '\n')
+            log.write(json.dumps({'lead':lead,'agents_off':'agents.enabled=false' in sys.argv and features.get('multi_agent') is False and features.get('multi_agent_v2') is False,'shell_off':features.get('shell_tool') is False and features.get('unified_exec') is False,'hook':hook is not None}) + '\n')
         selected_profile = permissions.get(p.get('permissions'), {})
         thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'workspace-write')
         native = True

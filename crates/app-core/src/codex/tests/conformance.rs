@@ -119,7 +119,7 @@ fn subagent_fixture(
     use std::process::Stdio;
     let mut spec = ProcessCommand::new("codex".into());
     if lead {
-        crate::codex::runtime::disable_lead_agents(&mut spec);
+        crate::codex::runtime::restrict_lead(&mut spec);
     } else {
         crate::codex::resume_guard::apply(&mut spec);
     }
@@ -168,13 +168,14 @@ fn codex_resume_agent_hook_blocks_other_conversations() -> Result<()> {
 }
 
 /// The Lead's arguments remove subagents even where the model selects its own
-/// multi-agent version, and pass the check the Lead runs before any thread.
+/// multi-agent version, remove every command tool, and pass the check the Lead
+/// runs before any thread.
 #[test]
 #[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
-fn codex_task_lead_runs_without_subagents() -> Result<()> {
+fn codex_task_lead_runs_without_subagents_or_commands() -> Result<()> {
     let status = subagent_fixture(true, |read| {
         crate::codex::runtime::lead_settings(&read["config"])
     })?;
-    ensure!(status.contains("remove spawn_agent"), "{status}");
+    ensure!(status.contains("offer no command tool"), "{status}");
     Ok(())
 }

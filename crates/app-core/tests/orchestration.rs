@@ -590,8 +590,8 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
     assert!(replies[0]
         .to_string()
         .contains("Plain implementation report"));
-    // The Lead runs without Codex subagents; the role keeps them behind the
-    // resume_agent hook.
+    // The Lead runs without Codex subagents or a shell; the role keeps both,
+    // with subagents behind the resume_agent hook.
     let launches = fs::read_to_string(
         p.root
             .path()
@@ -602,8 +602,12 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
-    assert!(launches.contains(&json!({"lead":true,"agents_off":true,"hook":false})));
-    assert!(launches.contains(&json!({"lead":false,"agents_off":false,"hook":true})));
+    assert!(
+        launches.contains(&json!({"lead":true,"agents_off":true,"shell_off":true,"hook":false}))
+    );
+    assert!(
+        launches.contains(&json!({"lead":false,"agents_off":false,"shell_off":false,"hook":true}))
+    );
     assert_eq!(launches.len(), 2, "{launches:#?}");
     Ok(())
 }
