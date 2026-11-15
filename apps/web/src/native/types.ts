@@ -409,6 +409,8 @@ export const ThreadActivityLine = obj({
   id: str, verb: str, text: str, mono: bool, failed: bool,
   additions: optional(int), deletions: optional(int),
 });
+// A stretch of work as one line: its phrases, its latest three commands, and
+// the words for it finished (thought) and running (now).
 export const ThreadWorkSummary = obj({ phrases: arr(Phrase), commands: arr(CommandRecord), thought: str, now: str });
 export type ThreadWorkSummary = Infer<typeof ThreadWorkSummary>;
 
