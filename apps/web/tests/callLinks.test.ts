@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import MarkdownIt from "markdown-it";
-import { citationsIn, citedAttempt, citedCall } from "../src/app/callLinks";
+import { citedAttempt, citedCalls, sameCalls } from "../src/app/callLinks";
 import type { TrunkEntry } from "../src/app/thread";
 import { openLinks, type CallLinks } from "../src/ui/Markdown";
 import { installShell, settle } from "./support/shell";
@@ -22,25 +22,29 @@ test("only #call-<digits> cites a call", () => {
   }
 });
 
-test("the Lead's Markdown link keeps its href, so the rendered text cites the call", () => {
+test("the Lead's Markdown link keeps its href, so the rendered link cites the call", () => {
   const html = new MarkdownIt({ html: false, linkify: true, breaks: true })
     .render("[Coding ran the tests](#call-42) and [Review checked them](#call-7).");
-  assert.deepEqual(citationsIn(html), [42, 7]);
-  assert.equal(citationsIn("<p>attempt 42</p>"), citationsIn("<p>none</p>"));
+  const hrefs = [...html.matchAll(/href="([^"]*)"/g)].map((match) => citedAttempt(match[1]!));
+  assert.deepEqual(hrefs, [42, 7]);
 });
 
 test("a cited call opens its own entry, and a direct reply opens the call it answers", () => {
   const items = [call("a", 3, "Coding", [9]), call("b", 5, "Review")];
-  assert.deepEqual(citedCall(items, 3), { entry: "a", role: "Coding" });
-  assert.deepEqual(citedCall(items, 9), { entry: "a", role: "Coding" });
-  assert.deepEqual(citedCall(items, 5), { entry: "b", role: "Review" });
+  const calls = citedCalls(items);
+  assert.deepEqual(calls.get(3), { entry: "a", role: "Coding" });
+  assert.deepEqual(calls.get(9), { entry: "a", role: "Coding" });
+  assert.deepEqual(calls.get(5), { entry: "b", role: "Review" });
   // Another task's call, or one not loaded, names nothing here.
-  assert.equal(citedCall(items, 4), null);
+  assert.equal(calls.get(4), undefined);
+  // The pane sets its links again only when the loaded calls change.
+  assert.ok(sameCalls(calls, citedCalls([...items])));
+  assert.ok(!sameCalls(calls, citedCalls(items.slice(1))));
 });
 
 test("a link within the page never leaves the app; a cited call opens through the pane", async () => {
-  const opened: number[] = [];
-  const calls: CallLinks = { role: () => "Coding", open: (attempt) => opened.push(attempt) };
+  const opened: string[] = [];
+  const calls: CallLinks = { calls: citedCalls([call("a", 42, "Coding")]), open: (entry) => opened.push(entry) };
   const click = (href: string) => {
     const link = { getAttribute: () => href, href: `tauri://localhost/${href}` };
     let prevented = false;
@@ -51,10 +55,11 @@ test("a link within the page never leaves the app; a cited call opens through th
   shell.commands.open_url = () => null;
   shell.calls.length = 0;
   assert.ok(click("#call-42"));
+  assert.ok(click("#call-43"));
   assert.ok(click("#call-x"));
   assert.ok(click("#section"));
   await settle();
-  assert.deepEqual(opened, [42]);
+  assert.deepEqual(opened, ["a"]);
   assert.equal(shell.calls.filter((c) => c.cmd === "open_url").length, 0);
   assert.ok(click("https://example.com/"));
   await settle();

@@ -2,7 +2,7 @@
 // the right column beside it with the panel, the terminal or both. Split view
 // shows two, side by side, each with its own.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { citedCall } from "../app/callLinks";
+import { citedCalls, sameCalls } from "../app/callLinks";
 import { callByEntry, sameCall } from "../app/directChat";
 import type { AppModel } from "../app/model";
 import { showPaneFile, type PanelFile } from "../app/pane";
@@ -156,27 +156,21 @@ function TaskBottom({ task, role, openRole }: {
 }
 
 // A role call the Lead cites opens its conversation in this pane while the
-// call is loaded. The links change with the loaded calls, so text that cites a
-// call looks again then; nothing else redraws.
+// call is loaded. The links are set again only when the loaded calls change,
+// not on every refresh.
 function useCallLinks(task: TaskView, open: (entry: string) => void): Store<{ links: CallLinks | null }> {
   const links = useMemo(() => new Store<{ links: CallLinks | null }>({ links: null }), []);
   useEffect(() => {
-    const publish = () => links.set({
-      links: {
-        role: (attempt) => citedCall(task.thread.items, attempt)?.role ?? null,
-        open: (attempt) => {
-          const call = citedCall(task.thread.items, attempt);
-          if (call) open(call.entry);
-        },
-      },
-    });
-    let version = task.store.state.threadVersion;
-    publish();
-    return task.store.subscribe(() => {
+    let version = -1;
+    const publish = () => {
       if (task.store.state.threadVersion === version) return;
       version = task.store.state.threadVersion;
-      publish();
-    });
+      const calls = citedCalls(task.thread.items);
+      const shown = links.state.links?.calls;
+      if (!shown || !sameCalls(shown, calls)) links.set({ links: { calls, open } });
+    };
+    publish();
+    return task.store.subscribe(publish);
   }, [task]);
   return links;
 }

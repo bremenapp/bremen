@@ -24,8 +24,8 @@ import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { createContext } from "preact";
 import { memo } from "preact/compat";
-import { useContext, useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { citationsIn, citedAttempt } from "../app/callLinks";
+import { useContext, useLayoutEffect, useRef } from "preact/hooks";
+import { citedAttempt, type CitedCall } from "../app/callLinks";
 import type { PathMatcher, PathTarget } from "../app/paths";
 import { Store, useStore } from "../app/store";
 import { native } from "../native/host";
@@ -110,9 +110,8 @@ export const PathLinksContext = createContext<PathLinksStore>(noLinks);
 // Role calls the Lead cites, by attempt id. Each task pane provides its own and
 // sets them when its loaded calls change.
 export interface CallLinks {
-  // The role of the loaded call with this attempt id, or null.
-  readonly role: (attempt: number) => string | null;
-  readonly open: (attempt: number) => void;
+  readonly calls: ReadonlyMap<number, CitedCall>;
+  readonly open: (entry: string) => void;
 }
 type CallLinksStore = Store<{ links: CallLinks | null }>;
 const noCalls: CallLinksStore = new Store<{ links: CallLinks | null }>({ links: null });
@@ -122,10 +121,10 @@ export const CallLinksContext = createContext<CallLinksStore>(noCalls);
 function markCalls(element: HTMLElement, links: CallLinks | null): void {
   for (const link of element.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')) {
     const attempt = citedAttempt(link.getAttribute("href"));
-    const role = attempt === null ? null : links?.role(attempt) ?? null;
-    link.classList.toggle("call-missing", role === null);
-    if (role === null) link.removeAttribute("data-tip");
-    else link.setAttribute("data-tip", `Open ${role}'s conversation`);
+    const call = attempt === null ? undefined : links?.calls.get(attempt);
+    link.classList.toggle("call-missing", !call);
+    if (call) link.setAttribute("data-tip", `Open ${call.role}'s conversation`);
+    else link.removeAttribute("data-tip");
   }
 }
 
@@ -184,7 +183,8 @@ export function openLinks(event: MouseEvent, links: PathLinks | null = null, cal
   const href = link.getAttribute("href") ?? "";
   if (href.startsWith("#")) {
     const attempt = citedAttempt(href);
-    if (attempt !== null) calls?.open(attempt);
+    const call = attempt === null ? undefined : calls?.calls.get(attempt);
+    if (call) calls?.open(call.entry);
     return;
   }
   void native.openURL((link as HTMLAnchorElement).href);
@@ -197,15 +197,17 @@ export const Markdown = memo(function Markdown({ text, keepLines = true, streami
   const links = useStore(useContext(PathLinksContext), (p) => p.links);
   const calls = useContext(CallLinksContext);
   const html = renderMarkdown(text, keepLines, streaming);
-  // Text that cites no call never redraws for the thread's calls.
-  const cited = useMemo(() => citationsIn(html), [html]);
-  const roles = useStore(calls, (c) => cited.map((attempt) => c.links?.role(attempt) ?? "").join("\n"));
   useLayoutEffect(() => {
     if (box.current && links && !streaming) linkPaths(box.current, links);
   }, [html, links, streaming]);
+  // Cited calls mark again when the loaded calls change, without a redraw.
   useLayoutEffect(() => {
-    if (box.current && !streaming) markCalls(box.current, calls.state.links);
-  }, [html, roles, streaming]);
+    const element = box.current;
+    if (!element || streaming) return;
+    const mark = () => markCalls(element, calls.state.links);
+    mark();
+    return calls.subscribe(mark);
+  }, [html, streaming, calls]);
   return (
     <div
       ref={box}

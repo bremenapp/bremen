@@ -6,19 +6,11 @@
 import { replyAttempts, type TrunkEntry } from "./thread";
 
 const CITATION = /^#call-(\d{1,15})$/;
-const CITATIONS = /href="#call-(\d{1,15})"/g;
-const NONE: readonly number[] = [];
 
 // The attempt an href cites, or null for any other href.
 export function citedAttempt(href: string | null): number | null {
   const match = href === null ? null : CITATION.exec(href);
   return match ? Number(match[1]) : null;
-}
-
-// The attempts rendered HTML cites, the same empty list when it cites none.
-export function citationsIn(html: string): readonly number[] {
-  const found = [...html.matchAll(CITATIONS)].map((match) => Number(match[1]));
-  return found.length > 0 ? found : NONE;
 }
 
 export interface CitedCall {
@@ -27,15 +19,25 @@ export interface CitedCall {
   readonly role: string;
 }
 
-// The loaded role call with this attempt id. A direct reply to a call opens
-// that call's conversation, where the reply is.
-export function citedCall(items: readonly TrunkEntry[], attempt: number): CitedCall | null {
+// The loaded role calls by attempt id. A direct reply to a call opens that
+// call's conversation, where the reply is.
+export function citedCalls(items: readonly TrunkEntry[]): ReadonlyMap<number, CitedCall> {
+  const calls = new Map<number, CitedCall>();
   for (const item of items) {
     if (!("branch" in item.value)) continue;
     const branch = item.value.branch._0;
-    if (branch.attemptID === attempt || replyAttempts(branch).some((reply) => reply.attemptID === attempt)) {
-      return { entry: item.id, role: branch.role };
-    }
+    const call = { entry: item.id, role: branch.role };
+    calls.set(branch.attemptID, call);
+    for (const reply of replyAttempts(branch)) calls.set(reply.attemptID, call);
   }
-  return null;
+  return calls;
+}
+
+export function sameCalls(a: ReadonlyMap<number, CitedCall>, b: ReadonlyMap<number, CitedCall>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [attempt, call] of a) {
+    const other = b.get(attempt);
+    if (other?.entry !== call.entry || other.role !== call.role) return false;
+  }
+  return true;
 }
