@@ -22,13 +22,13 @@
    above them, 14pt in like the box's content. */
 .team-columns { display: flex; padding: 0 14px 8px; font-size: 12px; color: var(--fog); }
 .team-role-column { flex: 1; padding-left: 58px; }
-.team-model-column { width: 248px; flex: none; display: flex; align-items: center; }
+.team-model-column { width: 248px; flex: none; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .team-role-block { padding: 0 14px; }
 .team-role-block + .team-role-block { margin-top: 8px; }
 .team-role { height: 58px; display: flex; align-items: center; }
-.team-role-open { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; text-align: left; }
+.team-role-open { flex: 1; min-width: 0; height: 100%; margin-right: 10px; display: flex; align-items: center; text-align: left; }
 .team-role-open > .role-tile { margin-right: 30px; }
-.team-role-name { font-size: 16px; font-weight: 500; }
+.team-role-name { min-width: 0; font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The team's own values: a pencil after the name. */
 .team-role-own { margin-left: 8px; display: inline-flex; color: var(--fog); }
 .team-role-edit { padding: 0 0 18px 58px; }
@@ -103,3 +103,23 @@
 .team-weeks-column { width: 300px; flex: none; display: flex; justify-content: flex-end; }
 .team-calls-column { width: 52px; flex: none; text-align: right; font-size: 14px; font-variant-numeric: tabular-nums; }
 .team-columns .team-weeks-column, .team-columns .team-calls-column { font-size: 12px; white-space: nowrap; }
+
+/* Product decision: the page beside the list follows the window. Under 820pt
+   (the default window leaves 838pt) the weekly column gives way; under 560pt
+   the calls column goes too (the team's total stays under its name), the sides
+   tighten, the model column narrows and labels sit above fields. */
+.teams-screen > .page-scroll { container-type: inline-size; }
+@container (max-width: 820px) {
+  .team-weeks-column { display: none; }
+}
+@container (max-width: 560px) {
+  .team-calls-column { display: none; }
+  .team-page, .role-page { padding-left: 20px; padding-right: 20px; }
+  .team-role-column { padding-left: 42px; }
+  .team-role-open > .role-tile { margin-right: 14px; }
+  .team-model-column, .team-page.with-record .team-model-column { width: 160px; }
+  .team-role-edit { padding-left: 0; }
+  .role-field { flex-wrap: wrap; row-gap: 8px; }
+  .role-label { width: 100%; }
+  .role-field.top .role-label { padding-top: 0; }
+}
