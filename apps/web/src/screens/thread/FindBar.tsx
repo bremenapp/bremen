@@ -25,6 +25,15 @@ export function find(action: Action): void {
 // searched again at most this often.
 const RESEARCH_MS = 500;
 
+// What each pane lights. The page has one "find" and one "find-now" highlight,
+// so they hold every pane's ranges and a pane changes only its own share.
+const lit = new Map<FindMatches, { all: Range[]; now: Range | null }>();
+function shine(): void {
+  const panes = [...lit.values()];
+  CSS.highlights.set("find", new Highlight(...panes.flatMap((p) => p.all)));
+  CSS.highlights.set("find-now", new Highlight(...panes.flatMap((p) => (p.now ? [p.now] : []))));
+}
+
 // The matches of the open find, shared by the bar and the thread that draws them.
 export class FindMatches {
   open = false;
@@ -66,7 +75,7 @@ export class FindMatches {
   // its row when the row shows fewer matches than its saved words hold (a
   // Markdown mark splits the words), or null when its row is not drawn.
   paint(column: HTMLElement): Range | HTMLElement | null {
-    const lit: Range[] = [];
+    const found: Range[] = [];
     let now: Range | HTMLElement | null = null;
     const current = this.current;
     if (this.open && this.words) {
@@ -74,13 +83,21 @@ export class FindMatches {
         const id = row.dataset.id!;
         if (!this.ids.has(id)) continue;
         const ranges = textRanges(row, this.words);
-        lit.push(...ranges);
+        found.push(...ranges);
         if (current?.id === id) now = ranges[Math.min(current.nth, ranges.length - 1)] ?? row;
       }
     }
-    CSS.highlights.set("find", new Highlight(...lit));
-    CSS.highlights.set("find-now", new Highlight(...(now instanceof Range ? [now] : [])));
+    this.light(found, now instanceof Range ? now : null);
     return now;
+  }
+  // Replaces this pane's lit ranges; other panes keep theirs.
+  light(all: Range[], now: Range | null): void {
+    lit.set(this, { all, now });
+    shine();
+  }
+  // Takes this pane's ranges off the page.
+  clear(): void {
+    if (lit.delete(this)) shine();
   }
 }
 
@@ -179,8 +196,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   const close = () => {
     setShown(false);
     searches.current++;
-    CSS.highlights.delete("find");
-    CSS.highlights.delete("find-now");
+    matches.clear();
     repaint();
   };
 
@@ -220,8 +236,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     handlers.add(entry);
     return () => {
       handlers.delete(entry);
-      CSS.highlights.delete("find");
-      CSS.highlights.delete("find-now");
+      matches.clear();
     };
   }, [shown]);
 

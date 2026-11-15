@@ -409,6 +409,8 @@ export const ThreadActivityLine = obj({
   id: str, verb: str, text: str, mono: bool, failed: bool,
   additions: optional(int), deletions: optional(int),
 });
+// A stretch of work as one line: its phrases, its latest three commands, and
+// the words for it finished (thought) and running (now).
 export const ThreadWorkSummary = obj({ phrases: arr(Phrase), commands: arr(CommandRecord), thought: str, now: str });
 export type ThreadWorkSummary = Infer<typeof ThreadWorkSummary>;
 
@@ -1197,13 +1199,18 @@ export const TaskUsageReport = obj({
       // historical name was not recorded, not that the current name should be used.
       account_label: optional(str),
       id: int,
+      // The Lead call waiting on this role call; nil for the Lead's own calls.
+      parent_attempt: optional(int),
       assignment: obj({
         team: optional(obj({ function: optional(str) })),
         role: str,
         model: ModelIdentity,
         billing: lit("Subscription", "Api"),
         selection: nullable(obj({ effort: Effort, preferences: optional(obj({ speed: optional(Speed) })) })),
+        // Only a writing call has workspace snapshots to read its files from.
+        writes_workspace: bool,
       }),
+      started_ms: int,
       ended_ms: nullable(int),
       outcome: nullable(lit("Succeeded", "Failed", "Fallback", "Cancelled")),
       stop: nullable(AttemptStop),

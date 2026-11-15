@@ -3,7 +3,7 @@
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
-import { clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
+import { activeMs, clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
@@ -379,7 +379,7 @@ function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIden
 // task only; the sidebar holds the plan's windows.
 export function UsageStrip({ task }: { task: TaskView }) {
   const totals = useStore(task.store, (s) => s.report?.totals ?? null);
-  useNow(1000, totals?.running === true);
+  const now = useNow(1000, totals?.running === true);
   return (
     <div class="usage-strip">
       <span class="who-row"><WhoRow task={task} /></span>
@@ -387,7 +387,7 @@ export function UsageStrip({ task }: { task: TaskView }) {
       {totals ? (
         <span class="usage-strip-time">
           <Glyph kind="clock" size={12} />
-          {clock(totals.running ? totals.active_ms + Date.now() - totals.measured_ms : totals.active_ms)}
+          {clock(activeMs(totals, now))}
         </span>
       ) : null}
       {totals?.total_tokens ? <span>{tokenCount(totals.total_tokens)}{totals.tokens_incomplete ? "+" : ""} tokens</span> : null}

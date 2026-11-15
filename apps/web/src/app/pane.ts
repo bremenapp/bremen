@@ -1,10 +1,10 @@
-// A pane's right column: whether the panel is open, its tab and the file it
-// shows, and whether the terminal shows under it.
+// A pane's right column: whether the panel is open, its tab (Plan, Changes or
+// Record) and the file it shows, and whether the terminal shows under it.
 import type { FileChange } from "../native/types";
 import type { ReviewBasis } from "./review";
 import { Store } from "./store";
 
-export type PaneTab = "plan" | "changes";
+export type PaneTab = "plan" | "changes" | "record";
 // What the panel's Changes tab shows: the list, a changed file, a role call's
 // file, or another workspace file named in the conversation. A line, from a
 // path such as main.rs:42, is where the diff or file opens.
@@ -18,6 +18,8 @@ export interface PanelState {
   readonly open: boolean;
   readonly tab: PaneTab;
   readonly file: PanelFile;
+  // The role chosen in Record; it stays while one of its files is open.
+  readonly recordRole: string | null;
   readonly terminal: boolean;
 }
 export type Panel = Store<PanelState>;
@@ -27,7 +29,7 @@ export type Panel = Store<PanelState>;
 // terminal shows only if this task's terminal was shown before: showing it
 // starts the task's shell.
 export function newPanel(from?: PanelState, terminalShown = false): Panel {
-  return new Store<PanelState>({ open: from?.open ?? false, tab: from?.tab ?? "changes", file: null, terminal: (from?.terminal ?? false) && terminalShown });
+  return new Store<PanelState>({ open: from?.open ?? false, tab: from?.tab ?? "changes", file: null, recordRole: null, terminal: (from?.terminal ?? false) && terminalShown });
 }
 export function togglePane(panel: Panel): void {
   panel.set({ open: !panel.state.open, file: null });
