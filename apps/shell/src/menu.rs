@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Wry};
 // terminal, which sends the shell every key the menu does not take.
 //   ⌘N New Task · ⌘, Settings · ⌘0 Open Task Window · ⌘W Close Window
 //   ⌘1–⌘9 the first nine tasks the sidebar shows, by title · ⌘L the message box
-//   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⌃` Terminal · ⇧⌘B Browser
+//   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⌥⌘3 Record · ⌃` Terminal · ⇧⌘B Browser
 //   ⌘F Find · ⌘G and ⇧⌘G next and previous · ⌘E use selection
 // None takes a key that macOS or WebKit text editing uses, and menu keys act
 // before the input method, so Korean composing keeps its own keys.
@@ -24,6 +24,7 @@ const PAGE_COMMANDS: &[&str] = &[
     "toggleTerminal",
     "showPlan",
     "showChanges",
+    "showRecord",
     "openSettings",
     "openBrowser",
     "focusMessage",
@@ -84,6 +85,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item("togglePane", "Right Panel", "CmdOrCtrl+Alt+0")?)
         .item(&item("showPlan", "Plan", "CmdOrCtrl+Alt+1")?)
         .item(&item("showChanges", "Changes", "CmdOrCtrl+Alt+2")?)
+        .item(&item("showRecord", "Record", "CmdOrCtrl+Alt+3")?)
         .item(&item("toggleTerminal", "Terminal", "Ctrl+Backquote")?)
         .item(&item("openBrowser", "Browser", "CmdOrCtrl+Shift+B")?)
         .build()?;

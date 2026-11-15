@@ -30,6 +30,12 @@ export function duration(ms: number): string {
   return ms < 3_600_000 ? seconds(Math.floor(ms / 1000)) : clock(ms);
 }
 
+// A task's working time: a running report advances from when it was measured,
+// since it is not resent on every clock tick.
+export function activeMs(totals: { active_ms: number; measured_ms: number; running: boolean }, now: number): number {
+  return totals.running ? totals.active_ms + now - totals.measured_ms : totals.active_ms;
+}
+
 export function tokenCount(count: number): string {
   return count >= 1_000_000 ? `${(count / 1_000_000).toFixed(1)}M` : count >= 1000 ? `${Math.floor(count / 1000)}k` : `${count}`;
 }

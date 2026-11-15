@@ -1,6 +1,6 @@
-// What one role call changed, for its conversation. Only the open role
-// conversation reads immutable call snapshots and patches; the task's changes
-// stay in the app state and this never replaces them.
+// What one role call changed, for its conversation and the Record tab. Only
+// those read immutable call snapshots and patches, and only while they show;
+// the task's changes stay in the app state and this never replaces them.
 import { call } from "../native/host";
 import { requests } from "../native/requests";
 import type { AttemptDiffReply, AttemptSnapshotsReply, ControlSnapshot } from "../native/types";

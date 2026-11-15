@@ -45,7 +45,7 @@ export interface TaskCrew {
   readonly name: string | null;
   readonly lead: ModelIdentity | null;
   readonly members: readonly {
-    symbol: RoleSymbol; name: string; model: ModelIdentity | null; effort: Effort | null; lead: boolean;
+    id: string; symbol: RoleSymbol; name: string; model: ModelIdentity | null; effort: Effort | null; lead: boolean;
   }[];
 }
 
