@@ -960,6 +960,7 @@ fn native_refresh_reply_cannot_overtake_a_queued_permission_cancellation() {
             request: retired,
             decision: None,
             choice: None,
+            answers: None,
         }) = s
             .next_event(&mut p.store, Duration::from_millis(10))
             .unwrap()

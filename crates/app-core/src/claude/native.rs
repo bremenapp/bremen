@@ -780,8 +780,11 @@ impl ClaudeAttempt {
         self.emit(ClaudeEvent::ApprovalResolved {
             request: request.clone(),
             decision: Some(decision),
-            // The chosen option, unless the app sent another decision.
+            // The chosen option or answers, unless the app sent another decision.
             choice: answered.filter(|_| decision == requested),
+            answers: content
+                .filter(|_| question && allow && decision == requested)
+                .cloned(),
         });
         Ok(())
     }
@@ -806,6 +809,7 @@ impl ClaudeAttempt {
                 request,
                 decision: None,
                 choice: None,
+                answers: None,
             });
         }
         Ok(())
@@ -823,6 +827,7 @@ impl ClaudeAttempt {
                 request,
                 decision: None,
                 choice: None,
+                answers: None,
             });
         }
         Ok(())

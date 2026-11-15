@@ -17,11 +17,11 @@ pub(crate) enum EventView<'a> {
         title: &'static str,
         detail: String,
     },
-    /// The app answered a request, or the request was withdrawn. `answer` is
-    /// None for a question, whose answer is not an approval.
+    /// The app answered a request, or the request was withdrawn. `answers`
+    /// holds one answer for an approval or form and one per question.
     ApprovalResolved {
         title: &'static str,
-        answer: Option<ApprovalAnswer>,
+        answers: Vec<ApprovalAnswer>,
     },
     SubagentProgress {
         run_id: i64,
@@ -73,15 +73,16 @@ fn codex_view(event: &CodexEvent) -> EventView<'_> {
         // The provider settled the request elsewhere without reporting a decision.
         CodexEvent::ApprovalRevoked(request) => EventView::ApprovalResolved {
             title: "Provider resolved approval request",
-            answer: answer(codex_asked(request), None, None),
+            answers: codex_answers(request, None, None, None),
         },
         CodexEvent::ApprovalResolved {
             request,
             decision,
             choice,
+            answers,
         } => EventView::ApprovalResolved {
             title: resolved_title(Provider::Codex, Some(*decision)),
-            answer: answer(codex_asked(request), Some(*decision), *choice),
+            answers: codex_answers(request, Some(*decision), *choice, answers.as_ref()),
         },
         CodexEvent::Turn { status, .. } => match status {
             codex::TurnStatus::Running => EventView::Pending,
@@ -121,9 +122,10 @@ fn claude_view(event: &ClaudeEvent) -> EventView<'_> {
             request,
             decision,
             choice,
+            answers,
         } => EventView::ApprovalResolved {
             title: resolved_title(Provider::Claude, *decision),
-            answer: answer(claude_asked(&request.params), *decision, *choice),
+            answers: claude_answers(&request.params, *decision, *choice, answers.as_ref()),
         },
         ClaudeEvent::SubagentProgress { run_id, text } => EventView::SubagentProgress {
             run_id: *run_id,
@@ -162,27 +164,167 @@ fn resolved_title(provider: Provider, decision: Option<ApprovalDecision>) -> &'s
     }
 }
 
-// How an approval request ended; None when it was a question. A request with
-// no decision was withdrawn before the user answered.
-fn answer(
-    asked: Option<String>,
+// How an approval request ended. A request with no decision was withdrawn
+// before the user answered.
+fn approval(
+    asked: String,
     decision: Option<ApprovalDecision>,
     choice: Option<&str>,
-) -> Option<ApprovalAnswer> {
+) -> ApprovalAnswer {
     let (outcome, said) = match decision {
         Some(ApprovalDecision::Approve) => (ApprovalOutcome::Allowed, "Allowed"),
         Some(ApprovalDecision::Decline) => (ApprovalOutcome::Declined, "Declined"),
         Some(ApprovalDecision::Cancel) => (ApprovalOutcome::Cancelled, "Cancelled"),
         None => (ApprovalOutcome::Withdrawn, "Request withdrawn"),
     };
-    Some(ApprovalAnswer {
+    ApprovalAnswer {
         outcome,
         verb: choice.unwrap_or(said).into(),
-        asked: asked?,
-    })
+        asked,
+        question: false,
+        reply: None,
+    }
 }
 
-// What a Codex approval asks for; None for a question or form.
+// Product decision: at most this many questions of one request are recorded.
+const QUESTIONS: usize = 8;
+
+// How each question ended, given each question and the answer sent to it. A
+// question without an answer in an answered request was skipped.
+fn questions(
+    asked: impl Iterator<Item = (String, Option<String>)>,
+    decision: Option<ApprovalDecision>,
+) -> Vec<ApprovalAnswer> {
+    asked
+        .take(QUESTIONS)
+        .map(|(asked, reply)| {
+            let (outcome, verb) = match (decision, &reply) {
+                (Some(ApprovalDecision::Approve), Some(_)) => {
+                    (ApprovalOutcome::Answered, "Answered")
+                }
+                (Some(ApprovalDecision::Approve | ApprovalDecision::Decline), _) => {
+                    (ApprovalOutcome::Skipped, "Skipped")
+                }
+                (Some(ApprovalDecision::Cancel), _) => (ApprovalOutcome::Cancelled, "Cancelled"),
+                (None, _) => (ApprovalOutcome::Withdrawn, "Request withdrawn"),
+            };
+            ApprovalAnswer {
+                outcome,
+                verb: verb.into(),
+                asked,
+                question: true,
+                reply: reply.filter(|_| outcome == ApprovalOutcome::Answered),
+            }
+        })
+        .collect()
+}
+
+// A question's text, or its short header when the text is missing.
+fn question_text(question: &Value) -> String {
+    ["question", "header"]
+        .into_iter()
+        .find_map(|key| {
+            question[key]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+        })
+        .unwrap_or("A question")
+        .into()
+}
+
+fn codex_answers(
+    request: &codex::CodexApproval,
+    decision: Option<ApprovalDecision>,
+    choice: Option<&str>,
+    sent: Option<&Value>,
+) -> Vec<ApprovalAnswer> {
+    let params = &request.params;
+    match request.method.as_str() {
+        // Answers are keyed by question ID; a secret answer is never kept.
+        "item/tool/requestUserInput" => {
+            let asked = params["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|q| {
+                    let reply = q["id"]
+                        .as_str()
+                        .and_then(|id| sent?["answers"][id]["answers"].as_array())
+                        .map(|answers| {
+                            answers
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .filter(|reply| !reply.trim().is_empty())
+                        .map(|reply| {
+                            if q["isSecret"] == true {
+                                "hidden".into()
+                            } else {
+                                reply
+                            }
+                        });
+                    (question_text(q), reply)
+                });
+            questions(asked, decision)
+        }
+        // Form values may be private, so a form keeps only its message.
+        "mcpServer/elicitation/request" => {
+            let (outcome, verb) = match decision {
+                Some(ApprovalDecision::Approve) if params["mode"] == "url" => {
+                    (ApprovalOutcome::Answered, "Completed")
+                }
+                Some(ApprovalDecision::Approve) => (ApprovalOutcome::Answered, "Submitted"),
+                Some(ApprovalDecision::Decline) => (ApprovalOutcome::Declined, "Declined"),
+                Some(ApprovalDecision::Cancel) => (ApprovalOutcome::Cancelled, "Cancelled"),
+                None => (ApprovalOutcome::Withdrawn, "Request withdrawn"),
+            };
+            vec![ApprovalAnswer {
+                outcome,
+                verb: verb.into(),
+                asked: params["message"]
+                    .as_str()
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or("A form")
+                    .into(),
+                question: true,
+                reply: None,
+            }]
+        }
+        _ => codex_asked(request)
+            .map(|asked| approval(asked, decision, choice))
+            .into_iter()
+            .collect(),
+    }
+}
+
+// AskUserQuestion's answers are keyed by the question text.
+fn claude_answers(
+    params: &Value,
+    decision: Option<ApprovalDecision>,
+    choice: Option<&str>,
+    sent: Option<&Value>,
+) -> Vec<ApprovalAnswer> {
+    if params["tool_name"] != "AskUserQuestion" {
+        return vec![approval(claude_asked(params), decision, choice)];
+    }
+    let asked = params["input"]["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|q| {
+            let reply = q["question"]
+                .as_str()
+                .and_then(|text| sent?["answers"][text].as_str())
+                .filter(|reply| !reply.trim().is_empty())
+                .map(String::from);
+            (question_text(q), reply)
+        });
+    questions(asked, decision)
+}
+
+// What a Codex approval asks for; None for a request it does not know.
 fn codex_asked(request: &codex::CodexApproval) -> Option<String> {
     let params = &request.params;
     let text = |key: &str| params.get(key).and_then(Value::as_str);
@@ -221,20 +363,14 @@ fn codex_asked(request: &codex::CodexApproval) -> Option<String> {
 }
 
 // What a Claude tool approval asks for: a command, or the tool and its target.
-// None for AskUserQuestion, which is a question.
-fn claude_asked(params: &Value) -> Option<String> {
+fn claude_asked(params: &Value) -> String {
     let tool = params["tool_name"].as_str().unwrap_or("a tool");
-    if tool == "AskUserQuestion" {
-        return None;
-    }
     let input = &params["input"];
     if let Some(command) = input["command"].as_str() {
-        return Some(command.into());
+        return command.into();
     }
-    Some(
-        ["file_path", "notebook_path", "path", "url", "pattern"]
-            .into_iter()
-            .find_map(|key| input[key].as_str())
-            .map_or_else(|| tool.into(), |target| format!("{tool} {target}")),
-    )
+    ["file_path", "notebook_path", "path", "url", "pattern"]
+        .into_iter()
+        .find_map(|key| input[key].as_str())
+        .map_or_else(|| tool.into(), |target| format!("{tool} {target}"))
 }
