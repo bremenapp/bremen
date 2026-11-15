@@ -493,6 +493,49 @@ fn native_decline_cancel_and_quota_recheck_never_grant_execution() {
     }
 }
 
+// The record of an answer names the option the user chose only when the app
+// sent that decision; a read-only role declines a write whatever was chosen.
+#[test]
+fn native_answers_record_the_chosen_option_only_when_it_was_sent() {
+    use ApprovalDecision::{Approve, Decline};
+    for (writes, label, decision, sent, choice) in [
+        (true, "Allow once", Approve, Approve, Some("Allowed once")),
+        (true, "Decline", Decline, Decline, Some("Declined")),
+        (false, "Allow once", Approve, Decline, None),
+    ] {
+        let mut p = Project::with_access("low", writes);
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let request = approval(&mut s, &mut p.store);
+        let option = crate::claude::approval_choices(&request.params)
+            .into_iter()
+            .find(|option| option.label == label)
+            .unwrap();
+        s.answer_approval_content(&mut p.store, &request, decision, Some(&option.response))
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < end);
+            if let Some(ClaudeEvent::ApprovalResolved {
+                decision,
+                choice: chosen,
+                ..
+            }) = s
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+            {
+                assert_eq!(
+                    (decision, chosen),
+                    (Some(sent), choice),
+                    "{label}, writes {writes}"
+                );
+                break;
+            }
+        }
+        s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
+}
+
 #[test]
 fn native_connections_do_not_require_app_per_tool_ask_rules() {
     for mode in ["missing-native-rule", "inactive-native-rule"] {
@@ -927,6 +970,7 @@ fn native_refresh_reply_cannot_overtake_a_queued_permission_cancellation() {
         if let Some(ClaudeEvent::ApprovalResolved {
             request: retired,
             decision: None,
+            choice: None,
         }) = s
             .next_event(&mut p.store, Duration::from_millis(10))
             .unwrap()

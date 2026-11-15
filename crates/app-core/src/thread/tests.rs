@@ -552,6 +552,108 @@ fn interleaved_roles_merge_without_absorbing_lead_progress() {
     assert_eq!(self::prose(&result), ["Lead progress"]);
 }
 
+// Each recorded answer lands in the turn that asked; requests still waiting and
+// legacy title-only rows show nothing.
+#[test]
+fn approval_answers_land_in_the_turn_that_asked() {
+    use crate::timeline::{ApprovalAnswer, ApprovalOutcome};
+    let mut input = Input {
+        lead_role: Some("lead".into()),
+        running: true,
+        chapters: BTreeMap::from([
+            (7, chapter_fixture(7, "lead", None)),
+            (8, chapter_fixture(8, "worker", Some(7))),
+        ]),
+        ..Default::default()
+    };
+    let answered = |outcome, verb: &str, asked: &str| {
+        Some(TimelinePayload::Approval {
+            answer: ApprovalAnswer {
+                outcome,
+                verb: verb.into(),
+                asked: asked.into(),
+            },
+        })
+    };
+    for (seq, attempt, title, payload) in [
+        (1, 8, "Awaiting approval", None),
+        (
+            2,
+            8,
+            "Approval sent",
+            answered(
+                ApprovalOutcome::Allowed,
+                "Allowed for this session",
+                "cargo test",
+            ),
+        ),
+        (3, 8, "Denial sent", None),
+        (
+            4,
+            8,
+            "Claude approval request cancelled",
+            answered(ApprovalOutcome::Withdrawn, "Request withdrawn", "git push"),
+        ),
+        (
+            5,
+            7,
+            "Denial sent",
+            answered(ApprovalOutcome::Declined, "Declined", "curl example.com"),
+        ),
+    ] {
+        let mut event = row_fixture(seq, attempt, TimelineKind::Approval, title);
+        event.payload = payload;
+        let mut row = Row::new(&event);
+        row.apply(&event);
+        input.rows.push(row);
+    }
+    let answers = |blocks: &[Block]| -> Vec<(ApprovalOutcome, String, String)> {
+        blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Approval {
+                    outcome,
+                    verb,
+                    asked,
+                    ..
+                } => Some((*outcome, verb.clone(), asked.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let result = projection::items(&input);
+    let Some(Item::Branch { branch }) = result.iter().find(|i| matches!(i, Item::Branch { .. }))
+    else {
+        panic!("the worker's call is missing")
+    };
+    assert_eq!(
+        answers(&branch.blocks),
+        [
+            (
+                ApprovalOutcome::Allowed,
+                "Allowed for this session".into(),
+                "cargo test".into()
+            ),
+            (
+                ApprovalOutcome::Withdrawn,
+                "Request withdrawn".into(),
+                "git push".into()
+            ),
+        ]
+    );
+    let Some(Item::Lead { lead }) = result.iter().find(|i| matches!(i, Item::Lead { .. })) else {
+        panic!("the Lead's turn is missing")
+    };
+    assert_eq!(
+        answers(&lead.blocks),
+        [(
+            ApprovalOutcome::Declined,
+            "Declined".into(),
+            "curl example.com".into()
+        )]
+    );
+}
+
 #[test]
 fn interleaved_role_files_keep_paths_and_counts_across_segments() {
     let mut worker = chapter_fixture(8, "worker", Some(7));

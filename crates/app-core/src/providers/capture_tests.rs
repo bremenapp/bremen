@@ -6,7 +6,10 @@ use crate::claude::{ClaudeApproval, ClaudeEvent};
 use crate::codex::{CodexApproval, CodexEvent};
 use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
 use crate::orchestration::Activity;
-use crate::timeline::{TimelineEntry, TimelineKind, TimelineReference};
+use crate::timeline::{
+    ApprovalAnswer, ApprovalOutcome, TimelineEntry, TimelineKind, TimelinePayload,
+    TimelineReference,
+};
 use crate::{Attempt, Store, Task};
 use serde_json::json;
 
@@ -98,6 +101,25 @@ fn ended(entries: &[TimelineEntry]) -> Option<ContentStatus> {
         .map(|s| s.status)
 }
 
+// The recorded answer of each approval entry, or None.
+fn answers(entries: &[TimelineEntry]) -> Vec<Option<ApprovalAnswer>> {
+    entries
+        .iter()
+        .map(|e| match &e.payload {
+            Some(TimelinePayload::Approval { answer }) => Some(answer.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn answered(outcome: ApprovalOutcome, verb: &str, asked: &str) -> Option<ApprovalAnswer> {
+    Some(ApprovalAnswer {
+        outcome,
+        verb: verb.into(),
+        asked: asked.into(),
+    })
+}
+
 #[test]
 fn approval_events_keep_their_titles_and_details() {
     let mut c = Capture::new();
@@ -112,8 +134,11 @@ fn approval_events_keep_their_titles_and_details() {
             titles(&entries),
             [(TimelineKind::Approval, "Awaiting approval", detail)]
         );
+        assert_eq!(answers(&entries), [None]);
     }
-    let entries = c.send(ProviderEvent::Codex(&CodexEvent::ApprovalRevoked(bare)));
+    let entries = c.send(ProviderEvent::Codex(&CodexEvent::ApprovalRevoked(
+        bare.clone(),
+    )));
     assert_eq!(
         titles(&entries),
         [(
@@ -128,8 +153,9 @@ fn approval_events_keep_their_titles_and_details() {
         (ApprovalDecision::Cancel, "Approval request cancelled"),
     ] {
         let event = CodexEvent::ApprovalResolved {
-            request_id: json!(1),
+            request: bare.clone(),
             decision,
+            choice: None,
         };
         assert_eq!(
             titles(&c.send(ProviderEvent::Codex(&event))),
@@ -162,11 +188,125 @@ fn approval_events_keep_their_titles_and_details() {
         let event = ClaudeEvent::ApprovalResolved {
             request: claude.clone(),
             decision,
+            choice: None,
         };
         assert_eq!(
             titles(&c.send(ProviderEvent::Claude(&event))),
             [(TimelineKind::Approval, claude_title, "")]
         );
+    }
+}
+
+// Each answer keeps what was asked and the chosen option, so the thread can
+// say which request got which answer. Questions record no answer.
+#[test]
+fn approval_answers_record_the_request_and_the_choice() {
+    use ApprovalOutcome::{Allowed, Cancelled, Declined, Withdrawn};
+    let mut c = Capture::new();
+    let codex = |method: &str, params| {
+        CodexApproval::fixture(&format!("item/{method}/requestApproval"), params)
+    };
+    let resolved = |request: CodexApproval, decision, choice| CodexEvent::ApprovalResolved {
+        request,
+        decision,
+        choice,
+    };
+    let command = codex("commandExecution", json!({"command":"cargo test"}));
+    let long = codex(
+        "commandExecution",
+        json!({"command":format!("\n{}\nsecond line", "x".repeat(300))}),
+    );
+    let files = codex("fileChange", json!({"reason":"edit"}));
+    let access = codex(
+        "permissions",
+        json!({"permissions":{"fileSystem":{"write":["/out"],"read":["/in"]},"network":{"enabled":true}}}),
+    );
+    let question = CodexApproval::fixture("item/tool/requestUserInput", json!({}));
+    let cases = [
+        (
+            resolved(
+                command.clone(),
+                ApprovalDecision::Approve,
+                Some("Allowed for this session"),
+            ),
+            answered(Allowed, "Allowed for this session", "cargo test"),
+        ),
+        (
+            resolved(command.clone(), ApprovalDecision::Decline, None),
+            answered(Declined, "Declined", "cargo test"),
+        ),
+        (
+            resolved(files, ApprovalDecision::Cancel, Some("Cancelled")),
+            answered(Cancelled, "Cancelled", "file changes"),
+        ),
+        (
+            resolved(
+                access,
+                ApprovalDecision::Approve,
+                Some("Allowed for this turn"),
+            ),
+            answered(
+                Allowed,
+                "Allowed for this turn",
+                "write /out, read /in, network",
+            ),
+        ),
+        (
+            resolved(long, ApprovalDecision::Approve, Some("Allowed once")),
+            answered(Allowed, "Allowed once", &format!("{} …", "x".repeat(256))),
+        ),
+        (
+            CodexEvent::ApprovalRevoked(command),
+            answered(Withdrawn, "Request withdrawn", "cargo test"),
+        ),
+        (resolved(question, ApprovalDecision::Approve, None), None),
+    ];
+    for (event, answer) in cases {
+        assert_eq!(answers(&c.send(ProviderEvent::Codex(&event))), [answer]);
+    }
+
+    let claude = |params| ClaudeApproval::fixture(params);
+    let resolved = |request, decision, choice| ClaudeEvent::ApprovalResolved {
+        request,
+        decision,
+        choice,
+    };
+    let cases = [
+        (
+            resolved(
+                claude(json!({"tool_name":"Bash","input":{"command":"git push"}})),
+                Some(ApprovalDecision::Approve),
+                Some("Allowed once"),
+            ),
+            answered(Allowed, "Allowed once", "git push"),
+        ),
+        (
+            resolved(
+                claude(json!({"tool_name":"Write","input":{"file_path":"/a.rs"}})),
+                Some(ApprovalDecision::Decline),
+                None,
+            ),
+            answered(Declined, "Declined", "Write /a.rs"),
+        ),
+        (
+            resolved(
+                claude(json!({"tool_name":"WebSearch","input":{}})),
+                None,
+                None,
+            ),
+            answered(Withdrawn, "Request withdrawn", "WebSearch"),
+        ),
+        (
+            resolved(
+                claude(json!({"tool_name":"AskUserQuestion","input":{}})),
+                Some(ApprovalDecision::Approve),
+                None,
+            ),
+            None,
+        ),
+    ];
+    for (event, answer) in cases {
+        assert_eq!(answers(&c.send(ProviderEvent::Claude(&event))), [answer]);
     }
 }
 

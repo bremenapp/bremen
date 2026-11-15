@@ -1,7 +1,8 @@
 // One task's received display items and view choices. No event assembly, chapter
 // projection, retention window or interpretation of provider text lives here.
 // The items are many, so they stay here rather than in the task's store.
-import type { FileTouch, ThreadBatch, ThreadItem, TrunkBlock, TrunkBranch, TrunkItem } from "../native/types";
+import { capitalized, counted } from "./format";
+import { APPROVAL_OUTCOMES, type FileTouch, type ThreadBatch, type ThreadItem, type TrunkBlock, type TrunkBranch, type TrunkItem } from "../native/types";
 
 export interface TrunkEntry {
   readonly id: string;
@@ -161,6 +162,24 @@ export function blockID(block: TrunkBlock): string {
 
 export function replyAttempts(branch: TrunkBranch): TrunkBranch[] {
   return (branch.replies ?? []).flatMap((reply) => reply.attempts);
+}
+
+export type ApprovalBlock = Extract<TrunkBlock, { approval: unknown }>["approval"];
+
+// The answers sent to a turn's approval requests, in the order they were sent.
+export function approvals(blocks: readonly TrunkBlock[]): ApprovalBlock[] {
+  return steps(blocks).flatMap((block) => ("approval" in block ? [block.approval] : []));
+}
+
+// "Allowed 2 requests · Declined 1": every answer a role call and its direct
+// replies got, for the call's line in the Lead's conversation.
+export function approvalSummary(branch: TrunkBranch): string | null {
+  const all = [branch, ...replyAttempts(branch)].flatMap((turn) => approvals(turn.blocks));
+  const phrases = APPROVAL_OUTCOMES.flatMap((outcome) => {
+    const n = all.filter((answer) => answer.outcome === outcome).length;
+    return n > 0 ? [[capitalized(outcome), n] as const] : [];
+  });
+  return phrases.map(([verb, n], i) => (i === 0 ? `${verb} ${counted(n, "request")}` : `${verb} ${n}`)).join(" · ") || null;
 }
 
 // A Lead entry right after another keeps the one name above both.

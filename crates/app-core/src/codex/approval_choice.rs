@@ -1,24 +1,29 @@
 use crate::providers::{ApprovalChoice, ApprovalDecision, ApprovalResponse};
-use anyhow::{ensure, Result};
+use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
 pub(crate) fn choices(method: &str, params: &Value) -> Vec<ApprovalChoice> {
     let mut result = Vec::new();
-    let mut push = |label: &str, response: Value| {
+    let mut push = |label: &str, answered: &'static str, response: Value| {
         result.push(ApprovalChoice {
             label: label.into(),
             response,
+            answered,
         });
     };
     match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            for (value, label) in [
-                ("accept", "Allow once"),
-                ("acceptForSession", "Allow for this session"),
-                ("decline", "Decline"),
-                ("cancel", "Cancel"),
+            for (value, label, done) in [
+                ("accept", "Allow once", "Allowed once"),
+                (
+                    "acceptForSession",
+                    "Allow for this session",
+                    "Allowed for this session",
+                ),
+                ("decline", "Decline", "Declined"),
+                ("cancel", "Cancel", "Cancelled"),
             ] {
-                push(label, json!({"decision":value}));
+                push(label, done, json!({"decision":value}));
             }
             if method == "item/commandExecution/requestApproval" {
                 if let Some(amendment) = params
@@ -27,18 +32,26 @@ pub(crate) fn choices(method: &str, params: &Value) -> Vec<ApprovalChoice> {
                 {
                     push(
                         "Allow and save this command rule",
+                        "Allowed and saved the command rule",
                         json!({"decision":{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":amendment}}}),
                     );
                 }
                 if let Some(amendments) = params["proposedNetworkPolicyAmendments"].as_array() {
                     for amendment in amendments {
-                        let label = if amendment["action"] == "deny" {
-                            "Deny and save this network rule"
+                        let (label, done) = if amendment["action"] == "deny" {
+                            (
+                                "Deny and save this network rule",
+                                "Denied and saved the network rule",
+                            )
                         } else {
-                            "Allow and save this network rule"
+                            (
+                                "Allow and save this network rule",
+                                "Allowed and saved the network rule",
+                            )
                         };
                         push(
                             label,
+                            done,
                             json!({"decision":{"applyNetworkPolicyAmendment":{"network_policy_amendment":amendment}}}),
                         );
                     }
@@ -52,13 +65,19 @@ pub(crate) fn choices(method: &str, params: &Value) -> Vec<ApprovalChoice> {
             if let Some(permissions) = params.get("permissions").filter(|p| p.is_object()) {
                 push(
                     "Allow for this turn",
+                    "Allowed for this turn",
                     json!({"permissions":permissions,"scope":"turn"}),
                 );
                 push(
                     "Allow for this session",
+                    "Allowed for this session",
                     json!({"permissions":permissions,"scope":"session"}),
                 );
-                push("Decline", json!({"permissions":{},"scope":"turn"}));
+                push(
+                    "Decline",
+                    "Declined",
+                    json!({"permissions":{},"scope":"turn"}),
+                );
             }
         }
         _ => {}
@@ -67,12 +86,10 @@ pub(crate) fn choices(method: &str, params: &Value) -> Vec<ApprovalChoice> {
 }
 
 pub(crate) fn response(method: &str, params: &Value, response: &Value) -> Result<ApprovalResponse> {
-    ensure!(
-        choices(method, params)
-            .iter()
-            .any(|c| &c.response == response),
-        "Choose an option from the current platform request"
-    );
+    let choice = choices(method, params)
+        .into_iter()
+        .find(|c| &c.response == response)
+        .context("Choose an option from the current platform request")?;
     let decision = if response["decision"] == "cancel" {
         ApprovalDecision::Cancel
     } else if response["decision"] == "decline"
@@ -90,6 +107,7 @@ pub(crate) fn response(method: &str, params: &Value, response: &Value) -> Result
     Ok(ApprovalResponse {
         decision,
         content: Some(response.clone()),
+        answered: Some(choice.answered),
     })
 }
 

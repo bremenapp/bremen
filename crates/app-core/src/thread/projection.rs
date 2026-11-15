@@ -717,6 +717,18 @@ pub(super) fn blocks(
                     },
                 );
             }
+            // Only answers recorded with their request; a question has none.
+            TimelineKind::Approval => {
+                if let Some(TimelinePayload::Approval { answer }) = &row.payload {
+                    tools.flush(&mut out, ended);
+                    out.push(Block::Approval {
+                        id,
+                        outcome: answer.outcome,
+                        verb: answer.verb.clone(),
+                        asked: answer.asked.clone(),
+                    });
+                }
+            }
             TimelineKind::Cleanup if text.starts_with("Stop confirmed") => {
                 tools.flush(&mut out, ended);
                 out.push(Block::Status {

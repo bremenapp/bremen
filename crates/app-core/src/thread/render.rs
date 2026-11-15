@@ -344,7 +344,8 @@ impl RenderFacts {
                 Block::Status { id, text } | Block::ModelChange { id, text } => facts
                     .activity
                     .push(ActivityLine::new(id.into(), "", text.into())),
-                Block::RoleCall { .. } | Block::Work { .. } => (),
+                // The role's Actions list draws each answer from its block.
+                Block::Approval { .. } | Block::RoleCall { .. } | Block::Work { .. } => (),
             }
             // Keep the same five visible steps, with bounded allocation even
             // when a completed chapter contains a long saved command history.

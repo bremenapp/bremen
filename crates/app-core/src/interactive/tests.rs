@@ -591,7 +591,8 @@ fn elicitation_rejects_invalid_or_stale_answers_and_keeps_user_content() -> Resu
         host.poll_response("mcp_elicitation", || unreachable!())?,
         Some(ApprovalResponse {
             decision: ApprovalDecision::Approve,
-            content: Some(json!({"choice":"b"}))
+            content: Some(json!({"choice":"b"})),
+            answered: None,
         })
     );
     assert!(controller.snapshot()?.pending.is_none());

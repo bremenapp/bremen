@@ -1054,7 +1054,10 @@ pub enum ClaudeEvent {
     Approval(super::ClaudeApproval),
     ApprovalResolved {
         request: super::ClaudeApproval,
+        /// None when the provider withdrew the request or its turn ended.
         decision: Option<crate::providers::ApprovalDecision>,
+        /// The chosen option in past tense, when the app sent that option.
+        choice: Option<&'static str>,
     },
     Tool(crate::AgentToolRun),
     SubagentProgress {

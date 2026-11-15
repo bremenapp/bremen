@@ -1,5 +1,5 @@
 // A Lead or role turn's blocks: prose, folded thinking and work, tools,
-// command output, errors, files and checks.
+// command output, approval answers, errors, files and checks.
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { basename, clock, seconds as duration } from "../../app/format";
 import { blockID } from "../../app/thread";
@@ -89,6 +89,11 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
     return <div class="model-change"><Icon name="arrowSwap" size={11} />{block.modelChange.text}</div>;
   }
   if ("status" in block) return <div class="status-line">{block.status.text}</div>;
+  if ("approval" in block) {
+    // The Lead's own request, answered between its words.
+    const { verb, asked } = block.approval;
+    return <div class="status-line selectable">{verb} <span class="mono">{asked}</span></div>;
+  }
   if ("output" in block) {
     const { id, text, streaming } = block.output;
     const open = row.opened.has(id);

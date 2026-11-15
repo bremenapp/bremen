@@ -714,13 +714,17 @@ impl ClaudeAttempt {
         content: Option<&Value>,
     ) -> Result<()> {
         let question = request.params["tool_name"] == "AskUserQuestion";
+        let requested = decision;
+        let mut answered = None;
         if question {
             super::question_input(&request.params, decision, content)?;
         } else if let Some(content) = content {
+            let choice = super::approval_choice_response(&request.params, content)?;
             ensure!(
-                super::approval_choice_response(&request.params, content)?.decision == decision,
+                choice.decision == decision,
                 "The platform response changed its approval decision"
             );
+            answered = choice.answered;
         }
         store.refresh_policy(
             store.attempt(self.state.attempt_id)?.task_id,
@@ -831,6 +835,8 @@ impl ClaudeAttempt {
         self.emit(ClaudeEvent::ApprovalResolved {
             request: request.clone(),
             decision: Some(decision),
+            // The chosen option, unless the app sent another decision.
+            choice: answered.filter(|_| decision == requested),
         });
         Ok(())
     }
@@ -854,6 +860,7 @@ impl ClaudeAttempt {
             self.emit(ClaudeEvent::ApprovalResolved {
                 request,
                 decision: None,
+                choice: None,
             });
         }
         Ok(())
@@ -870,6 +877,7 @@ impl ClaudeAttempt {
             self.emit(ClaudeEvent::ApprovalResolved {
                 request,
                 decision: None,
+                choice: None,
             });
         }
         Ok(())
