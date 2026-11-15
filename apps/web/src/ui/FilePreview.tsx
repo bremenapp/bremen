@@ -63,9 +63,12 @@ function Missing() {
 
 // Product decision: a page lays out at 1200 CSS px, a desktop browser's width,
 // or wider when it asks for more, then shrinks to the preview. A narrow
-// preview otherwise shows a responsive page as its phone layout. Links stay
-// put: the preview shows one file, and Open gives the full page.
+// preview otherwise shows a responsive page as its phone layout. The viewport
+// is at least 16:10, a desktop window's shape, so a preview wider than that
+// shows it smaller and centered. Links stay put: the preview shows one file,
+// and Open gives the full page.
 const LAYOUT_WIDTH = 1200;
+const LAYOUT_SHAPE = 10 / 16;
 
 // The frame has scripts but no same-origin access: it cannot reach the window,
 // its storage or the shell (apps/shell/src/preview.rs). The one message read
@@ -94,13 +97,15 @@ function PageFrame({ url }: { url: string }) {
     return () => window.removeEventListener("message", heard);
   }, [url]);
   const layout = Math.max(content, LAYOUT_WIDTH);
-  const scale = size.width > 0 ? Math.min(1, size.width / layout) : 1;
+  const shown = size.width > 0 && size.height > 0;
+  const scale = shown ? Math.min(1, size.width / layout, size.height / (layout * LAYOUT_SHAPE)) : 1;
   const width = scale < 1 ? layout : size.width;
+  const left = (size.width - width * scale) / 2;
   return (
     <div class="preview-page" ref={box}>
-      {size.width > 0 ? (
+      {shown ? (
         <iframe ref={frame} src={url} sandbox="allow-scripts" referrerpolicy="no-referrer" title="Preview"
-          style={{ width: `${width}px`, height: `${size.height / scale}px`, transform: `scale(${scale})` }} />
+          style={{ left: `${left}px`, width: `${width}px`, height: `${size.height / scale}px`, transform: `scale(${scale})` }} />
       ) : null}
     </div>
   );

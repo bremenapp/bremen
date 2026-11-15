@@ -10,7 +10,11 @@
   flex-direction: column;
   background: var(--sheet);
   border-radius: var(--radius);
-  box-shadow: var(--elevation-sheet), inset 0 0 0 0.5px var(--rule);
+  box-shadow: var(--elevation-sheet);
+  /* An outline, not an inset shadow: it paints over the children, so a filled
+     row or the terminal never covers the edge, and takes no width. */
+  outline: 0.5px solid var(--rule);
+  outline-offset: -0.5px;
   overflow: hidden;
 }
 /* Product decision: a screen's header is 52pt, and the traffic lights and the
