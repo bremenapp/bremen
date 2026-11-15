@@ -1,4 +1,5 @@
 use crate::policy;
+use crate::providers::Refusal;
 use crate::{
     Assignment, Bucket, Cost, CostBasis, Policy, QuotaLimitReached, QuotaObservation, Speed, Usage,
     UsageWindow,
@@ -21,26 +22,26 @@ pub(super) fn account(v: &Value) -> Result<(String, String)> {
         .get("account")
         .filter(|value| !value.is_null())
         .ok_or(crate::LeadStopReason::SignedOut)?;
-    ensure!(
-        text(a, "apiProvider")? == "firstParty",
-        "Sign in with a Claude subscription"
-    );
-    ensure!(
-        a.get("apiKeySource")
-            .is_none_or(|v| v.is_null() || v.as_str() == Some("none")),
-        "Claude API billing is unsupported"
-    );
+    // Bedrock, Vertex and the other API backends report their own provider;
+    // an API key reports its source. Neither is a subscription sign-in.
+    if text(a, "apiProvider")? != "firstParty"
+        || !a
+            .get("apiKeySource")
+            .is_none_or(|v| v.is_null() || v.as_str() == Some("none"))
+    {
+        return Err(Refusal::SignInMethod.into());
+    }
     // A signed-out CLI reports no token source and omits the subscription.
     if a.get("subscriptionType").is_some_and(Value::is_null)
         || a.get("tokenSource").and_then(Value::as_str) == Some("none")
     {
         return Err(crate::LeadStopReason::SignedOut.into());
     }
+    // The CLI names Team, Enterprise and API accounts here too.
     let plan = text(a, "subscriptionType")?;
-    ensure!(
-        matches!(plan, "Claude Pro" | "Claude Max"),
-        "Unverified Claude subscription type"
-    );
+    if !matches!(plan, "Claude Pro" | "Claude Max") {
+        return Err(Refusal::Plan.into());
+    }
     // The SDK exposes email and organization, not a stable opaque user ID.
     // Use a namespaced digest as execution identity. A verified display email
     // is exposed separately on Client and never used to authorize execution.
@@ -50,6 +51,17 @@ pub(super) fn account(v: &Value) -> Result<(String, String)> {
         text(a, "organization")?,
     ))?;
     Ok((format!("{:x}", Sha256::digest(identity)), plan.into()))
+}
+
+/// Whether the usage answer applies subscription limits to this sign-in.
+pub(super) fn rate_limits_available(usage: &Value) -> Result<()> {
+    match usage.get("rate_limits_available").and_then(Value::as_bool) {
+        Some(true) => Ok(()),
+        // The CLI answers false when plan limits do not apply: an API key,
+        // Bedrock, Vertex, or a login without the profile scope.
+        Some(false) => Err(Refusal::SignInMethod.into()),
+        None => anyhow::bail!("subscription limits unavailable"),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
