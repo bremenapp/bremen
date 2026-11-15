@@ -1,4 +1,3 @@
-use crate::provider_io;
 use crate::provider_io::JsonLines;
 pub(super) use crate::provider_io::RPC_WAIT;
 use anyhow::{ensure, Context, Result};
@@ -55,18 +54,16 @@ impl Wire {
     ) -> Result<Value> {
         let id = self.request(subtype, data)?;
         let deadline = Instant::now() + wait;
-        loop {
-            let value = self
-                .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| provider_io::timeout("Timed out waiting for Claude"))?;
+        while let Some(value) = self.next(deadline.saturating_duration_since(Instant::now()))? {
             if response_id(&value) == Some(id.as_str()) {
                 return response(value);
             }
             event(self, value)?;
             if Instant::now() >= deadline {
-                return Err(provider_io::timeout("Timed out waiting for Claude"));
+                break;
             }
         }
+        Err(self.no_answer(subtype, wait, "Timed out waiting for Claude"))
     }
     pub fn reply(&mut self, id: &str, data: Value) -> Result<()> {
         self.send(&json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":data}}))

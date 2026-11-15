@@ -10,7 +10,6 @@ use super::sandbox;
 use super::session;
 use super::wire;
 use super::wire::{Wire, RPC_WAIT};
-use crate::provider_io;
 use crate::providers::compatibility::Check;
 use crate::providers::{ChangedConnection, Client, Provider};
 use crate::supervisor::{self, ProcessCommand, ProviderStop, RunningProcess};
@@ -1307,19 +1306,21 @@ impl ClaudeAttempt {
     ) -> Result<Value> {
         let id = self.wire.request(name, data)?;
         let deadline = Instant::now() + RPC_WAIT;
-        loop {
-            let v = self
-                .wire
-                .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| provider_io::timeout("Timed out waiting for Claude"))?;
+        while let Some(v) = self
+            .wire
+            .next(deadline.saturating_duration_since(Instant::now()))?
+        {
             if wire::response_id(&v) == Some(id.as_str()) {
                 return wire::response(v);
             }
             self.handle(store, v)?;
             if Instant::now() >= deadline {
-                return Err(provider_io::timeout("Timed out waiting for Claude"));
+                break;
             }
         }
+        Err(self
+            .wire
+            .no_answer(name, RPC_WAIT, "Timed out waiting for Claude"))
     }
     pub(super) fn refresh(&mut self, store: &mut Store) -> Result<()> {
         store.refresh_policy(
