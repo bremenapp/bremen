@@ -33,6 +33,14 @@ impl Provider {
         }
     }
 
+    /// The subscription Bremen runs this CLI with.
+    pub(crate) fn subscription_name(self) -> &'static str {
+        match self {
+            Self::Codex => "ChatGPT",
+            Self::Claude => "Claude Pro or Max",
+        }
+    }
+
     #[must_use]
     pub fn properties(self) -> &'static ProviderProperties {
         match self {

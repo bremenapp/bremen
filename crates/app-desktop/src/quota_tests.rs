@@ -380,8 +380,7 @@ fn connection_requests_wait_for_the_previous_provider() -> Result<()> {
             std::thread::sleep(Duration::from_millis(10));
         }
         let home = host.dispatch(Request::Home { before: None })?;
-        let last = &home["connection"];
-        assert_eq!(last["provider"], "claude");
+        let last = connection_check(&home, "claude");
         if change_policy {
             assert_eq!(host.settings.runtime.clients.len(), 1);
             assert_eq!(last["stage"], "failed");
