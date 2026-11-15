@@ -10,7 +10,7 @@ if (root/"trace-metadata").exists():
 state=root
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
 fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
-fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '2.1.318'
+fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '2.1.325'
 if sys.argv[1:] == ['update']:
  os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 if sys.argv[1:] == ['plugin','list','--json']:
