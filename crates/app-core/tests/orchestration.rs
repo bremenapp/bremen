@@ -2708,8 +2708,10 @@ fn auto_team_approval(which: Provider) -> Result<()> {
             .iter()
             .map(|run| (run.inputs[0].resumed, run.attempt.outcome))
             .collect::<Vec<_>>(),
+        // The last run is the Lead woken with the role's report.
         [
             (false, Some(app_core::Outcome::Succeeded)),
+            (true, Some(app_core::Outcome::Succeeded)),
             (true, Some(app_core::Outcome::Succeeded)),
             (true, Some(app_core::Outcome::Succeeded))
         ],

@@ -684,16 +684,13 @@ impl<'a, H: Host> Pool<'a, H> {
                         let message = format!("Started {role} (attempt_id={id}). {STARTED}");
                         live.session.role_result(&call.receipt, &message, true)
                     }
-                    Err(report) => {
-                        live.session.role_result(&call.receipt, &report, false)?;
-                        if matches!(self.error, Some((_, Some(_)))) {
-                            // The user answers the limit question before the
-                            // Lead goes on.
-                            live.stopping = true;
-                            live.session.pause_for_question(store)?;
-                        }
-                        Ok(())
+                    // The user answers the limit question before the Lead
+                    // goes on; its turn ends on its own, so its session stays.
+                    Err(report) if matches!(self.error, Some((_, Some(_)))) => {
+                        live.stopping = true;
+                        live.session.pause_for_question(&call.receipt, &report)
                     }
+                    Err(report) => live.session.role_result(&call.receipt, &report, false),
                 }
             }
         }
