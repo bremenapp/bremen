@@ -66,6 +66,7 @@ import sqlite3
 import subprocess
 from collections import Counter
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 ALL = None  # A write whose paths are unknown: forget every earlier read.
@@ -79,6 +80,11 @@ def size(text):
     return len(text.encode("utf-8")) if isinstance(text, str) else 0
 
 
+def first_line(text, n=160):
+    return (text or "").strip().split("\n")[0][:n]
+
+
+@lru_cache(maxsize=None)
 def ms(stamp):
     try:
         return int(datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() * 1000)
@@ -191,12 +197,16 @@ def shell_effects(command, workspace):
 
 # Transcripts.
 
-def read_jsonl(path):
+@lru_cache(maxsize=None)
+def read_jsonl(path, keep=""):
+    # Cached: attempts of a resumed session share one file. `keep` skips
+    # lines without that text before parsing, since Codex rollouts are large
+    # and only their usage rows are read.
     if path.endswith(".zst"):
         text = subprocess.run(["zstdcat", path], check=True, capture_output=True, text=True).stdout
     else:
         text = Path(path).read_text()
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+    return tuple(json.loads(line) for line in text.splitlines() if line.strip() and keep in line)
 
 
 def find_transcript(state, claude_configs):
@@ -208,8 +218,9 @@ def find_transcript(state, claude_configs):
         return "claude", None
     if state.get("thread_id"):
         home = (state.get("storage") or {}).get("home") or os.path.expanduser("~/.codex")
-        for folder in ("sessions", "archived_sessions"):
-            hits = glob.glob(os.path.join(home, folder, "**", f"rollout-*-{state['thread_id']}.jsonl*"), recursive=True)
+        name = f"rollout-*-{state['thread_id']}.jsonl*"
+        for pattern in (("sessions", "*", "*", "*", name), ("archived_sessions", name)):
+            hits = glob.glob(os.path.join(home, *pattern))
             if hits:
                 return "codex", sorted(hits)[0]
         return "codex", None
@@ -234,6 +245,11 @@ def claude_requests(rows):
     return list(messages.values())
 
 
+def new_call(at_ms, tool, **given):
+    return {"at_ms": at_ms, "tool": tool, "target": "", "reads": [], "writes": [], "bytes": 0,
+            "failed": False, "error": None, **given}
+
+
 def claude_calls(rows, workspace):
     uses, calls = {}, []
     for row in rows:
@@ -246,8 +262,7 @@ def claude_calls(rows, workspace):
                 continue
             if block.get("type") == "tool_use" and isinstance(block.get("id"), str):
                 name, given = block.get("name") or "unknown", block.get("input") or {}
-                call = {"at_ms": ms(row.get("timestamp")), "message": message.get("id"), "tool": name, "target": "",
-                        "reads": [], "writes": [], "bytes": 0, "failed": False, "error": None}
+                call = new_call(ms(row.get("timestamp")), name, message=message.get("id"))
                 path = given.get("file_path") or given.get("notebook_path")
                 if name == "Bash":
                     call["target"] = given.get("command") or ""
@@ -271,7 +286,7 @@ def claude_calls(rows, workspace):
                 call["bytes"] = sum(size(t) for t in texts)
                 if block.get("is_error"):
                     call["failed"] = True
-                    call["error"] = next((t for t in texts if isinstance(t, str)), "").strip().split("\n")[0][:160]
+                    call["error"] = first_line(next((t for t in texts if isinstance(t, str)), ""))
     return calls
 
 
@@ -314,8 +329,7 @@ def db_calls(tools, workspace):
     calls = []
     for run in tools:
         tool = run.get("tool") or {}
-        call = {"at_ms": run.get("started_ms"), "tool": "unknown", "target": "", "reads": [], "writes": [],
-                "bytes": 0, "failed": run.get("status") == "Failed", "error": None}
+        call = new_call(run.get("started_ms"), "unknown", failed=run.get("status") == "Failed")
         if "Command" in tool:
             command = tool["Command"]
             call.update(tool="command", target=unwrap(command.get("command") or ""),
@@ -324,7 +338,7 @@ def db_calls(tools, workspace):
             if command.get("exit_code") not in (0, None):
                 call["failed"] = True
             if call["failed"]:
-                call["error"] = (command.get("output") or "").strip().split("\n")[0][:160]
+                call["error"] = first_line(command.get("output"))
         elif "FileChange" in tool:
             paths = [show_path(p, workspace) for p in tool["FileChange"].get("paths") or []]
             call.update(tool="edit", target=" ".join(paths), writes=paths or ALL)
@@ -425,7 +439,7 @@ def latency(calls):
 def lead_sources(attempts, calls):
     # Bytes that reach lead input, by channel. Delivered reports arrive once as
     # a tool result; replayed reports re-enter every new lead session's prompt.
-    leads = [a for a in attempts if a["lead"]]
+    leads = [a for a in attempts if a["parent_attempt"] is None]
     pieces = Counter()
     tools = Counter()
     for attempt in leads:
@@ -460,7 +474,8 @@ def load(database, task_id, claude_configs):
             saved = db.execute("SELECT data FROM provider_states WHERE attempt_id=?", (attempt_id,)).fetchone()
             saved = json.loads(saved[0]) if saved else {}
             provider, path = find_transcript(saved, claude_configs)
-            rows = within(read_jsonl(path), attempt) if path else []
+            rows = within(read_jsonl(path, "" if provider == "claude" else "token_usage_record"), attempt) \
+                if path else []
             if provider == "claude" and path:
                 requests, calls = claude_requests(rows), claude_calls(rows, workspace)
             else:
@@ -475,7 +490,6 @@ def load(database, task_id, claude_configs):
                 call.update(attempt=attempt_id, seq=seq, order=order)
             attempts.append({
                 "attempt_id": attempt_id,
-                "lead": attempt.get("parent_attempt") is None,
                 "parent_attempt": attempt.get("parent_attempt"),
                 "started_ms": attempt.get("started_ms"),
                 "ended_ms": attempt.get("ended_ms"),
@@ -506,28 +520,23 @@ def repeats(calls):
     # unless something wrote that path in between; a command repeats an
     # earlier identical command unless anything was written in between.
     reads, commands, found = {}, {}, {}
+
+    def note(seen, key, call, kind, field):
+        first = seen.get(key)
+        if first:
+            kind += "" if first["attempt"] == call["attempt"] else "_by_other_attempt"
+            entry = found.setdefault((kind, key, call["attempt"]), {
+                "kind": kind, field: key[:160], "first": [first["attempt"], first["seq"]],
+                "attempt": call["attempt"], "calls": [], "output_bytes": 0})
+            entry["calls"].append(call["seq"])
+            entry["output_bytes"] += call["bytes"]
+        seen[key] = call
+
     for call in calls:
         if call["tool"] in ("command", "Bash"):
-            text = " ".join(call["target"].split())
-            first = commands.get(text)
-            if first:
-                kind = "command_again" if first["attempt"] == call["attempt"] else "command_again_by_other_attempt"
-                entry = found.setdefault((kind, text, call["attempt"]), {
-                    "kind": kind, "command": text[:160], "first": [first["attempt"], first["seq"]],
-                    "attempt": call["attempt"], "calls": [], "output_bytes": 0})
-                entry["calls"].append(call["seq"])
-                entry["output_bytes"] += call["bytes"]
-            commands[text] = call
+            note(commands, " ".join(call["target"].split()), call, "command_again", "command")
         for key in call["reads"]:
-            first = reads.get(key)
-            if first:
-                kind = "read_again" if first["attempt"] == call["attempt"] else "read_again_by_other_attempt"
-                entry = found.setdefault((kind, key, call["attempt"]), {
-                    "kind": kind, "path": key, "first": [first["attempt"], first["seq"]],
-                    "attempt": call["attempt"], "calls": [], "output_bytes": 0})
-                entry["calls"].append(call["seq"])
-                entry["output_bytes"] += call["bytes"]
-            reads[key] = call
+            note(reads, key, call, "read_again", "path")
         if call["writes"] is ALL:
             reads.clear()
         else:
@@ -545,11 +554,11 @@ def per_attempt(attempt):
         if call["failed"]:
             after = calls[i + 1] if i + 1 < len(calls) else None
             found.append({"kind": "failed_call", "attempt": attempt["attempt_id"], "call": call["seq"],
-                          "target": call["target"].split("\n")[0][:160], "error": call["error"],
-                          "next": after and f"{after['seq']} {after['tool']}: {after['target'].split(chr(10))[0][:120]}"})
+                          "target": first_line(call["target"]), "error": call["error"],
+                          "next": after and f"{after['seq']} {after['tool']}: {first_line(after['target'], 120)}"})
         if call["bytes"] >= LARGE_OUTPUT:
             found.append({"kind": "large_output", "attempt": attempt["attempt_id"], "call": call["seq"],
-                          "target": call["target"].split("\n")[0][:160], "output_bytes": call["bytes"]})
+                          "target": first_line(call["target"]), "output_bytes": call["bytes"]})
     # Requests that each made one read-only call: candidates for one batch.
     made = Counter(c.get("request") for c in calls)
     probes = {c.get("request") for c in calls if c.get("request") and made[c["request"]] == 1
@@ -565,13 +574,13 @@ def per_attempt(attempt):
                           "resent_input_tokens": sum(r.get("input_tokens", 0) for r in resent),
                           "resent_uncached_tokens": sum(r.get("uncached_tokens", 0) for r in resent)})
         run = []
-    pieces = attempt["input_pieces"]
-    if pieces.get("reports", 0) * 2 >= max(sum(pieces.values()), 1) and pieces.get("reports"):
+    reports, app_input = attempt["input_pieces"].get("reports", 0), sum(attempt["input_pieces"].values())
+    if reports and reports * 2 >= app_input:
         found.append({"kind": "replayed_reports", "attempt": attempt["attempt_id"],
-                      "report_bytes": pieces["reports"], "app_input_bytes": sum(pieces.values())})
+                      "report_bytes": reports, "app_input_bytes": app_input})
     if attempt["outcome"] not in ("Succeeded", None):
         found.append({"kind": "failed_attempt", "attempt": attempt["attempt_id"], "outcome": attempt["outcome"],
-                      "app_input_bytes": sum(pieces.values()), "usage": attempt["usage"]})
+                      "app_input_bytes": app_input, "usage": attempt["usage"]})
     return found
 
 
@@ -621,7 +630,7 @@ def summary(attempt):
             "max_input_tokens": max(r["input_tokens"] for r in requests),
         }
     out["calls"] = [f"{c['seq']} r{c.get('request') or '?'} {c['tool']}{' FAILED' if c['failed'] else ''} {c['bytes']}B: "
-                    f"{c['target'].split(chr(10))[0][:160]}" for c in attempt["calls"]]
+                    f"{first_line(c['target'])}" for c in attempt["calls"]]
     return out
 
 
@@ -666,7 +675,10 @@ def run_summary(database, task_id, claude_configs):
 
 
 def compare(runs, claude_configs):
-    rows = [run_summary(*run.rsplit(":", 1)[:1], int(run.rsplit(":", 1)[1]), claude_configs) for run in runs]
+    rows = []
+    for run in runs:
+        database, _, task_id = run.rpartition(":")
+        rows.append(run_summary(database, int(task_id), claude_configs))
     out = {"runs": rows}
     if len(rows) == 2:
         out["second_minus_first"] = {k: rows[1][k] - rows[0][k] for k in rows[0]
@@ -703,10 +715,8 @@ def self_test():
     # Codex: usage per response, calls counted before their record, cached
     # input inside input_tokens.
     rollout = [
-        {"type": "response_item", "payload": {"type": "custom_tool_call"}},
         {"type": "token_usage_record", "timestamp": "2026-01-01T00:00:00Z", "payload": {
             "response_id": "r1", "usage": {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 3}}},
-        {"type": "response_item", "payload": {"type": "message"}},
         {"type": "token_usage_record", "payload": {
             "response_id": "r2", "usage": {"input_tokens": 120, "cached_input_tokens": 100, "output_tokens": 4}}},
     ]
@@ -719,7 +729,7 @@ def self_test():
     saved = [{"at_ms": 1767225600000 + 100}, {"at_ms": 1767225600000 + 900}, {"at_ms": 1}]
     attach(requests, saved)
     assert [c["request"] for c in saved] == [1, 2, None]
-    assert within(rollout, {"started_ms": 1767225600001}) == [rollout[0]] + rollout[2:]
+    assert within(rollout, {"started_ms": 1767225600001}) == rollout[1:]
 
     # Shell effects: the zsh wrapper is removed, heredoc bodies are not
     # commands, ranges are part of a read, redirects and sed -i write, git
@@ -822,9 +832,9 @@ def self_test():
     assert latency(timed) == {"timed_calls": 1, "untimed_calls": 2, "spin_up_ms_total": 3, "spin_up_ms_max": 3,
                               "run_ms_total": 397, "wait_ms_total": 400, "wait_ms_max": 400}
     leads = [
-        {"lead": True, "input_pieces": piece_sizes([{"pieces": {"task": 5, "reports": 9}}, {"pieces": {"reports": 1}}]),
+        {"parent_attempt": None, "input_pieces": piece_sizes([{"pieces": {"task": 5, "reports": 9}}, {"pieces": {"reports": 1}}]),
          "tools": {"command_output_bytes": 3, "command_output_truncated": 1}},
-        {"lead": False, "input_pieces": {"reports": 100}, "tools": {"command_output_bytes": 100}},
+        {"parent_attempt": 1, "input_pieces": {"reports": 100}, "tools": {"command_output_bytes": 100}},
     ]
     sources = lead_sources(leads, timed)
     assert sources["lead_attempts"] == 1 and sources["app_pieces"] == {"task": 5, "reports": 10}
