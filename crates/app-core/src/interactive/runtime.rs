@@ -539,10 +539,7 @@ impl TaskRuntime {
             .terminals
             .get(&task_id)
             .context("Open the terminal first")?;
-        ensure!(
-            terminal.id == id,
-            "The terminal restarted. Reopen it before continuing."
-        );
+        ensure!(terminal.id == id, crate::terminal::StaleTerminal::Restarted);
         Ok(terminal)
     }
 
