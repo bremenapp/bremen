@@ -220,9 +220,11 @@ impl Session {
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
-        if let Some(child) = &mut self.child {
-            supervisor::stop_terminal(child)?;
-            self.child = None;
+        if let Some(mut child) = self.child.take() {
+            if let Err(error) = supervisor::stop_terminal(&mut child, || self.drain()) {
+                self.child = Some(child);
+                return Err(error);
+            }
         }
         self.state.running = false;
         self.state.foreground_job = false;
@@ -275,13 +277,13 @@ impl Session {
         let Some(child) = &self.child else {
             return Ok(false);
         };
-        // Foreground group plus every live child covers background jobs and
-        // stopped jobs. Pure builtins in the same shell executable cannot be observed.
+        // Foreground group plus every live descendant covers background jobs
+        // and stopped jobs. Pure builtins in the same shell executable cannot be observed.
         // SAFETY: master owns a live PTY descriptor for this call.
         let foreground = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         Ok(self.executable_changed != Some(false)
             || foreground > 0 && foreground != child.id() as i32
-            || self.members()?.iter().any(|p| p.pid != child.id() as i32))
+            || supervisor::terminal_jobs(child)?)
     }
     fn resize(&mut self, columns: u16, rows: u16) -> Result<()> {
         ensure!(
@@ -622,7 +624,8 @@ impl Drop for Session {
                 let guard = self.workspace.take();
                 thread::spawn(move || {
                     let _guard = guard;
-                    while supervisor::stop_terminal(&mut child).is_err() {
+                    // The session and its PTY master are gone, so no output waits.
+                    while supervisor::stop_terminal(&mut child, || Ok(())).is_err() {
                         thread::sleep(Duration::from_secs(1));
                     }
                 });

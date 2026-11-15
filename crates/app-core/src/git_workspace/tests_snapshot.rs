@@ -404,7 +404,7 @@ fn ignored_obstructions_are_never_overwritten_or_removed() {
 fn failed_start_is_recorded_once_and_does_not_block_execution() {
     let mut p = Project::new();
     let task = p.create();
-    let lock = Lock::at(&p.store.path.with_extension("git-lock")).unwrap();
+    let lock = foreign_lock(&p.store);
     let a = start(&mut p, &task, true);
     let before = p
         .store
@@ -1165,4 +1165,21 @@ fn a_later_review_marks_a_blocking_problem_fixed_with_the_writing_calls_change()
         Some("No blocking problems from reviews are open.")
     );
     assert_eq!(p.store.open_problems(task.id).unwrap(), None);
+}
+
+#[test]
+fn start_snapshot_waits_for_a_git_read_on_another_thread() {
+    let mut p = Project::new();
+    let task = p.create();
+    let reader = read_on_another_thread(&p.store, Duration::from_millis(300));
+    let a = start(&mut p, &task, true);
+    reader.join().unwrap();
+    let start = p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .start
+        .unwrap();
+    commit(&start);
+    finish(&mut p, &a);
 }

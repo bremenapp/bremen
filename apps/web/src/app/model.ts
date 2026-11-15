@@ -241,6 +241,9 @@ export class AppModel {
   private drafts = new Map<number, string>();
   private attachmentDrafts = new Map<number, TaskAttachment[]>();
   private messageReceipts = new Map<number, { text: string; reply: number | null; to: number | null; id: string }>();
+  // Tasks whose terminal the user showed in this run. A pane that moves to
+  // another task keeps its terminal hidden there, so no shell starts unasked.
+  private shownTerminals = new Set<number>();
   // Set once the user picks a folder or No folder; until then Home's last choice is used.
   private projectChosen = false;
   private creationDone: { request: string | null; done: () => void } | null = null;
@@ -780,6 +783,12 @@ export class AppModel {
 
   // ---- Drafts kept per task, across panes ------------------------------------
 
+  terminalShown(id: number): boolean {
+    return this.shownTerminals.has(id);
+  }
+  rememberTerminal(id: number): void {
+    this.shownTerminals.add(id);
+  }
   savedDraft(id: number): string {
     return this.drafts.get(id) ?? "";
   }
@@ -973,8 +982,9 @@ export class AppModel {
   adoptCreated(value: CreatedTaskReply, request: string | null, done: () => void, from?: TaskView): void {
     const index = from ? this.s.panes.indexOf(from) : this.s.focus;
     if (from && index === -1) return;
-    this.showInPane(index, value.task_id, false, value.view);
+    // Home first: the pane reads from it whether a role still works alone.
     this.updateHome(value.home);
+    this.showInPane(index, value.task_id, false, value.view);
     if (value.run_error) this.set({ error: "Saved the task but couldn't run it: " + value.run_error, errorOpensSettings: false });
     if (this.s.newRequest === request) {
       this.attachmentDraftID = crypto.randomUUID();

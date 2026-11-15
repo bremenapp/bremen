@@ -24,7 +24,7 @@ use crate::TaskState;
 use crate::WorkspaceKind;
 use std::ffi::OsString;
 use std::fs;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -217,6 +217,29 @@ impl Project {
     fn reopen(&mut self) {
         self.store = Store::open(&self.store.path).unwrap();
     }
+}
+/// Holds the Git lock the way another process does: its own open file with
+/// an advisory lock, outside this host's coordination of its own threads.
+fn foreign_lock(store: &Store) -> File {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(store.path.with_extension("git-lock"))
+        .unwrap();
+    // SAFETY: the File owns a live descriptor for this call.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(locked, 0);
+    file
+}
+/// A Git read on another thread of this host that ends after `wait`.
+fn read_on_another_thread(store: &Store, wait: Duration) -> thread::JoinHandle<()> {
+    let read = Lock::acquire(store).unwrap();
+    thread::spawn(move || {
+        thread::sleep(wait);
+        drop(read);
+    })
 }
 fn permission() -> CommandPermission {
     CommandPermission {
@@ -2218,5 +2241,35 @@ fn changes_during_a_git_operation_are_pending_and_real_lock_errors_are_preserved
     std::os::unix::fs::symlink(p.root.path(), &lock_path)?;
     let error = p.store.workspace_changes(task.id).unwrap_err();
     assert!(!error.is::<GitWorkspaceBusy>());
+    Ok(())
+}
+
+#[test]
+fn execution_waits_for_a_git_read_on_another_thread_but_not_for_another_process() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    // A screen read of the new task's changes on the host thread.
+    let reader = read_on_another_thread(&p.store, Duration::from_millis(300));
+    let started = Instant::now();
+    p.store
+        .continue_git_workspace(task.id)?
+        .context("The task keeps its worktree")?;
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    reader.join().unwrap();
+    // Reads never wait: the screen shows the changes as updating.
+    let execution = Lock::acquire_waiting(&p.store)?;
+    let busy = p.store.workspace_changes(task.id)?;
+    assert!(busy.updating);
+    drop(execution);
+    let foreign = foreign_lock(&p.store);
+    let started = Instant::now();
+    assert!(p
+        .store
+        .continue_git_workspace(task.id)
+        .unwrap_err()
+        .is::<GitWorkspaceBusy>());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    drop(foreign);
+    p.store.continue_git_workspace(task.id)?;
     Ok(())
 }

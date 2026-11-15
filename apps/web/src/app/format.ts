@@ -103,3 +103,13 @@ export function dirname(path: string): string {
   const trimmed = path.replace(/\/+$/, "");
   return trimmed.slice(0, Math.max(0, trimmed.lastIndexOf("/")));
 }
+
+// A listening socket as a person opens it: any-address and loopback listeners
+// are localhost, other IPv6 addresses take brackets, and one port on several
+// local addresses shows once.
+export function serverEndpoints(endpoints: readonly { address: string; port: number }[]): string {
+  const local = new Set(["", "*", "0.0.0.0", "::", "127.0.0.1", "::1"]);
+  const shown = endpoints.map(({ address, port }) =>
+    local.has(address) ? `localhost:${port}` : address.includes(":") ? `[${address}]:${port}` : `${address}:${port}`);
+  return [...new Set(shown)].join(", ");
+}

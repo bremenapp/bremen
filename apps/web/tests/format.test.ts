@@ -1,7 +1,7 @@
 // Sent message parts, clocks, token counts, model and task titles.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, modelTitle, tokenCount } from "../src/app/format";
+import { clock, modelTitle, serverEndpoints, tokenCount } from "../src/app/format";
 import { taskTitle } from "../src/app/text";
 import { attachedMessage } from "../src/screens/thread/rows";
 
@@ -33,4 +33,10 @@ test("a request written with Markdown sections is named by its first line of pro
   assert.equal(taskTitle("\n  결제 재시도 막기  \n자세히"), "결제 재시도 막기");
   assert.equal(taskTitle("# Release notes\n## Draft"), "Release notes");
   assert.equal(taskTitle("#123 회귀 확인"), "#123 회귀 확인");
+});
+
+test("a server shows the address a person opens", () => {
+  assert.equal(serverEndpoints([{ address: "::", port: 8000 }]), "localhost:8000");
+  assert.equal(serverEndpoints([{ address: "0.0.0.0", port: 3000 }, { address: "::", port: 3000 }]), "localhost:3000");
+  assert.equal(serverEndpoints([{ address: "fe80::1", port: 80 }, { address: "10.0.0.2", port: 81 }]), "[fe80::1]:80, 10.0.0.2:81");
 });

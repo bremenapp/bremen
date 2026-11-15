@@ -78,7 +78,7 @@ impl Store {
     pub fn trashed_tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<TrashedTask>> {
         ensure!((1..=100).contains(&limit), "Invalid Trash page size");
         let tx = self.db.unchecked_transaction()?;
-        let mut q = tx.prepare("SELECT d.task_id,d.deleted_ms,d.expires_ms,d.purging,json_extract(o.data,'$.title') FROM task_trash d LEFT JOIN orchestrations o ON o.task_id=d.task_id WHERE d.task_id<?1 ORDER BY d.task_id DESC LIMIT ?2")?;
+        let mut q = tx.prepare("SELECT d.task_id,d.deleted_ms,d.expires_ms,d.purging,coalesce(t.title,json_extract(o.data,'$.title')) FROM task_trash d LEFT JOIN task_details t ON t.task_id=d.task_id LEFT JOIN orchestrations o ON o.task_id=d.task_id WHERE d.task_id<?1 ORDER BY d.task_id DESC LIMIT ?2")?;
         let result = q
             .query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
                 Ok((
@@ -393,6 +393,15 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn trash_lists_the_title_the_user_gave() {
+        let (_root, mut store, task) = fixture();
+        store.rename_task(task.id, "Renamed").unwrap();
+        store.trash_task(task.id).unwrap();
+        let rows = store.trashed_tasks(None, 50).unwrap();
+        assert_eq!(rows[0].title.as_deref(), Some("Renamed"));
+    }
+
     #[test]
     fn deleting_from_trash_expires_now_and_cannot_be_restored() {
         let (_root, mut store, task) = fixture();

@@ -21,6 +21,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 
 pub(super) const METADATA_LIMIT: usize = 16 * 1024 * 1024;
@@ -183,7 +185,20 @@ pub(crate) struct Lock {
     pub(super) file: File,
     pub(super) child_running: Cell<bool>,
     pub(super) creation: Option<GitCreationControl>,
+    claim: (u64, u64),
 }
+
+/// Lock files that a thread of this host holds, by device and inode. An
+/// advisory lock belongs to each open file, so without this two threads of one
+/// host would refuse each other as if they were separate processes.
+static CLAIMED: Mutex<BTreeSet<(u64, u64)>> = Mutex::new(BTreeSet::new());
+static RELEASED: Condvar = Condvar::new();
+
+/// Product decision: execution and task creation wait up to this long for
+/// another thread of this host, such as the screen reading a new task's first
+/// diff while its first run starts. A process outside this host, such as a Git
+/// child left by a killed host, still refuses at once.
+const THREAD_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub(crate) struct GitWorkspaceBusy;
@@ -204,13 +219,31 @@ impl Drop for Lock {
             // pointer arguments; std does not expose the required nonblocking advisory lock.
             unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
         }
+        // A Git child that still holds the file lock refuses the next thread
+        // as another process.
+        CLAIMED
+            .lock()
+            .expect("Git lock claims are only inserted and removed")
+            .remove(&self.claim);
+        RELEASED.notify_all();
     }
 }
 impl Lock {
+    /// For reads that report a busy workspace instead of waiting.
     pub(super) fn acquire(store: &Store) -> Result<Self> {
         Self::at(&store.path.with_extension("git-lock"))
     }
+    /// For execution and task creation, which wait for this host's other threads.
+    pub(super) fn acquire_waiting(store: &Store) -> Result<Self> {
+        Self::at_waiting(&store.path.with_extension("git-lock"))
+    }
     pub(crate) fn at(path: &Path) -> Result<Self> {
+        Self::open(path, Instant::now())
+    }
+    pub(crate) fn at_waiting(path: &Path) -> Result<Self> {
+        Self::open(path, Instant::now() + THREAD_WAIT)
+    }
+    fn open(path: &Path, deadline: Instant) -> Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -219,20 +252,40 @@ impl Lock {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)?;
+        let info = file.metadata()?;
+        let claim = (info.dev(), info.ino());
+        let mut claimed = CLAIMED
+            .lock()
+            .expect("Git lock claims are only inserted and removed");
+        while claimed.contains(&claim) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(GitWorkspaceBusy.into());
+            }
+            claimed = RELEASED
+                .wait_timeout(claimed, left)
+                .expect("Git lock claims are only inserted and removed")
+                .0;
+        }
+        claimed.insert(claim);
+        drop(claimed);
+        // Dropping this value on failure releases the claim.
+        let lock = Self {
+            file,
+            child_running: Cell::new(false),
+            creation: None,
+            claim,
+        };
         // SAFETY: the File owns a live descriptor for this call. flock has no
         // pointer arguments; std does not expose the required nonblocking advisory lock.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if unsafe { libc::flock(lock.file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let error = std::io::Error::last_os_error();
             if error.kind() == std::io::ErrorKind::WouldBlock {
                 return Err(GitWorkspaceBusy.into());
             }
             return Err(error.into());
         }
-        Ok(Self {
-            file,
-            child_running: Cell::new(false),
-            creation: None,
-        })
+        Ok(lock)
     }
 }
 
@@ -977,13 +1030,26 @@ impl Store {
     /// None for a folder that is not a repository root, which can only be used
     /// as the current folder. Nothing in the project is changed.
     pub fn git_source_summary(&self, source: &Path) -> Result<Option<GitSourceSummary>> {
+        self.source_summary(source, false)
+    }
+
+    /// `wait` is for task creation; a screen read reports a busy workspace.
+    pub(super) fn source_summary(
+        &self,
+        source: &Path,
+        wait: bool,
+    ) -> Result<Option<GitSourceSummary>> {
         crate::folder_access::ensure(source)?;
         let source = source.canonicalize()?;
         ensure!(source.is_dir(), "project folder is missing");
         if !source.join(".git").try_exists()? {
             return Ok(None);
         }
-        let lock = Lock::acquire(self)?;
+        let lock = if wait {
+            Lock::acquire_waiting(self)?
+        } else {
+            Lock::acquire(self)?
+        };
         let top = metadata(&lock, &source, false, &["rev-parse", "--show-toplevel"])?;
         let top = std::str::from_utf8(&top)?
             .strip_suffix('\n')
@@ -1133,7 +1199,7 @@ impl Store {
         let Some(repository) = repository else {
             return Ok(Vec::new());
         };
-        let lock = Lock::at(&self.path.with_extension("git-lock"))?;
+        let lock = Lock::acquire_waiting(self)?;
         ["--absolute-git-dir", "--git-common-dir"]
             .into_iter()
             .map(|flag| {
@@ -1236,7 +1302,7 @@ impl Store {
             source.is_dir() && !self.path.starts_with(&source),
             "task storage must be outside the source project"
         );
-        let mut lock = Lock::acquire(self)?;
+        let mut lock = Lock::acquire_waiting(self)?;
         lock.creation = control.cloned();
         let top = metadata(&lock, &source, false, &["rev-parse", "--show-toplevel"])?;
         ensure!(
@@ -1543,7 +1609,7 @@ impl Store {
     /// Reattach a validated workspace, or finish an already sealed preparation.
     /// Incomplete checkout stays blocked; it is never replayed on reopen.
     pub fn recover_git_workspace(&mut self, task_id: i64) -> Result<GitWorkspace> {
-        let lock = Lock::acquire(self)?;
+        let lock = Lock::acquire_waiting(self)?;
         let mut value = load(&self.db, task_id)?.context("task has no managed Git workspace")?;
         ensure!(
             matches!(
@@ -1589,7 +1655,7 @@ impl Store {
             // A dirty old checkout remains on its old branch. It never becomes
             // the input for the new continuation branch.
             self.retire_git_workspace(task_id)?;
-            let lock = Lock::acquire(self)?;
+            let lock = Lock::acquire_waiting(self)?;
             let base = value
                 .base_reference
                 .as_deref()
@@ -1670,7 +1736,7 @@ impl Store {
         if !value.retired {
             return Ok(Some(self.recover_git_workspace(task_id)?));
         }
-        let lock = Lock::acquire(self)?;
+        let lock = Lock::acquire_waiting(self)?;
         let worktree = value
             .worktree
             .clone()

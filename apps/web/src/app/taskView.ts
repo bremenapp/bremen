@@ -5,10 +5,11 @@ import { fly } from "./flight";
 import { call, NativeFailure } from "../native/host";
 import { actions, requests, type NativeRequest, type TaskAction } from "../native/requests";
 import type {
-  ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
+  ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
   BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
   WorkspaceRestoreStatus,
 } from "../native/types";
+import { effortForModel } from "./effort";
 import { sameModel } from "./format";
 import {
   answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed,
@@ -89,7 +90,10 @@ export class TaskView {
   teamLanding: Promise<void> | null = null;
 
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
-    this.panel = newPanel(panel);
+    this.panel = newPanel(panel, app.terminalShown(id));
+    this.panel.subscribe(() => {
+      if (this.panel.state.terminal) app.rememberTerminal(id);
+    });
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, blockingProblems: [], changes: null, changesError: null, taskCrew: null, taskPlan: null,
@@ -823,11 +827,14 @@ export class TaskView {
   homeChanged(): void {
     if (this.app.isAlone(this.id) && this.s.chatSettings?.task_id !== this.id) this.loadChatSettings();
   }
-  setChatModel(model: ModelIdentity): void {
+  setChatModel(chosen: ModelCapability): void {
     // The live snapshot's workflow revision; settings read earlier may be a turn old.
     const control = this.s.control;
     if (!control) return;
-    this.submit(requests.setChatModel({ taskID: this.id, session: control.session, revision: control.workflow_revision, model }), {},
+    // As in Teams: the CLI's default, else the current effort when the new
+    // model supports it. Without either the core uses the documented default.
+    const effort = effortForModel(chosen, this.s.chatSettings?.effort) ?? undefined;
+    this.submit(requests.setChatModel({ taskID: this.id, session: control.session, revision: control.workflow_revision, model: chosen.model, effort }), {},
       (value) => this.set({ chatSettings: value }));
   }
   // Without a project the team works where the role worked.

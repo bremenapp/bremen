@@ -1,5 +1,6 @@
 // The page's entry point: wire the shell's events to the app model and draw.
 import { render } from "preact";
+import { counted } from "./app/format";
 import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
 import { loadSidebarChoices, openShownTask } from "./screens/Sidebar";
@@ -99,7 +100,7 @@ async function quit(): Promise<void> {
     if (state.running_tasks > 0 || state.creating_task || state.connecting) {
       refuse();
       const choice = await showDialog({
-        title: state.running_tasks > 0 ? `Stop ${state.running_tasks} running tasks and quit?` : "Stop active work and quit?",
+        title: state.running_tasks > 0 ? `Stop ${counted(state.running_tasks, "running task")} and quit?` : "Stop active work and quit?",
         message: "Quitting stops running tasks, task creation and account connection. Closing the window keeps them running.",
         buttons: [
           { id: "cancel", label: "Cancel", kind: "secondary", role: "cancel" },
@@ -118,8 +119,10 @@ async function quit(): Promise<void> {
       return;
     }
     model.cancelShutdownCheck();
+    // The dialog joins lines, so the core's reason needs its own full stop.
+    const reason = (model.store.state.error ?? "").trim();
     await tell("Couldn't save the full stop state",
-      `${model.store.state.error ?? ""}\nBremen didn't quit. Fix the cause, then choose Quit Bremen again.`);
+      `${reason}${reason === "" || /[.!?]$/.test(reason) ? "" : "."} Bremen didn't quit. Fix the cause, then choose Quit Bremen again.`.trim());
   } finally {
     quitting = false;
   }

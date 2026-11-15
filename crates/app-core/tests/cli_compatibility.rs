@@ -78,6 +78,7 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("missing-stop-protocol", "background process cleanup"),
                 ("missing-usage-protocol", "termination and usage events"),
                 ("agents-enabled", "feature isolation"),
+                ("signed-out", "Codex is signed out. Run \"codex login\""),
                 ("apikey", "API-key exclusion"),
                 ("wrong-account", "billing evidence"),
                 ("missing-reset", "billing evidence"),
@@ -89,7 +90,10 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             support::Provider::Claude,
             "2.1.300",
             vec![
-                ("signed-out", "subscription account identity"),
+                (
+                    "signed-out",
+                    "Claude Code is signed out. Run \"claude auth login\"",
+                ),
                 ("apikey", "API-key exclusion"),
                 ("advisor-still-enabled", "settings isolation"),
                 ("ultracode-still-enabled", "settings isolation"),

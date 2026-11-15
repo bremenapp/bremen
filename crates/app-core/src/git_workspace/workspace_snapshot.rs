@@ -138,7 +138,7 @@ pub(crate) fn capture_attempt_snapshot(
     };
     store::owns_lease(db, attempt)?;
     let result = (|| {
-        let lock = Lock::at(&database.with_extension("git-lock"))?;
+        let lock = Lock::at_waiting(&database.with_extension("git-lock"))?;
         capture(
             &lock,
             &workspace,
