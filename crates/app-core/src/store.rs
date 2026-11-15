@@ -426,33 +426,88 @@ impl WorkspaceRead {
     }
 }
 
+/// The task's live executions share its workspace lease: `leases` claims the
+/// workspace for the task, `lease_holders` names every attempt running under
+/// it. A holder stays until its stop is confirmed, as the single lease did.
+pub(crate) fn install_holders(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS lease_holders(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id) ON DELETE CASCADE,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE);CREATE INDEX IF NOT EXISTS lease_holders_task ON lease_holders(task_id,attempt_id);")?;
+    Ok(())
+}
+
 pub(crate) fn owns_lease(db: &Connection, value: &Attempt) -> Result<()> {
-    let owner: Option<i64> = db
-        .query_row(
-            "SELECT attempt_id FROM leases WHERE task_id=?1",
-            [value.task_id],
-            |r| r.get(0),
-        )
-        .optional()?;
     ensure!(
-        owner == Some(value.id),
+        holds(db, value.id, value.task_id)?,
         "attempt does not own this workspace"
     );
     Ok(())
 }
+
+pub(crate) fn holds(db: &Connection, attempt_id: i64, task_id: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM lease_holders WHERE attempt_id=?1 AND task_id=?2)",
+        params![attempt_id, task_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether any execution holds the task's workspace.
+pub(crate) fn leased(db: &Connection, task_id: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM lease_holders WHERE task_id=?1)",
+        [task_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Every attempt holding the task's workspace, oldest first.
+pub(crate) fn holders(db: &Connection, task_id: i64) -> Result<Vec<Attempt>> {
+    let mut query = db.prepare(
+        "SELECT a.data FROM lease_holders h JOIN attempts a ON a.id=h.attempt_id WHERE h.task_id=?1 ORDER BY h.attempt_id",
+    )?;
+    let rows = query.query_map([task_id], |r| r.get::<_, String>(0))?;
+    rows.map(|row| decode(row?)).collect()
+}
+
+/// The task state its holders imply: Blocked while a stop is unconfirmed,
+/// Stopping once every holder was asked to stop, otherwise Running.
+fn held_state(holders: &[Attempt]) -> TaskState {
+    if holders.iter().any(|a| a.ended_ms.is_some()) {
+        TaskState::Blocked
+    } else if holders.iter().all(|a| a.stop_requested.is_some()) {
+        TaskState::Stopping
+    } else {
+        TaskState::Running
+    }
+}
+
+/// Roles may keep working after the Lead's turn ends. The task is free for a
+/// new Lead or direct turn when nothing holds it, or only running role calls do.
+pub(crate) fn top_level_free(db: &Connection, task: &Task) -> Result<bool> {
+    if !leased(db, task.id)? {
+        workspace_free(db, &task.workspace)?;
+        return Ok(true);
+    }
+    roles_only(db, task)
+}
+
+/// Whether the task is held, and held only by running role calls.
+pub(crate) fn roles_only(db: &Connection, task: &Task) -> Result<bool> {
+    let holders = holders(db, task.id)?;
+    Ok(!holders.is_empty() && task.state == TaskState::Running && holders.iter().all(running_role))
+}
+
+/// A role call still working: not ended and not asked to stop.
+pub(crate) fn running_role(a: &Attempt) -> bool {
+    a.parent_attempt.is_some() && a.ended_ms.is_none() && a.stop_requested.is_none()
+}
+
+/// A role call joins its Lead's task lease. The Lead turn that called it may
+/// have ended since; a queued call starts when the writer before it finishes.
 pub(crate) fn delegated_admission(db: &Connection, task_id: i64, parent: i64) -> Result<()> {
     let owner = attempt(db, parent)?;
-    owns_lease(db, &owner)?;
     ensure!(
-        owner.task_id == task_id
-            && owner.parent_attempt.is_none()
-            && owner.ended_ms.is_none()
-            && owner.stop_requested.is_none(),
+        owner.task_id == task_id && owner.parent_attempt.is_none(),
         "Lead is not available for a role call"
-    );
-    ensure!(
-        crate::messages::pending(db, task_id)? == 0,
-        "New user input is waiting"
     );
     let crew = crate::limits::effective_execution(db, task_id)?;
     ensure!(
@@ -460,6 +515,34 @@ pub(crate) fn delegated_admission(db: &Connection, task_id: i64, parent: i64) ->
         "Only the lead can delegate roles"
     );
     Ok(())
+}
+
+/// One writer at a time: per-attempt checkpoints, diffs and restore points
+/// assume the files change under a single execution.
+#[derive(Debug)]
+pub(crate) struct WriterBusy;
+impl std::fmt::Display for WriterBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another role is changing this task's files")
+    }
+}
+impl std::error::Error for WriterBusy {}
+
+/// The execution changing the task's files, if one is running.
+pub(crate) fn writer(db: &Connection, task_id: i64) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT h.attempt_id FROM lease_holders h JOIN attempts a ON a.id=h.attempt_id WHERE h.task_id=?1 AND json_extract(a.data,'$.assignment.writes_workspace')",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Whether an execution other than `own` is changing the task's files. That
+/// writer owns every change until it ends, so a reader does not compare files.
+fn other_writer(db: &Connection, task_id: i64, own: i64) -> Result<bool> {
+    Ok(writer(db, task_id)?.is_some_and(|id| id != own))
 }
 pub(crate) fn ensure_releasable(db: &Connection, value: &Attempt) -> Result<()> {
     owns_lease(db, value)?;
@@ -484,36 +567,30 @@ pub(crate) fn ensure_releasable(db: &Connection, value: &Attempt) -> Result<()> 
 }
 fn release(db: &Connection, value: &Attempt, task: &Task, revision: Option<String>) -> Result<()> {
     ensure_releasable(db, value)?;
-    let revision = match revision {
-        Some(revision) => revision,
-        None => task_workspace_revision(db, &task.workspace)?,
-    };
-    let saved = latest_checkpoint(db, task.id)?.context("missing task checkpoint")?;
-    save_checkpoint_record(db, task, Some(value), saved.progress, revision)?;
-    if let Some(parent) = value.parent_attempt {
-        let owner = attempt(db, parent)?;
-        ensure!(
-            owner.task_id == task.id && owner.ended_ms.is_none(),
-            "Delegating lead changed before role cleanup"
-        );
-        db.execute(
-            "UPDATE leases SET attempt_id=?2 WHERE attempt_id=?1",
-            params![value.id, parent],
-        )?;
-        let role_only = db.execute(
-            "DELETE FROM role_stop_requests WHERE attempt_id=?1",
-            [value.id],
-        )? != 0;
-        if value.outcome == Some(Outcome::Cancelled) && !role_only {
-            return stop_attempt(db, parent, Outcome::Cancelled);
-        }
-        return state(db, task.id, TaskState::Running);
+    db.execute("DELETE FROM lease_holders WHERE attempt_id=?1", [value.id])?;
+    // A checkpoint marks files no execution is changing; a reader that ends
+    // beside a running writer leaves the checkpoint to that writer.
+    if value.assignment.writes_workspace || writer(db, task.id)?.is_none() {
+        let revision = match revision {
+            Some(revision) => revision,
+            None => task_workspace_revision(db, &task.workspace)?,
+        };
+        let saved = latest_checkpoint(db, task.id)?.context("missing task checkpoint")?;
+        save_checkpoint_record(db, task, Some(value), saved.progress, revision)?;
     }
-    db.execute("DELETE FROM leases WHERE attempt_id=?1", [value.id])?;
+    let role_only = db.execute(
+        "DELETE FROM role_stop_requests WHERE attempt_id=?1",
+        [value.id],
+    )? != 0;
+    let rest = holders(db, task.id)?;
+    if !rest.is_empty() {
+        return state(db, task.id, held_state(&rest));
+    }
+    db.execute("DELETE FROM leases WHERE task_id=?1", [task.id])?;
     state(
         db,
         task.id,
-        if value.outcome == Some(Outcome::Cancelled) {
+        if value.outcome == Some(Outcome::Cancelled) && !role_only {
             TaskState::Interrupted
         } else {
             TaskState::Waiting
@@ -636,15 +713,7 @@ pub(crate) fn stop_attempt(db: &rusqlite::Connection, id: i64, outcome: Outcome)
         value.outcome = Some(Outcome::Cancelled);
     }
     save_attempt(db, &value)?;
-    state(
-        db,
-        value.task_id,
-        if value.ended_ms.is_some() {
-            TaskState::Blocked
-        } else {
-            TaskState::Stopping
-        },
-    )?;
+    state(db, value.task_id, held_state(&holders(db, value.task_id)?))?;
     audit(
         db,
         value.task_id,
@@ -697,6 +766,7 @@ impl Store {
         crate::task_plan::install(&db)?;
         crate::task_settings::install(&db)?;
         crate::roles::install_recommendations(&db)?;
+        install_holders(&db)?;
         crate::role_stop::install(&db)?;
         crate::lead_stop_reason::install(&db)?;
         crate::messages::install(&db)?;
@@ -1008,7 +1078,8 @@ impl Store {
             let saved =
                 latest_checkpoint(&tx, task.id)?.context("missing provider input checkpoint")?;
             ensure!(
-                observed.revision == saved.workspace_revision,
+                other_writer(&tx, task.id, value.id)?
+                    || observed.revision == saved.workspace_revision,
                 "artifacts changed before native turn submission; reconcile before continuing"
             );
         }
@@ -1161,7 +1232,8 @@ impl Store {
             |r| r.get(0),
         )?)?;
         ensure!(
-            observed.revision == input.workspace_revision,
+            other_writer(&tx, value.task_id, value.id)?
+                || observed.revision == input.workspace_revision,
             "workspace changed before process activation"
         );
         let mut policy = policy.clone();
@@ -1299,35 +1371,45 @@ impl Store {
         policy::authorize(policy, &assignment, observations, now()?)?;
         let task = task(&tx, task_id)?;
         crate::crews::bind_assignment(&tx, &task, &mut assignment)?;
-        ensure!(
-            if let Some(parent) = parent {
-                delegated_admission(&tx, task_id, parent)?;
-                task.state == TaskState::Running
-            } else {
-                matches!(task.state, TaskState::Ready | TaskState::Waiting)
-            },
-            "task cannot be assigned in this state"
-        );
-        #[cfg(target_os = "macos")]
-        observed.validate(&tx)?;
-        #[cfg(not(target_os = "macos"))]
+        let held = holders(&tx, task_id)?;
         if let Some(parent) = parent {
             delegated_admission(&tx, task_id, parent)?;
         } else {
+            ensure!(
+                held.iter().all(|a| a.parent_attempt.is_some()),
+                "Another turn is running in this task"
+            );
+        }
+        ensure!(
+            if held.is_empty() {
+                matches!(task.state, TaskState::Ready | TaskState::Waiting)
+            } else {
+                held_state(&held) == TaskState::Running
+            },
+            "task cannot be assigned in this state"
+        );
+        // A running writer owns every change until it ends, so the files are
+        // compared with the last checkpoint only when none is running.
+        let writing = held.iter().any(|a| a.assignment.writes_workspace);
+        ensure!(!assignment.writes_workspace || !writing, WriterBusy);
+        #[cfg(target_os = "macos")]
+        observed.validate(&tx)?;
+        #[cfg(not(target_os = "macos"))]
+        if held.is_empty() {
             workspace_free(&tx, &task.workspace)?;
         }
         let previous = last_attempt(&tx, task_id)?;
         if let Some(ref prior) = previous {
             ensure!(
-                Some(prior.id) == parent
+                held.iter().any(|a| a.id == prior.id)
                     || (prior.ended_ms.is_some()
                         && prior.stop.as_ref().is_some_and(StopEvidence::confirmed)),
                 "previous execution has no confirmed stop evidence"
             );
         }
         #[cfg(target_os = "macos")]
-        if let Some(parent) = parent {
-            let owner = attempt(&tx, parent)?;
+        if parent.is_some() && !writing {
+            let owner = attempt(&tx, parent.context("missing parent")?)?;
             save_checkpoint_record(
                 &tx,
                 &task,
@@ -1358,15 +1440,17 @@ impl Store {
             }
         };
         check_workflow_boundary(&tx, task_id, input.id, boundary)?;
-        #[cfg(target_os = "macos")]
-        let revision = observed.revision().to_owned();
-        #[cfg(not(target_os = "macos"))]
-        let revision = task_workspace_revision(&tx, &task.workspace)?;
-        if revision != input.workspace_revision {
-            return Err(WorkspaceChanged {
-                checkpoint: input.id,
+        if !writing {
+            #[cfg(target_os = "macos")]
+            let revision = observed.revision().to_owned();
+            #[cfg(not(target_os = "macos"))]
+            let revision = task_workspace_revision(&tx, &task.workspace)?;
+            if revision != input.workspace_revision {
+                return Err(WorkspaceChanged {
+                    checkpoint: input.id,
+                }
+                .into());
             }
-            .into());
         }
         // A large workspace scan may outlive a previously fresh quota observation.
         policy::authorize(policy, &assignment, observations, now()?)?;
@@ -1399,20 +1483,16 @@ impl Store {
             input_checkpoint: Some(input.id),
         };
         save_attempt(&tx, &value)?;
-        if let Some(parent) = parent {
-            ensure!(
-                tx.execute(
-                    "UPDATE leases SET attempt_id=?2 WHERE attempt_id=?1",
-                    params![parent, value.id]
-                )? == 1,
-                "Lead no longer owns this workspace"
-            );
-        } else {
+        if held.is_empty() {
             tx.execute(
                 "INSERT INTO leases(workspace,task_id,attempt_id) VALUES(?1,?2,?3)",
                 params![task.workspace.to_str(), task_id, value.id],
             )?;
         }
+        tx.execute(
+            "INSERT INTO lease_holders(attempt_id,task_id) VALUES(?1,?2)",
+            params![value.id, task_id],
+        )?;
         state(&tx, task_id, TaskState::Running)?;
         audit(
             &tx,

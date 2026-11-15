@@ -1163,27 +1163,20 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
         &selected,
         Some(selected[0].id),
     )?;
-    let crew = host.store.task_crew_revision(task.id)?;
-    let tool = |name: &str| {
-        let index = crew
-            .config
-            .roles
-            .iter()
-            .position(|r| r.name == name)
-            .unwrap();
-        format!("team_role_{index}")
-    };
     p.mode(FixtureProvider::Codex, "workflow")?;
     fs::write(
         p.root.path().join("codex/workflow.json"),
         serde_json::to_vec(&json!([
-            {"text":"I'll ask Coding to update the file, then Review to inspect it.", "calls":[
-                {"name":tool("Coding"),"arguments":{"instructions":"Write result.html for the rewind check.","purpose":"work"}},
-                {"name":tool("Review"),"arguments":{"instructions":"Read the change without editing files.","purpose":"read_only"}},
-                {"name":"team_finish","arguments":{}}
+            // Turns start in list order, so each call gets its own Lead turn.
+            {"text":"I'll ask Coding to update the file.", "calls":[
+                {"name":"team_call","arguments":{"role":"Coding","instructions":"Write result.html for the rewind check.","purpose":"work"}}
             ]},
             {"text":"Added result.html with the offline fixture content.", "write":{"path":"result.html","content":"<!doctype html><title>Offline draft</title><h1>Offline rewind check</h1>\n"},"preapproved":true},
-            {"text":"result.html contains the expected content. No files changed."}
+            {"text":"Review inspects it next.", "calls":[
+                {"name":"team_call","arguments":{"role":"Review","instructions":"Read the change without editing files.","purpose":"read_only"}}
+            ]},
+            {"text":"result.html contains the expected content. No files changed."},
+            {"text":"Done.", "calls":[{"name":"team_finish","arguments":{}}]}
         ]))?,
     )?;
     host.dispatch(Request::PrepareTask { task_id: task.id })?;

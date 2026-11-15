@@ -9,7 +9,6 @@
 use super::activity::Activity;
 use super::prompt;
 use super::session::Session;
-use super::storage;
 use crate::providers::Client;
 use crate::providers::Terminal;
 use crate::providers::{ApprovalResponse, NativeApproval};
@@ -81,6 +80,16 @@ pub struct RoleCall {
     pub instructions: String,
     pub attempt_id: i64,
     pub report: Option<String>,
+    /// Finished, and the Lead has not received its report yet.
+    #[serde(default)]
+    pub undelivered: bool,
+}
+impl RoleCall {
+    /// A finished role call whose report the Lead has not read. Direct
+    /// exchanges reach the Lead separately.
+    pub(super) fn unread(&self) -> bool {
+        self.undelivered && self.question_for.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -143,8 +152,59 @@ pub struct Workflow {
     /// The team revision whose roster the Lead last received.
     #[serde(default)]
     pub roster: Option<CrewRef>,
+    /// The Lead ended its turn while roles ran; it wakes when they finish.
+    #[serde(default)]
+    pub awaiting_roles: bool,
+    /// The current question and the revision that set it. Saving keeps it
+    /// while the question stays the same, so a role that ends does not outdate
+    /// a reply.
+    #[serde(default)]
+    pub asked: Option<Asked>,
+    /// Work calls waiting for the running writer, in call order.
+    #[serde(default)]
+    pub queued: Vec<super::QueuedCall>,
+    /// Queued calls that could not start, for the Lead's next input.
+    #[serde(default)]
+    pub start_failures: Vec<String>,
 }
+/// What the user sees as the Lead's question: its text, choices and any team
+/// proposal.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Asked {
+    pub revision: i64,
+    question: String,
+    options: Vec<QuestionOption>,
+    proposal: Option<super::TeamProposal>,
+}
+
+/// Whether a reply made while the workflow was at `seen` answers the current
+/// question: it was asked by then and not replaced or answered.
+pub(crate) fn question_seen(asked: Option<i64>, current: i64, seen: i64) -> bool {
+    asked.is_some_and(|asked| asked <= seen) && seen <= current
+}
+
 impl Workflow {
+    /// Keep the question's identity across saves that leave it in place;
+    /// `next` is the revision this save writes.
+    pub(super) fn track_question(&mut self, next: i64) {
+        let Action::Ask { question } = &self.action else {
+            self.asked = None;
+            return;
+        };
+        let same = self.asked.as_ref().is_some_and(|asked| {
+            asked.question == *question
+                && asked.options == self.question_options
+                && asked.proposal == self.team_proposal
+        });
+        if !same {
+            self.asked = Some(Asked {
+                revision: next,
+                question: question.clone(),
+                options: self.question_options.clone(),
+                proposal: self.team_proposal.clone(),
+            });
+        }
+    }
     /// An Auto task before the user approves its team: the Lead proposes
     /// instead of working, and `team_call` refuses.
     pub(crate) fn awaiting_team(&self) -> bool {
@@ -159,7 +219,7 @@ impl Workflow {
         }
     }
     /// The open question's detail for the conversation history.
-    fn question_detail(&self) -> String {
+    pub(super) fn question_detail(&self) -> String {
         self.team_proposal.as_ref().map_or_else(
             || question_choices_text(&self.question_options),
             |proposal| proposal.text(self.proposal_question()),
@@ -199,7 +259,10 @@ pub enum Active {
     Command(i64),
 }
 
-pub(super) const QUEUED_INPUT: &str = "New user input is queued and will be delivered automatically when this turn ends. End this turn without retrying this call, then address the new input before finishing.";
+/// The Lead's call did not run because the user wrote again. Short and plain,
+/// since the Lead tends to repeat a refusal to the user.
+pub(super) const QUEUED_INPUT: &str =
+    "Not run: the user added to the request. End this turn now; their message comes next.";
 
 /// Implemented by the trusted application, never deserialized from model output.
 /// Command authorization must cover the exact invocation; cleanup evidence must
@@ -385,89 +448,15 @@ pub fn advance_at(
     if let Some(status) = store.limit_status(&mut flow)? {
         return Ok(status);
     }
-    if flow.direct.is_some() {
-        return super::direct::advance(store, &mut flow, clients, catalog, policy, host);
-    }
-    if let Action::Ask { question } = &flow.action {
-        return Ok(Status::AwaitingInput(question.clone()));
-    }
-    // A limit decision may have changed a worker's execution. The lead receives
-    // the saved reports and continues from the native tool boundary.
-    let crew = store.task_crew_revision(task_id)?;
-    let request = storage::lead_request(&crew, &flow, &flow.feedback)?;
-    flow.source = request.clone();
-    flow.orchestration_request = Some(request.clone());
-    flow.action = Action::Model {
-        request: request.clone(),
-    };
-    flow.question_options.clear();
-    flow.team_proposal = None;
-    flow.next_instruction = None;
-    store.claim_workflow(&mut flow)?;
-    store.clear_lead_error(task_id)?;
-    let result = Runner {
-        clients,
-        policy,
-        host,
-    }
-    .execute(store, &mut flow, request, None);
-    let status = match result {
-        Ok(result) => {
-            flow.active = None;
-            if store.task(task_id)?.state == TaskState::Interrupted {
-                store.save_workflow(&mut flow)?;
-                Status::Interrupted
-            } else if store.apply_pending_messages(&mut flow)? {
-                Status::Advanced
-            } else if let Some(question) = result.question {
-                flow.consumed_user_message = flow.user_message;
-                flow.feedback.clear();
-                flow.action = Action::Ask {
-                    question: question.clone(),
-                };
-                store.save_workflow(&mut flow)?;
-                Status::AwaitingInput(question)
-            } else if result.terminal != Terminal::Completed {
-                store.save_workflow(&mut flow)?;
-                Status::Paused("The lead response was interrupted".into())
-            } else {
-                flow.last_response = Some(result.text.clone());
-                flow.consumed_user_message = flow.user_message;
-                flow.feedback.clear();
-                if result.finished || store.is_standalone_chat(task_id)? {
-                    match store.finish_workflow(&mut flow) {
-                        Ok(()) => Status::Completed,
-                        Err(error) => {
-                            // The lead can change files after its finish call.
-                            // Cleanup succeeded, so a rejected final commit must
-                            // leave a resumable boundary, not a stale active run.
-                            flow.feedback = error.to_string();
-                            store.save_workflow(&mut flow)?;
-                            Status::Paused(format!("{error:#}"))
-                        }
-                    }
-                } else {
-                    flow.action = Action::Ask {
-                        question: result.text.clone(),
-                    };
-                    store.save_workflow(&mut flow)?;
-                    Status::AwaitingInput(result.text)
-                }
-            }
-        }
-        Err(_) if store.task(task_id)?.state == TaskState::Interrupted => {
-            // A cancelled startup can fail its next admission check after the
-            // process stop has already released the workspace.
-            flow.active = None;
-            store.clear_lead_error(task_id)?;
-            store.save_workflow(&mut flow)?;
-            Status::Interrupted
-        }
-        Err(error) => {
-            store.record_lead_error(task_id, &error)?;
-            failed(store, &mut flow, catalog, &error)?
-        }
-    };
+    let status = super::pool::Pool::new(
+        Runner {
+            clients,
+            policy,
+            host,
+        },
+        catalog,
+    )
+    .run(store, &mut flow)?;
     observe(
         store,
         host,
@@ -515,14 +504,42 @@ pub(super) struct Runner<'a, H> {
     pub(super) host: &'a mut H,
 }
 
+/// One running execution of the task: a Lead turn, a role call or a direct
+/// turn. Several run at once; each holds the task's workspace lease.
+pub(super) struct Live {
+    pub(super) attempt: Attempt,
+    pub(super) session: Session,
+    pub(super) request: ModelRequest,
+    text: String,
+    pub(super) finished: bool,
+    pub(super) question: Option<String>,
+    pub(super) stopping: bool,
+    cancelled_at: Option<Instant>,
+}
+impl Live {
+    pub(super) fn id(&self) -> i64 {
+        self.attempt.id
+    }
+}
+
+/// What one poll of a running execution produced.
+pub(super) enum Polled {
+    Running,
+    /// A team tool call the Lead made; the caller answers it.
+    Call(crate::role_tools::Call),
+    Ended(RunResult),
+}
+
 impl<H: Host> Runner<'_, H> {
-    pub(super) fn execute(
+    /// Admit, connect and send the first input. `parent` is the Lead turn that
+    /// called this role; without it, this is the Lead's turn or a direct turn.
+    pub(super) fn launch(
         &mut self,
         store: &mut Store,
         flow: &mut Workflow,
         mut request: ModelRequest,
         parent: Option<i64>,
-    ) -> Result<RunResult> {
+    ) -> Result<Live> {
         let crew = store.task_crew_revision(flow.task_id)?;
         // Apply the current execution policy to each new Lead attempt, including
         // requests restored from older workflows, without editing pinned roles.
@@ -534,8 +551,8 @@ impl<H: Host> Runner<'_, H> {
             request.purpose = Purpose::ReadOnly;
         }
         request.validate(&crew)?;
-        // A direct turn runs between Lead turns and keeps the Lead's action.
-        if flow.direct.is_none() {
+        // Role calls and direct turns keep the Lead's action.
+        if parent.is_none() && flow.direct.is_none() {
             flow.action = Action::Model {
                 request: request.clone(),
             };
@@ -606,12 +623,15 @@ impl<H: Host> Runner<'_, H> {
                 instructions: request.instructions.clone(),
                 attempt_id: attempt.id,
                 report: None,
+                undelivered: false,
             });
         }
-        flow.active = Some(ActiveStep::Model(attempt.id));
+        if parent.is_none() || flow.active.is_none() {
+            flow.active = Some(ActiveStep::Model(attempt.id));
+        }
         store.save_workflow(flow)?;
         observe(store, self.host, Activity::Assigned(&attempt))?;
-        let mut session = match Session::connect(&discovery, store, attempt.id) {
+        let session = match Session::connect(&discovery, store, attempt.id) {
             Ok(session) => session,
             Err(error) => {
                 if store.process(attempt.id)?.is_none() {
@@ -631,133 +651,56 @@ impl<H: Host> Runner<'_, H> {
                 return Err(error);
             }
         };
-        let (prompt, messages) = prompt::build(
-            store,
-            flow,
-            &request,
-            parent.is_none() && attempt.question_for.is_none(),
-            session.resumed(),
-        )?;
-        let response = self.turn(store, flow, &mut session, &attempt, &prompt, &messages);
-        match response {
-            Ok(response) => {
-                observe(store, self.host, Activity::Settling(&attempt))?;
-                if let Err(error) = session.settle(store, self.host) {
-                    let _ = session.abort(store);
-                    return Err(error);
-                }
-                let evidence = session.close(store, self.host)?;
-                observe(
-                    store,
-                    self.host,
-                    Activity::Stopped {
-                        attempt: &attempt,
-                        evidence: &evidence,
-                    },
-                )?;
-                ensure!(evidence.confirmed(), "Provider cleanup remains unconfirmed");
-                if let Some(error) = store.quota_stop_error(attempt.id)? {
-                    return Err(error);
-                }
-                if let Some(question) = &response.question {
-                    let mut entry = crate::timeline::entry(
-                        crate::timeline::TimelineKind::Response,
-                        question.clone(),
-                    );
-                    entry.source = Some(crate::timeline::source(&store.db, attempt.id)?);
-                    entry.detail = flow.question_detail();
-                    store.observe_timeline(flow.task_id, entry)?;
-                }
-                if parent.is_none() && attempt.question_for.is_none() {
-                    crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
-                }
-                if response.terminal == Terminal::Completed {
-                    if let Some(call) = flow
-                        .calls
-                        .iter_mut()
-                        .find(|call| call.attempt_id == attempt.id)
-                    {
-                        call.report = Some(response.text.clone());
-                    }
-                }
-                Ok(response)
-            }
-            Err(error) => {
-                // A nested role must return the workspace lease before the lead
-                // can receive a result or be stopped through its native path.
-                let error = store.quota_stop_error(attempt.id)?.unwrap_or(error);
-                let mut evidence = session
-                    .abort(store)
-                    .map_err(|cleanup| anyhow::anyhow!("{error:#}; cleanup: {cleanup:#}"))?;
-                // The provider rarely reports a stop it was not asked for. With
-                // its group stopped and nothing it started left in the workspace,
-                // the stop is confirmed here, so the caller can still handle the
-                // original error, a usage limit included.
-                if !evidence.confirmed() && evidence.owned_processes_stopped {
-                    let workspace = store.task(flow.task_id)?.workspace;
-                    if let crate::supervisor::survivors::Scan::Clear(detail) =
-                        crate::supervisor::survivors::scan(&workspace, attempt.started_ms)?
-                    {
-                        evidence = crate::supervisor::recover(
-                            store,
-                            attempt.id,
-                            crate::supervisor::ProviderStop {
-                                scope: crate::StopScope::AllWriters,
-                                attempt_id: Some(attempt.id),
-                                provider_finished: true,
-                                external_writers_stopped: true,
-                                detail,
-                                confirmed_by: Some(crate::StopConfirmer::Scan),
-                            },
-                        )?;
-                    }
-                }
-                observe(
-                    store,
-                    self.host,
-                    Activity::Stopped {
-                        attempt: &attempt,
-                        evidence: &evidence,
-                    },
-                )?;
-                ensure!(
-                    evidence.confirmed(),
-                    "{error:#}; provider cleanup remains unconfirmed"
-                );
-                Err(error)
-            }
+        let mut live = Live {
+            attempt,
+            session,
+            request,
+            text: String::new(),
+            finished: false,
+            question: None,
+            stopping: false,
+            cancelled_at: None,
+        };
+        match self.begin(store, flow, &mut live) {
+            Ok(()) => Ok(live),
+            Err(error) => Err(self.abort(store, flow, &mut live, error)),
         }
     }
 
-    pub(super) fn turn(
-        &mut self,
-        store: &mut Store,
-        flow: &mut Workflow,
-        session: &mut Session,
-        attempt: &Attempt,
-        prompt: &Prompt,
-        messages: &[i64],
-    ) -> Result<RunResult> {
+    fn begin(&mut self, store: &mut Store, flow: &mut Workflow, live: &mut Live) -> Result<()> {
+        let attempt = &live.attempt;
+        let session = &mut live.session;
+        let lead = attempt.parent_attempt.is_none() && attempt.question_for.is_none();
+        let (prompt, messages) =
+            prompt::build(store, flow, &live.request, lead, session.resumed())?;
         let id = attempt.id;
         if attempt.parent_attempt.is_none() {
             store.begin_timeline_turn(attempt.task_id)?;
         }
-        let sending = store.record_message_sending(attempt.task_id, id, messages)?;
+        let sending = store.record_message_sending(attempt.task_id, id, &messages)?;
         let turns = session.turns_started();
         let start = session.start(store, &prompt.text);
         if start.is_err() && session.turns_started() == turns {
             store.record_messages_unsent(attempt.task_id, id, sending)?;
         }
         start?;
-        store.record_message_delivery(attempt.task_id, id, messages)?;
+        store.record_message_delivery(attempt.task_id, id, &messages)?;
         if prompt.input.lead {
-            // The Lead now holds every direct conversation the input carried.
+            // The Lead now holds every direct conversation and finished role
+            // report the input carried.
             let through = prompt.exchanges_through.or(flow.delivered_exchange);
-            if flow.paused_for.is_some() || through != flow.delivered_exchange {
-                flow.paused_for = None;
-                flow.delivered_exchange = through;
-                store.save_workflow(flow)?;
+            for call in flow
+                .calls
+                .iter_mut()
+                .filter(|call| prompt.reports.contains(&call.attempt_id))
+            {
+                call.undelivered = false;
             }
+            flow.start_failures.clear();
+            flow.awaiting_roles = false;
+            flow.paused_for = None;
+            flow.delivered_exchange = through;
+            store.save_workflow(flow)?;
         }
         if prompt.input.pieces.contains_key("roster") && flow.roster != Some(flow.crew) {
             flow.roster = Some(flow.crew);
@@ -768,268 +711,201 @@ impl<H: Host> Runner<'_, H> {
         input.resumed = session.resumed();
         input.session_bytes = session.session_instruction_bytes();
         store.record_prompt_input(id, &input)?;
-        let mut text = String::new();
-        let mut finished = false;
-        let mut question = None;
-        let mut stopping = false;
-        let mut cancelled_at = None;
-        loop {
-            if (!stopping || question.is_some()) && self.host.cancelled(Active::Model(id))? {
-                question = None;
-                session.interrupt(store)?;
-                stopping = true;
-                cancelled_at = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Poll one execution for up to `wait`. Browser calls are answered here;
+    /// team tool calls go back to the caller, which owns the other executions.
+    pub(super) fn poll(
+        &mut self,
+        store: &mut Store,
+        live: &mut Live,
+        wait: Duration,
+        approvals: bool,
+    ) -> Result<Polled> {
+        let id = live.attempt.id;
+        if (!live.stopping || live.question.is_some()) && self.host.cancelled(Active::Model(id))? {
+            live.question = None;
+            live.session.interrupt(store)?;
+            live.stopping = true;
+            live.cancelled_at = Some(Instant::now());
+        }
+        store.flush_timeline_due()?;
+        let (update, terminal) =
+            live.session
+                .poll(store, wait, &live.attempt, self.host, approvals)?;
+        ensure!(
+            terminal.is_some() || live.cancelled_at.is_none_or(|at| at.elapsed() < STOP_WAIT),
+            "The provider did not stop within {} seconds",
+            STOP_WAIT.as_secs()
+        );
+        if let Some(update) = update {
+            live.text = update;
+        }
+        if let Some(terminal) = terminal {
+            if live.attempt.parent_attempt.is_none() {
+                store.end_timeline_turn(live.attempt.task_id)?;
             }
-            store.flush_timeline_due()?;
-            let (update, terminal) = session.poll(store, POLL, attempt, self.host)?;
-            ensure!(
-                terminal.is_some() || cancelled_at.is_none_or(|at| at.elapsed() < STOP_WAIT),
-                "The provider did not stop within {} seconds",
-                STOP_WAIT.as_secs()
-            );
-            if let Some(update) = update {
-                text = update;
+            return Ok(Polled::Ended(RunResult {
+                terminal,
+                text: std::mem::take(&mut live.text),
+                finished: live.finished,
+                question: live.question.take(),
+            }));
+        }
+        let Some(call) = live.session.take_role_call(store)? else {
+            return Ok(Polled::Running);
+        };
+        // Recording a finding starts no work, so a queued message or a stop
+        // does not turn it away.
+        if call.name == crate::role_tools::BLOCK {
+            let result = store.block(&live.attempt, call.arguments);
+            let success = result.is_ok();
+            let text = result.unwrap_or_else(|error| error.to_string());
+            live.session.role_result(&call.receipt, &text, success)?;
+            return Ok(Polled::Running);
+        }
+        let superseded = if store.attempt(id)?.stop_requested.is_some() {
+            Some("The user stopped this run. Do not continue or finish it.")
+        } else if live.attempt.parent_attempt.is_none()
+            && store.pending_messages(live.attempt.task_id)? != 0
+        {
+            // The pool decides a finish; any other call waits for the message.
+            (call.name != crate::role_tools::FINISH).then_some(QUEUED_INPUT)
+        } else {
+            None
+        };
+        if let Some(message) = superseded {
+            live.session.role_result(&call.receipt, message, false)?;
+            return Ok(Polled::Running);
+        }
+        if call.name == crate::browser::TOOL {
+            let output = match browser_request(store, &live.attempt, call.arguments) {
+                Ok(request) => crate::browser::run(request, &mut || {
+                    self.host.cancelled(Active::Model(id)).unwrap_or(true)
+                }),
+                Err(error) => crate::browser::Output::failed(error.to_string()),
+            };
+            live.session.browser_result(&call.receipt, output)?;
+            return Ok(Polled::Running);
+        }
+        Ok(Polled::Call(call))
+    }
+
+    /// Settle and close an execution whose provider ended or failed, and save
+    /// a role's report. The workspace lease is released on return.
+    pub(super) fn conclude(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        live: &mut Live,
+        result: Result<RunResult>,
+    ) -> Result<RunResult> {
+        let response = match result {
+            Ok(response) => response,
+            Err(error) => return Err(self.abort(store, flow, live, error)),
+        };
+        let attempt = live.attempt.clone();
+        observe(store, self.host, Activity::Settling(&attempt))?;
+        if let Err(error) = live.session.settle(store, self.host) {
+            let _ = live.session.abort(store);
+            return Err(error);
+        }
+        let evidence = live.session.close(store, self.host)?;
+        observe(
+            store,
+            self.host,
+            Activity::Stopped {
+                attempt: &attempt,
+                evidence: &evidence,
+            },
+        )?;
+        ensure!(evidence.confirmed(), "Provider cleanup remains unconfirmed");
+        if let Some(error) = store.quota_stop_error(attempt.id)? {
+            return Err(error);
+        }
+        if let Some(question) = &response.question {
+            let mut entry =
+                crate::timeline::entry(crate::timeline::TimelineKind::Response, question.clone());
+            entry.source = Some(crate::timeline::source(&store.db, attempt.id)?);
+            entry.detail = flow.question_detail();
+            store.observe_timeline(flow.task_id, entry)?;
+        }
+        if attempt.parent_attempt.is_none() && attempt.question_for.is_none() {
+            crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
+        }
+        if response.terminal == Terminal::Completed {
+            if let Some(call) = flow
+                .calls
+                .iter_mut()
+                .find(|call| call.attempt_id == attempt.id)
+            {
+                call.report = Some(response.text.clone());
             }
-            if let Some(terminal) = terminal {
-                if attempt.parent_attempt.is_none() {
-                    store.end_timeline_turn(attempt.task_id)?;
-                }
-                return Ok(RunResult {
-                    terminal,
-                    text,
-                    finished,
-                    question,
-                });
-            }
-            if let Some(call) = session.take_role_call(store)? {
-                // Recording a finding starts no work, so a queued message or
-                // a stop does not turn it away.
-                if call.name == crate::role_tools::BLOCK {
-                    let result = store.block(attempt, call.arguments);
-                    let success = result.is_ok();
-                    let text = result.unwrap_or_else(|error| error.to_string());
-                    session.role_result(&call.receipt, &text, success)?;
-                    continue;
-                }
-                let superseded = if store.attempt(id)?.stop_requested.is_some() {
-                    Some("The user stopped this run. Do not continue or finish it.")
-                } else if store.pending_messages(attempt.task_id)? != 0 {
-                    Some(QUEUED_INPUT)
-                } else {
-                    None
-                };
-                if let Some(message) = superseded {
-                    session.role_result(&call.receipt, message, false)?;
-                    continue;
-                }
-                if call.name == crate::browser::TOOL {
-                    let output = match browser_request(store, attempt, call.arguments) {
-                        Ok(request) => crate::browser::run(request, &mut || {
-                            self.host.cancelled(Active::Model(id)).unwrap_or(true)
-                        }),
-                        Err(error) => crate::browser::Output::failed(error.to_string()),
-                    };
-                    session.browser_result(&call.receipt, output)?;
-                    continue;
-                }
-                if call.name == crate::role_tools::TITLE {
-                    // The first valid title is final; later calls succeed without
-                    // changing it so the lead has no reason to retry.
-                    let result = (|| -> Result<&str> {
-                        let title: crate::role_tools::Title =
-                            serde_json::from_value(call.arguments)?;
-                        ensure!(
-                            !title.title.trim().is_empty(),
-                            "The title must not be empty"
-                        );
-                        if flow.title.is_some() {
-                            return Ok("The task already has a title; it stays unchanged.");
-                        }
-                        let mut next = flow.clone();
-                        next.title = Some(title.title.trim().to_owned());
-                        store.save_workflow(&mut next)?;
-                        *flow = next;
-                        Ok("Task title saved.")
-                    })();
-                    let success = result.is_ok();
-                    let message = match result {
-                        Ok(message) => message.to_owned(),
-                        Err(error) => error.to_string(),
-                    };
-                    session.role_result(&call.receipt, &message, success)?;
-                    continue;
-                }
-                if call.name == crate::role_tools::PLAN {
-                    let result = serde_json::from_value::<crate::TaskPlan>(call.arguments)
-                        .map_err(anyhow::Error::from)
-                        .and_then(|plan| store.save_task_plan(flow.task_id, &plan));
-                    let success = result.is_ok();
-                    let message = result
-                        .err()
-                        .map(|e| e.to_string())
-                        .unwrap_or_else(|| "Plan saved.".into());
-                    session.role_result(&call.receipt, &message, success)?;
-                    continue;
-                }
-                if call.name == crate::role_tools::HISTORY {
-                    let result =
-                        serde_json::from_value::<crate::role_tools::History>(call.arguments)
-                            .map_err(anyhow::Error::from)
-                            .and_then(|query| query.read(store, flow.task_id));
-                    let success = result.is_ok();
-                    let text = result.unwrap_or_else(|error| error.to_string());
-                    session.role_result(&call.receipt, &text, success)?;
-                    continue;
-                }
-                if call.name == crate::role_tools::ASK {
-                    let result = serde_json::from_value::<crate::role_tools::Ask>(call.arguments)
-                        .map_err(anyhow::Error::from)
-                        .and_then(|ask| ask.choices(&store.task(flow.task_id)?.workspace));
-                    let (text, choices) = match result {
-                        Ok(question) => question,
-                        Err(error) => {
-                            session.role_result(&call.receipt, &error.to_string(), false)?;
-                            continue;
-                        }
-                    };
-                    flow.question_options = choices;
-                    flow.team_proposal = None;
-                    flow.last_response = Some(format!("{text}\n\n{}", flow.question_detail()));
-                    pause_for_user(
+        }
+        Ok(response)
+    }
+
+    /// Stop a failed execution and confirm its cleanup, so the caller can
+    /// still handle the original error, a usage limit included.
+    fn abort(
+        &mut self,
+        store: &mut Store,
+        flow: &Workflow,
+        live: &mut Live,
+        error: anyhow::Error,
+    ) -> anyhow::Error {
+        let attempt = live.attempt.clone();
+        let result = (|| -> Result<()> {
+            let error_text = format!("{error:#}");
+            let mut evidence = live
+                .session
+                .abort(store)
+                .map_err(|cleanup| anyhow::anyhow!("{error_text}; cleanup: {cleanup:#}"))?;
+            // The provider rarely reports a stop it was not asked for. With
+            // its group stopped and nothing it started left in the workspace,
+            // the stop is confirmed here.
+            if !evidence.confirmed() && evidence.owned_processes_stopped {
+                let workspace = store.task(flow.task_id)?.workspace;
+                if let crate::supervisor::survivors::Scan::Clear(detail) =
+                    crate::supervisor::survivors::scan(&workspace, attempt.started_ms)?
+                {
+                    evidence = crate::supervisor::recover(
                         store,
-                        flow,
-                        session,
-                        &call.receipt,
-                        &text,
-                        "Waiting for the user's answer.",
-                    )?;
-                    question = Some(text);
-                    finished = false;
-                    stopping = true;
-                    continue;
-                }
-                if call.name == crate::role_tools::PROPOSE {
-                    let result = serde_json::from_value::<super::Propose>(call.arguments.clone())
-                        .map_err(anyhow::Error::from)
-                        .and_then(|propose| {
-                            propose.proposal(
-                                &store.roles()?,
-                                &store.task_crew_revision(flow.task_id)?.config,
-                            )
-                        });
-                    let proposal = match result {
-                        Ok(proposal) => proposal,
-                        Err(error) => {
-                            session.role_result(&call.receipt, &error.to_string(), false)?;
-                            continue;
-                        }
-                    };
-                    flow.question_options.clear();
-                    flow.team_proposal = Some(proposal);
-                    if let Some(auto) = flow.auto_team.as_mut() {
-                        auto.rejected = false;
-                    }
-                    flow.last_response = Some(flow.question_detail());
-                    let asked = flow.proposal_question();
-                    pause_for_user(
-                        store,
-                        flow,
-                        session,
-                        &call.receipt,
-                        asked,
-                        if flow.awaiting_team() {
-                            "Waiting for the user to approve the team."
-                        } else {
-                            "Waiting for the user. If they reply instead of approving, the roles were not added: continue with the current team, or propose again if the reply asks for it."
+                        attempt.id,
+                        crate::supervisor::ProviderStop {
+                            scope: crate::StopScope::AllWriters,
+                            attempt_id: Some(attempt.id),
+                            provider_finished: true,
+                            external_writers_stopped: true,
+                            detail,
+                            confirmed_by: Some(crate::StopConfirmer::Scan),
                         },
                     )?;
-                    question = Some(asked.into());
-                    finished = false;
-                    stopping = true;
-                    continue;
                 }
-                if call.name == crate::role_tools::FINISH {
-                    let result = (|| {
-                        let finish: crate::role_tools::Finish =
-                            serde_json::from_value(call.arguments)?;
-                        let suggestion = finish.suggestion()?;
-                        Ok::<_, anyhow::Error>(suggestion)
-                    })();
-                    finished = result.is_ok();
-                    flow.next_instruction = result.as_ref().ok().cloned().flatten();
-                    let message = result.err().map(|e| e.to_string()).unwrap_or_else(|| {
-                        "Task finished. Give the user your final response.".into()
-                    });
-                    session.role_result(&call.receipt, &message, finished)?;
-                    continue;
-                }
-                finished = false;
-                flow.next_instruction = None;
-                let crew = store.task_crew_revision(flow.task_id)?;
-                let request = role_request(&crew, flow, &call);
-                let review = request.as_ref().is_ok_and(|r| r.purpose == Purpose::Review);
-                // The call execute records, if it got that far, is the one to cite.
-                let cited = flow.calls.len();
-                let report = match request {
-                    Err(error) => {
-                        session.role_result(&call.receipt, &error.to_string(), false)?;
-                        continue;
-                    }
-                    Ok(request) => {
-                        observe(
-                            store,
-                            self.host,
-                            Activity::RoleCall {
-                                parent: attempt,
-                                request: &request,
-                            },
-                        )?;
-                        self.execute(store, flow, request, Some(id))
-                    }
-                };
-                let (report, success) = match report {
-                    Ok(report) => (report.text, report.terminal == Terminal::Completed),
-                    Err(error) => {
-                        let report = format!("Role failed: {error:#}");
-                        if let Some(ActiveStep::Model(child)) = flow.active {
-                            if let Some(call) =
-                                flow.calls.iter_mut().find(|call| call.attempt_id == child)
-                            {
-                                call.report = Some(report.clone());
-                                store.save_workflow(flow)?;
-                            }
-                        }
-                        if error.is::<crate::policy::QuotaLimitReached>()
-                            || store::owns_lease(&store.db, &store.attempt(id)?).is_err()
-                        {
-                            return Err(error);
-                        }
-                        (report, false)
-                    }
-                };
-                flow.active = Some(ActiveStep::Model(id));
-                flow.source = flow
-                    .orchestration_request
-                    .clone()
-                    .context("Missing lead request")?;
-                flow.action = Action::Model {
-                    request: flow.source.clone(),
-                };
-                store.save_workflow(flow)?;
-                session.before_role_result(store)?;
-                let mut result = match flow.calls.get(cited) {
-                    Some(child) => super::prompt::cited_report(child.attempt_id, &report),
-                    None => super::prompt::role_report(&report),
-                };
-                // Bremen's own status of the review's findings, outside the report.
-                if review {
-                    if let Some(problems) = store.problems_status(flow.task_id)? {
-                        result.push_str("\n\n");
-                        result.push_str(&problems);
-                    }
-                }
-                session.role_result(&call.receipt, &result, success)?;
             }
+            observe(
+                store,
+                self.host,
+                Activity::Stopped {
+                    attempt: &attempt,
+                    evidence: &evidence,
+                },
+            )?;
+            ensure!(
+                evidence.confirmed(),
+                "{error_text}; provider cleanup remains unconfirmed"
+            );
+            Ok(())
+        })();
+        let error = store
+            .quota_stop_error(attempt.id)
+            .ok()
+            .flatten()
+            .unwrap_or(error);
+        match result {
+            Ok(()) => error,
+            Err(cleanup) => cleanup,
         }
     }
 }
@@ -1061,7 +937,7 @@ fn browser_request(
 }
 
 /// End the Lead's turn on a question already saved in `flow`'s payload.
-fn pause_for_user(
+pub(super) fn pause_for_user(
     store: &mut Store,
     flow: &mut Workflow,
     session: &mut Session,
@@ -1084,42 +960,28 @@ pub(super) fn role_request(
 ) -> Result<ModelRequest> {
     ensure!(
         !flow.awaiting_team(),
-        "The user has not approved a team yet. Propose one with team_propose and end your turn; call roles after the approval."
+        "Not run: the team is not approved yet. Propose a team and end your turn; call roles once the user approves it."
     );
+    ensure!(call.name == crate::role_tools::CALL, "Unknown team tool");
     let config = &crew.config;
-    let (role, instructions) = if call.name == crate::role_tools::CALL {
-        let input: crate::role_tools::Instructions =
-            serde_json::from_value(call.arguments.clone())?;
-        let wanted = input
-            .role
-            .as_deref()
-            .context("Name the role to call")?
-            .trim();
-        let mut named = config
-            .callable_roles()
-            .filter(|r| r.name.eq_ignore_ascii_case(wanted));
-        let role = config
-            .callable_roles()
-            .find(|r| r.id == wanted)
-            .or_else(|| named.next().filter(|_| named.next().is_none()))
-            .with_context(|| {
-                let roster = config
-                    .callable_roles()
-                    .map(|r| format!("{} {}", r.id, r.name))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("No single role {wanted:?} in this task's team. Call one of: {roster}")
-            })?;
-        (role, input)
-    } else {
-        // A session started before team_call names roles by roster position.
-        let lead = config.orchestrator.as_deref();
-        let role = crate::role_tools::legacy_index(&call.name)
-            .and_then(|index| config.roles.get(index))
-            .filter(|role| lead != Some(role.id.as_str()))
-            .context("Unknown team role tool")?;
-        (role, serde_json::from_value(call.arguments.clone())?)
-    };
+    let instructions: crate::role_tools::Instructions =
+        serde_json::from_value(call.arguments.clone())?;
+    let wanted = instructions.role.trim();
+    let mut named = config
+        .callable_roles()
+        .filter(|r| r.name.eq_ignore_ascii_case(wanted));
+    let role = config
+        .callable_roles()
+        .find(|r| r.id == wanted)
+        .or_else(|| named.next().filter(|_| named.next().is_none()))
+        .with_context(|| {
+            let roster = config
+                .callable_roles()
+                .map(|r| format!("{} {}", r.id, r.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("No single role {wanted:?} in this task's team. Call one of: {roster}")
+        })?;
     ensure!(
         matches!(
             instructions.purpose,
@@ -1143,6 +1005,8 @@ pub(crate) struct Prompt {
     pub input: PromptInput,
     /// The newest direct turn this Lead input carries.
     pub exchanges_through: Option<i64>,
+    /// The finished role calls whose reports this Lead input carries.
+    pub reports: Vec<i64>,
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
     let crew = store.task_crew_revision(attempt.task_id)?;

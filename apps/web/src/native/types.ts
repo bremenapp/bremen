@@ -289,6 +289,9 @@ export type RunningCommandData = Infer<typeof RunningCommandData>;
 
 export const RunningRoleData = obj({ attempt_id: int, role: optional(RoleIdentity), started_ms: int });
 export type RunningRoleData = Infer<typeof RunningRoleData>;
+// A work call waiting for the role that is changing files; it has no attempt yet.
+export const QueuedRoleData = obj({ role: optional(RoleIdentity), instructions: str });
+export type QueuedRoleData = Infer<typeof QueuedRoleData>;
 
 // Revisions identify accepted actions. Display evidence cannot authorize execution.
 // Store-backed fields share a read transaction; runtime state comes from the live worker.
@@ -317,8 +320,10 @@ export const ControlSnapshot = obj({
   // Requests behind the displayed request, excluding the displayed one.
   queued_requests: optional(int),
   running_commands: optional(arr(RunningCommandData)),
-  // Only the current delegated lease owner is stoppable; never the waiting Lead.
-  running_role: optional(RunningRoleData),
+  // Role calls working beside the Lead, oldest first. Each is stoppable on its
+  // own; the Lead is not. Work calls behind a writer are queued_roles.
+  running_roles: optional(arr(RunningRoleData)),
+  queued_roles: optional(arr(QueuedRoleData)),
   // Machine account/transport evidence; nil while running or after a normal stop.
   lead_stop_reason: optional(LeadStopReason),
   can_run: bool,
@@ -1343,7 +1348,7 @@ export const TaskPlanData = obj({
     id: str,
     text: str,
     done: bool,
-    // Lead-authored plan state; actual stop targets come from running_role.
+    // Lead-authored plan state; actual stop targets come from running_roles.
     running: optional(bool),
     role: optional(RoleIdentity),
   })),

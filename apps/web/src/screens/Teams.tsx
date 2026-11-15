@@ -164,7 +164,7 @@ function TeamRole({ model, team, custom, role, capabilities, record, remove }: {
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <div class={`team-role-block${open ? " open" : ""}`}>
+    <div class={`team-role-block group-box${open ? " open" : ""}`}>
       <div class="team-role">
         <Button tactile="plain" class="team-role-open" aria-expanded={open} onClick={() => setOpen(!open)}>
           <RoleTile symbol={role.definition.symbol} size={28} />
@@ -314,12 +314,14 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
         <div class="role-used">Used in {LIST.format(usedIn)}</div>
       ) : null}
       {s.records ? <RoleRecordView record={s.records.roles.find((r) => r.role_id === role.reference.id)} /> : null}
-      <div class="role-field top first">
-        <span class="role-label">Instructions</span>
-        <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
-          onInput={(event) => edit({ instructions: event.currentTarget.value })} />
+      <div class="group-box role-fields">
+        <div class="role-field top">
+          <span class="role-label">Instructions</span>
+          <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
+            onInput={(event) => edit({ instructions: event.currentTarget.value })} />
+        </div>
+        <RunFields capabilities={capabilities} model={draft.model ?? null} effort={draft.effort ?? null} choose={edit} />
       </div>
-      <RunFields capabilities={capabilities} model={draft.model ?? null} effort={draft.effort ?? null} choose={edit} />
       {error ? <SaveError error={error} close={() => setError(null)} /> : null}
     </div>
   );

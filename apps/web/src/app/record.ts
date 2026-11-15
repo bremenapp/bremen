@@ -1,6 +1,6 @@
 // The Record tab's facts: the tokens each role of the task used, call by call,
-// read from the task's usage report. A call is one attempt; the one working is
-// the core's lease holder, so a Lead waiting on a role it called is not.
+// read from the task's usage report. A call is one attempt; the calls working
+// are the running role calls and the Lead's open call beside them.
 import type { AttemptDiffReply, ControlSnapshot, FileChange, ModelIdentity, RoleSymbol, TaskUsageReport } from "../native/types";
 import type { TaskCrew } from "./model";
 
@@ -30,18 +30,22 @@ function attemptTokens(item: Attempt): number {
   return item.usage.reduce((sum, meter) => sum + (meter.input_tokens ?? 0) + (meter.output_tokens ?? 0), 0);
 }
 
-// The call holding the task's lease: a delegated role call, else the Lead's
-// open call while the task runs.
-export function workingAttempt(control: ControlSnapshot | null, report: TaskUsageReport | null): number | null {
-  if (!control?.running) return null;
-  if (control.running_role) return control.running_role.attempt_id;
-  return report?.attempts.findLast((a) => a.attempt.ended_ms == null && a.attempt.parent_attempt == null)?.attempt.id ?? null;
+// The calls at work while the task runs: every running role call, and the
+// Lead's open call, which works beside them.
+export function workingAttempts(control: ControlSnapshot | null, report: TaskUsageReport | null): readonly number[] {
+  if (!control?.running) return [];
+  const lead = report?.attempts.findLast((a) => a.attempt.ended_ms == null && a.attempt.parent_attempt == null)?.attempt.id;
+  return [...(lead == null ? [] : [lead]), ...(control.running_roles ?? []).map((role) => role.attempt_id)];
+}
+
+export function sameAttempts(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
 // One role per crew member in the team's order, then any role that ran
 // without being in the crew, in the order it first ran.
 export function recordRoles(
-  report: TaskUsageReport | null, crew: TaskCrew | null, working: number | null,
+  report: TaskUsageReport | null, crew: TaskCrew | null, working: readonly number[],
   label: (id: string) => { name: string; symbol: RoleSymbol | null },
 ): RecordRole[] {
   const attempts = report?.attempts ?? [];
@@ -61,7 +65,7 @@ export function recordRoles(
       started: item.attempt.started_ms,
       ended: item.attempt.ended_ms,
       tokens: attemptTokens(item),
-      working: item.attempt.id === working,
+      working: working.includes(item.attempt.id),
       writes: item.attempt.assignment.writes_workspace,
     }));
     return {

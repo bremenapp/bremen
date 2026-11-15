@@ -115,6 +115,93 @@ fn restored_reports(flow: &Workflow) -> String {
     reports
 }
 
+/// A finished call for a resumed Lead, which still holds the instructions it gave.
+fn finished_call(call: &RoleCall, budget: usize) -> String {
+    let (role, _) = crate::timeline::clip(&call.role, 256);
+    let Some(report) = call.report.as_deref() else {
+        return format!("{role} (attempt_id={}) stopped before it finished and left no report. Inspect its actual work before relying on it.", call.attempt_id);
+    };
+    let header = format!("{role} (attempt_id={}) finished.\n", call.attempt_id);
+    let (report, cut) =
+        crate::timeline::clip(report, budget.saturating_sub(header.len() + 256).max(1024));
+    let notice = if cut {
+        format!(
+            "\n[truncated; use team_history with attempt_id={} and report_offset=0 for the full report.]",
+            call.attempt_id
+        )
+    } else {
+        String::new()
+    };
+    format!("{header}{}{notice}", cited_report(call.attempt_id, &report))
+}
+
+/// Reports of role calls that finished since the Lead last read them, and the
+/// calls still running.
+fn finished_reports(
+    store: &Store,
+    flow: &Workflow,
+    resumed: bool,
+    delivered: &mut Vec<i64>,
+) -> Result<(String, String)> {
+    let mut reports = String::new();
+    for call in flow.calls.iter().filter(|call| call.unread()) {
+        delivered.push(call.attempt_id);
+        // A new session gets every report with the restored ones.
+        if resumed {
+            let remaining = REPORTS_BYTES.saturating_sub(reports.len());
+            if remaining < 2 * 1024 {
+                reports.push_str(OLDER_REPORTS);
+                break;
+            }
+            if !reports.is_empty() {
+                reports.push_str("\n\n");
+            }
+            reports.push_str(&finished_call(call, remaining.min(CALL_BYTES)));
+        }
+    }
+    for failure in &flow.start_failures {
+        if !reports.is_empty() {
+            reports.push_str("\n\n");
+        }
+        reports.push_str(&crate::timeline::clip(failure, 1024).0);
+    }
+    // Bremen's own status of a review's findings, outside the reports. A new
+    // session reads the open problems in its own piece.
+    let reviewed = flow
+        .calls
+        .iter()
+        .any(|call| call.unread() && call.purpose == Purpose::Review);
+    if resumed && reviewed {
+        if let Some(problems) = store.problems_status(flow.task_id)? {
+            reports.push_str("\n\n");
+            reports.push_str(&problems);
+        }
+    }
+    let mut running: Vec<String> = store
+        .running_roles(flow.task_id)?
+        .into_iter()
+        .map(|role| {
+            let name = role.role.map_or_else(|| "A role".into(), |r| r.name);
+            format!("{name} (attempt_id={})", role.attempt_id)
+        })
+        .collect();
+    running.extend(flow.queued.iter().map(|queued| {
+        format!(
+            "{} (starts after the current file changes)",
+            queued.request.role
+        )
+    }));
+    let running = if running.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Still working: {}. Their reports come in a later input.",
+            running.join(", ")
+        )
+    };
+    Ok((reports, running))
+}
+
 pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Result<String> {
     let role = crew.role(&assignment.role)?;
     let mut parts = vec![crew.instructions.clone(), role.instructions.clone()];
@@ -126,7 +213,9 @@ pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Resul
     if crew.orchestrator.as_deref() == Some(assignment.role.as_str()) {
         parts.push("Delegate implementation, builds and tests to roles called with purpose=work. You are read-only and run no commands: verify a role's commands, exit codes and output with team_history. Call another role to verify only for an independent review or when the record lacks the evidence.".into());
         parts.push(CITE_CALLS.into());
+        parts.push("team_call starts a role and returns at once. Call roles whose work is independent in the same turn so they work in parallel; work calls that change files run one at a time, in call order. Then end your turn: the reports come as data together in one later input. Do not wait, sleep or poll for reports.".into());
         parts.push("Task completion protocol: when the requested work is complete and the evidence is checked, call team_finish before your final report. A prose report alone does not complete the task; it leaves the task waiting for the user. Do not ask for another user turn just to close completed work. Use team_ask only for a decision that blocks further work. After team_finish succeeds, give the final report without starting more work.".into());
+        parts.push("Talk to the user only about their work and its results. Never mention tools, tool results, queued input, task state or any other way the app runs you. If a tool result says a call did not run, carry on without reporting it.".into());
     }
     Ok(parts
         .into_iter()
@@ -218,6 +307,7 @@ pub(super) fn build(
     }
     let mut message_ids = Vec::new();
     let mut exchanges_through = None;
+    let mut reports = Vec::new();
     let chat = lead && store.is_standalone_chat(flow.task_id)?;
     let awaiting_team = flow.awaiting_team();
     if lead && !chat {
@@ -272,6 +362,10 @@ pub(super) fn build(
             exchanges_through = Some(call.attempt_id);
         }
         push("role_exchanges", exchanges);
+        let (finished, running) = finished_reports(store, flow, resumed, &mut reports)?;
+        let roles_working = !running.is_empty();
+        push("role_reports", finished);
+        push("running_roles", running);
         let context = store.message_context(flow.task_id, flow.user_message)?;
         if let Some(messages) = context["messages"].as_array() {
             let messages: Vec<_> = messages
@@ -303,6 +397,8 @@ pub(super) fn build(
         // boundary in every Lead input as well, including a follow-up answer.
         if awaiting_team {
             push("completion", "This turn ends with team_propose. The work, and team_finish, come after the user approves the team.".into());
+        } else if !chat && roles_working {
+            push("completion", "Some roles are still working. Handle this input, then end your turn; give the final answer after their reports come in. Use team_ask only if a user decision blocks the work.".into());
         } else if !chat {
             push("completion", "Complete this turn's requested work, then call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
         }
@@ -345,6 +441,7 @@ pub(super) fn build(
             text,
             input,
             exchanges_through,
+            reports,
         },
         message_ids,
     ))

@@ -4,6 +4,7 @@
 mod activity;
 mod auto_team;
 pub(crate) mod direct;
+mod pool;
 mod prompt;
 pub(crate) use prompt::fenced;
 mod session;
@@ -23,12 +24,13 @@ use anyhow::{ensure, Context, Result};
 pub use auto_team::{ApprovedRole, AutoTeam, ProposedRole, TeamApproval, TeamProposal};
 pub(crate) use auto_team::{Propose, MOST_PROPOSED_ROLES};
 pub use direct::{direct_exchanges, DirectExchange};
+pub use pool::QueuedCall;
 use serde_json::json;
 use std::time::Duration;
 mod workflow;
 use workflow::observe;
 pub use workflow::{
-    advance, advance_at, Action, Active, ActiveStep, Host, ModelRequest, QuestionOption, RoleCall,
-    Status, Workflow,
+    advance, advance_at, Action, Active, ActiveStep, Asked, Host, ModelRequest, QuestionOption,
+    RoleCall, Status, Workflow,
 };
-pub(crate) use workflow::{session_instructions, session_instructions_in, Prompt};
+pub(crate) use workflow::{question_seen, session_instructions, session_instructions_in, Prompt};

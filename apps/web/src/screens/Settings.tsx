@@ -1,4 +1,6 @@
-// Accounts, two switches, and the tasks taken out of the sidebar: Archive and Trash.
+// Accounts with Claude's own switch, the menu bar switch, and the tasks taken
+// out of the sidebar: Archive and Trash.
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
 import { type AppModel, connectionCheck, connectionFailure, connectionRunning, providers } from "../app/model";
@@ -32,15 +34,17 @@ export function SettingsScreen({ model }: { model: AppModel }) {
         <div class="page settings-page">
           <h1 class="page-title">Settings</h1>
           <div class="settings-heading">Accounts</div>
-          <AccountRow model={model} provider="claude" />
+          {/* Product decision: switches have no descriptions. Only Claude
+              inherits CLI extensions, so its switch sits in Claude's box. */}
+          <AccountRow model={model} provider="claude">
+            <label class="settings-switch">
+              <span>Use my Claude Code plugins, skills and MCP</span>
+              <input type="checkbox" {...{ switch: true }} checked={inherit} disabled={switchOff}
+                onChange={(event) => model.setTaskExtensions(event.currentTarget.checked)} />
+            </label>
+          </AccountRow>
           <AccountRow model={model} provider="codex" />
-          {/* Product decision: switches below Accounts, without descriptions. */}
-          <label class="settings-switch">
-            <span>Use my Claude Code plugins, skills and MCP</span>
-            <input type="checkbox" {...{ switch: true }} checked={inherit} disabled={switchOff}
-              onChange={(event) => model.setTaskExtensions(event.currentTarget.checked)} />
-          </label>
-          <label class="settings-switch">
+          <label class="settings-switch group-box settings-general">
             <span>Show in Menu Bar</span>
             <input type="checkbox" {...{ switch: true }} checked={menuBar}
               onChange={(event) => {
@@ -58,7 +62,7 @@ export function SettingsScreen({ model }: { model: AppModel }) {
               </Button>
             ) : null}
           </div>
-          {list === "trash" ? <Trash model={model} /> : <Archive model={model} />}
+          <div class="group-box settings-list">{list === "trash" ? <Trash model={model} /> : <Archive model={model} />}</div>
           <div class="settings-error"><ErrorLine model={model} /></div>
         </div>
       </div>
@@ -66,7 +70,8 @@ export function SettingsScreen({ model }: { model: AppModel }) {
   );
 }
 
-function AccountRow({ model, provider }: { model: AppModel; provider: string }) {
+// `children` are the account's own settings, shown only while an account is saved.
+function AccountRow({ model, provider, children }: { model: AppModel; provider: string; children?: ComponentChildren }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const client = s.home?.clients.find((c) => c.provider === provider) ?? null;
   const usageID = providers.usage(provider);
@@ -109,7 +114,7 @@ function AccountRow({ model, provider }: { model: AppModel; provider: string }) 
     end = connect;
   }
   return (
-    <div class="account">
+    <div class="account group-box">
       <div class="account-row">
         <ProviderMark provider={usageID} size={7} />
         <span class="account-name">{name}</span>
@@ -126,6 +131,7 @@ function AccountRow({ model, provider }: { model: AppModel; provider: string }) 
           <CopyButton text={() => failure} tip="Copy error" reveal />
         </div>
       ) : null}
+      {client?.account != null ? children : null}
     </div>
   );
 }

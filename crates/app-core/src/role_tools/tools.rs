@@ -40,15 +40,6 @@ pub(crate) fn is_lead(store: &Store, attempt: &Attempt) -> Result<bool> {
             == Some(attempt.assignment.role.as_str()))
 }
 
-/// `team_role_N`: the per-role tools of sessions started before `team_call`.
-/// Codex fixes a thread's tools at start, so resumed sessions still call them.
-pub(crate) fn legacy_index(name: &str) -> Option<usize> {
-    name.strip_prefix("team_role_")
-        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?
-        .parse()
-        .ok()
-}
-
 impl Tools {
     /// `host_tools`: the CLI takes tools from the app. A Lead needs them; a
     /// role without them runs without the browser.
@@ -81,7 +72,7 @@ impl Tools {
         !self.specs.is_empty()
     }
     pub fn contains(&self, name: &str) -> bool {
-        self.specs.iter().any(|s| s["name"] == name) || (self.lead && legacy_index(name).is_some())
+        self.specs.iter().any(|s| s["name"] == name)
     }
     pub fn enqueue(&mut self, receipt: Value, name: &str, arguments: &Value) -> Result<()> {
         ensure!(self.contains(name), "This team tool is unavailable");
@@ -98,7 +89,7 @@ impl Tools {
 /// task's team changes; the roster arrives in the Lead's input instead.
 pub(crate) fn specs() -> Vec<Value> {
     let mut specs = vec![
-        json!({"name":CALL,"description":"Call a role from the team roster in your input by its role id or name. Specify the result you need and the relevant paths or references. purpose: work changes files, builds and tests; read_only investigates; review checks finished work independently.",
+        json!({"name":CALL,"description":"Start a role from the team roster in your input by its role id or name. It returns at once; the report comes in a later input, together with the other reports. Call independent roles together so they run in parallel; work calls run one at a time. Specify the result you need and the relevant paths or references. purpose: work changes files, builds and tests; read_only investigates; review checks finished work independently.",
         "inputSchema":{"type":"object","properties":{
             "role":{"type":"string","description":"Role id or name from the team roster"},
             "instructions":{"type":"string","description":"Instructions for this role"},
@@ -157,12 +148,11 @@ pub(crate) fn block_spec() -> Value {
             "additionalProperties":false}})
 }
 
-/// A role call: `team_call` names the role; a `team_role_N` call does not.
+/// A `team_call`'s input.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Instructions {
-    #[serde(default)]
-    pub role: Option<String>,
+    pub role: String,
     pub instructions: String,
     pub purpose: Purpose,
 }

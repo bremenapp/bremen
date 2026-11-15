@@ -1,12 +1,10 @@
 //! A user's direct turn with one of the Lead's role calls. It runs between Lead
 //! turns, continues that call's conversation and purpose, and leaves the Lead's
 //! own action untouched. The Lead reads the exchange as data on its next input.
-use super::workflow::{failed, Runner};
-use super::{observe, prompt, Action, Activity, Host, ModelRequest, RoleCall, Status, Workflow};
-use crate::providers::{Client, Terminal};
-use crate::{store, ModelCapabilities, Policy, Purpose, Store, TaskState};
-use anyhow::{ensure, Context, Result};
-use rusqlite::{Connection, TransactionBehavior};
+use super::{prompt, Action, ModelRequest, RoleCall, Workflow};
+use crate::{store, Purpose, TaskState};
+use anyhow::{ensure, Result};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 /// The direct turn waiting to run, or retried after a failed start.
@@ -79,8 +77,10 @@ pub(super) fn begin(
     // Product decision: a direct turn keeps the call's purpose, so a work role
     // can act on the user's words and a read-only role stays read-only.
     request.purpose = original.assignment.purpose.unwrap_or(Purpose::ReadOnly);
-    let running = matches!(task.state, TaskState::Ready | TaskState::Waiting)
-        && matches!(flow.action, Action::Model { .. });
+    let running = matches!(
+        task.state,
+        TaskState::Ready | TaskState::Waiting | TaskState::Running
+    ) && matches!(flow.action, Action::Model { .. });
     if running {
         // The Lead stopped at a safe boundary for this message. It continues
         // when the user sends it a message, which carries the exchange.
@@ -97,7 +97,7 @@ pub(super) fn begin(
         id,
         call,
         request,
-        state: if running {
+        state: if running || task.state == TaskState::Running {
             TaskState::Waiting
         } else {
             task.state
@@ -118,7 +118,10 @@ pub(super) fn begin(
     handled.payload =
         Some(crate::timeline::TimelinePayload::MessageDelivery { ids: vec![message] });
     crate::timeline::append(tx, flow.task_id, handled)?;
-    store::state(tx, flow.task_id, TaskState::Waiting)?;
+    if !store::leased(tx, flow.task_id)? {
+        store::state(tx, flow.task_id, TaskState::Waiting)?;
+    }
+    flow.awaiting_roles = false;
     let mut entry =
         crate::timeline::entry(crate::timeline::TimelineKind::Task, "User question".into());
     entry.source = Some(crate::timeline::source(tx, call)?);
@@ -129,79 +132,6 @@ pub(super) fn begin(
     });
     crate::timeline::append(tx, flow.task_id, entry)?;
     Ok(())
-}
-
-pub(super) fn advance(
-    store: &mut Store,
-    flow: &mut Workflow,
-    clients: &[Client],
-    catalog: &[ModelCapabilities],
-    policy: &Policy,
-    host: &mut impl Host,
-) -> Result<Status> {
-    let request = flow
-        .direct
-        .as_ref()
-        .context("The direct message was lost")?
-        .request
-        .clone();
-    store.claim_workflow(flow)?;
-    let mut runner = Runner {
-        clients,
-        policy,
-        host,
-    };
-    let result = runner.execute(store, flow, request.clone(), None);
-    let result = if result
-        .as_ref()
-        .is_err_and(|error| error.is::<crate::providers::ResumeUnavailable>())
-    {
-        flow.active = None;
-        store.save_workflow(flow)?;
-        store.claim_workflow(flow)?;
-        runner.execute(store, flow, request, None)
-    } else {
-        result
-    };
-    let status = match result {
-        Ok(result) => {
-            flow.active = None;
-            let turn = flow.direct.take().context("The direct message was lost")?;
-            let interrupted = store.task(flow.task_id)?.state == TaskState::Interrupted;
-            let tx = store
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            flow.checkpoint = store::latest_checkpoint(&tx, flow.task_id)?.map(|c| c.id);
-            super::storage::update(&tx, flow)?;
-            if !interrupted {
-                store::state(&tx, flow.task_id, turn.state)?;
-            }
-            tx.commit()?;
-            if interrupted || turn.state == TaskState::Interrupted {
-                Status::Interrupted
-            } else if result.terminal != Terminal::Completed {
-                Status::Paused("The role response was interrupted".into())
-            } else if turn.state == TaskState::Completed {
-                Status::Completed
-            } else {
-                Status::AwaitingInput(match &flow.action {
-                    Action::Ask { question } => question.clone(),
-                    _ => String::new(),
-                })
-            }
-        }
-        // The turn stays set, so a retry repeats this message, not a new one.
-        Err(error) => failed(store, flow, catalog, &error)?,
-    };
-    observe(
-        store,
-        host,
-        Activity::Status {
-            task_id: flow.task_id,
-            status: &status,
-        },
-    )?;
-    Ok(status)
 }
 
 /// Direct turns the Lead has not received yet, oldest first.

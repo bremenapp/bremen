@@ -1,0 +1,698 @@
+//! The task's running executions. One worker polls a Lead or direct turn and
+//! every role call the Lead started, so roles work while the Lead's turn
+//! continues or ends. The Lead wakes once no role is running, with every
+//! finished report in its input as data.
+use super::workflow::{
+    failed, pause_for_user, role_request, Live, Polled, RunResult, Runner, POLL,
+};
+use super::{observe, storage, Action, Activity, Host, Status, Workflow};
+use crate::providers::Terminal;
+use crate::{store, ModelCapabilities, Purpose, Store, TaskState};
+use anyhow::{ensure, Context, Result};
+use rusqlite::TransactionBehavior;
+use serde::{Deserialize, Serialize};
+
+/// A work call waiting for the running writer to finish.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueuedCall {
+    pub request: super::ModelRequest,
+    /// The Lead turn that made the call.
+    pub parent: i64,
+}
+
+pub(super) struct Pool<'a, H> {
+    runner: Runner<'a, H>,
+    catalog: &'a [ModelCapabilities],
+    /// The Lead's turn or a direct turn; at most one runs.
+    top: Option<Live>,
+    roles: Vec<Live>,
+    /// The execution whose approval the host shows; the others wait.
+    approval: Option<i64>,
+    /// How the last top-level turn ended. A new user message clears it.
+    status: Option<Status>,
+    /// A failure that stops new turns; handled once nothing runs. A role's
+    /// usage limit carries that call, so the limit question names the role.
+    error: Option<(anyhow::Error, Option<super::ModelRequest>)>,
+}
+
+/// Role reports the Lead has not read, failures to start included.
+fn unread(flow: &Workflow) -> bool {
+    !flow.start_failures.is_empty() || flow.calls.iter().any(|call| call.unread())
+}
+
+const STARTED: &str = "Its report comes to you as data in a later input, together with the other reports. Start any other independent role now, then end your turn; do not wait or poll.";
+const FINISHED: &str = "Task finished. Give the user your final response.";
+/// A finish while roles work: their reports start the Lead's next turn.
+const FINISH_AFTER_REPORTS: &str =
+    "Noted. The remaining reports come in your next input; give your final answer there.";
+
+impl<'a, H: Host> Pool<'a, H> {
+    pub(super) fn new(runner: Runner<'a, H>, catalog: &'a [ModelCapabilities]) -> Self {
+        Self {
+            runner,
+            catalog,
+            top: None,
+            roles: Vec::new(),
+            approval: None,
+            status: None,
+            error: None,
+        }
+    }
+
+    pub(super) fn run(mut self, store: &mut Store, flow: &mut Workflow) -> Result<Status> {
+        // While roles stream events, rounds end early; read messages and the
+        // task state once per poll interval, not once per event.
+        let mut checked: Option<std::time::Instant> = None;
+        loop {
+            if self.top.is_none()
+                && self.error.is_none()
+                && checked.is_none_or(|at| self.roles.is_empty() || at.elapsed() >= POLL)
+            {
+                checked = Some(std::time::Instant::now());
+                self.start_top(store, flow)?;
+            }
+            self.start_queued(store, flow)?;
+            if self.top.is_none() && self.roles.is_empty() {
+                break;
+            }
+            self.poll(store, flow)?;
+        }
+        self.finish(store, flow)
+    }
+
+    fn busy(&self, flow: &Workflow) -> bool {
+        !self.roles.is_empty() || !flow.queued.is_empty()
+    }
+
+    /// One execution changes the files at a time.
+    fn writing(&self) -> bool {
+        self.top
+            .iter()
+            .chain(&self.roles)
+            .any(|live| live.attempt.assignment.writes_workspace)
+    }
+
+    fn cancelled(&mut self, store: &Store, flow: &Workflow) -> Result<bool> {
+        Ok(self
+            .runner
+            .host
+            .cancelled(super::Active::Task(flow.task_id))?
+            || store.task(flow.task_id)?.state == TaskState::Interrupted)
+    }
+
+    /// Start the Lead or a direct turn when one should run now.
+    fn start_top(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
+        if self.cancelled(store, flow)? {
+            return Ok(());
+        }
+        let applied = match store.apply_pending_messages(flow) {
+            Ok(applied) => applied,
+            Err(error) if self.busy(flow) => {
+                // Roles keep running; the message waits for them.
+                self.error = Some((error, None));
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if applied {
+            self.status = None;
+        }
+        if self.status.is_some() {
+            return Ok(());
+        }
+        if let Some(direct) = &flow.direct {
+            // It continues that call's conversation once the call has ended,
+            // and a work call's turn waits for the running writer.
+            let writes = direct.request.purpose == Purpose::Work;
+            if !self.roles.iter().any(|r| r.id() == direct.call) && !(writes && self.writing()) {
+                self.start_direct(store, flow)?;
+            }
+            return Ok(());
+        }
+        if matches!(flow.action, Action::Model { .. }) && !(flow.awaiting_roles && self.busy(flow))
+        {
+            self.start_lead(store, flow)?;
+        }
+        Ok(())
+    }
+
+    fn start_lead(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
+        if let Some(status) = store.limit_status(flow)? {
+            self.status = Some(status);
+            return Ok(());
+        }
+        // A limit decision may have changed a worker's execution. The lead
+        // receives the saved reports and continues from its session.
+        let crew = store.task_crew_revision(flow.task_id)?;
+        let request = storage::lead_request(&crew, flow, &flow.feedback)?;
+        flow.source = request.clone();
+        flow.orchestration_request = Some(request.clone());
+        flow.action = Action::Model {
+            request: request.clone(),
+        };
+        flow.question_options.clear();
+        flow.team_proposal = None;
+        flow.next_instruction = None;
+        store.claim_workflow(flow)?;
+        store.clear_lead_error(flow.task_id)?;
+        match self.runner.launch(store, flow, request, None) {
+            Ok(live) => self.top = Some(live),
+            Err(error) => self.lead_failed(store, flow, error)?,
+        }
+        Ok(())
+    }
+
+    fn start_direct(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
+        let request = flow
+            .direct
+            .as_ref()
+            .context("The direct message was lost")?
+            .request
+            .clone();
+        store.claim_workflow(flow)?;
+        let mut result = self.runner.launch(store, flow, request.clone(), None);
+        if result
+            .as_ref()
+            .is_err_and(|error| error.is::<crate::providers::ResumeUnavailable>())
+        {
+            self.idle(flow);
+            store.save_workflow(flow)?;
+            store.claim_workflow(flow)?;
+            result = self.runner.launch(store, flow, request, None);
+        }
+        match result {
+            Ok(live) => self.top = Some(live),
+            // The turn stays set, so a retry repeats this message, not a new one.
+            Err(error) => self.error = Some((error, None)),
+        }
+        Ok(())
+    }
+
+    /// Start the next queued work call once no writer runs.
+    fn start_queued(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
+        if flow.queued.is_empty() || self.writing() {
+            return Ok(());
+        }
+        let next = flow.queued.remove(0);
+        store.save_workflow(flow)?;
+        if self.cancelled(store, flow)? {
+            flow.queued.clear();
+            return store.save_workflow(flow);
+        }
+        let before = flow.calls.len();
+        if let Err(report) = self.start_role(store, flow, next.request, next.parent)? {
+            // The Lead reads the failure with the other reports.
+            match flow.calls.get_mut(before) {
+                Some(call) => call.undelivered = true,
+                None => flow.start_failures.push(report),
+            }
+            store.save_workflow(flow)?;
+        }
+        Ok(())
+    }
+
+    /// Admit a role call, or say why it could not start. An admitted call
+    /// that failed keeps the failure as its report.
+    fn start_role(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        request: super::ModelRequest,
+        parent: i64,
+    ) -> Result<std::result::Result<i64, String>> {
+        let caller = store.attempt(parent)?;
+        observe(
+            store,
+            self.runner.host,
+            Activity::RoleCall {
+                parent: &caller,
+                request: &request,
+            },
+        )?;
+        let role = request.role.clone();
+        let before = flow.calls.len();
+        match self
+            .runner
+            .launch(store, flow, request.clone(), Some(parent))
+        {
+            Ok(live) => {
+                let id = live.id();
+                self.roles.push(live);
+                Ok(Ok(id))
+            }
+            Err(error) => {
+                let report = format!("{role} could not start: {error:#}");
+                if error.is::<crate::policy::QuotaLimitReached>() {
+                    self.limit(error, request);
+                }
+                if flow.calls.len() > before {
+                    if let Some(call) = flow.calls.last_mut() {
+                        call.report = Some(report.clone());
+                    }
+                }
+                self.idle(flow);
+                store.save_workflow(flow)?;
+                Ok(Err(report))
+            }
+        }
+    }
+
+    /// Stop starting turns; the user decides how this role continues once
+    /// nothing runs.
+    fn limit(&mut self, error: anyhow::Error, request: super::ModelRequest) {
+        self.error.get_or_insert((error, Some(request)));
+    }
+
+    /// Point `active` at a running execution, or clear it when none runs.
+    fn idle(&self, flow: &mut Workflow) {
+        flow.active = self
+            .top
+            .iter()
+            .chain(&self.roles)
+            .next()
+            .map(|live| super::ActiveStep::Model(live.id()));
+    }
+
+    fn poll(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
+        let count = u32::try_from(self.roles.len() + usize::from(self.top.is_some()))?;
+        let wait = POLL / count.max(1);
+        if let Some(mut live) = self.top.take() {
+            match self.poll_one(store, &mut live, wait) {
+                Ok(Polled::Running) => self.top = Some(live),
+                Ok(Polled::Call(call)) => {
+                    self.lead_call(store, flow, &mut live, call)?;
+                    self.top = Some(live);
+                }
+                Ok(Polled::Ended(result)) => self.top_ended(store, flow, live, Ok(result))?,
+                Err(error) => self.top_ended(store, flow, live, Err(error))?,
+            }
+        }
+        for mut live in std::mem::take(&mut self.roles) {
+            match self.poll_one(store, &mut live, wait) {
+                Ok(Polled::Running) => self.roles.push(live),
+                Ok(Polled::Call(call)) => {
+                    // Roles get no team tools; refuse rather than hang the call.
+                    live.session
+                        .role_result(&call.receipt, "This tool is for the Lead.", false)?;
+                    self.roles.push(live);
+                }
+                Ok(Polled::Ended(result)) => self.role_ended(store, flow, live, Ok(result))?,
+                Err(error) => self.role_ended(store, flow, live, Err(error))?,
+            }
+        }
+        Ok(())
+    }
+
+    fn poll_one(
+        &mut self,
+        store: &mut Store,
+        live: &mut Live,
+        wait: std::time::Duration,
+    ) -> Result<Polled> {
+        let id = live.id();
+        let approvals = self.approval.is_none_or(|owner| owner == id);
+        let polled = self.runner.poll(store, live, wait, approvals);
+        if approvals {
+            let waiting = matches!(polled, Ok(Polled::Running | Polled::Call(_)))
+                && live.session.awaiting_approval();
+            self.approval = waiting.then_some(id);
+        }
+        polled
+    }
+
+    fn role_ended(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        mut live: Live,
+        result: Result<RunResult>,
+    ) -> Result<()> {
+        let id = live.id();
+        let concluded = self.runner.conclude(store, flow, &mut live, result);
+        let call = flow
+            .calls
+            .iter_mut()
+            .find(|call| call.attempt_id == id)
+            .context("Missing role call")?;
+        call.undelivered = true;
+        if let Err(error) = concluded {
+            call.report = Some(format!("Role failed: {error:#}"));
+            if error.is::<crate::policy::QuotaLimitReached>() {
+                self.limit(error, live.request.clone());
+            } else if store::holds(&store.db, id, flow.task_id)? {
+                // Cleanup is unconfirmed: the workspace stays held.
+                self.error.get_or_insert((error, None));
+            }
+        }
+        self.idle(flow);
+        store.save_workflow(flow)
+    }
+
+    fn lead_failed(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        error: anyhow::Error,
+    ) -> Result<()> {
+        if store.task(flow.task_id)?.state == TaskState::Interrupted {
+            // A cancelled startup can fail its next admission check after the
+            // process stop has already released the workspace.
+            store.clear_lead_error(flow.task_id)?;
+            self.status = Some(Status::Interrupted);
+        } else {
+            store.record_lead_error(flow.task_id, &error)?;
+            self.error = Some((error, None));
+        }
+        self.idle(flow);
+        store.save_workflow(flow)
+    }
+
+    fn top_ended(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        mut live: Live,
+        result: Result<RunResult>,
+    ) -> Result<()> {
+        let direct = live.attempt.question_for.is_some();
+        let result = self.runner.conclude(store, flow, &mut live, result);
+        if direct {
+            return self.direct_ended(store, flow, result);
+        }
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => return self.lead_failed(store, flow, error),
+        };
+        self.idle(flow);
+        if store.task(flow.task_id)?.state == TaskState::Interrupted {
+            store.save_workflow(flow)?;
+            self.status = Some(Status::Interrupted);
+        } else if self.error.is_some() {
+            // A role's failure stops the task before the Lead's next step.
+            store.save_workflow(flow)?;
+        } else if store.apply_pending_messages(flow)? {
+            // The Lead starts again with the new messages.
+        } else if let Some(question) = result.question {
+            flow.consumed_user_message = flow.user_message;
+            flow.feedback.clear();
+            flow.action = Action::Ask {
+                question: question.clone(),
+            };
+            store.save_workflow(flow)?;
+            self.status = Some(Status::AwaitingInput(question));
+        } else if result.terminal != Terminal::Completed {
+            store.save_workflow(flow)?;
+            self.status = Some(Status::Paused("The lead response was interrupted".into()));
+        } else {
+            flow.last_response = Some(result.text.clone());
+            flow.consumed_user_message = flow.user_message;
+            flow.feedback.clear();
+            if result.finished || store.is_standalone_chat(flow.task_id)? {
+                self.status = Some(match store.finish_workflow(flow) {
+                    Ok(()) => Status::Completed,
+                    Err(error) => {
+                        // The lead can change files after its finish call.
+                        // Cleanup succeeded, so a rejected final commit must
+                        // leave a resumable boundary, not a stale active run.
+                        flow.feedback = error.to_string();
+                        store.save_workflow(flow)?;
+                        Status::Paused(format!("{error:#}"))
+                    }
+                });
+            } else if self.busy(flow) || unread(flow) {
+                // The Lead wakes with the reports once no role is running,
+                // including reports from roles that ended during its turn.
+                flow.awaiting_roles = true;
+                store.save_workflow(flow)?;
+            } else {
+                flow.action = Action::Ask {
+                    question: result.text.clone(),
+                };
+                store.save_workflow(flow)?;
+                self.status = Some(Status::AwaitingInput(result.text));
+            }
+        }
+        Ok(())
+    }
+
+    fn direct_ended(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        result: Result<RunResult>,
+    ) -> Result<()> {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.idle(flow);
+                store.save_workflow(flow)?;
+                self.error = Some((error, None));
+                return Ok(());
+            }
+        };
+        self.idle(flow);
+        let turn = flow.direct.take().context("The direct message was lost")?;
+        let interrupted = store.task(flow.task_id)?.state == TaskState::Interrupted;
+        let tx = store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        flow.checkpoint = store::latest_checkpoint(&tx, flow.task_id)?.map(|c| c.id);
+        storage::update(&tx, flow)?;
+        if !interrupted && !store::leased(&tx, flow.task_id)? {
+            store::state(&tx, flow.task_id, turn.state)?;
+        }
+        tx.commit()?;
+        self.status = Some(if interrupted || turn.state == TaskState::Interrupted {
+            Status::Interrupted
+        } else if result.terminal != Terminal::Completed {
+            Status::Paused("The role response was interrupted".into())
+        } else if turn.state == TaskState::Completed {
+            Status::Completed
+        } else {
+            Status::AwaitingInput(match &flow.action {
+                Action::Ask { question } => question.clone(),
+                _ => String::new(),
+            })
+        });
+        Ok(())
+    }
+
+    /// Once nothing runs: stop on a cancel, report a failure, or say why the
+    /// task waits.
+    fn finish(mut self, store: &mut Store, flow: &mut Workflow) -> Result<Status> {
+        self.idle(flow);
+        if self.cancelled(store, flow)? {
+            flow.queued.clear();
+            if store.task(flow.task_id)?.state == TaskState::Interrupted {
+                store.save_workflow(flow)?;
+            } else {
+                store.cancel_workflow(flow)?;
+            }
+            return Ok(Status::Interrupted);
+        }
+        if let Some((error, limited)) = self.error.take() {
+            if let Some(request) = limited {
+                // The limit question is about the role, not the Lead.
+                flow.action = Action::Model { request };
+            }
+            return failed(store, flow, self.catalog, &error);
+        }
+        if let Some(status) = self.status.take() {
+            return Ok(status);
+        }
+        Ok(match &flow.action {
+            Action::Ask { question } => Status::AwaitingInput(question.clone()),
+            Action::Complete => Status::Completed,
+            Action::Model { .. } => Status::Advanced,
+        })
+    }
+
+    /// Answer a team tool call from the running Lead.
+    fn lead_call(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        live: &mut Live,
+        call: crate::role_tools::Call,
+    ) -> Result<()> {
+        let session = &mut live.session;
+        match call.name.as_str() {
+            crate::role_tools::TITLE => {
+                // The first valid title is final; later calls succeed without
+                // changing it so the lead has no reason to retry.
+                let result = (|| -> Result<&str> {
+                    let title: crate::role_tools::Title = serde_json::from_value(call.arguments)?;
+                    ensure!(
+                        !title.title.trim().is_empty(),
+                        "The title must not be empty"
+                    );
+                    if flow.title.is_some() {
+                        return Ok("The task already has a title; it stays unchanged.");
+                    }
+                    let mut next = flow.clone();
+                    next.title = Some(title.title.trim().to_owned());
+                    store.save_workflow(&mut next)?;
+                    *flow = next;
+                    Ok("Task title saved.")
+                })();
+                let success = result.is_ok();
+                let message = match result {
+                    Ok(message) => message.to_owned(),
+                    Err(error) => error.to_string(),
+                };
+                session.role_result(&call.receipt, &message, success)
+            }
+            crate::role_tools::PLAN => {
+                let result = serde_json::from_value::<crate::TaskPlan>(call.arguments)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|plan| store.save_task_plan(flow.task_id, &plan));
+                let success = result.is_ok();
+                let message = result
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "Plan saved.".into());
+                session.role_result(&call.receipt, &message, success)
+            }
+            crate::role_tools::HISTORY => {
+                let result = serde_json::from_value::<crate::role_tools::History>(call.arguments)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|query| query.read(store, flow.task_id));
+                let success = result.is_ok();
+                let text = result.unwrap_or_else(|error| error.to_string());
+                session.role_result(&call.receipt, &text, success)
+            }
+            crate::role_tools::ASK => {
+                let result = serde_json::from_value::<crate::role_tools::Ask>(call.arguments)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|ask| ask.choices(&store.task(flow.task_id)?.workspace));
+                let (text, choices) = match result {
+                    Ok(question) => question,
+                    Err(error) => {
+                        return session.role_result(&call.receipt, &error.to_string(), false)
+                    }
+                };
+                flow.question_options = choices;
+                flow.team_proposal = None;
+                flow.last_response = Some(format!("{text}\n\n{}", flow.question_detail()));
+                pause_for_user(
+                    store,
+                    flow,
+                    session,
+                    &call.receipt,
+                    &text,
+                    "Waiting for the user's answer.",
+                )?;
+                live.question = Some(text);
+                live.finished = false;
+                live.stopping = true;
+                Ok(())
+            }
+            crate::role_tools::PROPOSE => {
+                let result = serde_json::from_value::<super::Propose>(call.arguments.clone())
+                    .map_err(anyhow::Error::from)
+                    .and_then(|propose| {
+                        propose.proposal(
+                            &store.roles()?,
+                            &store.task_crew_revision(flow.task_id)?.config,
+                        )
+                    });
+                let proposal = match result {
+                    Ok(proposal) => proposal,
+                    Err(error) => {
+                        return session.role_result(&call.receipt, &error.to_string(), false)
+                    }
+                };
+                flow.question_options.clear();
+                flow.team_proposal = Some(proposal);
+                if let Some(auto) = flow.auto_team.as_mut() {
+                    auto.rejected = false;
+                }
+                flow.last_response = Some(flow.question_detail());
+                let asked = flow.proposal_question();
+                pause_for_user(
+                    store,
+                    flow,
+                    session,
+                    &call.receipt,
+                    asked,
+                    if flow.awaiting_team() {
+                        "Waiting for the user to approve the team."
+                    } else {
+                        "Waiting for the user. If they reply instead of approving, the roles were not added: continue with the current team, or propose again if the reply asks for it."
+                    },
+                )?;
+                live.question = Some(asked.into());
+                live.finished = false;
+                live.stopping = true;
+                Ok(())
+            }
+            crate::role_tools::FINISH => {
+                // A finish that cannot close the task yet is not refused: the
+                // Lead repeats refusals to the user. While the user's newer
+                // message waits, it hears what any finish hears; it cannot see
+                // that message yet, and the message starts its next turn.
+                let later = if store.pending_messages(flow.task_id)? != 0 {
+                    Some(FINISHED)
+                } else {
+                    self.busy(flow).then_some(FINISH_AFTER_REPORTS)
+                };
+                if let Some(noted) = later {
+                    live.finished = false;
+                    return live.session.role_result(&call.receipt, noted, true);
+                }
+                let result = (|| {
+                    let finish: crate::role_tools::Finish = serde_json::from_value(call.arguments)?;
+                    finish.suggestion()
+                })();
+                live.finished = result.is_ok();
+                flow.next_instruction = result.as_ref().ok().cloned().flatten();
+                let message = result
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| FINISHED.into());
+                live.session
+                    .role_result(&call.receipt, &message, live.finished)
+            }
+            _ => {
+                live.finished = false;
+                flow.next_instruction = None;
+                let crew = store.task_crew_revision(flow.task_id)?;
+                let request = match role_request(&crew, flow, &call) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return live
+                            .session
+                            .role_result(&call.receipt, &error.to_string(), false)
+                    }
+                };
+                let role = crew
+                    .config
+                    .role(&request.role)
+                    .map_or_else(|_| request.role.clone(), |r| r.name.clone());
+                if request.purpose == Purpose::Work && (self.writing() || !flow.queued.is_empty()) {
+                    flow.queued.push(QueuedCall {
+                        request,
+                        parent: live.id(),
+                    });
+                    store.save_workflow(flow)?;
+                    let message =
+                        format!("{role} starts once the current file changes are done. {STARTED}");
+                    return live.session.role_result(&call.receipt, &message, true);
+                }
+                match self.start_role(store, flow, request, live.id())? {
+                    Ok(id) => {
+                        let message = format!("Started {role} (attempt_id={id}). {STARTED}");
+                        live.session.role_result(&call.receipt, &message, true)
+                    }
+                    // The user answers the limit question before the Lead
+                    // goes on; its turn ends on its own, so its session stays.
+                    Err(report) if matches!(self.error, Some((_, Some(_)))) => {
+                        live.stopping = true;
+                        live.session.pause_for_question(&call.receipt, &report)
+                    }
+                    Err(report) => live.session.role_result(&call.receipt, &report, false),
+                }
+            }
+        }
+    }
+}

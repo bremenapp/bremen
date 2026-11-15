@@ -21,8 +21,9 @@ pub(super) struct Session {
 const END_TURN: &str = "End your turn now.";
 
 impl Session {
-    pub fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
-        self.run.before_role_result(store)
+    /// Holds an approval the user has to answer, or an answer not yet sent.
+    pub fn awaiting_approval(&self) -> bool {
+        self.answer.is_some() || (self.run.running() && self.run.pending_approval_count() != 0)
     }
     pub fn take_role_call(&mut self, store: &mut Store) -> Result<Option<crate::role_tools::Call>> {
         if !self.role_calls_ready {
@@ -91,6 +92,8 @@ impl Session {
         wait: Duration,
         attempt: &Attempt,
         host: &mut impl Host,
+        // The host shows one approval at a time; another session's waits.
+        approvals: bool,
     ) -> Result<(Option<String>, Option<Terminal>)> {
         // Keep an exact receipt while draining already queued provider events.
         // Approvals must not overtake cancellation, quota or terminal observations.
@@ -115,7 +118,7 @@ impl Session {
                 }
             }
         }
-        if self.run.running() {
+        if approvals && self.run.running() {
             host.approval_queue(self.run.pending_approval_count().saturating_sub(1));
             if let Some(request) = self.run.pending_approval() {
                 // Read durable input before taking the host's accepted response.
