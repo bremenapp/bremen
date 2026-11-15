@@ -40,7 +40,14 @@ fn unread(flow: &Workflow) -> bool {
     !flow.start_failures.is_empty() || flow.calls.iter().any(|call| call.unread())
 }
 
-const STARTED: &str = "It works in the background. Its report reaches you as data in a later input, once no role is still running. Call other roles whose work is independent now, then end your turn; do not wait or poll for reports.";
+const STARTED: &str = "Its report comes to you as data in a later input, together with the other reports. Start any other independent role now, then end your turn; do not wait or poll.";
+/// A finish that cannot close the task yet is noted, not refused: the Lead
+/// repeats refusals to the user. The user's newer message, or the remaining
+/// reports, start its next turn anyway.
+const FINISH_LATER: &str =
+    "Noted. The user added to the request; answer their message before finishing.";
+const FINISH_AFTER_REPORTS: &str =
+    "Noted. The remaining reports come in your next input; give your final answer there.";
 
 impl<'a, H: Host> Pool<'a, H> {
     pub(super) fn new(runner: Runner<'a, H>, catalog: &'a [ModelCapabilities]) -> Self {
@@ -623,11 +630,16 @@ impl<'a, H: Host> Pool<'a, H> {
                 Ok(())
             }
             crate::role_tools::FINISH => {
+                let later = if store.pending_messages(flow.task_id)? != 0 {
+                    Some(FINISH_LATER)
+                } else {
+                    self.busy(flow).then_some(FINISH_AFTER_REPORTS)
+                };
+                if let Some(noted) = later {
+                    live.finished = false;
+                    return live.session.role_result(&call.receipt, noted, true);
+                }
                 let result = (|| {
-                    ensure!(
-                        !self.busy(flow),
-                        "Roles are still working. End your turn; their reports arrive in your next input, and you can finish after reading them."
-                    );
                     let finish: crate::role_tools::Finish = serde_json::from_value(call.arguments)?;
                     finish.suggestion()
                 })();
@@ -662,12 +674,13 @@ impl<'a, H: Host> Pool<'a, H> {
                         parent: live.id(),
                     });
                     store.save_workflow(flow)?;
-                    let message = format!("Queued {role}: another role is changing files, so this work call starts when that one finishes. {STARTED}");
+                    let message =
+                        format!("{role} starts once the current file changes are done. {STARTED}");
                     return live.session.role_result(&call.receipt, &message, true);
                 }
                 match self.start_role(store, flow, request, live.id())? {
                     Ok(id) => {
-                        let message = format!("Started {role} as attempt_id={id}. {STARTED}");
+                        let message = format!("Started {role} (attempt_id={id}). {STARTED}");
                         live.session.role_result(&call.receipt, &message, true)
                     }
                     Err(report) => {

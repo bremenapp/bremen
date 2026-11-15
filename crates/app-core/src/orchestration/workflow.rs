@@ -259,7 +259,10 @@ pub enum Active {
     Command(i64),
 }
 
-pub(super) const QUEUED_INPUT: &str = "New user input is queued and will be delivered automatically when this turn ends. End this turn without retrying this call, then address the new input before finishing.";
+/// The Lead's call did not run because the user wrote again. Short and plain,
+/// since the Lead tends to repeat a refusal to the user.
+pub(super) const QUEUED_INPUT: &str =
+    "Not run: the user added to the request. End this turn now; their message comes next.";
 
 /// Implemented by the trusted application, never deserialized from model output.
 /// Command authorization must cover the exact invocation; cleanup evidence must
@@ -767,7 +770,8 @@ impl<H: Host> Runner<'_, H> {
         } else if live.attempt.parent_attempt.is_none()
             && store.pending_messages(live.attempt.task_id)? != 0
         {
-            Some(QUEUED_INPUT)
+            // The pool decides a finish; any other call waits for the message.
+            (call.name != crate::role_tools::FINISH).then_some(QUEUED_INPUT)
         } else {
             None
         };
@@ -956,7 +960,7 @@ pub(super) fn role_request(
 ) -> Result<ModelRequest> {
     ensure!(
         !flow.awaiting_team(),
-        "The user has not approved a team yet. Propose one with team_propose and end your turn; call roles after the approval."
+        "Not run: the team is not approved yet. Propose a team and end your turn; call roles once the user approves it."
     );
     ensure!(call.name == crate::role_tools::CALL, "Unknown team tool");
     let config = &crew.config;

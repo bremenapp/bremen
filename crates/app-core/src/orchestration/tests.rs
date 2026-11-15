@@ -1026,7 +1026,7 @@ fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read()
 }
 
 #[test]
-fn queued_input_finish_rejection_preserves_input_and_explains_automatic_delivery() -> Result<()> {
+fn queued_input_finish_rejection_preserves_input_without_naming_app_mechanics() -> Result<()> {
     let mut f = Fixture::try_new()?;
     f.store.send_message(
         f.flow.task_id,
@@ -1040,8 +1040,7 @@ fn queued_input_finish_rejection_preserves_input_and_explains_automatic_delivery
             .finish_workflow(&mut f.flow)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("delivered automatically when this turn ends"));
-        assert!(error.contains("without retrying this call"));
+        assert_eq!(error, super::workflow::QUEUED_INPUT);
         assert_eq!(f.store.pending_messages(f.flow.task_id)?, 1);
         assert_eq!(serde_json::to_value(&f.flow)?, before);
         assert_ne!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);

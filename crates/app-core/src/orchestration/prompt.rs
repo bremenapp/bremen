@@ -185,16 +185,17 @@ fn finished_reports(
             format!("{name} (attempt_id={})", role.attempt_id)
         })
         .collect();
-    running.extend(
-        flow.queued
-            .iter()
-            .map(|queued| format!("{} (queued work call)", queued.request.role)),
-    );
+    running.extend(flow.queued.iter().map(|queued| {
+        format!(
+            "{} (starts after the current file changes)",
+            queued.request.role
+        )
+    }));
     let running = if running.is_empty() {
         String::new()
     } else {
         format!(
-            "Still running: {}. Their reports arrive in a later input once no role is running.",
+            "Still working: {}. Their reports come in a later input.",
             running.join(", ")
         )
     };
@@ -212,7 +213,7 @@ pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Resul
     if crew.orchestrator.as_deref() == Some(assignment.role.as_str()) {
         parts.push("Delegate implementation, builds and tests to roles called with purpose=work. You are read-only and run no commands: verify a role's commands, exit codes and output with team_history. Call another role to verify only for an independent review or when the record lacks the evidence.".into());
         parts.push(CITE_CALLS.into());
-        parts.push("team_call starts a role in the background and returns at once. Call roles whose work is independent in the same turn so they work in parallel; work calls that change files run one at a time, in call order. Then end your turn: every report arrives as data in one later input, once no role is still running. Do not wait, sleep or poll for reports.".into());
+        parts.push("team_call starts a role and returns at once. Call roles whose work is independent in the same turn so they work in parallel; work calls that change files run one at a time, in call order. Then end your turn: the reports come as data together in one later input. Do not wait, sleep or poll for reports.".into());
         parts.push("Task completion protocol: when the requested work is complete and the evidence is checked, call team_finish before your final report. A prose report alone does not complete the task; it leaves the task waiting for the user. Do not ask for another user turn just to close completed work. Use team_ask only for a decision that blocks further work. After team_finish succeeds, give the final report without starting more work.".into());
         parts.push("Talk to the user only about their work and its results. Never mention tools, tool results, queued input, task state or any other way the app runs you. If a tool result says a call did not run, carry on without reporting it.".into());
     }
@@ -397,7 +398,7 @@ pub(super) fn build(
         if awaiting_team {
             push("completion", "This turn ends with team_propose. The work, and team_finish, come after the user approves the team.".into());
         } else if !chat && roles_working {
-            push("completion", "Roles are still working, so team_finish waits for their reports. Handle this input, then end your turn. Use team_ask only if a user decision blocks the work.".into());
+            push("completion", "Some roles are still working. Handle this input, then end your turn; give the final answer after their reports come in. Use team_ask only if a user decision blocks the work.".into());
         } else if !chat {
             push("completion", "Complete this turn's requested work, then call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
         }

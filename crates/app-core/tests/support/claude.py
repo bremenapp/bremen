@@ -268,6 +268,9 @@ for line in sys.stdin:
    import crew_fixture
    plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,m['message']['content'])
    time.sleep(plan.get('delay',0))
+   if plan.get('interim'):
+    # A streamed line first, so the host sees the turn running before any call.
+    send({'type':'stream_event','session_id':session,'event':{'delta':{'text':plan['interim']}}});time.sleep(0.5)
    if plan.get('rate_event'):
     send({'type':'rate_limit_event','rate_limit_info':plan['rate_event']})
    elif 'calls' in plan:

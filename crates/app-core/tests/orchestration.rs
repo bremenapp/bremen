@@ -591,7 +591,9 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
     assert_eq!(status, flow::Status::Completed, "{status:?}");
     let replies = results(&p, Provider::Codex)?;
     assert_eq!(replies.len(), 2, "{replies:#?}");
-    assert!(replies[0].to_string().contains("works in the background"));
+    assert!(replies[0]
+        .to_string()
+        .contains("Its report comes to you as data"));
     assert!(evidence(&p, Provider::Codex, "crew-inputs")?.contains("Plain implementation report"));
     // The Lead runs without Codex subagents or a shell; the role keeps both,
     // with subagents behind the resume_agent hook.
@@ -865,13 +867,19 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
         assert_eq!(status, flow::Status::Completed, "{which:?}: {status:?}");
         let replies = results(&p, which)?;
         assert_eq!(replies.len(), 6, "{which:?}: {replies:#?}");
-        // team_finish waits while the second work call runs.
+        // A finish while the second work call runs is noted, not refused.
         assert_eq!(
             replies
                 .iter()
                 .map(|r| succeeded(which, r))
                 .collect::<Vec<_>>(),
-            vec![true, true, true, true, false, true],
+            vec![true, true, true, true, true, true],
+            "{which:?}: {replies:#?}"
+        );
+        assert!(
+            replies[4]
+                .to_string()
+                .contains("Noted. The remaining reports"),
             "{which:?}: {replies:#?}"
         );
         let workflow = p.store.workflow(p.task.id)?.unwrap();
@@ -913,6 +921,107 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
             e.payload,
             Some(app_core::timeline::TimelinePayload::RoleCall { .. })
         )));
+    }
+    Ok(())
+}
+
+/// Text the Lead might repeat to the user must not describe how the app runs it.
+fn plain(text: &str) {
+    for word in ["queue", "tool", "revision", "blocked", "background"] {
+        assert!(!text.to_lowercase().contains(word), "{text}");
+    }
+}
+
+#[test]
+fn a_finish_while_roles_work_is_noted_and_the_woken_lead_finishes() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"verification","read_only"),{"name":"team_finish","arguments":{}}],"text":"Started"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
+                ],
+                "verification":[{"text":"Checked","delay":1.0}]
+            }),
+        )?;
+        let status = models.advance(&mut p, &mut Host::new())?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let replies = results(&p, which)?;
+        assert_eq!(replies.len(), 3, "{which:?}: {replies:#?}");
+        // The early finish succeeds without closing the task, in plain words.
+        assert!(succeeded(which, &replies[1]), "{which:?}: {replies:#?}");
+        let noted = replies[1].to_string();
+        assert!(
+            noted.contains("remaining reports come in your next input"),
+            "{noted}"
+        );
+        plain(&noted);
+        let leads = p
+            .store
+            .report(p.task.id)?
+            .attempts
+            .iter()
+            .filter(|a| a.attempt.parent_attempt.is_none())
+            .count();
+        assert_eq!(leads, 2, "{which:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_finish_after_the_user_wrote_again_is_noted_and_the_message_comes_next() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"interim":"Working on it","calls":[{"name":"team_title","arguments":{"title":"Tiny shop"}},{"name":"team_finish","arguments":{}}],"text":"Done"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true}
+                ]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.queue_to_lead = Some(p.db.clone());
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let replies = results(&p, which)?;
+        for reply in &replies {
+            plain(&reply.to_string());
+        }
+        if which == Provider::Claude {
+            // Claude's turn stops at the next safe point, before its calls
+            // are answered, so there is nothing to refuse.
+            assert_eq!(replies.len(), 1, "{replies:#?}");
+        } else {
+            assert_eq!(replies.len(), 3, "{replies:#?}");
+            // Other calls do not run, and say so plainly.
+            assert!(!succeeded(which, &replies[0]), "{replies:#?}");
+            assert!(replies[0]
+                .to_string()
+                .contains("the user added to the request"));
+            // The finish needs no refusal: the message starts the next turn.
+            assert!(succeeded(which, &replies[1]), "{replies:#?}");
+            assert!(replies[1]
+                .to_string()
+                .contains("answer their message before finishing"));
+        }
+        // The user's message starts the next turn, and that turn finishes.
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Also mention the prices"),
+            "{which:?}: {inputs}"
+        );
     }
     Ok(())
 }
@@ -999,7 +1108,7 @@ fn roles_called_together_work_in_parallel_and_the_lead_wakes_once_with_both_repo
         let replies = results(&p, which)?;
         assert_eq!(replies.len(), 3, "{which:?}: {replies:#?}");
         assert!(replies[..2].iter().all(|r| succeeded(which, r)
-            && r.to_string().contains("works in the background")
+            && r.to_string().contains("Its report comes to you as data")
             && !r.to_string().contains("findings")));
         let report = p.store.report(p.task.id)?;
         let roles: Vec<_> = report
@@ -1071,11 +1180,18 @@ fn work_calls_queue_behind_the_running_writer_in_call_order() -> Result<()> {
         );
         let replies = results(&p, which)?;
         assert!(
-            replies[1].to_string().contains("Queued"),
+            replies[1]
+                .to_string()
+                .contains("starts once the current file changes are done"),
             "{which:?}: {replies:#?}"
         );
-        // team_finish waits while a role works.
-        assert!(!succeeded(which, &replies[2]), "{which:?}: {replies:#?}");
+        // A finish while a role works is noted; the task closes later.
+        assert!(
+            replies[2]
+                .to_string()
+                .contains("Noted. The remaining reports"),
+            "{which:?}: {replies:#?}"
+        );
         let report = p.store.report(p.task.id)?;
         let roles: Vec<_> = report
             .attempts
