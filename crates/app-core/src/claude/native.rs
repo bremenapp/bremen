@@ -391,6 +391,37 @@ fn clipped(text: &str) -> String {
     text[..end].into()
 }
 
+/// Hook events whose long runs Claude Code reports with a heartbeat.
+const HEARTBEAT_HOOKS: [&str; 7] = [
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+    "PreCompact",
+    "PostCompact",
+];
+
+/// Since 2.1.323 Claude Code beats on a long hook as
+/// `hook-<event>-<run id>-heartbeat-<n>` with `heartbeat: true`, the event as
+/// `tool_name` and the hook run (not a tool) as parent. It reports elapsed
+/// time only and can arrive before `init`.
+fn is_hook_heartbeat(value: &Value, id: &str, parent: Option<&str>) -> bool {
+    let (Some(parent), Some(event)) = (parent, value.get("tool_name").and_then(Value::as_str))
+    else {
+        return false;
+    };
+    value.get("heartbeat").and_then(Value::as_bool) == Some(true)
+        && HEARTBEAT_HOOKS.contains(&event)
+        && id
+            .strip_prefix("hook-")
+            .and_then(|rest| rest.strip_prefix(event))
+            .and_then(|rest| rest.strip_prefix('-'))
+            .and_then(|rest| rest.strip_prefix(parent))
+            .and_then(|rest| rest.strip_prefix("-heartbeat-"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl ClaudeAttempt {
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<bool> {
         if self.state.turn_status != Some(TurnStatus::Running)
@@ -892,6 +923,9 @@ impl ClaudeAttempt {
         });
         if heartbeat.is_some_and(|tool| !self.turn_closed() && self.native.tools.contains_key(tool))
         {
+            return Ok(());
+        }
+        if !self.turn_closed() && is_hook_heartbeat(value, id, parent) {
             return Ok(());
         }
         let tool = self.native.tools.get(id);

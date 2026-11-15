@@ -770,6 +770,26 @@ fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
                     &json!({"session_id":s.state.session_id,"tool_use_id":"untracked"})
                 )
                 .is_err());
+            // A long hook beats under its own run id, which is not a tool.
+            let hook = |id: &str, event: &str, beat: bool| {
+                json!({"session_id":s.state.session_id,"tool_use_id":id,"parent_tool_use_id":"run-1",
+                    "tool_name":event,"elapsed_time_seconds":30,"heartbeat":beat})
+            };
+            s.native_progress(&hook(
+                "hook-UserPromptSubmit-run-1-heartbeat-0",
+                "UserPromptSubmit",
+                true,
+            ))
+            .unwrap();
+            for (id, event, beat) in [
+                ("hook-UserPromptSubmit-run-1-heartbeat-0", "UserPromptSubmit", false),
+                ("hook-SessionStart-run-1-heartbeat-0", "SessionStart", true),
+                ("hook-Stop-run-1-heartbeat-0", "PreToolUse", true),
+                ("hook-Stop-run-2-heartbeat-0", "Stop", true),
+                ("hook-Stop-run-1-heartbeat-", "Stop", true),
+            ] {
+                assert!(s.native_progress(&hook(id, event, beat)).is_err(), "{id}");
+            }
         } else if kind == "missing" || kind == "late" {
             s.state.turn_status = Some(TurnStatus::Completed);
             if kind == "late" {
