@@ -105,14 +105,18 @@ impl Fixture {
             instructions: "Inspect".into(),
             attempt_id: self.flow.calls.len() as i64 + 1,
             report: Some("Observed files".into()),
+            undelivered: false,
         });
         Ok(())
     }
+    /// A team Lead runs read-only, as `Runner::launch` admits it.
     fn parent(&mut self) -> Result<Attempt> {
         self.store.claim_workflow(&mut self.flow)?;
+        let mut lead = self.flow.source.clone();
+        lead.purpose = Purpose::ReadOnly;
         self.store.start_attempt_in_workflow(
             self.flow.task_id,
-            self.flow.source.assignment(self.flow.crew),
+            lead.assignment(self.flow.crew),
             &self.policy,
             &self.quota,
             "Lead",
@@ -322,40 +326,52 @@ fn finish_preserves_the_leads_judgment_after_more_work_or_changed_files() -> Res
 }
 
 #[test]
-fn nested_role_returns_lease_only_after_confirmed_cleanup() -> Result<()> {
+fn roles_share_the_lead_lease_and_only_one_writer_runs() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
     let child = f.child(parent.id)?;
     assert_eq!(child.parent_attempt, Some(parent.id));
-    assert!(store::owns_lease(&f.store.db, &parent).is_err());
-    assert!(f.child(parent.id).is_err());
+    store::owns_lease(&f.store.db, &parent)?;
+    store::owns_lease(&f.store.db, &child)?;
+    // The child writes, so a second work call has to wait for it.
+    assert!(f.child(parent.id).unwrap_err().is::<store::WriterBusy>());
     assert!(f.child(child.id).is_err());
+    // The Lead's turn may end while its role keeps working.
+    f.store
+        .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
+    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Running);
     let mut unknown = stopped();
     unknown.owned_processes_stopped = false;
     f.store
         .finish_attempt(child.id, Outcome::Succeeded, unknown)?;
-    assert!(store::owns_lease(&f.store.db, &parent).is_err());
+    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Blocked);
+    store::owns_lease(&f.store.db, &child)?;
     f.store.reconcile_stop(child.id, stopped())?;
-    store::owns_lease(&f.store.db, &parent)?;
-    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Running);
-    f.store
-        .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
+    assert!(store::owns_lease(&f.store.db, &child).is_err());
     assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Waiting);
     Ok(())
 }
 
 #[test]
-fn nested_cancel_propagates_to_lead_and_new_input_blocks_admission() -> Result<()> {
+fn a_stopped_role_leaves_its_lead_running_and_a_task_stop_reaches_every_execution() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
     let child = f.child(parent.id)?;
     f.store
         .finish_attempt(child.id, Outcome::Cancelled, stopped())?;
-    assert_eq!(
-        f.store.attempt(parent.id)?.stop_requested,
-        Some(Outcome::Cancelled)
-    );
-    assert!(f.child(parent.id).is_err());
+    assert_eq!(f.store.attempt(parent.id)?.stop_requested, None);
+    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Running);
+    let second = f.child(parent.id)?;
+    f.store.cancel_task(f.flow.task_id)?;
+    for id in [parent.id, second.id] {
+        assert_eq!(
+            f.store.attempt(id)?.stop_requested,
+            Some(Outcome::Cancelled)
+        );
+    }
+    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Stopping);
+    f.store
+        .finish_attempt(second.id, Outcome::Cancelled, stopped())?;
     f.store
         .finish_attempt(parent.id, Outcome::Cancelled, stopped())?;
     assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Interrupted);
@@ -416,18 +432,12 @@ fn a_new_lead_gets_plain_reports_while_a_resumed_lead_keeps_its_context() -> Res
 fn role_inputs_apply_the_current_report_contract_without_rewriting_instructions() -> Result<()> {
     let f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
-    let index = crew
-        .config
-        .roles
-        .iter()
-        .position(|r| r.id == "implementation")
-        .unwrap();
     let instructions = "Inspect src/例.rs\nKeep the exact names and commands.\n";
     for purpose in [Purpose::ReadOnly, Purpose::Review, Purpose::Work] {
         let call = crate::role_tools::Call {
             receipt: json!(1),
-            name: format!("team_role_{index}"),
-            arguments: json!({"instructions":instructions,"purpose":purpose}),
+            name: crate::role_tools::CALL.into(),
+            arguments: json!({"role":"implementation","instructions":instructions,"purpose":purpose}),
         };
         let request = workflow::role_request(&crew, &f.flow, &call)?;
         assert_eq!(request.instructions, instructions);
@@ -945,7 +955,7 @@ fn lead_input_carries_a_direct_exchange_once_then_restores_it_with_reports() -> 
 }
 
 #[test]
-fn stopping_one_role_resumes_its_lead_after_cleanup_and_task_stop_wins() -> Result<()> {
+fn stopping_one_role_keeps_the_lead_and_task_stop_wins() -> Result<()> {
     for stop_task in [false, true] {
         let mut f = Fixture::try_new()?;
         let parent = f.parent()?;
@@ -953,11 +963,12 @@ fn stopping_one_role_resumes_its_lead_after_cleanup_and_task_stop_wins() -> Resu
         assert!(f.store.stop_role(f.flow.task_id, parent.id).is_err());
         f.store.stop_role(f.flow.task_id, child.id)?;
         assert!(f.store.stop_role(f.flow.task_id, child.id).is_err());
+        assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Running);
         let mut incomplete = stopped();
         incomplete.owned_processes_stopped = false;
         f.store
             .finish_attempt(child.id, Outcome::Cancelled, incomplete)?;
-        assert!(store::owns_lease(&f.store.db, &parent).is_err());
+        store::owns_lease(&f.store.db, &parent)?;
         if stop_task {
             f.store.cancel_task(f.flow.task_id)?;
         }
@@ -977,6 +988,14 @@ fn stopping_one_role_resumes_its_lead_after_cleanup_and_task_stop_wins() -> Resu
             },
             stopped(),
         )?;
+        assert_eq!(
+            f.store.task(f.flow.task_id)?.state,
+            if stop_task {
+                TaskState::Interrupted
+            } else {
+                TaskState::Waiting
+            }
+        );
     }
     Ok(())
 }
@@ -1206,7 +1225,7 @@ fn restored_files_continue_with_a_notice_once_per_lead_and_writer_conversation()
 }
 
 #[test]
-fn team_call_resolves_one_team_role_by_id_or_name_and_keeps_legacy_calls() -> Result<()> {
+fn team_call_resolves_one_team_role_by_id_or_name() -> Result<()> {
     let f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let call = |name: &str, role: &str| crate::role_tools::Call {
@@ -1228,21 +1247,12 @@ fn team_call_resolves_one_team_role_by_id_or_name_and_keeps_legacy_calls() -> Re
     let mut twice = crew.clone();
     twice.config.roles[2].name = "Coding".into();
     assert!(workflow::role_request(&twice, &f.flow, &call(tool, "Coding")).is_err());
-    // A session started before team_call still calls roles by position.
-    let index = crew
-        .config
-        .roles
-        .iter()
-        .position(|r| r.id == "verification")
-        .unwrap();
-    let legacy = crate::role_tools::Call {
+    let other = crate::role_tools::Call {
         receipt: json!(1),
-        name: format!("team_role_{index}"),
-        arguments: json!({"instructions":"Check it","purpose":"review"}),
+        name: "team_role_0".into(),
+        arguments: json!({"role":"verification","instructions":"Check it","purpose":"review"}),
     };
-    assert_eq!(request(legacy)?.role, "verification");
-    assert!(crate::role_tools::legacy_index("team_role_").is_none());
-    assert!(crate::role_tools::legacy_index("team_role_x1").is_none());
+    assert!(request(other).is_err());
     Ok(())
 }
 

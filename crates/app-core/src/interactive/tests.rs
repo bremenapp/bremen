@@ -429,6 +429,10 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
         "INSERT INTO leases VALUES(?1,?2,1)",
         params![task.workspace.to_string_lossy(), task.id],
     )?;
+    original
+        .store
+        .db
+        .execute("INSERT INTO lease_holders VALUES(1,?1)", params![task.id])?;
     original.store.db.execute("INSERT INTO provider_states VALUES(1,?1)", [json!({"turn_status":"Running","turn_id":"before-crash","plan":[["Inspect", "inProgress"]]}).to_string()])?;
     flow["active"] = json!({"Model":1});
     original.store.db.execute(

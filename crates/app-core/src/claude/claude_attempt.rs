@@ -1031,29 +1031,6 @@ pub struct ClaudeAttempt {
     pub(super) _runtime: tempfile::TempDir,
 }
 impl ClaudeAttempt {
-    pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
-        store.refresh_policy(
-            store.attempt(self.state.attempt_id)?.task_id,
-            &mut self.policy,
-        )?;
-        self.refresh_quota_observation(store)?;
-        match self
-            .state
-            .quota
-            .authorize(&self.assignment, &self.policy, now()?)
-        {
-            // The running Lead may have waited on a role longer than the usage
-            // freshness window. Its next poll retries incomplete metadata.
-            Err(error)
-                if !self.state.quota.blocked
-                    && error.is::<crate::policy::QuotaRefreshRequired>() =>
-            {
-                Ok(())
-            }
-            result => result,
-        }
-    }
-
     pub(crate) fn tool_result(&mut self, receipt: &Value, text: &str, success: bool) -> Result<()> {
         wire::tool_reply(
             &mut self.wire,

@@ -100,7 +100,9 @@ pub struct Snapshot {
     pub requesting_role: Option<crate::RoleIdentity>,
     pub queued_requests: usize,
     pub running_commands: Vec<crate::RunningCommand>,
-    pub running_role: Option<crate::RunningRole>,
+    /// Role calls working beside the Lead, oldest first.
+    pub running_roles: Vec<crate::RunningRole>,
+    pub queued_roles: Vec<crate::QueuedRole>,
     pub status: Option<String>,
     pub lead_stop_reason: Option<crate::LeadStopReason>,
     pub can_run: bool,
@@ -407,14 +409,19 @@ impl TaskController {
             && flow.active.is_none()
             && matches!(task.state, TaskState::Ready | TaskState::Waiting);
         let limit = store.limit_question(self.task_id)?;
-        let question = if idle && limit.is_none() && flow.workspace_conflict.is_none() {
-            match &flow.action {
-                flow::Action::Ask { question } => Some(question.clone()),
-                _ => None,
-            }
-        } else {
-            None
-        };
+        // The Lead's question can be answered while only its roles still work.
+        let roles_only =
+            !state.closed && !state.cancelling && crate::store::roles_only(&store.db, &task)?;
+        let roles_working = state.running && !state.cancelling;
+        let question =
+            if (idle || roles_only) && limit.is_none() && flow.workspace_conflict.is_none() {
+                match &flow.action {
+                    flow::Action::Ask { question } => Some(question.clone()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
         Ok(Snapshot {
             session: self.session.clone(),
             revision: state.revision,
@@ -422,10 +429,15 @@ impl TaskController {
             running: state.running,
             retrying_connection: state.retrying_connection,
             connection_retry_at_ms: state.connection_retry_at_ms,
-            running_role: if state.running && !state.cancelling {
-                store.running_role(self.task_id)?
+            running_roles: if roles_working {
+                store.running_roles(self.task_id)?
             } else {
-                None
+                Vec::new()
+            },
+            queued_roles: if roles_working {
+                store.queued_roles(self.task_id, &flow.queued)?
+            } else {
+                Vec::new()
             },
             lead_stop_reason: if (state.running && !state.retrying_connection)
                 || limit.is_some()

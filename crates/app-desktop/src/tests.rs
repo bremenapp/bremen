@@ -829,15 +829,6 @@ fn web_panel_fixture() -> Result<()> {
         )?);
     }
     let crew = host.store.task_crew_revision(tasks[0].id)?;
-    let tool = |name: &str| {
-        let index = crew
-            .config
-            .roles
-            .iter()
-            .position(|r| r.name == name)
-            .unwrap();
-        format!("team_role_{index}")
-    };
     let coding = crew
         .config
         .roles
@@ -857,14 +848,14 @@ fn web_panel_fixture() -> Result<()> {
                     {"id":"notes","text":"Write the notes","done":false,"running":true,"role_id":coding},
                     {"id":"review","text":"Review the change","done":false}],
                     "decisions":[{"text":"Previews stay inside the workspace","source_role_id":coding}]}},
-                {"name":tool("Coding"),"arguments":{"instructions":"Write probe.html.","purpose":"work"}},
-                {"name":tool("Coding"),"arguments":{"instructions":"Write notes.md.","purpose":"work"}},
-                {"name":tool("Review"),"arguments":{"instructions":"Read the change without editing files.","purpose":"read_only"}},
-                {"name":"team_finish","arguments":{}}
+                {"name":"team_call","arguments":{"role":"Coding","instructions":"Write probe.html.","purpose":"work"}}
             ]},
             {"text":"Added probe.html.", "write":{"path":"probe.html","content":IPC_PROBE},"preapproved":true},
+            {"text":"Notes next.", "calls":[{"name":"team_call","arguments":{"role":"Coding","instructions":"Write notes.md.","purpose":"work"}}]},
             {"text":"Added notes.md.", "write":{"path":"notes.md","content":"# Notes\n\nThe preview reads **Markdown** with `code` and a list:\n\n- one\n- two\n"},"preapproved":true},
-            {"text":"The files read as expected. See `probe.html:3` and notes.md."}
+            {"text":"Review reads them.", "calls":[{"name":"team_call","arguments":{"role":"Review","instructions":"Read the change without editing files.","purpose":"read_only"}}]},
+            {"text":"The files read as expected. See `probe.html:3` and notes.md."},
+            {"text":"Done.", "calls":[{"name":"team_finish","arguments":{}}]}
         ]))?,
     )?;
     for task in &tasks {
@@ -884,16 +875,16 @@ fn web_panel_fixture() -> Result<()> {
     fs::write(
         &workflow,
         serde_json::to_vec(&json!([
-            {"text":"Coding drafts two looks first.", "calls":[
-                {"name":tool("Coding"),"arguments":{"instructions":"Write draft-a.html.","purpose":"work"}},
-                {"name":tool("Coding"),"arguments":{"instructions":"Write draft-b.svg.","purpose":"work"}},
+            {"text":"Coding drafts two looks first.", "calls":[{"name":"team_call","arguments":{"role":"Coding","instructions":"Write draft-a.html.","purpose":"work"}}]},
+            {"text":"Wrote the drafts.", "write":{"path":"draft-a.html","content":"<!doctype html><title>A</title><body style=\"margin:0;font:48px system-ui;background:#f3efe6\"><div style=\"padding:60px\"><h1>Paper card</h1><p>A wide page laid out at 1200px.</p><a href=\"draft-b.svg\">Link to draft B</a></div></body>"},"preapproved":true},
+            {"text":"Draft B next.", "calls":[{"name":"team_call","arguments":{"role":"Coding","instructions":"Write draft-b.svg.","purpose":"work"}}]},
+            {"text":"Wrote draft B.", "write":{"path":"draft-b.svg","content":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 120\"><rect width=\"200\" height=\"120\" fill=\"#18191C\"/><circle cx=\"100\" cy=\"60\" r=\"30\" fill=\"#D9B26B\"/></svg>"},"preapproved":true},
+            {"text":"Both drafts are ready.", "calls":[
                 {"name":"team_ask","arguments":{"question":"Which look should the card use?","options":[
                     {"label":"Paper","description":"Light card on the sheet","preview":"draft-a.html"},
                     {"label":"Ink","description":"Dark mark","preview":"draft-b.svg"},
                     {"label":"Neither","description":"Keep the current card"}],"recommended":0}}
-            ]},
-            {"text":"Wrote the drafts.", "write":{"path":"draft-a.html","content":"<!doctype html><title>A</title><body style=\"margin:0;font:48px system-ui;background:#f3efe6\"><div style=\"padding:60px\"><h1>Paper card</h1><p>A wide page laid out at 1200px.</p><a href=\"draft-b.svg\">Link to draft B</a></div></body>"},"preapproved":true},
-            {"text":"Wrote draft B.", "write":{"path":"draft-b.svg","content":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 120\"><rect width=\"200\" height=\"120\" fill=\"#18191C\"/><circle cx=\"100\" cy=\"60\" r=\"30\" fill=\"#D9B26B\"/></svg>"},"preapproved":true}
+            ]}
         ]))?,
     )?;
     host.dispatch(Request::OpenTask {

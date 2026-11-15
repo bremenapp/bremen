@@ -790,7 +790,10 @@ fn capture_cannot_save_after_losing_its_execution_lease() {
         let _hook = CaptureHook::install(move || {
             writer
                 .db
-                .execute("DELETE FROM leases WHERE task_id=?1", [task.id])
+                .execute_batch(&format!(
+                    "DELETE FROM lease_holders WHERE task_id={0}; DELETE FROM leases WHERE task_id={0};",
+                    task.id
+                ))
                 .unwrap();
         });
         if let Some(a) = a {

@@ -320,7 +320,7 @@ fn changed_checkpoint_identity_lease_or_process_cannot_release_an_attempt() {
             2 => {
                 writer
                     .db
-                    .execute("DELETE FROM leases WHERE attempt_id=?1", [id])
+                    .execute("DELETE FROM lease_holders WHERE attempt_id=?1", [id])
                     .unwrap();
             }
             _ => {

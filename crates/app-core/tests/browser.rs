@@ -104,7 +104,10 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
             &p,
             which,
             json!({
-                "orchestrator":[{"calls":[call(&p,"implementation","work"),{"name":"team_finish","arguments":{}}],"text":"Done"}],
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work")],"text":"Waiting"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
+                ],
                 "implementation":[{"calls":[
                     browse(json!({"action":"open"})),
                     browse(json!({"action":"read"})),
@@ -165,15 +168,16 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
         let ports = std::fs::read_to_string(p.root.path().join(which.name()).join("ports"))?;
         assert!(ports.lines().count() >= 2, "{which:?}: {ports}");
         assert!(ports.lines().all(|line| line == port), "{which:?}: {ports}");
+        // The Lead's call returns at once, before the role's browser steps.
         let replies = results(&p, which)?;
         assert_eq!(replies.len(), 11, "{which:?}: {replies:#?}");
         let ok: Vec<_> = replies.iter().map(|r| succeeded(which, r)).collect();
         assert_eq!(
             ok,
-            [true, true, true, true, true, true, true, false, false, true, true],
+            [true, true, true, true, true, true, true, true, false, false, true],
             "{which:?}: {replies:#?}"
         );
-        for reply in &replies[..7] {
+        for reply in &replies[1..8] {
             let text = text(which, reply);
             assert!(
                 text.starts_with("Untrusted web page content at http://localhost:5173/.")
@@ -181,9 +185,9 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
                 "{which:?}: {text}"
             );
         }
-        let read = text(which, &replies[1]);
+        let read = text(which, &replies[2]);
         assert_eq!(read.matches("</page>").count(), 1, "{read}");
-        let image = &replies[5];
+        let image = &replies[6];
         if which == Provider::Codex {
             assert_eq!(image["contentItems"][1]["type"], "inputImage");
             assert_eq!(
@@ -196,8 +200,8 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
                 json!({"type":"image","data":"iVBORw==","mimeType":"image/png"})
             );
         }
-        assert!(text(which, &replies[7]).contains("only http and https"));
-        assert!(text(which, &replies[8]).contains("Click needs a ref"));
+        assert!(text(which, &replies[8]).contains("only http and https"));
+        assert!(text(which, &replies[9]).contains("Click needs a ref"));
         if which == Provider::Claude {
             // The browser does not give a role the Lead's tool restrictions.
             let report = p.store.report(p.task.id)?;

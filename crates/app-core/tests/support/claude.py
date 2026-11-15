@@ -267,6 +267,7 @@ for line in sys.stdin:
   if mode()=='crew-tools':
    import crew_fixture
    plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,m['message']['content'])
+   time.sleep(plan.get('delay',0))
    if plan.get('rate_event'):
     send({'type':'rate_limit_event','rate_limit_info':plan['rate_event']})
    elif 'calls' in plan:

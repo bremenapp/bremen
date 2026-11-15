@@ -51,7 +51,6 @@ pub(super) struct NativeState {
     // Keep task and delegation IDs together for late informational frames.
     pub(super) retired_children: VecDeque<(String, String)>,
     pub(super) stop_requests: BTreeMap<String, String>,
-    pub(super) next_order: u64,
 }
 pub(super) struct Tool {
     pub(super) name: String,
@@ -59,8 +58,6 @@ pub(super) struct Tool {
     pub(super) permission: Option<bool>,
     pub(super) run: Option<AgentToolRun>,
     pub(super) parent: Option<String>,
-    // Position among the tool requests Claude sent, in its execution order.
-    pub(super) order: u64,
     // Bremen sent `stop_task` for this tool's background task. Unlike
     // `stop_requests`, it outlives the acknowledgment until the task ends.
     pub(super) stopped: bool,
@@ -395,30 +392,6 @@ fn clipped(text: &str) -> String {
 }
 
 impl ClaudeAttempt {
-    pub(crate) fn role_boundary_ready(&self) -> bool {
-        // Claude runs a message's tools in order and sends a crew call only when
-        // it reaches it, so the call and tools listed after it have not started.
-        let call = self.tools.pending.front().and_then(|call| {
-            let name = format!("mcp__app_team__{}", call.name);
-            self.native
-                .tools
-                .values()
-                .find(|tool| {
-                    tool.name == name && tool.parent.is_none() && tool.input == call.arguments
-                })
-                .map(|tool| tool.order)
-        });
-        self.native.tools.values().all(|tool| {
-            call.is_some_and(|order| tool.order >= order)
-                || tool.permission == Some(false)
-                || tool
-                    .name
-                    .strip_prefix("mcp__app_team__")
-                    .is_some_and(|name| self.tools.contains(name))
-        }) && self.native.background.is_empty()
-            && self.native.unlinked_tasks.is_empty()
-    }
-
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<bool> {
         if self.state.turn_status != Some(TurnStatus::Running)
             || self.state.protocol_failed
@@ -610,10 +583,6 @@ impl ClaudeAttempt {
                     permission: None,
                     run,
                     parent: parent.clone(),
-                    order: {
-                        self.native.next_order += 1;
-                        self.native.next_order
-                    },
                     stopped: false,
                 },
             );

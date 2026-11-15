@@ -787,34 +787,15 @@ impl Event {
     }
 }
 impl NativeSession {
-    pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
-        match self {
-            Self::Codex(run, _) => run.before_role_result(store),
-            Self::Claude(run, _) => run.before_role_result(store),
-        }
-    }
-
     pub(crate) fn take_role_call(
         &mut self,
         store: &mut Store,
     ) -> Result<Option<crate::role_tools::Call>> {
         match self {
             Self::Codex(run, _) => run.take_role_call(store),
-            // Only a role session waits for the lead's native tools. Claude runs
-            // a batch's tools in order, so holding the lead's own title, ask or
-            // finish behind a later tool in the same batch would never resolve.
-            Self::Claude(run, _) => {
-                let lead_tool = run
-                    .tools
-                    .pending
-                    .front()
-                    .is_some_and(|call| !call.name.starts_with("team_role_"));
-                Ok(if lead_tool || run.role_boundary_ready() {
-                    run.tools.pending.pop_front()
-                } else {
-                    None
-                })
-            }
+            // A role call returns at once, so it never holds the batch's
+            // later tools; Claude runs them in order after its result.
+            Self::Claude(run, _) => Ok(run.tools.pending.pop_front()),
         }
     }
     pub(crate) fn role_result(

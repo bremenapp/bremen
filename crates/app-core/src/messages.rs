@@ -62,18 +62,16 @@ pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
         .try_into()?)
 }
 
-/// New input stops the Lead and its role calls at a safe boundary. A direct
-/// turn is the user's own short exchange, so later input waits for it instead.
-/// A message to a role call never refuses a Lead turn: it stops the Lead at
-/// its next role call instead (`QUEUED_INPUT`).
+/// New input stops the Lead at a safe boundary. Role calls keep working: the
+/// Lead reads the input beside them, and a message to a call waits for it to
+/// end. A direct turn is the user's own short exchange, so later input waits
+/// for it too. A message to a role call never refuses a Lead turn: it stops
+/// the Lead at its next role call instead (`QUEUED_INPUT`).
 pub(crate) fn blocking(db: &Connection, attempt: &crate::Attempt) -> Result<usize> {
-    if attempt.question_for.is_some() {
+    if attempt.question_for.is_some() || attempt.parent_attempt.is_some() {
         return Ok(0);
     }
-    if attempt.parent_attempt.is_none() {
-        return pending_to_lead(db, attempt.task_id);
-    }
-    pending(db, attempt.task_id)
+    pending_to_lead(db, attempt.task_id)
 }
 
 /// The Lead has applied messages it has not received yet; they go first.
@@ -465,14 +463,18 @@ pub(crate) fn insert(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let flow: serde_json::Value = serde_json::from_str(&data)?;
+        let task = store::task(tx, task_id)?;
+        // The Lead may ask while its roles still work.
+        let lead_idle = (flow["active"].is_null()
+            && matches!(
+                task.state,
+                crate::TaskState::Ready | crate::TaskState::Waiting
+            ))
+            || store::roles_only(tx, &task)?;
         ensure!(
             current == revision
-                && flow["active"].is_null()
-                && (flow["action"]["kind"] == "ask" || limit.is_some())
-                && matches!(
-                    store::task(tx, task_id)?.state,
-                    crate::TaskState::Ready | crate::TaskState::Waiting
-                ),
+                && lead_idle
+                && (flow["action"]["kind"] == "ask" || limit.is_some()),
             StaleMessageQuestion
         );
         Some(if let Some(limit) = &limit {

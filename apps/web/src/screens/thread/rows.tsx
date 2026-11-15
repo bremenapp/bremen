@@ -9,7 +9,7 @@ import { basename, clock, counted } from "../../app/format";
 import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
-import type { BlockingProblem, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
+import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
 import { Button, Chevron, Copyable, CopyButton, Icon, useNow } from "../../ui/common";
 import { DiffView } from "../../ui/DiffView";
 import { Folded } from "../../ui/Folded";
@@ -146,7 +146,7 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold }: {
 }) {
   const failed = branch.endReason === "error";
   // The Lead's instructions; the core falls back to the role's name without them.
-  const first = branch.title.split("\n").find((line) => line !== "");
+  const first = firstLine(branch.title);
   const ask = first && first !== branch.role ? first : null;
   const report = summary && !failed ? summary : branch.summary;
   const approvals = approvalSummary(branch);
@@ -229,6 +229,30 @@ function CaughtLine({ problem }: { problem: BlockingProblem }) {
           <DiffView patch={patch} />
         </div>
       ) : null}
+    </div>
+  );
+}
+
+// The request a role row shows, as BranchView's product decision says.
+function firstLine(text: string): string | undefined {
+  return text.split("\n").find((line) => line !== "");
+}
+
+// A work call that starts when the role changing files finishes; it has no
+// conversation yet, so nothing opens.
+export function QueuedView({ call }: { call: QueuedRoleData }) {
+  const name = call.role?.name ?? "Role";
+  const first = firstLine(call.instructions);
+  return (
+    <div class="relay continuing queued">
+      <span class="relay-tile"><RoleTile symbol={call.role?.symbol ?? "sparkles"} size={22} /></span>
+      <div class="relay-body">
+        <div class="relay-ask">
+          <span class="relay-role">{name}</span>
+          {first ? <span class="relay-question">{`  ${first}`}</span> : null}
+        </div>
+        <div class="relay-live"><span class="relay-doing">Starts after the current file changes</span></div>
+      </div>
     </div>
   );
 }

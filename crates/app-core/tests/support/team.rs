@@ -87,13 +87,14 @@ impl flow::Host for Host {
     fn activity(&mut self, activity: flow::Activity<'_>) {
         use flow::{Activity, ProviderEvent};
         if let (Some((path, original)), Activity::Assigned(attempt)) =
-            (&self.probe_question, &activity)
+            (self.probe_question.clone(), &activity)
         {
             if attempt.question_for.is_some() {
+                self.probe_question = None;
                 // A second message during a direct turn waits for it.
-                let mut store = app_core::Store::open(path).unwrap();
+                let mut store = app_core::Store::open(&path).unwrap();
                 assert!(store
-                    .send_message_to(attempt.task_id, "while-running", "While running", *original)
+                    .send_message_to(attempt.task_id, "while-running", "While running", original)
                     .unwrap());
             }
         }
