@@ -145,7 +145,7 @@ if [ -n "$all" ]; then
   if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
 
   step docs ./scripts/check-docs.sh
-  step context-report python3 scripts/analyze-claude-context.py --self-test
+  step task-records python3 scripts/analyze-task.py --self-test
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -207,7 +207,7 @@ for path in $changed; do
 done
 
 step docs ./scripts/check-docs.sh
-step context-report python3 scripts/analyze-claude-context.py --self-test
+step task-records python3 scripts/analyze-task.py --self-test
 if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'Nothing to check: no code changed from origin/main. Run with --all for every check.'
   exit 0
