@@ -450,6 +450,9 @@ export const TimelineCheck = obj({
 });
 export type TimelineCheck = Infer<typeof TimelineCheck>;
 
+// In the order a role call's line counts them.
+export const APPROVAL_OUTCOMES = ["allowed", "declined", "cancelled", "withdrawn"] as const;
+export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
 export type TrunkBlock =
   | { readonly prose: { readonly id: string; readonly text: string; readonly streaming: boolean; readonly interrupted: boolean; readonly author?: ProseAuthor | null } }
   // Seconds stay nil when the provider gave no observed start and end.
@@ -458,6 +461,12 @@ export type TrunkBlock =
   | { readonly modelChange: { readonly id: string; readonly text: string } }
   // Bremen's own step between turns, such as an accepted decision.
   | { readonly status: { readonly id: string; readonly text: string } }
+  // The answer sent to an approval request in the turn. verb is the chosen option
+  // in past tense ("Allowed for this session"), or the outcome when the option
+  // gave no words or the app sent another decision; asked is the command, file
+  // or access it asked for, on one line. withdrawn: the provider withdrew the
+  // request or its turn ended before an answer.
+  | { readonly approval: { readonly id: string; readonly outcome: ApprovalOutcome; readonly verb: string; readonly asked: string } }
   // Command output, folded by default.
   | { readonly output: { readonly id: string; readonly text: string; readonly streaming: boolean } }
   | { readonly error: { readonly id: string; readonly text: string } }
@@ -472,6 +481,7 @@ export const TrunkBlock: Schema<TrunkBlock> = cases({
   tools: obj({ id: str, tally: ToolTally }),
   modelChange: obj({ id: str, text: str }),
   status: obj({ id: str, text: str }),
+  approval: obj({ id: str, outcome: lit(...APPROVAL_OUTCOMES), verb: str, asked: str }),
   output: obj({ id: str, text: str, streaming: bool }),
   error: obj({ id: str, text: str }),
   files: obj({ id: str, files: arr(FileTouch) }),

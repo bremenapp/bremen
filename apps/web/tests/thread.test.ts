@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ThreadStore, turnFacts } from "../src/app/thread";
-import type { ThreadBatch } from "../src/native/types";
+import { approvalSummary, ThreadStore, turnFacts } from "../src/app/thread";
+import type { ApprovalOutcome, ThreadBatch, TrunkBlock, TrunkBranch } from "../src/native/types";
 import { userItem } from "./support/shell";
 
 const batch = (items: unknown[], extra: Partial<ThreadBatch> = {}): ThreadBatch => ({
@@ -171,4 +171,21 @@ test("back at the end, only the latest items stay and the rest come back a page 
   assert.equal(store.entries.get("i2")?.revision, 6);
   // The reader's open folds come back with the row.
   assert.equal(store.opened_("i1").has("fold"), true);
+});
+
+test("a role call's line counts the answers its requests got, direct replies included", () => {
+  const answer = (id: string, outcome: ApprovalOutcome): TrunkBlock =>
+    ({ approval: { id, outcome, verb: outcome, asked: "cargo test" } });
+  const branch = (blocks: TrunkBlock[], replies: TrunkBranch[] = []): TrunkBranch => ({
+    attemptID: 1, title: "Fix it", role: "Builder", symbol: "code", model: "m", provider: "openai",
+    state: "done", redo: 0, blocks, replies: replies.length ? [{ id: 1, question: "Again?", attempts: replies }] : [],
+  } as unknown as TrunkBranch);
+  assert.equal(approvalSummary(branch([])), null);
+  assert.equal(approvalSummary(branch([answer("a", "allowed")])), "Allowed 1 request");
+  const reply = branch([answer("d", "allowed"), answer("e", "withdrawn")]);
+  assert.equal(
+    approvalSummary(branch([answer("a", "allowed"), { work: { id: "w", steps: [answer("b", "declined")] } }, answer("c", "cancelled")], [reply])),
+    "Allowed 2 requests · Declined 1 · Cancelled 1 · Withdrawn 1",
+  );
+  assert.equal(approvalSummary(branch([answer("a", "declined")])), "Declined 1 request");
 });

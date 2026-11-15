@@ -8,41 +8,42 @@ pub(crate) fn choices(params: &Value) -> Vec<ApprovalChoice> {
     if params["tool_name"] == "AskUserQuestion" {
         return Vec::new();
     }
-    let mut choices = vec![
-        ApprovalChoice {
-            label: "Allow once".into(),
-            response: json!({"behavior":"allow"}),
-        },
-        ApprovalChoice {
-            label: "Decline".into(),
-            response: json!({"behavior":"deny"}),
-        },
-        ApprovalChoice {
-            label: "Cancel".into(),
-            response: json!({"behavior":"deny","interrupt":true}),
-        },
+    let option = |label: &str, answered: &'static str, response: Value| ApprovalChoice {
+        label: label.into(),
+        response,
+        answered,
+    };
+    let mut options = vec![
+        option("Allow once", "Allowed once", json!({"behavior":"allow"})),
+        option("Decline", "Declined", json!({"behavior":"deny"})),
+        option(
+            "Cancel",
+            "Cancelled",
+            json!({"behavior":"deny","interrupt":true}),
+        ),
     ];
     if params["suppress_always_allow_rule"] != true && params["suppressAlwaysAllowRule"] != true {
         if let Some(updates) = params["permission_suggestions"]
             .as_array()
             .filter(|v| !v.is_empty())
         {
-            choices.insert(
+            options.insert(
                 1,
-                ApprovalChoice {
-                    label: "Allow and save the suggested permissions".into(),
-                    response: json!({"behavior":"allow","updatedPermissions":updates}),
-                },
+                option(
+                    "Allow and save the suggested permissions",
+                    "Allowed and saved the suggested permissions",
+                    json!({"behavior":"allow","updatedPermissions":updates}),
+                ),
             );
         }
     }
-    choices
+    options
 }
 pub(crate) fn response(params: &Value, response: &Value) -> Result<ApprovalResponse> {
-    ensure!(
-        choices(params).iter().any(|c| &c.response == response),
-        "Choose an option from the current platform request"
-    );
+    let choice = choices(params)
+        .into_iter()
+        .find(|c| &c.response == response)
+        .context("Choose an option from the current platform request")?;
     let decision = if response["interrupt"] == true {
         ApprovalDecision::Cancel
     } else if response["behavior"] == "allow" {
@@ -53,6 +54,7 @@ pub(crate) fn response(params: &Value, response: &Value) -> Result<ApprovalRespo
     Ok(ApprovalResponse {
         decision,
         content: Some(response.clone()),
+        answered: Some(choice.answered),
     })
 }
 
