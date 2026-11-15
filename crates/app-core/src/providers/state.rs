@@ -84,9 +84,34 @@ pub(crate) fn conversation_matches<S: State>(
         .question_for
         .map(|id| store.attempt(id))
         .transpose()?;
-    Ok(owner
-        .assignment
-        .same_execution(&original.as_ref().unwrap_or(previous).assignment))
+    let earlier = &original.as_ref().unwrap_or(previous).assignment;
+    if owner.assignment.same_execution(earlier) {
+        return Ok(true);
+    }
+    // The Lead's tools name no role and its input carries the roster again
+    // when the team changes, so a new team revision, such as Auto's approval,
+    // keeps its session. A resumed session keeps the rules it started with,
+    // so they must be the same in both revisions.
+    Ok(owner.assignment.same_run(earlier)
+        && crate::role_tools::is_lead(store, owner)?
+        && rules_in_revision(store, owner.task_id, &owner.assignment)?
+            == rules_in_revision(store, owner.task_id, earlier)?)
+}
+
+/// The rules a session of `assignment` started with under its team revision.
+fn rules_in_revision(
+    store: &crate::Store,
+    task_id: i64,
+    assignment: &crate::Assignment,
+) -> Result<Option<String>> {
+    assignment
+        .crew
+        .as_ref()
+        .map(|binding| {
+            let crew = store.crew_revision(binding.crew)?.config;
+            crate::orchestration::session_instructions_in(store, task_id, assignment, &crew)
+        })
+        .transpose()
 }
 
 pub(crate) trait State: Serialize + DeserializeOwned {

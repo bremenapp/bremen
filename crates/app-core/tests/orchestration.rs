@@ -523,16 +523,20 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
             inputs.lines().last().unwrap().contains("Trim"),
             "The selected label reaches the native lead: {which:?}"
         );
-        assert!(
+        // A new session gets the choice's meaning with the question; a
+        // resumed one already holds the team_ask call that described it.
+        let resumed = p.store.report(p.task.id)?.attempts[1].inputs[0].resumed;
+        assert_eq!(resumed, which == Provider::Claude, "{which:?}");
+        assert_eq!(
             inputs
                 .lines()
                 .last()
                 .unwrap()
                 .contains("Trim surrounding whitespace"),
-            "The choice meaning reaches the native lead: {which:?}"
+            !resumed,
+            "The choice meaning reaches a new native lead: {which:?}"
         );
         if which == Provider::Codex {
-            assert!(!p.store.report(p.task.id)?.attempts[1].inputs[0].resumed);
             fs::remove_file(p.root.path().join(which.name()).join("archive-resume"))?;
         }
         p.reopen()?;
@@ -2165,7 +2169,13 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
 
 #[test]
 fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_it() -> Result<()> {
-    let which = Provider::Codex;
+    for which in PROVIDERS {
+        auto_team_approval(which)?;
+    }
+    Ok(())
+}
+
+fn auto_team_approval(which: Provider) -> Result<()> {
     let mut p = Project::try_new()?;
     let models = setup(&mut p, &[which])?;
     let model = models.catalog[0].model.clone();
@@ -2221,7 +2231,7 @@ fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_i
         &p,
         which,
         json!({
-            lead_id: [
+            lead_id.clone(): [
                 {"calls":[
                     {"name":"team_call","arguments":{"role":"Coding","instructions":"Start","purpose":"work"}},
                     propose(json!([{"role_id":lead.id,"reason":"Coordinates"}])),
@@ -2398,6 +2408,37 @@ fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_i
             && third.contains("Approved team: Coding, Design 2")
     );
     assert!(!third.contains("Role library"));
+    // The Lead keeps one session through the proposal, the rejection and the
+    // approval, read-only with the same rules and tools throughout.
+    let report = p.store.report(p.task.id)?;
+    let leads: Vec<_> = report
+        .attempts
+        .iter()
+        .filter(|run| run.attempt.assignment.role == lead_id)
+        .collect();
+    assert_eq!(
+        leads
+            .iter()
+            .map(|run| (run.inputs[0].resumed, run.attempt.outcome))
+            .collect::<Vec<_>>(),
+        [
+            (false, Some(app_core::Outcome::Succeeded)),
+            (true, Some(app_core::Outcome::Succeeded)),
+            (true, Some(app_core::Outcome::Succeeded))
+        ],
+        "{which:?}"
+    );
+    assert!(leads[2].inputs[0].pieces.contains_key("roster"));
+    for run in &leads {
+        assert!(!run.attempt.assignment.writes_workspace);
+        if which == Provider::Claude {
+            let state = app_core::claude::ClaudeAttempt::saved(&p.store, run.attempt.id)?.unwrap();
+            let tools = state.disallowed_tools.unwrap();
+            assert!(
+                tools.iter().any(|tool| tool == "Bash") && tools.iter().any(|tool| tool == "Agent")
+            );
+        }
+    }
     let replies = results(&p, which)?;
     assert_eq!(
         replies[replies.len() - 3..]

@@ -52,9 +52,15 @@ impl Assignment {
     }
 
     pub(crate) fn same_execution(&self, other: &Self) -> bool {
+        self.crew == other.crew && self.same_run(other)
+    }
+
+    /// The same execution in any revision of the team: the same role,
+    /// function, model, permission and run settings.
+    pub(crate) fn same_run(&self, other: &Self) -> bool {
         self.model == other.model
             && self.role == other.role
-            && self.crew == other.crew
+            && self.crew.as_ref().map(|c| &c.function) == other.crew.as_ref().map(|c| &c.function)
             && self.billing == other.billing
             && self.writes_workspace == other.writes_workspace
             && self.saved_purpose() == other.saved_purpose()

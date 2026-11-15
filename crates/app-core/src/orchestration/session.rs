@@ -15,17 +15,31 @@ pub(super) struct Session {
     pending_terminal: Option<Terminal>,
     waiting_for_message_boundary: bool,
     role_calls_ready: bool,
+    awaiting_user: bool,
 }
+
+const END_TURN: &str = "End your turn now.";
+
 impl Session {
     pub fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
         self.run.before_role_result(store)
     }
     pub fn take_role_call(&mut self, store: &mut Store) -> Result<Option<crate::role_tools::Call>> {
-        if self.role_calls_ready {
-            self.run.take_role_call(store)
-        } else {
-            Ok(None)
+        if !self.role_calls_ready {
+            return Ok(None);
         }
+        let call = self.run.take_role_call(store)?;
+        if self.awaiting_user {
+            if let Some(call) = &call {
+                // The Lead went on instead of ending its turn: stop it as
+                // before the turn could end on its own.
+                let text = format!("The user's answer is pending. {END_TURN}");
+                self.run.role_result(&call.receipt, &text, false)?;
+                self.run.interrupt(store, Outcome::Fallback)?;
+                return Ok(None);
+            }
+        }
+        Ok(call)
     }
     pub fn role_result(
         &mut self,
@@ -56,6 +70,7 @@ impl Session {
             pending_terminal: None,
             waiting_for_message_boundary: false,
             role_calls_ready: false,
+            awaiting_user: false,
         })
     }
     pub fn turns_started(&self) -> u64 {
@@ -245,8 +260,14 @@ impl Session {
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         self.run.interrupt(store, Outcome::Cancelled)
     }
-    pub fn pause_for_question(&mut self, store: &mut Store) -> Result<()> {
-        self.run.interrupt(store, Outcome::Fallback)
+    /// Answer the question's tool call and let the turn end on its own, so
+    /// the attempt succeeds and the next Lead run resumes this session
+    /// instead of starting a new one. A later Bremen tool call stops the turn.
+    pub fn pause_for_question(&mut self, receipt: &serde_json::Value, result: &str) -> Result<()> {
+        self.run
+            .role_result(receipt, &format!("{result} {END_TURN}"), true)?;
+        self.awaiting_user = true;
+        Ok(())
     }
     pub fn close(&mut self, store: &mut Store, _host: &mut impl Host) -> Result<StopEvidence> {
         let Some((turn, turns)) = self.cleanup.as_ref() else {
