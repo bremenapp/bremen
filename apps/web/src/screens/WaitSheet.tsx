@@ -7,7 +7,7 @@ import { answersInCard, type ElicitationDraft, type FieldValue } from "../app/mo
 import { basename } from "../app/format";
 import { effortLevel, level } from "../app/effort";
 import { EASE, SPRING, stillMotion } from "../app/flight";
-import { approvalReason, at, flag, items, questionDraft, text, toolInput } from "../app/sheet";
+import { approvalView, at, flag, items, questionDraft, text } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
 import { useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
@@ -224,16 +224,7 @@ function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPro
       || (permissions !== undefined && typeof permissions === "object" && permissions !== null && !Array.isArray(permissions)
         && Object.keys(permissions).length === 0);
   });
-  const params = at(prompt.detail, "params");
-  const permissions = at(params, "permissions");
-  const files = at(permissions, "fileSystem") ?? at(permissions, "file_system");
-  // What a permission request would open up: each path with its kind of access.
-  const access = ["write", "read"].flatMap((kind) => items(at(files, kind)).map((target) => ({ kind, target: text(target) })));
-  if (at(permissions, "network") != null) access.push({ kind: "network", target: "" });
-  const command = [text(at(params, "command")), text(at(toolInput(prompt.detail), "command"))].find((t) => t !== "") ?? null;
-  const file = [text(at(toolInput(prompt.detail), "file_path")), text(at(params, "path"))].find((t) => t !== "") ?? null;
-  const folder = basename(text(at(params, "cwd")));
-  const title = command ? "Run a command" : file ? "Change a file" : access.length ? "Allow access" : "Allow this action?";
+  const asked = approvalView(prompt.detail);
   const own = typed.trim();
   const answer = () => {
     if (decline && own) return task.action({ kind: "respondNative", response: decline.response, instructions: own });
@@ -242,23 +233,18 @@ function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPro
     else task.action({ kind: "respondNative", response: choices[chosen]!.response });
   };
   useNumberKeys(titles.length, (index) => { setChosen(index); setTyped(""); });
-  const said = approvalReason(prompt.detail);
-  const listed = !command && !file && access.length > 0;
-  const asked = listed ? access.map((line) => `${line.kind} ${line.target}`).join("\n") : command ?? file ?? JSON.stringify(prompt.detail, null, 2);
   return (
     <div class="sheet-body">
-      <SheetTitle>{title}</SheetTitle>
-      {said ? <Copyable class="sheet-reason selectable" text={said} /> : null}
-      <Copyable text={asked}>
+      <SheetTitle>{asked.title}</SheetTitle>
+      {asked.reason ? <Copyable class="sheet-reason selectable" text={asked.reason} /> : null}
+      <Copyable text={asked.copy}>
         <div class="sheet-block selectable">
-          {listed ? access.map((line, index) => (
-            <div key={index} class="access-line"><span class="fog">{line.kind}</span><span>{line.target}</span></div>
-          )) : (
-            <div class="access-line">
-              {command && folder ? <span class="fog">{folder} $</span> : null}
-              <span class="clamp-6">{asked}</span>
+          {asked.rows.map((row, index) => (
+            <div key={index} class="access-line">
+              {row.label ? <span class="fog">{row.label}</span> : null}
+              <span class={row.clamp ? "clamp-6" : undefined}>{row.text}</span>
             </div>
-          )}
+          ))}
         </div>
       </Copyable>
       {titles.map((label, index) => (

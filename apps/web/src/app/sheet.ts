@@ -1,7 +1,8 @@
 // The question and approval sheet's rules, kept apart from the sheet so tests
 // reach them.
-import type { JSONValue } from "../native/schema";
-import type { QuestionOption } from "../native/types";
+import { basename } from "./format";
+import { validate, type JSONValue } from "../native/schema";
+import { ApprovalRequest, type QuestionOption } from "../native/types";
 
 // Reading a provider's loosely typed request detail.
 type Loose = { readonly [key: string]: JSONValue } | undefined;
@@ -11,17 +12,24 @@ export const text = (value: JSONValue | undefined): string => (typeof value === 
 export const items = (value: JSONValue | undefined): readonly JSONValue[] => (Array.isArray(value) ? value : []);
 export const flag = (value: JSONValue | undefined): boolean => value === true;
 
-// A Claude tool's input: under params in can_use_tool requests, at the top in older records.
-export function toolInput(detail: JSONValue): JSONValue | undefined {
-  const params = at(detail, "params");
-  return at(params, "input") ?? at(detail, "input");
-}
-// Why the platform asks: its own reason or the tool's description.
-export function approvalReason(detail: JSONValue): string | null {
-  const said = [text(at(at(detail, "params"), "reason")), text(at(toolInput(detail), "description"))].find((t) => t !== "") ?? null;
-  // Claude runs sandboxed Bash without asking, so its Bash approvals are retries outside the sandbox.
-  if (!flag(at(toolInput(detail), "dangerouslyDisableSandbox"))) return said;
-  return ["Runs outside Claude Code's sandbox.", said].filter(Boolean).join(" ");
+// How the approval sheet shows a request: its title, the provider's reason,
+// one row per line (a fog label and the text), and the text Copy gives.
+export type ApprovalRow = { label: string; text: string; clamp: boolean };
+export type ApprovalView = { title: string; reason: string | null; rows: ApprovalRow[]; copy: string };
+const approvalTitles = { command: "Run a command", file: "Change a file", access: "Allow access", tool: "Allow this action?" };
+export function approvalView(detail: JSONValue): ApprovalView {
+  const request = validate(ApprovalRequest, at(detail, "request"));
+  const said = (line: { kind: string; target: string }) => [line.kind, line.target].filter(Boolean).join(" ");
+  if (request.kind === "command") {
+    const folder = basename(request.cwd ?? "");
+    const command = request.lines.map((line) => line.target).join("\n");
+    return { title: approvalTitles.command, reason: request.reason, copy: command,
+      rows: [{ label: folder ? `${folder} $` : "", text: command, clamp: true }] };
+  }
+  const rows = request.lines.map((line) => ({ label: line.kind, text: line.target, clamp: false }));
+  if (request.input) rows.push({ label: "", text: request.input, clamp: true });
+  return { title: approvalTitles[request.kind], reason: request.reason, rows,
+    copy: [...request.lines.map(said), request.input ?? ""].filter(Boolean).join("\n") };
 }
 
 // The draft a question shows: only the selected option's. With no selection,
