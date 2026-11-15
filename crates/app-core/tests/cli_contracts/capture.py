@@ -70,7 +70,10 @@ class Lines:
             if is_answer(answer):
                 return answer
 
-    def close(self):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
         self.process.stdin.close()
         try:
             self.process.wait(timeout=10)
@@ -108,9 +111,8 @@ class Codex(Lines):
 
 def claude_account(claude, root, env):
     """The account in Claude's initialize answer and the usage availability fields."""
-    session = Lines([claude, "-p", "--input-format", "stream-json",
-                     "--output-format", "stream-json", "--verbose"], root, env)
-    try:
+    with Lines([claude, "-p", "--input-format", "stream-json",
+                "--output-format", "stream-json", "--verbose"], root, env) as session:
         def control(request_id, request):
             answer = session.ask({"type": "control_request", "request_id": request_id,
                                   "request": request},
@@ -122,8 +124,6 @@ def claude_account(claude, root, env):
         return {"account": initialized["account"],
                 "usage": {key: usage[key] for key in
                           ["subscription_type", "rate_limits_available", "rate_limits"]}}
-    finally:
-        session.close()
 
 
 def capture(codex, claude, root):
@@ -134,9 +134,9 @@ def capture(codex, claude, root):
     home.mkdir()
     (root / "claude").mkdir()
 
-    def output(executable, *args, **kwargs):
-        return subprocess.run(SANDBOX + [executable, *args], cwd=root, env=kwargs.get("env", env),
-                              input=kwargs.get("input"), check=True, capture_output=True,
+    def output(executable, *args, environment=env, stdin=None):
+        return subprocess.run(SANDBOX + [executable, *args], cwd=root, env=environment,
+                              input=stdin, check=True, capture_output=True,
                               text=True, timeout=30).stdout
 
     result = {
@@ -154,8 +154,7 @@ def capture(codex, claude, root):
                "source": "cli", "model_provider": "openai"}
     (archive / f"rollout-2026-10-26T00-00-00-{archived}.jsonl").write_text(
         json.dumps({"timestamp": stamp, "type": "session_meta", "payload": payload}) + "\n")
-    session = Codex(codex, root, env)
-    try:
+    with Codex(codex, root, env) as session:
         session.initialize()
         errors = []
         for method, params in [
@@ -175,19 +174,14 @@ def capture(codex, claude, root):
         errors.append({"method": "turn/interrupt", "error": response["error"]})
         result["codex"]["errors"] = errors
         result["codex"]["accounts"] = {"signed-out": session.account()}
-    finally:
-        session.close()
 
     api_key_home = root / "codex-api-key"
     api_key_home.mkdir()
     api_key_env = {**env, "CODEX_HOME": str(api_key_home)}
-    output(codex, "login", "--with-api-key", env=api_key_env, input=PLACEHOLDER_KEY + "\n")
-    session = Codex(codex, root, api_key_env)
-    try:
+    output(codex, "login", "--with-api-key", environment=api_key_env, stdin=PLACEHOLDER_KEY + "\n")
+    with Codex(codex, root, api_key_env) as session:
         session.initialize()
         result["codex"]["accounts"]["api-key"] = session.account()
-    finally:
-        session.close()
 
     result["claude"]["accounts"] = {}
     for name, extra in [("signed-out", {}), ("api-key", {"ANTHROPIC_API_KEY": PLACEHOLDER_KEY}),

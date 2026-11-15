@@ -94,10 +94,28 @@ impl FailureCause {
         if let Some(refusal) = error.downcast_ref::<Refusal>() {
             return Self::Refused(*refusal);
         }
-        match crate::LeadStopReason::from_error(error) {
-            crate::LeadStopReason::SignedOut => Self::SignedOut,
-            crate::LeadStopReason::Disconnected => Self::Disconnected,
-            crate::LeadStopReason::Other => Self::Unverified,
+        match error.downcast_ref::<crate::LeadStopReason>() {
+            Some(crate::LeadStopReason::SignedOut) => return Self::SignedOut,
+            Some(crate::LeadStopReason::Disconnected) => return Self::Disconnected,
+            Some(crate::LeadStopReason::Other) | None => {}
+        }
+        match error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind)
+        {
+            Some(
+                std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::NotConnected
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::NetworkDown
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::HostUnreachable,
+            ) => Self::Disconnected,
+            _ => Self::Unverified,
         }
     }
 }
@@ -132,45 +150,38 @@ impl std::fmt::Display for CompatibilityError {
         // An account the user must change needs that remedy, not a closer
         // look at the feature the check stopped on.
         match self.cause {
-            FailureCause::SignedOut => {
-                return write!(
+            FailureCause::SignedOut => write!(
+                f,
+                "{name} is signed out. Run \"{login}\" in Terminal, then connect again."
+            ),
+            FailureCause::Refused(Refusal::SignInMethod) => write!(
+                f,
+                "{name} is not using a {subscription} subscription. Run \"{login}\" in Terminal to sign in with one, then connect again."
+            ),
+            FailureCause::Refused(Refusal::Plan) => write!(
+                f,
+                "{name} is signed in with a plan Bremen does not support. Run \"{login}\" in Terminal with a {subscription} account, then connect again."
+            ),
+            FailureCause::Refused(Refusal::UsageLimit) => write!(
+                f,
+                "{name} has no included usage left. Connect again after the usage limit resets."
+            ),
+            FailureCause::Disconnected | FailureCause::Unverified => {
+                write!(
                     f,
-                    "{name} is signed out. Run \"{login}\" in Terminal, then connect again."
-                );
+                    "{name} {} cannot connect because {} could not be verified.",
+                    self.version, self.feature
+                )?;
+                if self.version_may_explain() {
+                    write!(
+                        f,
+                        " Tested versions: {}.",
+                        self.provider.tested_versions().join(", ")
+                    )?;
+                }
+                Ok(())
             }
-            FailureCause::Refused(Refusal::SignInMethod) => {
-                return write!(
-                    f,
-                    "{name} is not using a {subscription} subscription. Run \"{login}\" in Terminal to sign in with one, then connect again."
-                );
-            }
-            FailureCause::Refused(Refusal::Plan) => {
-                return write!(
-                    f,
-                    "{name} is signed in with a plan Bremen does not support. Run \"{login}\" in Terminal with a {subscription} account, then connect again."
-                );
-            }
-            FailureCause::Refused(Refusal::UsageLimit) => {
-                return write!(
-                    f,
-                    "{name} has no included usage left. Connect again after the usage limit resets."
-                );
-            }
-            FailureCause::Disconnected | FailureCause::Unverified => {}
         }
-        write!(
-            f,
-            "{name} {} cannot connect because {} could not be verified.",
-            self.version, self.feature
-        )?;
-        if !self.version_may_explain() {
-            return Ok(());
-        }
-        write!(
-            f,
-            " Tested versions: {}.",
-            self.provider.tested_versions().join(", ")
-        )
     }
 }
 impl std::error::Error for CompatibilityError {}

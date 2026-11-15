@@ -30,34 +30,11 @@ impl LeadStopReason {
                 .is_some_and(|e| e.retryable)
     }
     pub(crate) fn from_error(error: &anyhow::Error) -> Self {
-        if let Some(reason) = error.downcast_ref::<Self>() {
-            return *reason;
-        }
-        if let Some(error) = error.downcast_ref::<crate::providers::CompatibilityError>() {
-            use crate::providers::compatibility::FailureCause;
-            return match error.cause {
-                FailureCause::SignedOut => Self::SignedOut,
-                FailureCause::Disconnected => Self::Disconnected,
-                FailureCause::Refused(_) | FailureCause::Unverified => Self::Other,
-            };
-        }
-        match error
-            .downcast_ref::<std::io::Error>()
-            .map(std::io::Error::kind)
-        {
-            Some(
-                std::io::ErrorKind::ConnectionRefused
-                | std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::ConnectionAborted
-                | std::io::ErrorKind::NotConnected
-                | std::io::ErrorKind::BrokenPipe
-                | std::io::ErrorKind::UnexpectedEof
-                | std::io::ErrorKind::TimedOut
-                | std::io::ErrorKind::NetworkDown
-                | std::io::ErrorKind::NetworkUnreachable
-                | std::io::ErrorKind::HostUnreachable,
-            ) => Self::Disconnected,
-            _ => Self::Other,
+        use crate::providers::compatibility::FailureCause;
+        match FailureCause::of(error) {
+            FailureCause::SignedOut => Self::SignedOut,
+            FailureCause::Disconnected => Self::Disconnected,
+            FailureCause::Refused(_) | FailureCause::Unverified => Self::Other,
         }
     }
 }

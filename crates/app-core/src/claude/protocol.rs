@@ -476,10 +476,7 @@ fn merge_observation(
 }
 
 pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
-    ensure!(
-        v.get("rate_limits_available").and_then(Value::as_bool) == Some(true),
-        "Could not query Claude subscription limits"
-    );
+    rate_limits_available(v)?;
     ensure!(
         matches!(
             v.get("subscription_type").and_then(Value::as_str),
