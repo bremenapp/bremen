@@ -1,5 +1,6 @@
 // Task window frame: the sidebar on the paper. New task and Teams, the task
 // list by folder with No folder last, and the usage gauges at the bottom.
+import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { capitalized, countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
@@ -13,7 +14,7 @@ import { showMenu } from "../ui/menu";
 import { followRowDrag, type Side } from "./rowDrag";
 import { confirm, dismiss, present } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
-import { TeamGlyph } from "../ui/Who";
+import { TeamTile } from "../ui/Who";
 import { composingKey } from "../ui/sendsOnReturn";
 
 // The sidebar's remembered choices, kept in user defaults under the native
@@ -169,9 +170,9 @@ function GroupHeader({ name, folded, newLabel, add, fold }: {
   );
 }
 
-// One line: who works, the task's name and its one mark. The group glyph means
-// a team or Auto, as on the who chip; a role's tile, the Lead's B included,
-// means that role works alone. Bold means an unread finish.
+// One line: who works, the task's name and its one mark. The group glyph on a
+// tile means a team or Auto, as on the who chip; a role's tile, the Lead's B
+// included, means that role works alone. Bold means an unread finish.
 function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rename, archive, trash }: {
   task: TaskRow; selected: boolean; shown: boolean; unread: boolean; disabled: boolean;
   open: (split: boolean) => void; drop: (side: Side) => void; rename: (title: string) => void; archive: () => void; trash: () => void;
@@ -200,7 +201,7 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
         tip={waits(task.status) ? statusLabel(task.status) : undefined}
         aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
       >
-        {task.alone ? <RoleTile symbol={task.alone.symbol} size={18} /> : <span class="task-team"><TeamGlyph /></span>}
+        {task.alone ? <RoleTile symbol={task.alone.symbol} size={18} /> : <TeamTile size={18} />}
         {/* A request line stands in, faded, until Lead names the task. */}
         <span class="task-name">{name}</span>
         <span class="status-icon"><StatusIcon status={task.status} /></span>
@@ -332,14 +333,14 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
               </div>
               {shared.length > 0 ? <Gauge model={model} usage={reading} windows={shared} /> : null}
               {own.map((window) => (
-                <div key={window.window}>
+                <Fragment key={window.window}>
                   <div class="usage-line own">
                     <span class="usage-scope">{window.scope}</span>
                     <span class="spacer" />
                     <Figure model={model} usage={reading} windows={[window]} />
                   </div>
                   <Gauge model={model} usage={reading} windows={[window]} />
-                </div>
+                </Fragment>
               ))}
             </div>
           );
@@ -369,7 +370,9 @@ function Figure({ model, usage, windows }: { model: AppModel; usage: ProviderUsa
 }
 
 // One gauge per provider: a row of cells per window, shortest first and
-// lighter. A lit cell touching the saved cap, or of a used-up window, is red.
+// thinner. Product decision: every row lights at full strength, so the short
+// window, usually the first to run out, reads as well as the long one. A lit
+// cell touching the saved cap, or of a used-up window, is red.
 function Gauge({ model, usage, windows, cells = 20, height = 5 }: {
   model: AppModel; usage: ProviderUsage; windows: Window[]; cells?: number; height?: number;
 }) {
@@ -377,12 +380,12 @@ function Gauge({ model, usage, windows, cells = 20, height = 5 }: {
   return (
     <div class="gauge">
       {windows.map((window, index) => {
-        const light = index < windows.length - 1;
+        const thin = index < windows.length - 1;
         const lit = cells * Math.min(1, Math.max(0, (window.used_percent ?? 0) / 100));
         const cap = model.cap(usage.provider, usage.account, window.window);
         const isOver = over(model, usage, window);
         return (
-          <div key={window.window} class="gauge-row" style={{ height: light ? Math.max(3.5, height - 1.5) : height }}>
+          <div key={window.window} class="gauge-row" style={{ height: thin ? Math.max(3.5, height - 1.5) : height }}>
             {Array.from({ length: cells }, (_, i) => {
               // A cell partly reached lights dimly.
               const amount = Math.min(1, Math.max(0, lit - i));
@@ -390,7 +393,7 @@ function Gauge({ model, usage, windows, cells = 20, height = 5 }: {
               const reachedCap = cap === null || i + amount >= cells * (cap / 100);
               const red = isOver && ((window.used_percent ?? 0) >= 100 || reachedCap);
               const fill = amount > 0 ? (red ? "var(--red)" : tint) : "var(--gauge)";
-              const opacity = amount > 0 ? (0.35 + 0.65 * amount) * (light && !red ? 0.5 : 1) : 1;
+              const opacity = amount > 0 ? 0.35 + 0.65 * amount : 1;
               return <span key={i} class="gauge-cell" style={{ background: fill, opacity }} />;
             })}
           </div>
