@@ -198,7 +198,7 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     assert!(rules.contains("call team_finish before your final report"));
     assert!(rules
         .contains("Delegate implementation, builds and tests to roles called with purpose=work"));
-    assert!(rules.contains("with team_history"));
+    assert!(rules.contains("Bremen records after its report"));
     assert!(rules.contains("(#call-<attempt_id>)"));
     assignment.role = crew
         .config
@@ -1356,4 +1356,94 @@ fn team_block_spec_stays_small() {
         .len();
     println!("team_block spec {bytes} bytes on every Review call");
     assert!(bytes < 400, "{bytes}");
+}
+
+#[test]
+fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let child = f.child(parent.id)?;
+    let directory = f
+        .store
+        .task(f.flow.task_id)?
+        .workspace
+        .display()
+        .to_string();
+    let tools = [
+        (
+            "run",
+            AgentToolStatus::Completed,
+            "python3 -m unittest -v\nsecond line",
+            Some(0),
+            "test ok\n\nOK\n",
+        ),
+        (
+            "fail",
+            AgentToolStatus::Failed,
+            "git push",
+            Some(1),
+            "rejected\n",
+        ),
+        ("deny", AgentToolStatus::Declined, "rm -rf build", None, ""),
+        ("bash", AgentToolStatus::Completed, "ls", None, ""),
+    ];
+    // The store accepts a finish only after the tool was seen running.
+    let mut record = |item: &str, status: AgentToolStatus, tool: AgentTool| -> Result<()> {
+        let mut run = AgentToolRun {
+            started_ms: None,
+            display: None,
+            id: 0,
+            attempt_id: child.id,
+            turn_id: "fixture".into(),
+            item_id: item.into(),
+            status: AgentToolStatus::Running,
+            tool,
+        };
+        run = f.store.record_agent_tool(run)?;
+        run.status = status;
+        f.store.record_agent_tool(run)?;
+        Ok(())
+    };
+    for (item, status, command, exit_code, output) in tools {
+        let output = (!output.is_empty()).then(|| output.to_owned());
+        record(
+            item,
+            status,
+            AgentTool::Command {
+                command: command.into(),
+                directory: directory.clone(),
+                exit_code,
+                output,
+                output_truncated: false,
+            },
+        )?;
+    }
+    for item in ["edit", "edit-again"] {
+        record(
+            item,
+            AgentToolStatus::Completed,
+            AgentTool::FileChange {
+                paths: vec!["cart.py".into()],
+            },
+        )?;
+    }
+    f.flow.calls.push(RoleCall {
+        question_for: None,
+        role: "implementation".into(),
+        purpose: Purpose::Work,
+        instructions: "Fix the cart".into(),
+        attempt_id: child.id,
+        report: Some("Fixed".into()),
+        undelivered: true,
+    });
+    let (lead, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    let text = &lead.text;
+    let block = &text[text.find("</report>").unwrap()..];
+    assert!(block.contains(&format!("recorded for attempt_id={}", child.id)));
+    assert!(block.contains("- python3 -m unittest -v -> exit 0: OK\n"));
+    assert!(block.contains("- git push -> exit 1: rejected\n"));
+    assert!(block.contains("- ls -> completed, no exit code\n"));
+    assert!(!block.contains("rm -rf"));
+    assert!(block.contains("Changed files: cart.py\n</recorded>"));
+    Ok(())
 }

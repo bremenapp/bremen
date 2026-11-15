@@ -137,10 +137,23 @@ impl Store {
             (1..=1000).contains(&limit),
             "agent tool page size is invalid"
         );
-        let mut query = self.db.prepare(
+        self.tool_rows(
             "SELECT id,data FROM agent_tools WHERE task_id=?1 AND id>?2 ORDER BY id LIMIT ?3",
-        )?;
-        let rows = query.query_map(params![task_id, after, limit as i64], |r| {
+            params![task_id, after, limit as i64],
+        )
+    }
+
+    /// One attempt's provider tools in execution order.
+    pub(crate) fn attempt_tools(&self, attempt_id: i64) -> Result<Vec<AgentToolRun>> {
+        self.tool_rows(
+            "SELECT id,data FROM agent_tools WHERE attempt_id=?1 ORDER BY id",
+            [attempt_id],
+        )
+    }
+
+    fn tool_rows(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<AgentToolRun>> {
+        let mut query = self.db.prepare(sql)?;
+        let rows = query.query_map(params, |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?;
         rows.map(|r| {
@@ -297,18 +310,9 @@ impl Store {
         attempt_id: i64,
         turn_id: &str,
     ) -> Result<Vec<AgentToolRun>> {
-        let mut query = self.db.prepare(
+        self.tool_rows(
             "SELECT id,data FROM agent_tools WHERE attempt_id=?1 AND turn_id=?2 ORDER BY id",
-        )?;
-        let rows = query.query_map(params![attempt_id, turn_id], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })?;
-        rows.map(|r| {
-            let (id, raw) = r?;
-            let mut value: AgentToolRun = store::decode(raw)?;
-            value.id = id;
-            Ok(value)
-        })
-        .collect()
+            params![attempt_id, turn_id],
+        )
     }
 }
