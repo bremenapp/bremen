@@ -630,6 +630,7 @@ fn work_assignment_asks_before_leaving_the_sandbox_or_editing_user_settings() {
         "settings.local.json",
         "hooks/**",
         "skills/**",
+        "dev-mods/**",
     ] {
         let rule = format!("Edit(/{}/{name})", profile.display());
         assert!(ask.contains(&json!(rule)), "{rule}");

@@ -105,8 +105,11 @@ pub(super) fn apply(
             .map(String::from)
             .into();
     let permissions = if writes {
-        // User settings, hooks and skills are inputs to every later run, so
-        // editing them always asks, even over a user's own allow rule.
+        // User settings, hooks, skills and the mods Claude writes are inputs to
+        // every later run, so editing them always asks, even over a user's own
+        // allow rule. In auto mode Claude Code turns a written mod on without
+        // asking, and a mod's own file and process access bypasses this
+        // sandbox and these rules.
         let config = config_directory(spec, workspace)?;
         // An allow rule from any settings source would otherwise approve the
         // unsandboxed retry without a host decision.
@@ -122,6 +125,7 @@ pub(super) fn apply(
                 ("settings.local.json", ""),
                 ("hooks", "/**"),
                 ("skills", "/**"),
+                ("dev-mods", "/**"),
             ] {
                 rules(&base.join(name), suffix, &mut ask)?;
             }
