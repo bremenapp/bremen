@@ -10,6 +10,11 @@ use std::time::{Duration, Instant};
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_QUEUED: usize = 1024;
 pub(crate) const RPC_WAIT: Duration = Duration::from_secs(20);
+/// The CLI's latest stderr bytes kept for one diagnostics line when it stops
+/// answering or exits. Nothing else reads them.
+const STDERR_TAIL: usize = 2 * 1024;
+/// The longest stderr excerpt one diagnostics line carries.
+const STDERR_NOTE: usize = 300;
 
 /// Cuts a deadline that tests sit out in full whenever a fixture never
 /// answers. Test builds use a fifth; fixtures that answer do so within
@@ -26,8 +31,49 @@ pub(crate) const fn test_scaled(wait: Duration) -> Duration {
 /// diagnostics and the existing bounded, static message.
 pub(crate) fn timeout(message: &'static str) -> anyhow::Error {
     crate::diagnostic!("protocol", "{message}");
+    timeout_error(message)
+}
+fn timeout_error(message: &'static str) -> anyhow::Error {
     anyhow::Error::new(io::Error::new(io::ErrorKind::TimedOut, message))
         .context(crate::providers::ConnectionLost(message))
+}
+/// The last non-empty stderr line for a diagnostics line. Escape sequences
+/// are dropped, the home folder becomes `~`, and a word that could be an
+/// account or a secret is masked.
+fn stderr_note(tail: &[u8]) -> String {
+    let text = String::from_utf8_lossy(tail);
+    let Some(line) = text.lines().rev().find(|line| !line.trim().is_empty()) else {
+        return "none".into();
+    };
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // An escape sequence ends at its first letter.
+            chars.by_ref().find(char::is_ascii_alphabetic);
+        } else {
+            plain.push(c);
+        }
+    }
+    if let Some(home) = std::env::var("HOME").ok().filter(|h| !h.is_empty()) {
+        plain = plain.replace(&home, "~");
+    }
+    let masked: Vec<_> = plain
+        .split(' ')
+        .map(|word| {
+            let secret = word.len() >= 24
+                && !word.contains('/')
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            if word.contains('@') || secret {
+                "<redacted>"
+            } else {
+                word
+            }
+        })
+        .collect();
+    crate::timeline::clip(masked.join(" ").trim(), STDERR_NOTE).0
 }
 fn frame_failure(message: &'static str, bytes: usize) -> anyhow::Error {
     crate::diagnostic!("protocol", "{message} ({bytes} bytes)");
@@ -42,6 +88,8 @@ pub(crate) struct JsonLines {
     frames: VecDeque<(Value, usize)>,
     queued_bytes: usize,
     text_output: bool,
+    stderr_tail: Vec<u8>,
+    close_reported: bool,
 }
 impl JsonLines {
     pub fn try_new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
@@ -65,7 +113,28 @@ impl JsonLines {
             frames: VecDeque::new(),
             queued_bytes: 0,
             text_output: false,
+            stderr_tail: Vec::with_capacity(2 * STDERR_TAIL),
+            close_reported: false,
         })
+    }
+
+    /// The CLI did not answer `request` within `waited`. Records the request,
+    /// the wait and the CLI's last stderr line, then fails as `timeout` does.
+    pub(crate) fn no_answer(
+        &mut self,
+        request: &str,
+        waited: Duration,
+        message: &'static str,
+    ) -> anyhow::Error {
+        // Collect stderr already written; a read failure must not hide the timeout.
+        let _ = self.drain(Duration::ZERO, false);
+        crate::diagnostic!(
+            "protocol",
+            "{message}: {request} after {}s; stderr: {}",
+            waited.as_secs(),
+            stderr_note(&self.stderr_tail)
+        );
+        timeout_error(message)
     }
 
     pub(crate) fn read_text_lines(&mut self) {
@@ -178,8 +247,13 @@ impl JsonLines {
                     Ok(0) => {
                         self.stderr.take();
                     }
-                    // Drain diagnostics without interpreting or retaining stderr.
-                    Ok(_) => {}
+                    // Keep only a bounded tail for diagnostics; never interpret it.
+                    Ok(n) => {
+                        self.stderr_tail
+                            .extend(&buffer[n.saturating_sub(STDERR_TAIL)..n]);
+                        let excess = self.stderr_tail.len().saturating_sub(STDERR_TAIL);
+                        self.stderr_tail.drain(..excess);
+                    }
                     Err(e)
                         if matches!(
                             e.kind(),
@@ -207,7 +281,11 @@ impl JsonLines {
         let mut offset = 0;
         while offset < bytes.len() {
             if Instant::now() >= deadline {
-                return Err(timeout("provider request write timed out"));
+                return Err(self.no_answer(
+                    "request write",
+                    RPC_WAIT,
+                    "provider request write timed out",
+                ));
             }
             match self
                 .stdin
@@ -251,6 +329,25 @@ impl JsonLines {
             if let Some((value, len)) = self.frames.pop_front() {
                 self.queued_bytes -= len;
                 return Ok(Some(value));
+            }
+            // A close Bremen asked for with `close_input` is not news.
+            if self.stdout.is_none() && self.stdin.is_some() && !self.close_reported {
+                self.close_reported = true;
+                // The CLI's last words often follow its stdout closing.
+                let until = Instant::now() + Duration::from_millis(200);
+                while self.stderr.is_some() && Instant::now() < until {
+                    if self
+                        .drain(until.saturating_duration_since(Instant::now()), false)
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                crate::diagnostic!(
+                    "protocol",
+                    "provider event stream closed; stderr: {}",
+                    stderr_note(&self.stderr_tail)
+                );
             }
             ensure!(
                 self.stdout.is_some(),
@@ -301,5 +398,58 @@ impl JsonLines {
     }
     pub fn output_closed(&self) -> bool {
         self.stdout.is_none() && self.frames.is_empty() && self.bytes.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{stderr_note, JsonLines};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    #[test]
+    fn a_stderr_note_keeps_the_last_line_and_masks_accounts_and_secrets() {
+        let home = std::env::var("HOME").unwrap();
+        let tail = format!(
+            "starting\n\u{1b}[31mERROR\u{1b}[0m for user@example.com key sk_abcdefghijklmnopqrstuvwx under {home}/.codex\n\n"
+        );
+        assert_eq!(
+            stderr_note(tail.as_bytes()),
+            "ERROR for <redacted> key <redacted> under ~/.codex"
+        );
+        assert_eq!(stderr_note(b"\n \n"), "none");
+        // A cut never splits a character.
+        assert_eq!(
+            stderr_note(format!("a{}", "é".repeat(400)).as_bytes()).len(),
+            299
+        );
+    }
+
+    #[test]
+    fn a_cli_that_exits_before_answering_leaves_its_last_stderr_line() {
+        let path = crate::diagnostics::install_for_tests();
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "echo 'Error: failed to initialize sqlite state runtime under fixture-home' >&2",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = JsonLines::try_new(
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+        )
+        .unwrap();
+        child.wait().unwrap();
+        lines.next(Duration::from_secs(5)).unwrap_err();
+        crate::diagnostics::flush(Duration::from_secs(5));
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains(
+            "provider event stream closed; stderr: Error: failed to initialize sqlite state runtime under fixture-home"
+        ));
     }
 }
