@@ -56,3 +56,26 @@ test("the end of a window short of the latest item is not the thread's end", () 
   view.scrolled(element);
   assert.equal(view.following, true);
 });
+
+test("two panes light their own matches and closing one leaves the other's", () => {
+  const page = new Map<string, Set<string>>();
+  Object.assign(globalThis, {
+    CSS: { highlights: page },
+    Highlight: class extends Set<string> { constructor(...ranges: string[]) { super(ranges); } },
+  });
+  const [left, right] = [new FindMatches(), new FindMatches()];
+  const ranges = (...names: string[]) => names as unknown as Range[];
+  left.light(ranges("l1", "l2"), ranges("l1")[0]!);
+  right.light(ranges("r1"), ranges("r1")[0]!);
+  assert.deepEqual([...page.get("find")!], ["l1", "l2", "r1"]);
+  assert.deepEqual([...page.get("find-now")!], ["l1", "r1"]);
+  // Lighting again replaces only that pane's share.
+  left.light(ranges("l3"), null);
+  assert.deepEqual([...page.get("find")!], ["l3", "r1"]);
+  assert.deepEqual([...page.get("find-now")!], ["r1"]);
+  left.clear();
+  assert.deepEqual([...page.get("find")!], ["r1"]);
+  right.clear();
+  assert.equal(page.get("find")!.size, 0);
+  assert.equal(page.get("find-now")!.size, 0);
+});
