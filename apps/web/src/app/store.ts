@@ -1,7 +1,6 @@
 // A small observable store. Screens read a slice with useStore and redraw only
 // when that slice changes by identity, so updates keep untouched DOM (and any
-// text selection in it) in place. A patch that changes nothing wakes no
-// screen, so pass only the values that changed instead of new objects.
+// text selection in it) in place.
 import { useEffect, useReducer, useRef } from "preact/hooks";
 
 export class Store<T extends object> {

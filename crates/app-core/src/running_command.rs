@@ -1,6 +1,4 @@
 //! The provider commands still running in a task, with the role running each.
-//! The start time is the tool's first observation, which `agent_tools` keeps
-//! across later updates.
 use crate::{store, AgentTool, AgentToolRun, RoleIdentity, Store};
 use anyhow::Result;
 use serde::Serialize;

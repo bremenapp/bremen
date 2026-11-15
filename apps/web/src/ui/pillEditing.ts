@@ -6,8 +6,7 @@
 // with a deleteBackward: command. WebKit then sends keydown with keyCode 229
 // and runs the deletion after it, whatever the keydown handler does. The
 // deletion's beforeinput comes first on every input source, and cancelling it
-// cancels the deletion. The caret is moved out of a pill on selectionchange,
-// since WebKit sends no click for a press in a field that already has focus.
+// cancels the deletion.
 import { caretOutside, rangeAround, type MentionRange } from "../app/mention";
 import { composing } from "./sendsOnReturn";
 

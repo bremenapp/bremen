@@ -1,6 +1,4 @@
 // Accounts, two switches, and the tasks taken out of the sidebar: Archive and Trash.
-// The Claude Code extensions switch sets what new tasks copy; a task already
-// created keeps its own copy.
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
 import { type AppModel, connectionFailure, connectionRunning, providers } from "../app/model";

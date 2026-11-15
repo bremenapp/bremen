@@ -1,6 +1,6 @@
 //! Saves what usage reads and connection checks find into the settings file.
 //! Only the app's own session and week windows become limits, at the saved or
-//! default ceiling; other Claude meters and Codex periods never add a limit.
+//! default ceiling.
 use super::app_host::{AppHost, Settings};
 use anyhow::{ensure, Result};
 use app_core::{Policy, QuotaLimit, QuotaObservation};

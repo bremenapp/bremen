@@ -32,7 +32,8 @@ export interface TaskState {
   readonly errorOpensSettings: boolean;
   readonly control: ControlSnapshot | null;
   readonly report: TaskUsageReport | null;
-  // Bumped whenever the thread store changes.
+  // Bumped when a poll or trim changes the shown items, when a history page
+  // arrives and when the thread is replaced.
   readonly threadVersion: number;
   readonly historyLoading: boolean;
   readonly queued: readonly QueuedMessage[];

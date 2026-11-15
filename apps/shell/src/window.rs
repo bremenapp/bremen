@@ -1,8 +1,5 @@
-//! The app's life: the one window, its events, and quitting. Closing the
-//! window only hides it; the page lives until the app quits. A notification,
-//! a link and the menu bar all open a task through `open_task`, and one that
-//! comes before the page listens waits for `ready`. On exit the browser driver
-//! closes before the core stops.
+//! The app's life: the one window, its events, and quitting. On exit the
+//! browser driver closes before the core stops.
 use crate::{attachments, browser, commands, link, menu, native, preview, tray};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};

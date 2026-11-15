@@ -1,7 +1,5 @@
 //! The host's entry for the shell: `request` answers one JSON request and
-//! `observe` forwards change notices. A notice only says what to read again;
-//! at most one per scope or task waits for the next request. A panic becomes
-//! an error reply, and after one only the quit path still reaches the host.
+//! `observe` forwards change notices.
 use crate::host::{AppHost, Request};
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -121,7 +119,7 @@ pub(crate) fn store_changed(change: &app_core::changes::Change) {
 
 /// Register a function that only schedules a screen refresh. Passing None
 /// detaches it. An already dispatched hint may still arrive; it carries no state
-/// or authority. At most one hint per scope waits for the next request.
+/// or authority. At most one hint per scope or task waits for the next request.
 pub fn observe(callback: Option<ChangeCallback>) {
     let attached = callback.is_some();
     {

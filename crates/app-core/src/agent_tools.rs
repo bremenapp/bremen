@@ -1,6 +1,4 @@
 //! Provider-observed tools, separate from host-supervised commands and model prose.
-//! A command whose result never arrived closes as Interrupted in the transaction
-//! that ends or reconciles its call. A tool keeps its first-observed start time.
 use crate::store;
 use crate::store::Store;
 use anyhow::{ensure, Result};

@@ -1,7 +1,6 @@
 //! The task runtime, one per database. It holds each task's worker and user
-//! terminal, so closing a view ends neither. A file restore ends the task's
-//! terminal before touching files, and deletion or shutdown closes terminals
-//! along with workers and reports any failure.
+//! terminal. Deletion or shutdown closes terminals along with workers and
+//! reports any failure.
 use super::{
     ensure, flow, Arc, Context, Execution, ModelId, Mutex, Path, Policy, ProcessOwner, Result,
     RuntimeConfig, RuntimeSettings, Shared, State, Store, TaskController,

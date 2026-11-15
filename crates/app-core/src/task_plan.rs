@@ -1,6 +1,6 @@
-//! A task's display details: its title, its Archive flag, whether one role works alone (the
-//! `chat` column) and the Plan the Lead saves. Plan items and decisions name roles by id; saving
-//! checks each against the task's team and keeps the name and mark it shows.
+//! A task's display details: its title, its Archive flag, whether one role works alone and
+//! the Plan the Lead saves. Plan items and decisions name roles by id; saving checks each
+//! against the task's team and keeps the name and mark it shows.
 use crate::{store, RoleIdentity, Store};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};

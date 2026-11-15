@@ -2,8 +2,7 @@
 // shell, reads its bytes in order, and sends keys and size. Leaving the screen
 // stops reading only; the shell and its output stay with the core until the
 // task ends. Reads and writes name the shell by id and reads carry a byte
-// offset, so a restarted shell starts over; the next read waits until the
-// last bytes are drawn.
+// offset, so a restarted shell starts over.
 import { call } from "../native/host";
 import { requests } from "../native/requests";
 import type { TerminalState } from "../native/types";

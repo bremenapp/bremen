@@ -1,6 +1,6 @@
 //! Provider conversations a permanently deleted task leaves behind.
-//! Historical Antigravity profiles and snapshots are removed as files, without a
-//! CLI, after owned-path checks; a snapshot another task shares stays.
+//! Historical Antigravity profiles and snapshots are removed after owned-path
+//! checks; a snapshot another task shares stays.
 use super::Client;
 use crate::Store;
 use anyhow::{ensure, Result};

@@ -4,10 +4,6 @@
 //! remain outside this boundary. This is not a sandbox. PID/start-time
 //! checks reduce accidental signalling after PID reuse; macOS has no pidfd here,
 //! so recovered-process lookup and signalling are not one atomic kernel operation.
-//!
-//! A user terminal's shell leads a session that job control splits into several
-//! groups. The shell stays unreaped until every member stops, so its PID keeps
-//! the session ID from being reused.
 use crate::{
     Outcome, ProcessIdentity, ProcessOwner, ProcessPhase, ProcessRecord, StopEvidence, Store,
     TaskState,

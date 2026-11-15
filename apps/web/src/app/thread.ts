@@ -1,7 +1,6 @@
 // One task's received display items and view choices. No event assembly, chapter
 // projection, retention window or interpretation of provider text lives here.
-// The items are many, so they stay here rather than in the task's store;
-// TaskView raises `threadVersion` only when the shown items change.
+// The items are many, so they stay here rather than in the task's store.
 import type { FileTouch, ThreadBatch, ThreadItem, TrunkBlock, TrunkBranch, TrunkItem } from "../native/types";
 
 export interface TrunkEntry {

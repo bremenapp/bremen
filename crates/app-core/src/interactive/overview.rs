@@ -1,6 +1,5 @@
 //! Sidebar projection over saved facts and this runtime's existing workers.
 //! Listing never attaches a controller, starts a worker or inspects project files.
-//! Its counts cover every task, not only the listed page.
 use super::{
     ensure, CrewRef, Deserialize, Prompt, PullRequestObservation, Result, Serialize, TaskRuntime,
     TaskState,

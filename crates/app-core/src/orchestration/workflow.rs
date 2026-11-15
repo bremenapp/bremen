@@ -5,8 +5,7 @@
 //! pauses the Lead or becomes the calling role's failure report; a reached usage limit becomes
 //! the task's limit question.
 //!
-//! A browser call runs within the turn that made it. Its profile follows the original project
-//! folder, not the task's worktree, and the driver stops waiting when the task is cancelled.
+//! A browser call runs within the turn that made it.
 use super::activity::Activity;
 use super::prompt;
 use super::session::Session;
