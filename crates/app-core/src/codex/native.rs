@@ -703,7 +703,11 @@ impl CodexAttempt {
             }
         }
         self.approvals.remove(index);
+        let sent = decision == requested && decision == ApprovalDecision::Approve;
         self.emit(CodexEvent::ApprovalResolved {
+            answers: content
+                .filter(|_| sent && request.method == super::user_input::METHOD)
+                .cloned(),
             request,
             decision,
             choice: answered.filter(|_| decision == requested),

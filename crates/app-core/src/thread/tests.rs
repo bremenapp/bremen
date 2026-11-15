@@ -552,8 +552,8 @@ fn interleaved_roles_merge_without_absorbing_lead_progress() {
     assert_eq!(self::prose(&result), ["Lead progress"]);
 }
 
-// Each recorded answer lands in the turn that asked; requests still waiting and
-// legacy title-only rows show nothing.
+// Each recorded answer, a question's reply included, lands in the turn that
+// asked; requests still waiting and legacy title-only rows show nothing.
 #[test]
 fn approval_answers_land_in_the_turn_that_asked() {
     use crate::timeline::{ApprovalAnswer, ApprovalOutcome};
@@ -566,15 +566,18 @@ fn approval_answers_land_in_the_turn_that_asked() {
         ]),
         ..Default::default()
     };
-    let answered = |outcome, verb: &str, asked: &str| {
+    let replied = |outcome, verb: &str, asked: &str, reply: Option<&str>| {
         Some(TimelinePayload::Approval {
             answer: ApprovalAnswer {
                 outcome,
                 verb: verb.into(),
                 asked: asked.into(),
+                question: reply.is_some(),
+                reply: reply.map(Into::into),
             },
         })
     };
+    let answered = |outcome, verb: &str, asked: &str| replied(outcome, verb, asked, None);
     for (seq, attempt, title, payload) in [
         (1, 8, "Awaiting approval", None),
         (
@@ -600,6 +603,17 @@ fn approval_answers_land_in_the_turn_that_asked() {
             "Denial sent",
             answered(ApprovalOutcome::Declined, "Declined", "curl example.com"),
         ),
+        (
+            6,
+            8,
+            "Approval sent",
+            replied(
+                ApprovalOutcome::Answered,
+                "Answered",
+                "Which branch?",
+                Some("main"),
+            ),
+        ),
     ] {
         let mut event = row_fixture(seq, attempt, TimelineKind::Approval, title);
         event.payload = payload;
@@ -607,7 +621,8 @@ fn approval_answers_land_in_the_turn_that_asked() {
         row.apply(&event);
         input.rows.push(row);
     }
-    let answers = |blocks: &[Block]| -> Vec<(ApprovalOutcome, String, String)> {
+    type Shown = (ApprovalOutcome, String, String, Option<String>);
+    let answers = |blocks: &[Block]| -> Vec<Shown> {
         blocks
             .iter()
             .filter_map(|b| match b {
@@ -615,8 +630,13 @@ fn approval_answers_land_in_the_turn_that_asked() {
                     outcome,
                     verb,
                     asked,
+                    question,
+                    reply,
                     ..
-                } => Some((*outcome, verb.clone(), asked.clone())),
+                } => {
+                    assert_eq!(*question, reply.is_some());
+                    Some((*outcome, verb.clone(), asked.clone(), reply.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -632,12 +652,20 @@ fn approval_answers_land_in_the_turn_that_asked() {
             (
                 ApprovalOutcome::Allowed,
                 "Allowed for this session".into(),
-                "cargo test".into()
+                "cargo test".into(),
+                None
             ),
             (
                 ApprovalOutcome::Withdrawn,
                 "Request withdrawn".into(),
-                "git push".into()
+                "git push".into(),
+                None
+            ),
+            (
+                ApprovalOutcome::Answered,
+                "Answered".into(),
+                "Which branch?".into(),
+                Some("main".into())
             ),
         ]
     );
@@ -649,7 +677,8 @@ fn approval_answers_land_in_the_turn_that_asked() {
         [(
             ApprovalOutcome::Declined,
             "Declined".into(),
-            "curl example.com".into()
+            "curl example.com".into(),
+            None
         )]
     );
 }

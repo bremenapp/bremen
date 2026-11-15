@@ -46,20 +46,28 @@ pub enum TimelinePayload {
     Tool {
         activity: ToolActivity,
     },
-    /// How a native approval request ended. Question answers have none.
+    /// How a native approval request or one question in a request ended.
     Approval {
         answer: ApprovalAnswer,
     },
 }
-/// What a native approval request asked and the answer it got.
+/// What a native request asked and the answer it got.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalAnswer {
     pub outcome: ApprovalOutcome,
     /// The chosen option in past tense, such as "Allowed for this session",
     /// or the outcome when no option was chosen or the app sent another one.
     pub verb: String,
-    /// The command, file or access the request asked for, on one line.
+    /// The command, file or access the request asked for, or the question or
+    /// form message, on one line.
     pub asked: String,
+    /// A question or form rather than an approval.
+    #[serde(default)]
+    pub question: bool,
+    /// The answer sent to the question, on one line; "hidden" for a secret.
+    /// Form values are never kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +78,10 @@ pub enum ApprovalOutcome {
     Cancelled,
     /// The provider withdrew the request or its turn ended before an answer.
     Withdrawn,
+    /// A question or form got the user's answer.
+    Answered,
+    /// The user skipped the question.
+    Skipped,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -461,6 +473,8 @@ impl ToolMetadata {
             "webSearch" | "WebSearch" | "WebFetch" | "read_url_content" => (ToolKind::Search, ""),
             // The browser's address is its target; the step shows the action.
             "mcp__app_team__team_browser" | "team_browser" => (ToolKind::Browse, "url"),
+            // Its answers are recorded as the request's answer, not as a step.
+            "AskUserQuestion" => return None,
             _ => (ToolKind::Other, ""),
         };
         let targets = input

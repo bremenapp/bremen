@@ -717,7 +717,7 @@ pub(super) fn blocks(
                     },
                 );
             }
-            // Only answers recorded with their request; a question has none.
+            // Only answers recorded with their request or question.
             TimelineKind::Approval => {
                 if let Some(TimelinePayload::Approval { answer }) = &row.payload {
                     tools.flush(&mut out, ended);
@@ -726,6 +726,8 @@ pub(super) fn blocks(
                         outcome: answer.outcome,
                         verb: answer.verb.clone(),
                         asked: answer.asked.clone(),
+                        question: answer.question,
+                        reply: answer.reply.clone(),
                     });
                 }
             }
