@@ -11,7 +11,6 @@ use super::protocol::{CodexEvent, CodexModel, CodexQuota, CodexState, TurnStatus
 use super::runtime;
 use super::wire;
 use super::wire::{Wire, RPC_WAIT};
-use crate::provider_io;
 use crate::providers::compatibility::Check;
 use crate::providers::{ChangedConnection, Client, Provider};
 use crate::supervisor::{self, ProcessCommand, ProviderStop, RunningProcess};
@@ -1062,20 +1061,22 @@ impl CodexAttempt {
         method: &str,
     ) -> Result<Value> {
         let deadline = Instant::now() + RPC_WAIT;
-        loop {
-            let value = self
-                .wire
-                .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| provider_io::timeout("Codex RPC response timed out"))?;
+        while let Some(value) = self
+            .wire
+            .next(deadline.saturating_duration_since(Instant::now()))?
+        {
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
             {
                 return wire::response(value, method);
             }
             self.handle(store, value)?;
             if Instant::now() >= deadline {
-                return Err(provider_io::timeout("Codex RPC response timed out"));
+                break;
             }
         }
+        Err(self
+            .wire
+            .no_answer(method, RPC_WAIT, "Codex RPC response timed out"))
     }
 
     pub(super) fn refresh_quota(&mut self, store: &mut Store) -> Result<()> {

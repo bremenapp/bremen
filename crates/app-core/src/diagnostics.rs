@@ -4,9 +4,11 @@
 //! Lines name what happened at a boundary (a host request that failed, an
 //! adapter process starting or exiting, a protocol frame that did not parse, an
 //! RPC that timed out, a signal the supervisor sent, a connection check that
-//! failed at a stage). They never carry prompts, model output, file contents,
-//! tokens, account identifiers or environment values. A failed or dropped write
-//! changes no result: callers never see an error from here.
+//! failed at a stage). A CLI that stops answering or exits also leaves its last
+//! stderr line, masked by `provider_io`. Lines never carry prompts, model
+//! output, file contents, tokens, account identifiers or environment values. A
+//! failed or dropped write changes no result: callers never see an error from
+//! here.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

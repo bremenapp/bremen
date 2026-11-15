@@ -345,7 +345,11 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
             Err(error) => return Err(error),
         }
         if Instant::now() >= deadline {
-            return Err(provider_io::timeout("metadata timed out"));
+            return Err(wire.no_answer(
+                "metadata",
+                crate::provider_io::RPC_WAIT,
+                "metadata timed out",
+            ));
         }
     }
     loop {
