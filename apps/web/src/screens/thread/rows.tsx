@@ -12,6 +12,7 @@ import { LOOP, type Catch } from "../../app/catches";
 import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
 import { Button, Chevron, Copyable, CopyButton, Icon, useNow } from "../../ui/common";
 import { DiffView } from "../../ui/DiffView";
+import { FileCounts } from "../../ui/FileRow";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
 import { RoleTile } from "../../ui/RoleTile";
@@ -265,7 +266,9 @@ function FixedBy({ fix }: { fix?: BlockingProblem["fix"] }) {
   return (
     <span class="catch-by">
       {fix.terminal_overlap ? `Fixed during ${roles}'s work` : `Fixed by ${roles}`}
-      {fix.added != null && fix.removed != null ? <span class="catch-counts">{`+${fix.added} −${fix.removed}`}</span> : null}
+      {fix.added != null && fix.removed != null ? (
+        <span class="catch-counts"><FileCounts file={{ additions: fix.added, deletions: fix.removed }} /></span>
+      ) : null}
     </span>
   );
 }
