@@ -546,6 +546,16 @@ test("a cited call outside the loaded items opens after the items around it load
   assert.equal(await none, null);
   assert.equal(host.sentCount("thread_around"), 1);
   assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["branch-3"]);
+  // A message to the opened call shows under it, so the window stays; a
+  // message to the Lead goes back to the latest items.
+  pane(model).setDraft("Why that test?");
+  pane(model).sendMessage(3);
+  await host.reply("action", { control: control() });
+  assert.equal(host.sentCount("thread_earlier"), 0);
+  pane(model).setDraft("Carry on");
+  pane(model).sendMessage();
+  await host.reply("action", { control: control() });
+  assert.equal(host.request("thread_earlier").before_ordinal, Number.MAX_SAFE_INTEGER);
 });
 
 // A find match far from the loaded pages opens a window around it.
