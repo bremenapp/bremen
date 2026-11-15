@@ -70,6 +70,7 @@ pub use metadata_policy::{MetadataConnectionUpdate, MetadataPolicy, MetadataPoli
 pub use product::Product;
 mod presentation;
 pub use presentation::*;
+mod blocking_problem;
 mod native_plan;
 #[cfg(target_os = "macos")]
 mod provider_io;
@@ -79,6 +80,7 @@ pub mod providers;
 mod publication;
 #[cfg(target_os = "macos")]
 pub mod recommendations;
+pub use blocking_problem::BlockingProblem;
 mod record_book;
 pub use record_book::RecordBook;
 mod report;

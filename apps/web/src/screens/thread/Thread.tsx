@@ -2,7 +2,8 @@
 // reader scrolls away from it or opens part of a row, and again once they
 // scroll back or ask for the end. New rows and a resized window never decide that.
 import { Fragment, type ComponentChildren } from "preact";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
+import { catches, LOOP, type Catch } from "../../app/catches";
 import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
@@ -43,10 +44,24 @@ export function Thread({ task, alone, openRole, result }: {
   const choosingTeam = useStore(task.store, (s) => s.control?.awaiting_team === true);
   const thread = task.thread;
   // A Lead run that ended before it wrote anything has only its name to show.
-  const items = useMemo(
+  const all = useMemo(
     () => thread.items.filter((e) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)),
     [version],
   );
+  // A Review's fix and second look stay folded under it until opened.
+  const problems = useStore(task.store, (s) => s.blockingProblems);
+  const caughtBefore = useRef(new Map<string, Catch>());
+  const caught = useMemo(() => (caughtBefore.current = catches(all, problems, caughtBefore.current)), [all, problems]);
+  // Bumped when a Review's fold opens or closes; the row keeps which.
+  const [loops, bump] = useReducer((n: number) => n + 1, 0);
+  const refold = useCallback(() => bump(0), []);
+  const items = useMemo(() => {
+    const hidden = new Set<string>();
+    for (const [id, c] of caught) {
+      if (c.loop && !thread.opened_(id).has(LOOP)) for (const folded of c.loop.ids) hidden.add(folded);
+    }
+    return hidden.size === 0 ? all : all.filter((e) => !hidden.has(e.id));
+  }, [all, caught, loops]);
   const turns = useMemo(() => turnFacts(items, running), [items, running]);
   const lastTurn = items[items.length - 1]?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
@@ -454,6 +469,7 @@ export function Thread({ task, alone, openRole, result }: {
             const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
                 doneShown={doneShown} alone={alone} hold={hold} openRole={openRole}
+                caught={caught.get(entry.id)} refold={refold}
                 leadWorking={leadWorking.has(entry.id)} choosingTeam={choosingTeam && "lead" in entry.value && entry.value.lead._0.live} lastUser={entry.id === lastUser} />
             );
             if (!facts) return row;

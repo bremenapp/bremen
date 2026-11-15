@@ -11,6 +11,7 @@ pub(crate) const PLAN: &str = "team_plan";
 pub(crate) const ASK: &str = "team_ask";
 pub(crate) const CALL: &str = "team_call";
 pub(crate) const PROPOSE: &str = "team_propose";
+pub(crate) const BLOCK: &str = "team_block";
 pub(crate) const CAPABILITY: &str = "Team tools";
 
 #[derive(Clone, Debug)]
@@ -58,6 +59,9 @@ impl Tools {
         let lead = is_lead(store, attempt)?;
         ensure!(host_tools || !lead, "This CLI cannot lead");
         let mut specs = if lead { specs() } else { Vec::new() };
+        if host_tools && crate::blocking_problem::records(attempt) {
+            specs.push(block_spec());
+        }
         if host_tools && crate::browser::available() {
             specs.push(crate::browser::spec());
         }
@@ -142,6 +146,15 @@ pub(crate) fn specs() -> Vec<Value> {
     specs.push(json!({"name":FINISH,"description":"Required before the final report when the requested task is complete. Call this after checking the work, then give your final response. Prose alone leaves the task open and waiting for the user. Optionally suggest one line for the user's next instruction.",
         "inputSchema":{"type":"object","properties":{"suggestion":{"type":"string","pattern":"^[^\\r\\n\\u2028\\u2029]*$"}},"additionalProperties":false}}));
     specs
+}
+
+/// A Review call's one team tool. Each Review starts a fresh session, so the
+/// rule to record only blocking problems lives here and nowhere else.
+pub(crate) fn block_spec() -> Value {
+    json!({"name":BLOCK,"description":"Record one problem that must block accepting this work; leave other feedback in your report. Pass a listed problem's id as fixed once you verify its fix.",
+        "inputSchema":{"type":"object","properties":{
+            "problem":{"type":"string"},"path":{"type":"string"},"line":{"type":"integer"},"fixed":{"type":"integer"}},
+            "additionalProperties":false}})
 }
 
 /// A role call: `team_call` names the role; a `team_role_N` call does not.

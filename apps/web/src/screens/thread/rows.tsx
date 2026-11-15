@@ -3,13 +3,15 @@
 // below, where that role's progress and report stay.
 import type { ComponentChildren, JSX } from "preact";
 import { memo } from "preact/compat";
-import { useContext, useMemo, useReducer, useState } from "preact/hooks";
+import { useContext, useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import { replyFlight } from "../../app/flight";
 import { basename, clock, counted } from "../../app/format";
 import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
-import type { RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { Copyable, CopyButton, Icon, useNow } from "../../ui/common";
+import { LOOP, type Catch } from "../../app/catches";
+import type { BlockingProblem, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
+import { Button, Chevron, Copyable, CopyButton, Icon, useNow } from "../../ui/common";
+import { DiffView } from "../../ui/DiffView";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
 import { RoleTile } from "../../ui/RoleTile";
@@ -37,6 +39,10 @@ export interface RowProps {
   // Told before a fold changes height, so the thread keeps its place.
   readonly hold: () => void;
   readonly openRole: (id: string) => void;
+  // What this Review call caught; its fold of the fix and second look calls
+  // `refold` so the thread shows or hides them.
+  readonly caught?: Catch;
+  readonly refold: () => void;
 }
 
 // Rows redraw only when their entry's revision or their neighbours change,
@@ -62,9 +68,9 @@ export const Row = memo(function Row(props: RowProps) {
   );
 }, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
   && a.joined === b.joined && a.doneShown === b.doneShown && a.choosingTeam === b.choosingTeam && a.alone?.id === b.alone?.id && a.alone?.name === b.alone?.name && a.opened === b.opened
-  && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser);
+  && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser && a.caught === b.caught);
 
-function content({ entry, continues, joined, alone, leadWorking, choosingTeam, openRole, lastUser }: RowProps): JSX.Element {
+function content({ entry, continues, joined, alone, leadWorking, choosingTeam, openRole, lastUser, caught, refold }: RowProps): JSX.Element {
   const value = entry.value;
   if ("gap" in value) {
     return <div class="gap-line"><Icon name="triangle" size={11} />{value.gap.text}</div>;
@@ -83,7 +89,8 @@ function content({ entry, continues, joined, alone, leadWorking, choosingTeam, o
     return continues ? <div class="continuing">{words}</div> : <AuthorRow symbol="compass" name="Lead">{words}</AuthorRow>;
   }
   if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} alone={alone} working={leadWorking} choosingTeam={choosingTeam} />;
-  return <BranchView id={entry.id} branch={value.branch._0} summary={entry.summaryText} render={entry.render} openRole={openRole} />;
+  return <BranchView id={entry.id} branch={value.branch._0} summary={entry.summaryText} render={entry.render} openRole={openRole}
+    caught={caught} refold={refold} />;
 }
 
 // A message: the tile, the name beside it, and the words under the name.
@@ -133,8 +140,9 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
 // Product decision: the request shows its first line, up to three lines wrapped;
 // the report folds after two lines and opens in place.
 const REPORT_LINES = 2;
-function BranchView({ id, branch, summary, render, openRole }: {
+function BranchView({ id, branch, summary, render, openRole, caught, refold }: {
   id: string; branch: TrunkBranch; summary: string | null; render: ThreadRender; openRole: (id: string) => void;
+  caught?: Catch; refold: () => void;
 }) {
   const failed = branch.endReason === "error";
   // The Lead's instructions; the core falls back to the role's name without them.
@@ -150,6 +158,7 @@ function BranchView({ id, branch, summary, render, openRole }: {
           <span class="relay-role">{branch.role}</span>
           {ask ? <span class="relay-question">{`  ${ask}`}</span> : null}
         </button>
+        {caught ? <div class="catches">{caught.problems.map((p) => <CaughtLine key={p.id} problem={p} />)}</div> : null}
         {branch.state === "now" ? (
           <div class="relay-live">
             <span class="relay-doing">{doing(branch, render)}</span>
@@ -174,9 +183,79 @@ function BranchView({ id, branch, summary, render, openRole }: {
             {`You talked with ${branch.role} · ${counted(branch.replies.length, "message")}`}
           </button>
         ) : null}
+        {caught?.loop ? <LoopToggle calls={caught.loop.calls} refold={refold} /> : null}
       </div>
       {branch.state !== "now" && report ? <CopyButton text={() => report} tip="Copy report" reveal corner /> : null}
     </div>
+  );
+}
+
+// The problems a Review call found that block accepting the work, one line
+// each: an open ring with its place, or a check with who fixed it. A fixed
+// line opens on the lines that fixed it.
+// Problems seen open in this page. Product decision: the ring turns into a
+// check only when the reader saw it open, once; Reduce Motion keeps it still.
+const seenOpen = new Set<number>();
+
+function CaughtLine({ problem }: { problem: BlockingProblem }) {
+  const row = useContext(RowContext);
+  const fixed = problem.fixed_in != null;
+  const turning = fixed && seenOpen.has(problem.id);
+  useEffect(() => {
+    if (fixed) seenOpen.delete(problem.id);
+    else seenOpen.add(problem.id);
+  }, [fixed]);
+  const place = problem.path ? `${problem.path}${problem.line != null ? `:${problem.line}` : ""}` : null;
+  const patch = problem.fix?.patch;
+  const key = `catch-${problem.id}`;
+  const open = !!patch && row.opened.has(key);
+  const line = (
+    <>
+      <span class={`catch-mark${turning ? " turning" : ""}`} aria-label={fixed ? "Fixed" : "Open"}>
+        {fixed ? <Icon name="checkmark" size={10} /> : <span class="catch-ring" />}
+      </span>
+      <span class="catch-text">{problem.text}</span>
+      {fixed ? <FixedBy fix={problem.fix} /> : place ? <code class="catch-place">{place}</code> : null}
+    </>
+  );
+  return (
+    <div class={`catch${fixed ? " fixed" : ""}`}>
+      {patch
+        ? <button type="button" class="catch-line" aria-expanded={open} onClick={() => row.toggle(key)}>{line}</button>
+        : <div class="catch-line">{line}</div>}
+      {open && patch ? (
+        <div class="catch-code">
+          {place ? <code class="catch-place">{place}</code> : null}
+          <DiffView patch={patch} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// Who fixed it: the roles of the writing calls between the two looks. With a
+// terminal open the change may be the user's too, so it is only placed in time.
+function FixedBy({ fix }: { fix?: BlockingProblem["fix"] }) {
+  if (!fix) return <span class="catch-by">Fixed</span>;
+  const roles = fix.roles.join(" and ");
+  return (
+    <span class="catch-by">
+      {fix.terminal_overlap ? `Fixed during ${roles}'s work` : `Fixed by ${roles}`}
+      {fix.added != null && fix.removed != null ? <span class="catch-counts">{`+${fix.added} −${fix.removed}`}</span> : null}
+    </span>
+  );
+}
+
+// The fold of the calls that fixed a Review's problems and the Review that
+// checked them again, in a new session that never saw the first look.
+function LoopToggle({ calls, refold }: { calls: number; refold: () => void }) {
+  const row = useContext(RowContext);
+  const open = row.opened.has(LOOP);
+  return (
+    <Button tactile="ghost" class="catch-loop" aria-expanded={open} onClick={() => { row.toggle(LOOP); refold(); }}>
+      <Chevron open={open} />
+      <span>{`Fix and second look in a fresh context · ${counted(calls, "call")}`}</span>
+    </Button>
   );
 }
 

@@ -8,7 +8,7 @@ import { call, NativeFailure } from "../native/host";
 import { actions, requests, type NativeRequest, type TaskAction } from "../native/requests";
 import type {
   ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
-  TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
+  BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
   WorkspaceRestoreStatus,
 } from "../native/types";
 import { effortForModel } from "./effort";
@@ -41,6 +41,8 @@ export interface TaskState {
   // chapter ends or the task opens, not on every poll.
   readonly workspace: WorkspaceLocation | null;
   readonly workspaceRestore: WorkspaceRestoreStatus | null;
+  // Problems Review calls found, oldest first; the same array while unchanged.
+  readonly blockingProblems: readonly BlockingProblem[];
   readonly changes: WorkspaceChanges | null;
   // Why the latest read of the changes failed; the last list stays on screen.
   readonly changesError: string | null;
@@ -97,7 +99,7 @@ export class TaskView {
     });
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
-      workspace: null, workspaceRestore: null, changes: null, changesError: null, taskCrew: null, taskPlan: null,
+      workspace: null, workspaceRestore: null, blockingProblems: [], changes: null, changesError: null, taskCrew: null, taskPlan: null,
       draft: app.savedDraft(id), attachments: app.savedAttachments(id), chatSettings: null, servers: [],
     });
   }
@@ -216,7 +218,7 @@ export class TaskView {
     this.executionLoaded = null;
     this.set({
       historyLoading: false, connected: false, busy: true, control: null, report: null,
-      threadVersion: this.s.threadVersion + 1, workspace: null, workspaceRestore: null, changes: null, changesError: null,
+      threadVersion: this.s.threadVersion + 1, workspace: null, workspaceRestore: null, blockingProblems: [], changes: null, changesError: null,
       taskCrew: null, queued: [], taskPlan: null, chatSettings: null, servers: [],
     });
     const request = prepare ? requests.prepareTask(this.id) : requests.openTask(this.id);
@@ -432,6 +434,11 @@ export class TaskView {
     this.applyThread(value.thread);
     this.loadExecution(value.control.session);
     this.set({ workspace: value.workspace, workspaceRestore: value.workspace_restore ?? null });
+    // A saved problem changes only by being fixed, so its ID and fix tell.
+    const key = (list: readonly BlockingProblem[]) => list.map((p) => `${p.id}:${p.fixed_in ?? ""}`).join();
+    if (key(value.blocking_problems) !== key(this.s.blockingProblems)) {
+      this.set({ blockingProblems: value.blocking_problems });
+    }
     // Keep recovery actions unavailable until the post-action read has told us
     // whether a backup was saved, including after a failed native action.
     if (!this.s.busy) this.restoringFiles = false;

@@ -145,6 +145,8 @@ pub(crate) fn check_workflow_boundary(
     Ok(())
 }
 
+/// SQL for an `attempts` row that is a role call or direct turn writing the workspace.
+pub(crate) const WRITING_CALL: &str = "json_extract(data,'$.assignment.writes_workspace')=1 AND (json_extract(data,'$.parent_attempt') IS NOT NULL OR json_extract(data,'$.question_for') IS NOT NULL)";
 pub(crate) fn encode(value: &impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }
@@ -704,6 +706,7 @@ impl Store {
         crate::attachment::install(&db)?;
         crate::thread::install(&db)?;
         crate::record_book::install(&db)?;
+        crate::blocking_problem::install(&db)?;
         // Retain old records without installing the retired conversation/work schema.
         let legacy_conversations: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",

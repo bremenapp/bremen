@@ -32,6 +32,12 @@ impl Store {
         let attempt = self.attempt(id)?;
         self.task_role_identity(attempt.task_id, &attempt.assignment.role)
     }
+    /// The call's role name, or its role id when the task's team no longer has it.
+    pub(crate) fn attempt_role_name(&self, attempt: &crate::Attempt) -> Result<String> {
+        Ok(self
+            .task_role_identity(attempt.task_id, &attempt.assignment.role)?
+            .map_or_else(|| attempt.assignment.role.clone(), |r| r.name))
+    }
     pub(crate) fn requesting_role(
         &self,
         task_id: i64,

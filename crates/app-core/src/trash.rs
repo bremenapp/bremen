@@ -298,6 +298,7 @@ impl Store {
         // Order follows foreign keys; shared crews and provider observations stay.
         for table in [
             "agent_tools",
+            "blocking_problems",
             "events",
             "commands",
             "verifications",

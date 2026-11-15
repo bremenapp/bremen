@@ -253,6 +253,26 @@
 .relay-report { font-size: 14px; line-height: 1.6; }
 .relay-report.failed { color: var(--red); }
 .relay-replies { all: unset; align-self: flex-start; margin-top: 4px; font-size: 12px; color: var(--quiet); cursor: default; }
+/* What a Review call caught: lines and type only, no box and no status colour.
+   Product decision: a problem is one 14px line under the ask; its place, or who
+   fixed it, sits at the end in 12px; a fixed one opens on its diff lines. */
+.catches { display: flex; flex-direction: column; gap: 2px; }
+.catch-line { all: unset; box-sizing: border-box; width: 100%; display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 22px; cursor: default; }
+.catch-mark { width: 14px; height: 22px; flex: none; display: grid; place-items: center; color: var(--ink); }
+.catch-ring { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.4px var(--quiet); }
+.catch-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.catch.fixed .catch-text { color: var(--quiet); }
+.catch-place { flex: none; font: 12px/22px var(--mono); color: var(--fog); }
+.catch-by { flex: none; font-size: 12px; color: var(--fog); white-space: nowrap; }
+.catch-counts { margin-left: 6px; font-family: var(--mono); }
+.catch-code { margin: 2px 0 4px 22px; border-left: 1px solid var(--rule); display: flex; flex-direction: column; }
+.catch-code > .catch-place { padding-left: 10px; }
+.catch-code .diff { padding-bottom: 0; }
+.catch-loop { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px; color: var(--fog); }
+/* The one motion: a ring the reader saw open draws its check. */
+.catch-mark.turning path { stroke-dasharray: 16; animation: catch-check 0.36s ease-out both; }
+@keyframes catch-check { from { stroke-dashoffset: 16; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) { .catch-mark.turning path { animation: none; } }
 /* The user's turn. Product decision: a sent message is at most 420pt wide. */
 .user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .user-line { display: flex; align-items: flex-end; justify-content: flex-end; gap: 4px; }

@@ -452,7 +452,7 @@ impl Store {
             boundary = self.checkpoint(id)?;
         }
         let later_calls: i64 = self.db.query_row(
-            "SELECT count(*) FROM attempts WHERE task_id=?1 AND id>?2 AND (json_extract(data,'$.parent_attempt') IS NOT NULL OR json_extract(data,'$.question_for') IS NOT NULL) AND json_extract(data,'$.assignment.writes_workspace')=1 AND coalesce(json_extract(data,'$.input_checkpoint'),0)<?3",
+            &format!("SELECT count(*) FROM attempts WHERE task_id=?1 AND id>?2 AND {} AND coalesce(json_extract(data,'$.input_checkpoint'),0)<?3", store::WRITING_CALL),
             params![task_id, original.id, boundary.id], |r| r.get(0),
         )?;
         Ok(Some(WorkspaceRestoreStatus {
@@ -474,20 +474,52 @@ impl Store {
     pub fn attempt_diff(&self, task_id: i64, attempt_id: i64) -> Result<AttemptDiff> {
         self.task(task_id)?;
         let snapshots = commits(&self.db, task_id, attempt_id)?;
-        let start = snapshots.start.context("The call has no start snapshot")?;
-        let end = snapshots.end.context("The call has no end snapshot")?;
-        let workspace =
-            load(&self.db, task_id)?.context("The task has no managed Git workspace")?;
+        ensure!(snapshots.start.is_some(), "The call has no start snapshot");
+        ensure!(snapshots.end.is_some(), "The call has no end snapshot");
+        self.diff_between(task_id, &snapshots, &snapshots)?
+            .context("The task has no managed Git workspace")
+    }
+
+    /// What a run of calls changed, from the first call's start snapshot to
+    /// the last one's end. None when either boundary is missing.
+    pub(crate) fn calls_diff(&self, task_id: i64, calls: &[i64]) -> Result<Option<AttemptDiff>> {
+        let (Some(&first), Some(&last)) = (calls.first(), calls.last()) else {
+            return Ok(None);
+        };
+        let first = commits(&self.db, task_id, first)?;
+        let last = commits(&self.db, task_id, last)?;
+        let Some(mut diff) = self.diff_between(task_id, &first, &last)? else {
+            return Ok(None);
+        };
+        // The two ends' overlap is already in the boundaries' reads.
+        for id in calls.iter().skip(1).take(calls.len().saturating_sub(2)) {
+            diff.terminal_overlap |= crate::terminal::overlaps(&self.db, task_id, *id)?;
+        }
+        Ok(Some(diff))
+    }
+
+    fn diff_between(
+        &self,
+        task_id: i64,
+        first: &AttemptSnapshots,
+        last: &AttemptSnapshots,
+    ) -> Result<Option<AttemptDiff>> {
+        let (Some(start), Some(end)) = (&first.start, &last.end) else {
+            return Ok(None);
+        };
+        let Some(workspace) = load(&self.db, task_id)? else {
+            return Ok(None);
+        };
         let lock = Lock::acquire(self)?;
         let mut diff = compare(
             &lock,
             &workspace,
-            attempt_id,
-            snapshot_commit(&start)?,
-            snapshot_commit(&end)?,
+            last.attempt_id,
+            snapshot_commit(start)?,
+            snapshot_commit(end)?,
         )?;
-        diff.terminal_overlap = snapshots.terminal_overlap;
-        Ok(diff)
+        diff.terminal_overlap = first.terminal_overlap || last.terminal_overlap;
+        Ok(Some(diff))
     }
 
     /// The durable restore checkpoint holds a lease from before backup capture until
