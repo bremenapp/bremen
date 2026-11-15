@@ -155,6 +155,11 @@ pub struct Workflow {
     /// The Lead ended its turn while roles ran; it wakes when they finish.
     #[serde(default)]
     pub awaiting_roles: bool,
+    /// The current question and the revision that set it. Saving keeps it
+    /// while the question stays the same, so a role that ends does not outdate
+    /// a reply.
+    #[serde(default)]
+    pub asked: Option<Asked>,
     /// Work calls waiting for the running writer, in call order.
     #[serde(default)]
     pub queued: Vec<super::QueuedCall>,
@@ -162,7 +167,44 @@ pub struct Workflow {
     #[serde(default)]
     pub start_failures: Vec<String>,
 }
+/// What the user sees as the Lead's question: its text, choices and any team
+/// proposal.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Asked {
+    pub revision: i64,
+    question: String,
+    options: Vec<QuestionOption>,
+    proposal: Option<super::TeamProposal>,
+}
+
+/// Whether a reply made while the workflow was at `seen` answers the current
+/// question: it was asked by then and not replaced or answered.
+pub(crate) fn question_seen(asked: Option<i64>, current: i64, seen: i64) -> bool {
+    asked.is_some_and(|asked| asked <= seen) && seen <= current
+}
+
 impl Workflow {
+    /// Keep the question's identity across saves that leave it in place;
+    /// `next` is the revision this save writes.
+    pub(super) fn track_question(&mut self, next: i64) {
+        let Action::Ask { question } = &self.action else {
+            self.asked = None;
+            return;
+        };
+        let same = self.asked.as_ref().is_some_and(|asked| {
+            asked.question == *question
+                && asked.options == self.question_options
+                && asked.proposal == self.team_proposal
+        });
+        if !same {
+            self.asked = Some(Asked {
+                revision: next,
+                question: question.clone(),
+                options: self.question_options.clone(),
+                proposal: self.team_proposal.clone(),
+            });
+        }
+    }
     /// An Auto task before the user approves its team: the Lead proposes
     /// instead of working, and `team_call` refuses.
     pub(crate) fn awaiting_team(&self) -> bool {

@@ -471,12 +471,20 @@ pub(crate) fn insert(
                 crate::TaskState::Ready | crate::TaskState::Waiting
             ))
             || store::roles_only(tx, &task)?;
-        ensure!(
+        // A reply answers the question it saw. Workflow saves that leave the
+        // question in place, such as a role ending, do not outdate it. A limit
+        // question is asked only once nothing runs, so it keeps exact revisions.
+        let answers = if limit.is_some() {
             current == revision
-                && lead_idle
-                && (flow["action"]["kind"] == "ask" || limit.is_some()),
-            StaleMessageQuestion
-        );
+        } else {
+            flow["action"]["kind"] == "ask"
+                && crate::orchestration::question_seen(
+                    flow["asked"]["revision"].as_i64(),
+                    current,
+                    revision,
+                )
+        };
+        ensure!(answers && lead_idle, StaleMessageQuestion);
         Some(if let Some(limit) = &limit {
             limit.text()
         } else {

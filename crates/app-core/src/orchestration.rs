@@ -30,7 +30,7 @@ use std::time::Duration;
 mod workflow;
 use workflow::observe;
 pub use workflow::{
-    advance, advance_at, Action, Active, ActiveStep, Host, ModelRequest, QuestionOption, RoleCall,
-    Status, Workflow,
+    advance, advance_at, Action, Active, ActiveStep, Asked, Host, ModelRequest, QuestionOption,
+    RoleCall, Status, Workflow,
 };
-pub(crate) use workflow::{session_instructions, session_instructions_in, Prompt};
+pub(crate) use workflow::{question_seen, session_instructions, session_instructions_in, Prompt};

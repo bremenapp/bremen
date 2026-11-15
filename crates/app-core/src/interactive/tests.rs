@@ -891,3 +891,65 @@ fn completed_workspace_conflict_disables_role_questions() -> Result<()> {
     assert!(!snapshot.can_run);
     Ok(())
 }
+
+/// The Lead asks; returns the saved workflow.
+fn ask(controller: &TaskController, question: &str, options: &[&str]) -> Result<flow::Workflow> {
+    let mut flow = controller.store.workflow(controller.task_id)?.unwrap();
+    flow.action = flow::Action::Ask {
+        question: question.into(),
+    };
+    flow.question_options = options
+        .iter()
+        .map(|label| flow::QuestionOption {
+            label: (*label).into(),
+            description: String::new(),
+            recommended: false,
+            preview: None,
+        })
+        .collect();
+    crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
+    crate::store::state(&controller.store.db, controller.task_id, TaskState::Waiting)?;
+    Ok(flow)
+}
+
+fn reply(controller: &mut TaskController, id: &str, seen: i64) -> Result<bool> {
+    let task = controller.task_id;
+    controller
+        .store
+        .send_message_at(task, id, "Home", Some(seen))
+}
+
+#[test]
+fn a_reply_answers_its_question_after_an_unrelated_workflow_save() -> Result<()> {
+    let (_root, mut controller, _) = fixture()?;
+    let mut flow = ask(&controller, "Which page?", &["Home", "About"])?;
+    let seen = flow.revision;
+    // A role that was still working ends.
+    flow.awaiting_roles = !flow.awaiting_roles;
+    crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
+    reply(&mut controller, "reply", seen)?;
+    Ok(())
+}
+
+#[test]
+fn a_reply_to_a_replaced_or_answered_question_is_stale() -> Result<()> {
+    let stale = |result: Result<bool>| {
+        let error = result.unwrap_err();
+        assert!(error.is::<crate::StaleMessageQuestion>(), "{error:#}");
+    };
+    let (_root, mut controller, _) = fixture()?;
+    let seen = ask(&controller, "Which page?", &["Home", "About"])?.revision;
+    // The same words with other choices are another question.
+    ask(&controller, "Which page?", &["Home", "Pricing"])?;
+    stale(reply(&mut controller, "choices", seen));
+    let seen = ask(&controller, "Which color?", &[])?.revision;
+    ask(&controller, "Which size?", &[])?;
+    stale(reply(&mut controller, "replaced", seen));
+    // An answered question leaves nothing to reply to.
+    let mut flow = controller.store.workflow(controller.task_id)?.unwrap();
+    let seen = flow.revision;
+    flow.action = flow::Action::Complete;
+    crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
+    stale(reply(&mut controller, "answered", seen));
+    Ok(())
+}

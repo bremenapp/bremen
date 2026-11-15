@@ -48,6 +48,7 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
         .revision
         .checked_add(1)
         .context("workflow revision overflow")?;
+    flow.track_question(next);
     ensure!(
         db.execute(
             "UPDATE orchestrations SET revision=?2,data=?3 WHERE task_id=?1 AND revision=?4",
@@ -284,6 +285,7 @@ impl Store {
                 .then(Default::default),
             roster: None,
             awaiting_roles: false,
+            asked: None,
             queued: vec![],
             start_failures: vec![],
         };
