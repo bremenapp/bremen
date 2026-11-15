@@ -918,6 +918,55 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
 }
 
 #[test]
+fn a_background_review_records_its_blocking_problem_for_the_woken_lead() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"verification","review")],"text":"Review is on it"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done","record_input":true}
+                ],
+                "verification":[{"calls":[{"name":"team_block","arguments":{"problem":"The page has no title","path":"README.md"}}],
+                    "text":"One blocking problem"}]
+            }),
+        )?;
+        let status = models.advance(&mut p, &mut Host::new())?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let problems = p.store.blocking_problems(p.task.id)?;
+        assert_eq!(problems.len(), 1, "{which:?}");
+        let review = p
+            .store
+            .report(p.task.id)?
+            .attempts
+            .into_iter()
+            .find(|a| a.attempt.parent_attempt.is_some())
+            .unwrap()
+            .attempt;
+        assert_eq!(problems[0].opened_by, review.id);
+        let replies = results(&p, which)?;
+        assert!(
+            replies
+                .iter()
+                .any(|r| r.to_string().contains("Recorded blocking problem")),
+            "{which:?}: {replies:#?}"
+        );
+        // The woken Lead reads the open problem with the report.
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("The page has no title"),
+            "{which:?}: {inputs}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn roles_called_together_work_in_parallel_and_the_lead_wakes_once_with_both_reports() -> Result<()>
 {
     for which in PROVIDERS {
