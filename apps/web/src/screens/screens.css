@@ -165,9 +165,9 @@
 /* The pane the sidebar and shortcuts act on keeps its title in ink. */
 .task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }
 /* A pane too narrow for its center and panel side by side lays the panel over
-   its own conversation, never over the other pane. */
+   its own conversation, never over the other pane or its message box. */
 @container (max-width: 760px) {
-  .task-pane .panel { position: absolute; top: 0; right: 0; bottom: 0; z-index: 2; max-width: 100%; box-shadow: var(--elevation-floating); }
+  .task-pane .panel { position: absolute; top: 0; right: 0; bottom: var(--task-bottom-height, 0px); height: auto; z-index: 2; max-width: 100%; box-shadow: var(--elevation-floating); }
 }
 /* Product decision: the column is 680pt with margins of at least 28pt, or 18pt
    beside a diff, when the conversation is narrower than 560pt. */

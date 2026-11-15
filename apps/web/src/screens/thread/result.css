@@ -10,8 +10,8 @@
 .changed-files > * + * { border-top: 1px solid var(--hair); }
 .changed-head, .changed-file, .changed-more { display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; }
 .changed-head { height: 36px; }
-.changed-title { font-size: 14px; font-weight: 500; padding-right: 4px; }
-.changed-count { font-size: 12px; color: var(--quiet); }
+.changed-title { flex: none; font-size: 14px; font-weight: 500; padding-right: 4px; white-space: nowrap; }
+.changed-count { min-width: 0; font-size: 12px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .changed-branch { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
 .changed-file { height: 32px; }
 .changed-name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

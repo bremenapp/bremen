@@ -257,12 +257,13 @@ export function Thread({ task, alone, openRole, result }: {
     });
   }, []);
   // WebKit keeps painting a highlight after it is replaced; redrawing the
-  // thread's layer clears what no longer matches.
+  // thread's layer clears what no longer matches. The layer must reach one
+  // drawn frame: a single frame callback runs before that frame's paint.
   const nudge = () => {
     const inner = content.current;
     if (!inner) return;
     inner.style.transform = "translateZ(0)";
-    requestAnimationFrame(() => { inner.style.transform = ""; });
+    requestAnimationFrame(() => requestAnimationFrame(() => { inner.style.transform = ""; }));
   };
   const repaint = useCallback(() => {
     if (content.current) finds.paint(content.current);

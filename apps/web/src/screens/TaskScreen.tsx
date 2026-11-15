@@ -1,7 +1,7 @@
 // A task: its header, the conversation or a role's, what sits under it, and
 // the right column beside it with the panel, the terminal or both. Split view
 // shows two, side by side, each with its own.
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { callByEntry, sameCall } from "../app/directChat";
 import type { AppModel } from "../app/model";
 import { showPaneFile, type PanelFile } from "../app/pane";
@@ -62,10 +62,12 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
   const panel = open && !bare;
   const shows = panel || terminal;
   const links = usePathLinks(task, bare ? null : show);
+  const screen = useRef<HTMLDivElement>(null);
+  useBottomHeight(screen);
   return (
     <PaneContext.Provider value={task}>
       <PathLinksContext.Provider value={links}>
-        <div class="task-screen">
+        <div class="task-screen" ref={screen}>
           <div class="task-center sheet-screen" data-drop-zone>
             {/* Product decision: a screen's header is 52pt. */}
             <header class="screen-bar">
@@ -101,6 +103,19 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
       </PathLinksContext.Provider>
     </PaneContext.Provider>
   );
+}
+
+// A panel laid over a narrow pane's conversation stops above the message box,
+// which grows with its text, sheets and error lines.
+function useBottomHeight(screen: { current: HTMLDivElement | null }) {
+  useLayoutEffect(() => {
+    const host = screen.current;
+    const bottom = host?.querySelector<HTMLElement>(".task-bottom");
+    if (!host || !bottom) return;
+    const observer = new ResizeObserver(() => host.style.setProperty("--task-bottom-height", `${bottom.offsetHeight}px`));
+    observer.observe(bottom);
+    return () => observer.disconnect();
+  }, []);
 }
 
 // Give the waiting sheet room to grow before the thread takes the rest.
