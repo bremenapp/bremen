@@ -1341,12 +1341,21 @@ fn denied_included_usage_ends_with_the_read_that_reported_it() {
 #[test]
 // A failed discovery saves what it saw; the next read replaces it.
 fn discovery_reads_replace_denied_included_usage() {
-    for mode in ["ordinary-block-high", "ordinary-unknown-high"] {
+    for (mode, message) in [
+        (
+            "ordinary-block-high",
+            "Codex has no included usage left. Connect again after the usage limit resets.",
+        ),
+        (
+            "ordinary-unknown-high",
+            "Codex 0.166.0 cannot connect because allowed subscription billing could not be verified.",
+        ),
+    ] {
         let mut p = Project::new("");
         p.mode(mode);
-        assert!(
-            CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).is_err()
-        );
+        let error = CodexDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
+            .unwrap_err();
+        assert_eq!(error.to_string(), message);
         p.mode("");
         let mut reopened = Store::open(&p.store.path).unwrap();
         let d = CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace)
@@ -3055,5 +3064,21 @@ fn new_codex_period_denials_remain_blocked_and_record_their_reasons() {
             .is_err());
         crate::diagnostics::flush(Duration::from_secs(2));
         assert!(fs::read_to_string(log).unwrap().contains(message));
+    }
+}
+
+#[test]
+fn captured_accounts_are_classified_by_their_fields() {
+    use crate::providers::compatibility::FailureCause;
+    use crate::providers::Refusal;
+    let output: Value =
+        serde_json::from_str(include_str!("../../tests/cli_contracts/output.json")).unwrap();
+    for (name, expected) in [
+        ("signed-out", FailureCause::SignedOut),
+        ("api-key", FailureCause::Refused(Refusal::SignInMethod)),
+    ] {
+        let answer = &output["codex"]["accounts"][name]["account/read"]["result"];
+        let error = protocol::account(answer).unwrap_err();
+        assert_eq!(FailureCause::of(&error), expected, "{name}");
     }
 }

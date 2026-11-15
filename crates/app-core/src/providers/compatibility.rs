@@ -48,6 +48,78 @@ impl Provider {
     }
 }
 
+/// The CLI answered with a value that refuses the connection. A parser
+/// returns this only after reading the structured field that says so; a
+/// missing or unfamiliar field stays an ordinary error, which the version
+/// may explain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// An API key, a cloud provider, or another sign-in that is not the
+    /// subscription Bremen runs on.
+    SignInMethod,
+    /// A subscription Bremen does not support.
+    Plan,
+    /// The subscription has no included usage left.
+    UsageLimit,
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SignInMethod => "not a subscription sign-in",
+            Self::Plan => "unsupported subscription plan",
+            Self::UsageLimit => "no included usage left",
+        })
+    }
+}
+impl std::error::Error for Refusal {}
+
+/// Why a required check failed, decided once in `Check::require` from typed
+/// errors only. It chooses the message and whether the version may explain
+/// the failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailureCause {
+    SignedOut,
+    Disconnected,
+    Refused(Refusal),
+    /// The CLI did not give the expected answer. An untested version may
+    /// explain this, and so may a missing file: an older CLI may not write a
+    /// schema file at all.
+    Unverified,
+}
+impl FailureCause {
+    pub(crate) fn of(error: &anyhow::Error) -> Self {
+        if let Some(error) = error.downcast_ref::<CompatibilityError>() {
+            return error.cause;
+        }
+        if let Some(refusal) = error.downcast_ref::<Refusal>() {
+            return Self::Refused(*refusal);
+        }
+        match error.downcast_ref::<crate::LeadStopReason>() {
+            Some(crate::LeadStopReason::SignedOut) => return Self::SignedOut,
+            Some(crate::LeadStopReason::Disconnected) => return Self::Disconnected,
+            Some(crate::LeadStopReason::Other) | None => {}
+        }
+        match error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind)
+        {
+            Some(
+                std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::NotConnected
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::NetworkDown
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::HostUnreachable,
+            ) => Self::Disconnected,
+            _ => Self::Unverified,
+        }
+    }
+}
+
 /// A deliberately bounded user-facing error: never append raw CLI output,
 /// account data, paths, or a transport error chain to the connection result.
 #[derive(Debug)]
@@ -57,17 +129,15 @@ pub struct CompatibilityError {
     provider: Provider,
     feature: &'static str,
     // Preserve classification without exposing the unsanitized source chain.
-    pub(crate) io_kind: Option<std::io::ErrorKind>,
-    pub(crate) stop_reason: Option<crate::LeadStopReason>,
+    pub(crate) cause: FailureCause,
     pub(crate) retryable: bool,
 }
 impl CompatibilityError {
     /// Only a failure the CLI version could explain names the tested versions.
-    /// A sign-out or a lost connection has its own cause, and a tested version
-    /// already matches the list. A missing file stays possible: an older CLI
-    /// may not write a schema file at all.
+    /// Every other cause has its own remedy, and a tested version already
+    /// matches the list.
     fn version_may_explain(&self) -> bool {
-        self.stop_reason.is_none()
+        self.cause == FailureCause::Unverified
             && !self.retryable
             && !self.provider.is_tested_version(&self.version)
     }
@@ -75,28 +145,43 @@ impl CompatibilityError {
 impl std::fmt::Display for CompatibilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = self.provider.properties().cli_name;
-        // A signed-out CLI needs the user to sign in, not a closer look at
-        // the feature the check stopped on.
-        if self.stop_reason == Some(crate::LeadStopReason::SignedOut) {
-            return write!(
+        let login = self.provider.login_command();
+        let subscription = self.provider.subscription_name();
+        // An account the user must change needs that remedy, not a closer
+        // look at the feature the check stopped on.
+        match self.cause {
+            FailureCause::SignedOut => write!(
                 f,
-                "{name} is signed out. Run \"{}\" in Terminal, then connect again.",
-                self.provider.login_command()
-            );
+                "{name} is signed out. Run \"{login}\" in Terminal, then connect again."
+            ),
+            FailureCause::Refused(Refusal::SignInMethod) => write!(
+                f,
+                "{name} is not using a {subscription} subscription. Run \"{login}\" in Terminal to sign in with one, then connect again."
+            ),
+            FailureCause::Refused(Refusal::Plan) => write!(
+                f,
+                "{name} is signed in with a plan Bremen does not support. Run \"{login}\" in Terminal with a {subscription} account, then connect again."
+            ),
+            FailureCause::Refused(Refusal::UsageLimit) => write!(
+                f,
+                "{name} has no included usage left. Connect again after the usage limit resets."
+            ),
+            FailureCause::Disconnected | FailureCause::Unverified => {
+                write!(
+                    f,
+                    "{name} {} cannot connect because {} could not be verified.",
+                    self.version, self.feature
+                )?;
+                if self.version_may_explain() {
+                    write!(
+                        f,
+                        " Tested versions: {}.",
+                        self.provider.tested_versions().join(", ")
+                    )?;
+                }
+                Ok(())
+            }
         }
-        write!(
-            f,
-            "{name} {} cannot connect because {} could not be verified.",
-            self.version, self.feature
-        )?;
-        if !self.version_may_explain() {
-            return Ok(());
-        }
-        write!(
-            f,
-            " Tested versions: {}.",
-            self.provider.tested_versions().join(", ")
-        )
     }
 }
 impl std::error::Error for CompatibilityError {}
@@ -122,27 +207,13 @@ impl Check {
     /// the model catalog. Failure refuses the connection with this feature name.
     pub fn require<T>(&self, feature: &'static str, result: Result<T>) -> Result<T> {
         result.map_err(|error| {
-            let retryable = crate::LeadStopReason::retryable_error(&error);
-            let stop_reason = match crate::LeadStopReason::from_error(&error) {
-                crate::LeadStopReason::Other => None,
-                reason => Some(reason),
-            };
-            let io_kind = error
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind)
-                .or_else(|| {
-                    error
-                        .downcast_ref::<CompatibilityError>()
-                        .and_then(|error| error.io_kind)
-                });
             CompatibilityError {
                 provider: self.provider,
                 version: self.version.clone(),
                 model_catalog: self.model_catalog.clone(),
                 feature,
-                io_kind,
-                stop_reason,
-                retryable,
+                cause: FailureCause::of(&error),
+                retryable: crate::LeadStopReason::retryable_error(&error),
             }
             .into()
         })
@@ -331,8 +402,8 @@ mod tests {
             .require::<()>("connection metadata", Err(error))
             .unwrap_err();
         assert_eq!(
-            error.downcast_ref::<CompatibilityError>().unwrap().io_kind,
-            Some(std::io::ErrorKind::TimedOut)
+            error.downcast_ref::<CompatibilityError>().unwrap().cause,
+            FailureCause::Disconnected
         );
         assert_eq!(error.chain().count(), 1);
         assert!(!format!("{error:#}").contains("private transport detail"));
@@ -343,11 +414,8 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(
-            refused
-                .downcast_ref::<CompatibilityError>()
-                .unwrap()
-                .io_kind,
-            None
+            refused.downcast_ref::<CompatibilityError>().unwrap().cause,
+            FailureCause::Unverified
         );
     }
 
@@ -385,6 +453,58 @@ mod tests {
         assert!(
             !message(crate::claude::CLI_VERSION, anyhow::anyhow!("missing field"))
                 .contains("Tested versions")
+        );
+    }
+
+    #[test]
+    fn each_account_refusal_names_its_remedy_instead_of_the_tested_versions() {
+        let message = |provider: Provider, refusal: Refusal| {
+            // An untested version, where a version problem would show the list.
+            let error = Check::new(provider, "0.1.0")
+                .require::<()>("account identity", Err(refusal.into()))
+                .unwrap_err();
+            assert_eq!(
+                crate::LeadStopReason::from_error(&error),
+                crate::LeadStopReason::Other
+            );
+            assert!(!crate::LeadStopReason::retryable_error(&error));
+            error.to_string()
+        };
+        for (provider, refusal, expected) in [
+            (
+                Provider::Claude,
+                Refusal::SignInMethod,
+                "Claude Code is not using a Claude Pro or Max subscription. Run \"claude auth login\" in Terminal to sign in with one, then connect again.",
+            ),
+            (
+                Provider::Codex,
+                Refusal::SignInMethod,
+                "Codex is not using a ChatGPT subscription. Run \"codex login\" in Terminal to sign in with one, then connect again.",
+            ),
+            (
+                Provider::Claude,
+                Refusal::Plan,
+                "Claude Code is signed in with a plan Bremen does not support. Run \"claude auth login\" in Terminal with a Claude Pro or Max account, then connect again.",
+            ),
+            (
+                Provider::Codex,
+                Refusal::UsageLimit,
+                "Codex has no included usage left. Connect again after the usage limit resets.",
+            ),
+        ] {
+            assert_eq!(message(provider, refusal), expected);
+        }
+        // A cause survives a second check that wraps the first one.
+        let check = Check::new(Provider::Claude, "0.1.0");
+        let inner = check
+            .require::<()>("fast mode", Err(Refusal::Plan.into()))
+            .unwrap_err();
+        let outer = check
+            .require::<()>("model catalog", Err(inner))
+            .unwrap_err();
+        assert_eq!(
+            outer.downcast_ref::<CompatibilityError>().unwrap().cause,
+            FailureCause::Refused(Refusal::Plan)
         );
     }
 
