@@ -552,8 +552,8 @@ fn interleaved_roles_merge_without_absorbing_lead_progress() {
     assert_eq!(self::prose(&result), ["Lead progress"]);
 }
 
-// Each recorded answer lands in the turn that asked, with the chosen option or
-// its outcome; requests still waiting, legacy titles and questions show nothing.
+// Each recorded answer lands in the turn that asked; requests still waiting and
+// legacy title-only rows show nothing.
 #[test]
 fn approval_answers_land_in_the_turn_that_asked() {
     use crate::timeline::{ApprovalAnswer, ApprovalOutcome};
@@ -566,11 +566,11 @@ fn approval_answers_land_in_the_turn_that_asked() {
         ]),
         ..Default::default()
     };
-    let answered = |outcome, choice: Option<&str>, asked: &str| {
+    let answered = |outcome, verb: &str, asked: &str| {
         Some(TimelinePayload::Approval {
             answer: ApprovalAnswer {
                 outcome,
-                choice: choice.map(str::to_owned),
+                verb: verb.into(),
                 asked: asked.into(),
             },
         })
@@ -583,7 +583,7 @@ fn approval_answers_land_in_the_turn_that_asked() {
             "Approval sent",
             answered(
                 ApprovalOutcome::Allowed,
-                Some("Allowed for this session"),
+                "Allowed for this session",
                 "cargo test",
             ),
         ),
@@ -592,13 +592,13 @@ fn approval_answers_land_in_the_turn_that_asked() {
             4,
             8,
             "Claude approval request cancelled",
-            answered(ApprovalOutcome::Withdrawn, None, "git push"),
+            answered(ApprovalOutcome::Withdrawn, "Request withdrawn", "git push"),
         ),
         (
             5,
             7,
             "Denial sent",
-            answered(ApprovalOutcome::Declined, None, "curl example.com"),
+            answered(ApprovalOutcome::Declined, "Declined", "curl example.com"),
         ),
     ] {
         let mut event = row_fixture(seq, attempt, TimelineKind::Approval, title);

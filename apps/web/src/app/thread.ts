@@ -1,7 +1,7 @@
 // One task's received display items and view choices. No event assembly, chapter
 // projection, retention window or interpretation of provider text lives here.
-import { counted } from "./format";
-import type { FileTouch, ThreadBatch, ThreadItem, TrunkBlock, TrunkBranch, TrunkItem } from "../native/types";
+import { capitalized, counted } from "./format";
+import { APPROVAL_OUTCOMES, type FileTouch, type ThreadBatch, type ThreadItem, type TrunkBlock, type TrunkBranch, type TrunkItem } from "../native/types";
 
 export interface TrunkEntry {
   readonly id: string;
@@ -174,9 +174,9 @@ export function approvals(blocks: readonly TrunkBlock[]): ApprovalBlock[] {
 // replies got, for the call's line in the Lead's conversation.
 export function approvalSummary(branch: TrunkBranch): string | null {
   const all = [branch, ...replyAttempts(branch)].flatMap((turn) => approvals(turn.blocks));
-  const phrases = (["allowed", "declined", "cancelled", "withdrawn"] as const).flatMap((outcome) => {
+  const phrases = APPROVAL_OUTCOMES.flatMap((outcome) => {
     const n = all.filter((answer) => answer.outcome === outcome).length;
-    return n > 0 ? [[outcome[0]!.toUpperCase() + outcome.slice(1), n] as const] : [];
+    return n > 0 ? [[capitalized(outcome), n] as const] : [];
   });
   return phrases.map(([verb, n], i) => (i === 0 ? `${verb} ${counted(n, "request")}` : `${verb} ${n}`)).join(" · ") || null;
 }

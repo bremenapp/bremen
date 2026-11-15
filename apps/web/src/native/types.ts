@@ -450,7 +450,9 @@ export const TimelineCheck = obj({
 });
 export type TimelineCheck = Infer<typeof TimelineCheck>;
 
-export type ApprovalOutcome = "allowed" | "declined" | "cancelled" | "withdrawn";
+// In the order a role call's line counts them.
+export const APPROVAL_OUTCOMES = ["allowed", "declined", "cancelled", "withdrawn"] as const;
+export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
 export type TrunkBlock =
   | { readonly prose: { readonly id: string; readonly text: string; readonly streaming: boolean; readonly interrupted: boolean; readonly author?: ProseAuthor | null } }
   // Seconds stay nil when the provider gave no observed start and end.
@@ -479,7 +481,7 @@ export const TrunkBlock: Schema<TrunkBlock> = cases({
   tools: obj({ id: str, tally: ToolTally }),
   modelChange: obj({ id: str, text: str }),
   status: obj({ id: str, text: str }),
-  approval: obj({ id: str, outcome: lit("allowed", "declined", "cancelled", "withdrawn"), verb: str, asked: str }),
+  approval: obj({ id: str, outcome: lit(...APPROVAL_OUTCOMES), verb: str, asked: str }),
   output: obj({ id: str, text: str, streaming: bool }),
   error: obj({ id: str, text: str }),
   files: obj({ id: str, files: arr(FileTouch) }),

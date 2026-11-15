@@ -679,12 +679,16 @@ pub enum ApprovalDecision {
 pub struct ApprovalResponse {
     pub decision: ApprovalDecision,
     pub content: Option<serde_json::Value>,
+    /// The chosen platform option as the thread records it; None for answers
+    /// that are not one of the platform's approval options.
+    pub answered: Option<&'static str>,
 }
 impl From<ApprovalDecision> for ApprovalResponse {
     fn from(decision: ApprovalDecision) -> Self {
         Self {
             decision,
             content: None,
+            answered: None,
         }
     }
 }

@@ -5,7 +5,6 @@ use super::{
     TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget,
 };
 use crate::content::{ContentOperation, ContentStatus};
-use crate::timeline::ApprovalOutcome;
 use crate::{AgentToolStatus, RoleSymbol};
 #[cfg(test)]
 use std::collections::BTreeSet;
@@ -725,15 +724,7 @@ pub(super) fn blocks(
                     out.push(Block::Approval {
                         id,
                         outcome: answer.outcome,
-                        verb: answer.choice.clone().unwrap_or_else(|| {
-                            match answer.outcome {
-                                ApprovalOutcome::Allowed => "Allowed",
-                                ApprovalOutcome::Declined => "Declined",
-                                ApprovalOutcome::Cancelled => "Cancelled",
-                                ApprovalOutcome::Withdrawn => "Request withdrawn",
-                            }
-                            .into()
-                        }),
+                        verb: answer.verb.clone(),
                         asked: answer.asked.clone(),
                     });
                 }

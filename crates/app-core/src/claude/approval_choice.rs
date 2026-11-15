@@ -3,33 +3,13 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
 pub(crate) fn choices(params: &Value) -> Vec<ApprovalChoice> {
-    options(params)
-        .into_iter()
-        .map(|(choice, _)| choice)
-        .collect()
-}
-
-/// The chosen option in past tense, for the thread's record of the answer.
-pub(crate) fn answered(params: &Value, response: &Value) -> Option<&'static str> {
-    options(params)
-        .into_iter()
-        .find(|(choice, _)| &choice.response == response)
-        .map(|(_, done)| done)
-}
-
-// Each option offered for the tool, with how its answer reads once sent.
-fn options(params: &Value) -> Vec<(ApprovalChoice, &'static str)> {
     if params["tool_name"] == "AskUserQuestion" {
         return Vec::new();
     }
-    let option = |label: &str, done: &'static str, response: Value| {
-        (
-            ApprovalChoice {
-                label: label.into(),
-                response,
-            },
-            done,
-        )
+    let option = |label: &str, answered: &'static str, response: Value| ApprovalChoice {
+        label: label.into(),
+        response,
+        answered,
     };
     let mut options = vec![
         option("Allow once", "Allowed once", json!({"behavior":"allow"})),
@@ -58,10 +38,10 @@ fn options(params: &Value) -> Vec<(ApprovalChoice, &'static str)> {
     options
 }
 pub(crate) fn response(params: &Value, response: &Value) -> Result<ApprovalResponse> {
-    ensure!(
-        choices(params).iter().any(|c| &c.response == response),
-        "Choose an option from the current platform request"
-    );
+    let choice = choices(params)
+        .into_iter()
+        .find(|c| &c.response == response)
+        .context("Choose an option from the current platform request")?;
     let decision = if response["interrupt"] == true {
         ApprovalDecision::Cancel
     } else if response["behavior"] == "allow" {
@@ -72,6 +52,7 @@ pub(crate) fn response(params: &Value, response: &Value) -> Result<ApprovalRespo
     Ok(ApprovalResponse {
         decision,
         content: Some(response.clone()),
+        answered: Some(choice.answered),
     })
 }
 

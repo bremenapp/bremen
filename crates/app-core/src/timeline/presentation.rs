@@ -55,9 +55,9 @@ pub enum TimelinePayload {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalAnswer {
     pub outcome: ApprovalOutcome,
-    /// The chosen option in past tense, such as "Allowed for this session".
-    /// None when the option gave no words or the app sent another decision.
-    pub choice: Option<String>,
+    /// The chosen option in past tense, such as "Allowed for this session",
+    /// or the outcome when no option was chosen or the app sent another one.
+    pub verb: String,
     /// The command, file or access the request asked for, on one line.
     pub asked: String,
 }

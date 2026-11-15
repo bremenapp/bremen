@@ -569,6 +569,8 @@ impl CodexAttempt {
         mut decision: ApprovalDecision,
         content: Option<&Value>,
     ) -> Result<()> {
+        let requested = decision;
+        let mut answered = None;
         if request.method == super::user_input::METHOD {
             super::user_input::response(&request.params, decision, content)?;
         } else if request.method == "mcpServer/elicitation/request" {
@@ -580,6 +582,7 @@ impl CodexAttempt {
                 choice.decision == decision,
                 "The platform response changed its approval decision"
             );
+            answered = choice.answered;
         }
         store.refresh_policy(
             store.attempt(self.state.attempt_id)?.task_id,
@@ -653,10 +656,7 @@ impl CodexAttempt {
             decision = ApprovalDecision::Cancel;
         }
         // The platform's own option, unless the app sent another decision.
-        let chosen = content.filter(|selected| {
-            super::approval_choice::response(&request.method, &request.params, selected)
-                .is_ok_and(|choice| choice.decision == decision)
-        });
+        let chosen = content.filter(|_| decision == requested);
         let result = if request.method == super::user_input::METHOD {
             super::user_input::response(&request.params, decision, content)?
         } else if request.method == "mcpServer/elicitation/request" {
@@ -700,13 +700,10 @@ impl CodexAttempt {
             }
         }
         self.approvals.remove(index);
-        let choice = chosen.and_then(|selected| {
-            super::approval_choice::answered(&request.method, &request.params, selected)
-        });
         self.emit(CodexEvent::ApprovalResolved {
             request,
             decision,
-            choice,
+            choice: answered.filter(|_| decision == requested),
         });
         Ok(())
     }

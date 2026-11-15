@@ -659,13 +659,17 @@ impl ClaudeAttempt {
         content: Option<&Value>,
     ) -> Result<()> {
         let question = request.params["tool_name"] == "AskUserQuestion";
+        let requested = decision;
+        let mut answered = None;
         if question {
             super::question_input(&request.params, decision, content)?;
         } else if let Some(content) = content {
+            let choice = super::approval_choice_response(&request.params, content)?;
             ensure!(
-                super::approval_choice_response(&request.params, content)?.decision == decision,
+                choice.decision == decision,
                 "The platform response changed its approval decision"
             );
+            answered = choice.answered;
         }
         store.refresh_policy(
             store.attempt(self.state.attempt_id)?.task_id,
@@ -773,17 +777,11 @@ impl ClaudeAttempt {
             .context("The Claude tool record is missing")?
             .permission = Some(allow);
         self.native.approvals.remove(index);
-        // The platform's own option, unless the app sent another decision.
-        let choice = content
-            .filter(|selected| {
-                super::approval_choice_response(&request.params, selected)
-                    .is_ok_and(|choice| choice.decision == decision)
-            })
-            .and_then(|selected| super::approval_choice::answered(&request.params, selected));
         self.emit(ClaudeEvent::ApprovalResolved {
             request: request.clone(),
             decision: Some(decision),
-            choice,
+            // The chosen option, unless the app sent another decision.
+            choice: answered.filter(|_| decision == requested),
         });
         Ok(())
     }

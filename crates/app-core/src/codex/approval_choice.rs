@@ -1,33 +1,15 @@
 use crate::providers::{ApprovalChoice, ApprovalDecision, ApprovalResponse};
-use anyhow::{ensure, Result};
+use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
 pub(crate) fn choices(method: &str, params: &Value) -> Vec<ApprovalChoice> {
-    options(method, params)
-        .into_iter()
-        .map(|(choice, _)| choice)
-        .collect()
-}
-
-/// The chosen option in past tense, for the thread's record of the answer.
-pub(crate) fn answered(method: &str, params: &Value, response: &Value) -> Option<&'static str> {
-    options(method, params)
-        .into_iter()
-        .find(|(choice, _)| &choice.response == response)
-        .map(|(_, done)| done)
-}
-
-// Each option the platform offers, with how its answer reads once sent.
-fn options(method: &str, params: &Value) -> Vec<(ApprovalChoice, &'static str)> {
     let mut result = Vec::new();
-    let mut push = |label: &str, done: &'static str, response: Value| {
-        result.push((
-            ApprovalChoice {
-                label: label.into(),
-                response,
-            },
-            done,
-        ));
+    let mut push = |label: &str, answered: &'static str, response: Value| {
+        result.push(ApprovalChoice {
+            label: label.into(),
+            response,
+            answered,
+        });
     };
     match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
@@ -76,7 +58,7 @@ fn options(method: &str, params: &Value) -> Vec<(ApprovalChoice, &'static str)> 
                 }
             }
             if let Some(available) = params["availableDecisions"].as_array() {
-                result.retain(|(choice, _)| available.contains(&choice.response["decision"]));
+                result.retain(|choice| available.contains(&choice.response["decision"]));
             }
         }
         "item/permissions/requestApproval" => {
@@ -104,12 +86,10 @@ fn options(method: &str, params: &Value) -> Vec<(ApprovalChoice, &'static str)> 
 }
 
 pub(crate) fn response(method: &str, params: &Value, response: &Value) -> Result<ApprovalResponse> {
-    ensure!(
-        choices(method, params)
-            .iter()
-            .any(|c| &c.response == response),
-        "Choose an option from the current platform request"
-    );
+    let choice = choices(method, params)
+        .into_iter()
+        .find(|c| &c.response == response)
+        .context("Choose an option from the current platform request")?;
     let decision = if response["decision"] == "cancel" {
         ApprovalDecision::Cancel
     } else if response["decision"] == "decline"
@@ -127,6 +107,7 @@ pub(crate) fn response(method: &str, params: &Value, response: &Value) -> Result
     Ok(ApprovalResponse {
         decision,
         content: Some(response.clone()),
+        answered: Some(choice.answered),
     })
 }
 

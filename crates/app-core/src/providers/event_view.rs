@@ -169,14 +169,15 @@ fn answer(
     decision: Option<ApprovalDecision>,
     choice: Option<&str>,
 ) -> Option<ApprovalAnswer> {
+    let (outcome, said) = match decision {
+        Some(ApprovalDecision::Approve) => (ApprovalOutcome::Allowed, "Allowed"),
+        Some(ApprovalDecision::Decline) => (ApprovalOutcome::Declined, "Declined"),
+        Some(ApprovalDecision::Cancel) => (ApprovalOutcome::Cancelled, "Cancelled"),
+        None => (ApprovalOutcome::Withdrawn, "Request withdrawn"),
+    };
     Some(ApprovalAnswer {
-        outcome: match decision {
-            Some(ApprovalDecision::Approve) => ApprovalOutcome::Allowed,
-            Some(ApprovalDecision::Decline) => ApprovalOutcome::Declined,
-            Some(ApprovalDecision::Cancel) => ApprovalOutcome::Cancelled,
-            None => ApprovalOutcome::Withdrawn,
-        },
-        choice: choice.map(str::to_owned),
+        outcome,
+        verb: choice.unwrap_or(said).into(),
         asked: asked?,
     })
 }

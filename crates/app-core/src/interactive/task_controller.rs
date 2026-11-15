@@ -774,7 +774,11 @@ impl TaskController {
                     )?;
                 }
                 state.pending = None;
-                state.answer = Some(ApprovalResponse { decision, content });
+                state.answer = Some(ApprovalResponse {
+                    decision,
+                    content,
+                    answered: None,
+                });
                 state.changed();
                 self.execution.shared.ready.notify_all();
                 return Ok(());

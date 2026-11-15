@@ -112,10 +112,10 @@ fn answers(entries: &[TimelineEntry]) -> Vec<Option<ApprovalAnswer>> {
         .collect()
 }
 
-fn answered(outcome: ApprovalOutcome, choice: Option<&str>, asked: &str) -> Option<ApprovalAnswer> {
+fn answered(outcome: ApprovalOutcome, verb: &str, asked: &str) -> Option<ApprovalAnswer> {
     Some(ApprovalAnswer {
         outcome,
-        choice: choice.map(str::to_owned),
+        verb: verb.into(),
         asked: asked.into(),
     })
 }
@@ -229,15 +229,15 @@ fn approval_answers_record_the_request_and_the_choice() {
                 ApprovalDecision::Approve,
                 Some("Allowed for this session"),
             ),
-            answered(Allowed, Some("Allowed for this session"), "cargo test"),
+            answered(Allowed, "Allowed for this session", "cargo test"),
         ),
         (
             resolved(command.clone(), ApprovalDecision::Decline, None),
-            answered(Declined, None, "cargo test"),
+            answered(Declined, "Declined", "cargo test"),
         ),
         (
             resolved(files, ApprovalDecision::Cancel, Some("Cancelled")),
-            answered(Cancelled, Some("Cancelled"), "file changes"),
+            answered(Cancelled, "Cancelled", "file changes"),
         ),
         (
             resolved(
@@ -247,21 +247,17 @@ fn approval_answers_record_the_request_and_the_choice() {
             ),
             answered(
                 Allowed,
-                Some("Allowed for this turn"),
+                "Allowed for this turn",
                 "write /out, read /in, network",
             ),
         ),
         (
             resolved(long, ApprovalDecision::Approve, Some("Allowed once")),
-            answered(
-                Allowed,
-                Some("Allowed once"),
-                &format!("{} …", "x".repeat(256)),
-            ),
+            answered(Allowed, "Allowed once", &format!("{} …", "x".repeat(256))),
         ),
         (
             CodexEvent::ApprovalRevoked(command),
-            answered(Withdrawn, None, "cargo test"),
+            answered(Withdrawn, "Request withdrawn", "cargo test"),
         ),
         (resolved(question, ApprovalDecision::Approve, None), None),
     ];
@@ -282,7 +278,7 @@ fn approval_answers_record_the_request_and_the_choice() {
                 Some(ApprovalDecision::Approve),
                 Some("Allowed once"),
             ),
-            answered(Allowed, Some("Allowed once"), "git push"),
+            answered(Allowed, "Allowed once", "git push"),
         ),
         (
             resolved(
@@ -290,7 +286,7 @@ fn approval_answers_record_the_request_and_the_choice() {
                 Some(ApprovalDecision::Decline),
                 None,
             ),
-            answered(Declined, None, "Write /a.rs"),
+            answered(Declined, "Declined", "Write /a.rs"),
         ),
         (
             resolved(
@@ -298,7 +294,7 @@ fn approval_answers_record_the_request_and_the_choice() {
                 None,
                 None,
             ),
-            answered(Withdrawn, None, "WebSearch"),
+            answered(Withdrawn, "Request withdrawn", "WebSearch"),
         ),
         (
             resolved(

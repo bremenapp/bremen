@@ -85,7 +85,12 @@ impl Words {
             | Item::Problem { text, .. }
             | Item::Question { text, .. } => vec![text],
             Item::User { text, .. } => vec![message(text).0],
-            Item::Lead { lead } => lead.blocks.iter().flat_map(Block::shown_text).collect(),
+            Item::Lead { lead } => lead
+                .blocks
+                .iter()
+                .flat_map(Block::shown_text)
+                .flatten()
+                .collect(),
             Item::Branch { branch } => {
                 let mut shown = vec![branch.role.as_str()];
                 shown.extend(ask(branch));
@@ -325,8 +330,8 @@ pub enum Block {
         id: String,
         text: String,
     },
-    /// The answer sent to the turn's approval request: `verb` is the chosen
-    /// option in past tense, or the outcome when the option gave no words.
+    /// The answer sent to the turn's approval request, as the timeline
+    /// recorded it (`timeline::ApprovalAnswer`).
     Approval {
         id: String,
         outcome: ApprovalOutcome,
@@ -361,19 +366,24 @@ pub enum Block {
     },
 }
 impl Block {
-    // An error shows its first line; the rest opens under Log.
-    fn shown_text(&self) -> Vec<&str> {
+    // An error shows its first line; the rest opens under Log. An approval
+    // answer shows the answer and what it was for.
+    fn shown_text(&self) -> [Option<&str>; 2] {
         match self {
             Self::Prose { text, .. }
             | Self::Status { text, .. }
-            | Self::ModelChange { text, .. } => vec![text],
-            Self::Approval { verb, asked, .. } => vec![verb, asked],
-            Self::Error { text, .. } => vec![text
-                .trim()
-                .split('\n')
-                .find(|line| !line.is_empty())
-                .unwrap_or(text)],
-            _ => vec![],
+            | Self::ModelChange { text, .. } => [Some(text), None],
+            Self::Approval { verb, asked, .. } => [Some(verb), Some(asked)],
+            Self::Error { text, .. } => [
+                Some(
+                    text.trim()
+                        .split('\n')
+                        .find(|line| !line.is_empty())
+                        .unwrap_or(text),
+                ),
+                None,
+            ],
+            _ => [None, None],
         }
     }
     pub(super) fn id(&self) -> String {

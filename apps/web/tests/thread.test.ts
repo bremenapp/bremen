@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalSummary, ThreadStore, turnFacts } from "../src/app/thread";
-import type { ThreadBatch, TrunkBlock, TrunkBranch } from "../src/native/types";
+import type { ApprovalOutcome, ThreadBatch, TrunkBlock, TrunkBranch } from "../src/native/types";
 import { userItem } from "./support/shell";
 
 const batch = (items: unknown[], extra: Partial<ThreadBatch> = {}): ThreadBatch => ({
@@ -174,7 +174,7 @@ test("back at the end, only the latest items stay and the rest come back a page 
 });
 
 test("a role call's line counts the answers its requests got, direct replies included", () => {
-  const answer = (id: string, outcome: "allowed" | "declined" | "cancelled" | "withdrawn"): TrunkBlock =>
+  const answer = (id: string, outcome: ApprovalOutcome): TrunkBlock =>
     ({ approval: { id, outcome, verb: outcome, asked: "cargo test" } });
   const branch = (blocks: TrunkBlock[], replies: TrunkBranch[] = []): TrunkBranch => ({
     attemptID: 1, title: "Fix it", role: "Builder", symbol: "code", model: "m", provider: "openai",

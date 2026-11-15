@@ -1,7 +1,7 @@
 // How a role's Actions list reads: each command once, with its state.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CommandRecord, ThreadRender, TrunkBlock } from "../src/native/types";
+import type { ApprovalOutcome, CommandRecord, ThreadRender, TrunkBlock } from "../src/native/types";
 import { actionRows, commandState, foldedCommands } from "../src/screens/thread/RoleConversation";
 
 const record = (fields: Partial<CommandRecord>): CommandRecord => ({ id: "c", command: "sleep 300", running: false, failed: false, ...fields });
@@ -50,7 +50,7 @@ test("earlier commands fold behind one control and every command stays reachable
 });
 
 test("every answer the user sent to the call's requests leads the Actions list and never folds", () => {
-  const answer = (id: string, outcome: "allowed" | "declined" | "cancelled" | "withdrawn", verb: string, asked: string): TrunkBlock =>
+  const answer = (id: string, outcome: ApprovalOutcome, verb: string, asked: string): TrunkBlock =>
     ({ approval: { id, outcome, verb, asked } });
   const tally = { records: [record({ id: "a", command: "cargo test" })], read: [], searches: 0, modified: [], commands: 1, failed: 0, declined: 0 };
   const blocks: TrunkBlock[] = [
