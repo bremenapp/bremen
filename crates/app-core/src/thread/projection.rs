@@ -680,10 +680,17 @@ pub(super) fn blocks(
                 if text.trim().is_empty() {
                     continue;
                 }
-                let text = if row.kind == TimelineKind::Response && !row.detail.is_empty() {
-                    format!("{text}\n\n{}", row.detail)
-                } else {
+                // A team proposal's detail already opens with its question as a heading.
+                let text = if row.kind != TimelineKind::Response || row.detail.is_empty() {
                     text
+                } else if row
+                    .detail
+                    .strip_prefix(text.trim_end())
+                    .is_some_and(|rest| rest.starts_with(':'))
+                {
+                    row.detail.clone()
+                } else {
+                    format!("{text}\n\n{}", row.detail)
                 };
                 out.push(Block::Prose {
                     id,

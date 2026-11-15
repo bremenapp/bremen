@@ -262,10 +262,10 @@ export function CopyButton({ text, tip = "Copy", label = tip, reveal = false, co
 
 // Text with its copy button in the top right corner, shown while the pointer
 // is over it. `class` styles the block that holds them, which shows `text`
-// unless it has children.
+// unless it has children. Plain text keeps clear of the button.
 export function Copyable({ text, class: extra, children }: { text: string; class?: string; children?: ComponentChildren }) {
   return (
-    <div class={`copy-host${extra ? ` ${extra}` : ""}`}>
+    <div class={`copy-host${children ? "" : " copy-text"}${extra ? ` ${extra}` : ""}`}>
       {children ?? text}
       {text ? <CopyButton text={() => text} reveal corner /> : null}
     </div>
