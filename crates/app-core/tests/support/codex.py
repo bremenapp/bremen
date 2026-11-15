@@ -139,7 +139,11 @@ def complete(state):
 def metadata(method, i):
     if method == 'account/read':
         if mode() == 'offline-transport': sys.exit(0)
-        reply(i, {'account':None if mode()=='signed-out' else {'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
+        # Signed-out and API-key answers are the tested CLI's captures in tests/cli_contracts/output.json.
+        if mode() in ['signed-out', 'apikey']:
+            reply(i, {'account':None if mode()=='signed-out' else {'type':'apiKey'},'requiresOpenaiAuth':True,'workspaceRouting':None})
+        else:
+            reply(i, {'account':{'type':'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
     elif method == 'account/rateLimits/read':
         with (root/'quota-reads').open('a') as log: log.write('read\n')
         if mode() == 'cancel-before-submit':

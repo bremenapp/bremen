@@ -79,7 +79,10 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("missing-usage-protocol", "termination and usage events"),
                 ("agents-enabled", "feature isolation"),
                 ("signed-out", "Codex is signed out. Run \"codex login\""),
-                ("apikey", "API-key exclusion"),
+                (
+                    "apikey",
+                    "Codex is not using a ChatGPT subscription. Run \"codex login\"",
+                ),
                 ("wrong-account", "billing evidence"),
                 ("missing-reset", "billing evidence"),
             ],
@@ -94,7 +97,22 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                     "signed-out",
                     "Claude Code is signed out. Run \"claude auth login\"",
                 ),
-                ("apikey", "API-key exclusion"),
+                (
+                    "apikey",
+                    "Claude Code is not using a Claude Pro or Max subscription. Run \"claude auth login\"",
+                ),
+                (
+                    "bedrock",
+                    "Claude Code is not using a Claude Pro or Max subscription.",
+                ),
+                (
+                    "no-rate-limits",
+                    "Claude Code is not using a Claude Pro or Max subscription.",
+                ),
+                (
+                    "plan-team",
+                    "Claude Code is signed in with a plan Bremen does not support.",
+                ),
                 ("advisor-still-enabled", "settings isolation"),
                 ("ultracode-still-enabled", "settings isolation"),
                 ("wrong-permission-mode", "host tool approval mode"),

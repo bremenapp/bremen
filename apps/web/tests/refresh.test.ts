@@ -64,7 +64,7 @@ test("Home and storage changes read only those, retry a failed read on their own
     response_needed: 3,
     usage: [{ provider: "openai", account: "a", plan: "pro", windows: [
       { product: "codex", window: "300m", duration_minutes: 300, used_percent: 81, resets_ms: Date.now() + 3_600_000, observed_ms: 12 }] }],
-    connection: { provider: "codex", stage: "connected", stages: ["checking_login", "connected"], inheritance: [] },
+    connection_checks: [{ provider: "codex", stage: "connected", stages: ["checking_login", "connected"], inheritance: [] }],
   });
   burst(model, Scope.home);
   await waitFor(() => host.count("home") === 1, "home");
@@ -74,7 +74,7 @@ test("Home and storage changes read only those, retry a failed read on their own
   assert.equal(state().home?.response_needed, 3);
   assert.equal(model.taskRows()[0]?.id, 2);
   assert.equal(state().home?.usage[0]?.windows[0]?.used_percent, 81);
-  assert.equal(state().home?.connection?.stage, "connected");
+  assert.equal(state().home?.connection_checks?.[0]?.stage, "connected");
   await waitFor(() => host.count("home") === 1, "the Home read for the change during the last one");
   await host.reply("home", changed);
   await sleep(200);

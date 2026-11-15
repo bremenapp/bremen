@@ -1,7 +1,7 @@
 // Accounts, two switches, and the tasks taken out of the sidebar: Archive and Trash.
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
-import { type AppModel, connectionFailure, connectionRunning, providers } from "../app/model";
+import { type AppModel, connectionCheck, connectionFailure, connectionRunning, providers } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
@@ -71,7 +71,7 @@ function AccountRow({ model, provider }: { model: AppModel; provider: string }) 
   const client = s.home?.clients.find((c) => c.provider === provider) ?? null;
   const usageID = providers.usage(provider);
   const usage = model.activeUsage(s).find((u) => u.provider === usageID);
-  const connecting = s.home?.connection?.provider === provider && connectionRunning(s.home.connection);
+  const connecting = connectionRunning(connectionCheck(s.home, provider));
   const name = providers.name(usageID);
   const failure = connectionFailure(s, provider);
   // The core first lists the roles that would lose their model; removal echoes
@@ -83,24 +83,30 @@ function AccountRow({ model, provider }: { model: AppModel; provider: string }) 
       : `Roles that use it lose their model: ${roles.join(", ")}. You stay signed in to the ${name} CLI.`,
     "Disconnect", () => model.removeAccount(client, uses));
   });
+  const connect = (
+    <Button tactile="ghost" class="settings-action" disabled={s.busy}
+      onClick={() => model.beginConnection(provider)}>
+      {client === null ? "Connect" : "Reconnect"}
+    </Button>
+  );
   let end;
   if (connecting) {
     end = <><Spinner size={11} /><span class="account-state">Connecting</span></>;
   } else if (client?.account != null) {
+    // A saved account whose latest check failed offers the check again, not Connected.
     end = (
       <>
-        <span class="account-check"><Icon name="checkmark" size={10} /></span>
-        <span class="account-state">Connected</span>
+        {failure ? connect : (
+          <>
+            <span class="account-check"><Icon name="checkmark" size={10} /></span>
+            <span class="account-state">Connected</span>
+          </>
+        )}
         <Button tactile="ghost" class="account-disconnect" disabled={s.busy} onClick={() => disconnect(client)}>Disconnect</Button>
       </>
     );
   } else {
-    end = (
-      <Button tactile="ghost" class="settings-action" disabled={s.busy || connectionRunning(s.home?.connection)}
-        onClick={() => model.beginConnection(provider)}>
-        {client === null ? "Connect" : "Reconnect"}
-      </Button>
-    );
+    end = connect;
   }
   return (
     <div class="account">

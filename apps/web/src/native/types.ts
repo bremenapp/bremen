@@ -891,8 +891,10 @@ export const HomeReply = obj({
   new_task_defaults: optional(obj({ who: Who, project: optional(str) })),
   recommendations: optional(RoleRecommendations),
   connections: optional(arr(ProviderConnectionInfo)),
-  // Last completed check per provider, retained while another provider connects.
-  connection: optional(CLIConnectionProgress),
+  // Each provider's latest check, at most one per provider. A new or queued
+  // check replaces only its own provider's entry, so another provider's
+  // failure stays. Removing the account drops its entry.
+  connection_checks: optional(arr(CLIConnectionProgress)),
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   response_needed: int,
   // Live provider work across every task page. Use this for the sleep assertion
