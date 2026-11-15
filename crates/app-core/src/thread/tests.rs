@@ -811,6 +811,55 @@ fn reopening_restores_files_lost_from_an_older_role_question_cache() {
     assert_eq!(reopened.head_revision, restored.head_revision);
 }
 
+// A Lead citation finds its call by attempt id: a direct reply finds the call
+// it answers, and a Lead attempt or another task's attempt finds nothing.
+#[test]
+fn a_cited_attempt_finds_its_role_call_in_this_task_only() {
+    let (root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    let mut reply = chapter_fixture(3, "worker", None);
+    reply.question_for = Some(2);
+    reply.question_id = Some(1);
+    page.chapters = vec![
+        chapter_fixture(1, "lead", None),
+        chapter_fixture(2, "worker", Some(1)),
+        reply,
+    ];
+    page.entries.extend([
+        row_fixture(2, 1, TimelineKind::Answer, "Lead started"),
+        row_fixture(3, 2, TimelineKind::Answer, "Worker report"),
+        row_fixture(4, 1, TimelineKind::Answer, "Lead finished"),
+        row_fixture(5, 3, TimelineKind::Answer, "Worker answer"),
+    ]);
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let opened = store.thread_open(task, 40).unwrap();
+    let call = opened
+        .items
+        .iter()
+        .find(|item| item.id == "branch-2")
+        .unwrap()
+        .ordinal;
+    assert_eq!(store.thread_call(task, 2).unwrap(), Some(call));
+    assert_eq!(store.thread_call(task, 3).unwrap(), Some(call));
+    assert_eq!(store.thread_call(task, 1).unwrap(), None);
+    assert_eq!(store.thread_call(task, 9).unwrap(), None);
+    let workspace = root.path().join("other");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut store = store;
+    let other = store.create_task("Another task", &workspace).unwrap().id;
+    let mut page = store.timeline(other, None, 40).unwrap();
+    page.chapters = vec![
+        chapter_fixture(1, "lead", None),
+        chapter_fixture(5, "worker", Some(1)),
+    ];
+    page.entries
+        .push(row_fixture(2, 5, TimelineKind::Answer, "Other report"));
+    storage::replay_fixture(&store.db, other, &page, "lead").unwrap();
+    store.thread_open(other, 40).unwrap();
+    assert!(store.thread_call(other, 5).unwrap().is_some());
+    assert_eq!(store.thread_call(task, 5).unwrap(), None);
+}
+
 #[test]
 fn work_summary_counts_paths_once_and_keeps_failure_tone() {
     let mut rows = vec![];

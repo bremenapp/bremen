@@ -107,24 +107,26 @@ type PathLinksStore = Store<{ links: PathLinks | null }>;
 const noLinks: PathLinksStore = new Store<{ links: PathLinks | null }>({ links: null });
 export const PathLinksContext = createContext<PathLinksStore>(noLinks);
 
-// Role calls the Lead cites, by attempt id. Each task pane provides its own and
-// sets them when its loaded calls change.
+// Role calls the Lead cites. Each task pane provides its own: the loaded calls
+// by attempt id, set when they change, and how to open a cited attempt.
 export interface CallLinks {
   readonly calls: ReadonlyMap<number, CitedCall>;
-  readonly open: (entry: string) => void;
+  readonly open: (attempt: number) => void;
 }
 type CallLinksStore = Store<{ links: CallLinks | null }>;
 const noCalls: CallLinksStore = new Store<{ links: CallLinks | null }>({ links: null });
 export const CallLinksContext = createContext<CallLinksStore>(noCalls);
 
-// A cited call that is loaded reads as a link with a tip; any other stays text.
+// A well-formed citation reads as a link, loaded or not: telling a call of
+// this task from any other id would take a core read for every rendered link.
+// A loaded call's tip names its role. Any other link within the page is text.
 function markCalls(element: HTMLElement, links: CallLinks | null): void {
   for (const link of element.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')) {
-    const attempt = citedAttempt(link.getAttribute("href"));
+    const attempt = links ? citedAttempt(link.getAttribute("href")) : null;
     const call = attempt === null ? undefined : links?.calls.get(attempt);
-    link.classList.toggle("call-missing", !call);
-    if (call) link.setAttribute("data-tip", `Open ${call.role}'s conversation`);
-    else link.removeAttribute("data-tip");
+    link.classList.toggle("call-missing", attempt === null);
+    if (attempt === null) link.removeAttribute("data-tip");
+    else link.setAttribute("data-tip", call ? `Open ${call.role}'s conversation` : "Open the role's conversation");
   }
 }
 
@@ -183,8 +185,7 @@ export function openLinks(event: MouseEvent, links: PathLinks | null = null, cal
   const href = link.getAttribute("href") ?? "";
   if (href.startsWith("#")) {
     const attempt = citedAttempt(href);
-    const call = attempt === null ? undefined : calls?.calls.get(attempt);
-    if (call) calls?.open(call.entry);
+    if (attempt !== null) calls?.open(attempt);
     return;
   }
   void native.openURL((link as HTMLAnchorElement).href);

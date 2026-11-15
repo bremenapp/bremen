@@ -179,6 +179,12 @@ pub(crate) enum Request {
         task_id: i64,
         lead_name: String,
     },
+    // The thread ordinal of the role call an attempt of this task belongs to,
+    // for a Lead citation outside the loaded items; null for any other id.
+    ThreadCall {
+        task_id: i64,
+        attempt_id: i64,
+    },
     Connect {
         client: Client,
         /// Optional: discovery runs in an empty app directory without a project.
@@ -1627,6 +1633,7 @@ impl AppHost {
                 | Request::ThreadAround { .. }
                 | Request::ThreadFind { .. }
                 | Request::ThreadMarkdown { .. }
+                | Request::ThreadCall { .. }
                 | Request::Detach {}
                 | Request::Action {
                     action: interactive::Action::Cancel { .. }
@@ -1995,6 +2002,12 @@ impl AppHost {
             })),
             Request::ThreadFind { task_id, query } => Ok(serde_json::json!({
                 "matches": self.store.thread_find(task_id, &query)?,
+            })),
+            Request::ThreadCall {
+                task_id,
+                attempt_id,
+            } => Ok(serde_json::json!({
+                "ordinal": self.store.thread_call(task_id, attempt_id)?,
             })),
 
             Request::Connect {

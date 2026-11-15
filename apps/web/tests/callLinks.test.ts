@@ -43,8 +43,8 @@ test("a cited call opens its own entry, and a direct reply opens the call it ans
 });
 
 test("a link within the page never leaves the app; a cited call opens through the pane", async () => {
-  const opened: string[] = [];
-  const calls: CallLinks = { calls: citedCalls([call("a", 42, "Coding")]), open: (entry) => opened.push(entry) };
+  const opened: number[] = [];
+  const calls: CallLinks = { calls: citedCalls([call("a", 42, "Coding")]), open: (attempt) => opened.push(attempt) };
   const click = (href: string) => {
     const link = { getAttribute: () => href, href: `tauri://localhost/${href}` };
     let prevented = false;
@@ -59,7 +59,8 @@ test("a link within the page never leaves the app; a cited call opens through th
   assert.ok(click("#call-x"));
   assert.ok(click("#section"));
   await settle();
-  assert.deepEqual(opened, ["a"]);
+  // A well-formed id goes to the pane, loaded or not; the pane asks the core.
+  assert.deepEqual(opened, [42, 43]);
   assert.equal(shell.calls.filter((c) => c.cmd === "open_url").length, 0);
   assert.ok(click("https://example.com/"));
   await settle();

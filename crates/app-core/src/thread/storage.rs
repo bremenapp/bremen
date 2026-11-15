@@ -1172,6 +1172,22 @@ impl Store {
         crate::trash::ensure_active(&self.db, task_id)?;
         find(&self.db, task_id, query)
     }
+    /// The ordinal of the role call an attempt of this task belongs to: the
+    /// call itself, or the call a direct reply answers. None for a Lead
+    /// attempt, another task's attempt or an unknown id.
+    pub fn thread_call(&self, task_id: i64, attempt_id: i64) -> Result<Option<i64>> {
+        crate::trash::ensure_active(&self.db, task_id)?;
+        Ok(self
+            .db
+            .query_row(
+                "SELECT i.ordinal FROM thread_facts f JOIN thread_items i ON i.task_id=f.task_id
+                 AND i.id='branch-'||coalesce(json_extract(f.data,'$.question_for'),f.id)
+                 WHERE f.task_id=?1 AND f.kind='chapter' AND f.id=?2 AND i.data IS NOT NULL",
+                params![task_id, attempt_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
     pub fn thread_changes(&self, task_id: i64, since_revision: i64) -> Result<ThreadChanges> {
         crate::trash::ensure_active(&self.db, task_id)?;
         self.settle_thread_streams(task_id)?;
