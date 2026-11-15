@@ -44,6 +44,8 @@ pub struct Host {
     pub queue_to_role: Option<std::path::PathBuf>,
     /// Sends the Lead a message just before that direct message.
     pub queue_lead_first: bool,
+    /// Sends the Lead a message once, while its first turn runs.
+    pub queue_to_lead: Option<std::path::PathBuf>,
 }
 impl Host {
     pub fn new() -> Self {
@@ -60,6 +62,7 @@ impl Host {
             probe_question: None,
             queue_to_role: None,
             queue_lead_first: false,
+            queue_to_lead: None,
         }
     }
 }
@@ -86,14 +89,26 @@ impl flow::Host for Host {
     }
     fn activity(&mut self, activity: flow::Activity<'_>) {
         use flow::{Activity, ProviderEvent};
+        // After the turn was submitted, so the message waits for the next turn.
+        if let Activity::Provider { attempt, .. } = &activity {
+            if attempt.parent_attempt.is_none() && attempt.question_for.is_none() {
+                if let Some(path) = self.queue_to_lead.take() {
+                    let mut store = app_core::Store::open(&path).unwrap();
+                    assert!(store
+                        .send_message(attempt.task_id, "lead-mid-turn", "Also mention the prices")
+                        .unwrap());
+                }
+            }
+        }
         if let (Some((path, original)), Activity::Assigned(attempt)) =
-            (&self.probe_question, &activity)
+            (self.probe_question.clone(), &activity)
         {
             if attempt.question_for.is_some() {
+                self.probe_question = None;
                 // A second message during a direct turn waits for it.
-                let mut store = app_core::Store::open(path).unwrap();
+                let mut store = app_core::Store::open(&path).unwrap();
                 assert!(store
-                    .send_message_to(attempt.task_id, "while-running", "While running", *original)
+                    .send_message_to(attempt.task_id, "while-running", "While running", original)
                     .unwrap());
             }
         }

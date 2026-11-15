@@ -153,21 +153,23 @@ impl FreeWorkspaceObservation {
     }
 }
 
-/// Nested role admission retains the lead's exclusive lease during its scan.
-/// The lease moves atomically to the role and returns after confirmed cleanup.
+/// Admission scans the files before taking the writer lock. A task that
+/// nothing holds needs a free workspace; one whose roles are running joins
+/// their lease, which keeps other tasks out during the scan.
 pub(crate) enum AdmissionObservation {
     Free(FreeWorkspaceObservation),
-    Delegated(WorkspaceObservation),
+    Joined(WorkspaceObservation),
 }
 impl AdmissionObservation {
     pub fn read(db: &Connection, task_id: i64, parent: Option<i64>) -> Result<Self> {
-        match parent {
-            Some(parent) => Ok(Self::Delegated(WorkspaceObservation::attempt(
-                db,
-                parent,
-                |db, _| store::delegated_admission(db, task_id, parent),
-            )?)),
-            None => Ok(Self::Free(FreeWorkspaceObservation::read(
+        let tx = db.unchecked_transaction()?;
+        let task = store::task(&tx, task_id)?;
+        if let Some(parent) = parent {
+            store::delegated_admission(&tx, task_id, parent)?;
+        }
+        if !store::leased(&tx, task_id)? {
+            drop(tx);
+            return Ok(Self::Free(FreeWorkspaceObservation::read(
                 db,
                 task_id,
                 true,
@@ -178,25 +180,30 @@ impl AdmissionObservation {
                     );
                     Ok(())
                 },
-            )?)),
+            )?));
         }
+        let observed = WorkspaceObservation::read(&tx, &task)?;
+        tx.commit()?;
+        #[cfg(test)]
+        tests::after_scan(task_id);
+        Ok(Self::Joined(observed))
     }
     pub fn validate(&self, db: &Connection) -> Result<()> {
         match self {
             Self::Free(o) => o.validate(db),
-            Self::Delegated(o) => o.validate(db, &store::task(db, o.task_id)?),
+            Self::Joined(o) => o.validate(db, &store::task(db, o.task_id)?),
         }
     }
     pub fn revision(&self) -> &str {
         match self {
             Self::Free(o) => &o.revision,
-            Self::Delegated(o) => &o.revision,
+            Self::Joined(o) => &o.revision,
         }
     }
     pub fn initial_revision(&self) -> Option<String> {
         match self {
             Self::Free(o) => o.initial_revision.clone(),
-            Self::Delegated(_) => None,
+            Self::Joined(_) => None,
         }
     }
 }

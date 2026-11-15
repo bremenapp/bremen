@@ -81,7 +81,7 @@ function Conversation({ task, branch, render, openFile, back }: {
                 Rewind files
               </Button>
             ) : null}
-            {control?.running_role?.attempt_id === branch.attemptID ? (
+            {control?.running_roles?.some((r) => r.attempt_id === branch.attemptID) ? (
               <IconAction icon="stop" title={`Stop ${branch.role}`} onClick={() => task.action({ kind: "stopRole", attempt: branch.attemptID })} />
             ) : null}
           </div>

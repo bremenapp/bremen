@@ -42,8 +42,8 @@ mod tests {
 }
 mod tools;
 pub(crate) use tools::{
-    is_lead, legacy_index, metadata, result, Ask, Call, Finish, Instructions, Title, Tools, ASK,
-    BLOCK, CALL, CAPABILITY, FINISH, PLAN, PROPOSE, SERVER, TITLE,
+    is_lead, metadata, result, Ask, Call, Finish, Instructions, Title, Tools, ASK, BLOCK, CALL,
+    CAPABILITY, FINISH, PLAN, PROPOSE, SERVER, TITLE,
 };
 
 #[cfg(test)]

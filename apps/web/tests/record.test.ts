@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TaskCrew } from "../src/app/model";
 import { lineCounts } from "../src/app/diff";
-import { recordRoles, recordScale, roleFiles, workingAttempt, RECORD_FLOOR } from "../src/app/record";
+import { recordRoles, recordScale, roleFiles, workingAttempts, RECORD_FLOOR } from "../src/app/record";
 import type { AttemptDiffReply, ControlSnapshot, TaskUsageReport } from "../src/native/types";
 
 const model = (provider: string) => ({ provider, account: "a", product: "p", model: "m" });
@@ -22,28 +22,30 @@ const crew = {
 } as unknown as TaskCrew;
 const label = (id: string) => ({ name: id, symbol: null });
 
-test("roles follow the team's order, waiting members included, and only the lease holder works", () => {
+test("roles follow the team's order, waiting members included, and the calls at work show as working", () => {
   const attempts = report([
     attempt(1, "lead", [100, 10], null),
     attempt(2, "coding", [200, 20], 3000, 1, true),
     attempt(3, "coding", [50, 5], null, 1, true),
     attempt(4, "outsider", [1, 1], 5000),
   ]);
-  const control = (running_role: { attempt_id: number } | null) => ({ running: true, running_role }) as unknown as ControlSnapshot;
-  assert.equal(workingAttempt(control(null), attempts), 1);
-  assert.equal(workingAttempt({ running: false } as unknown as ControlSnapshot, attempts), null);
-  const roles = recordRoles(attempts, crew, workingAttempt(control({ attempt_id: 3 }), attempts), label);
+  const control = (running_roles: { attempt_id: number }[]) => ({ running: true, running_roles }) as unknown as ControlSnapshot;
+  assert.deepEqual(workingAttempts(control([]), attempts), [1]);
+  assert.deepEqual(workingAttempts({ running: false } as unknown as ControlSnapshot, attempts), []);
+  // The Lead works beside its running role.
+  assert.deepEqual(workingAttempts(control([{ attempt_id: 3 }]), attempts), [1, 3]);
+  const roles = recordRoles(attempts, crew, workingAttempts(control([{ attempt_id: 3 }]), attempts), label);
   assert.deepEqual(roles.map((r) => r.id), ["lead", "coding", "review", "outsider"]);
   assert.deepEqual(roles.map((r) => r.tokens), [110, 275, 0, 2]);
-  assert.deepEqual(roles.map((r) => r.working), [false, true, false, false]);
+  assert.deepEqual(roles.map((r) => r.working), [true, true, false, false]);
   assert.deepEqual(roles[1]!.calls.map((c) => c.attempt), [2, 3]);
   assert.equal(roles[2]!.calls.length, 0);
 });
 
 test("the scale never drops below the floor", () => {
-  const roles = recordRoles(report([attempt(1, "lead", [10, 0], 1)]), null, null, label);
+  const roles = recordRoles(report([attempt(1, "lead", [10, 0], 1)]), null, [], label);
   assert.equal(recordScale(roles), RECORD_FLOOR);
-  assert.equal(recordScale(recordRoles(report([attempt(1, "lead", [300_000, 0], 1)]), null, null, label)), 300_000);
+  assert.equal(recordScale(recordRoles(report([attempt(1, "lead", [300_000, 0], 1)]), null, [], label)), 300_000);
 });
 
 test("a path changed by several calls shows once with the role's lines summed and opens the latest call", () => {

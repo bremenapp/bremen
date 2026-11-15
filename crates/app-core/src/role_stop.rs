@@ -2,7 +2,7 @@
 //! A whole-task cancel overrides this and stops the Lead too.
 use crate::{store, Outcome, Store, TaskState};
 use anyhow::{ensure, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct RunningRole {
@@ -11,37 +11,49 @@ pub struct RunningRole {
     pub started_ms: i64,
 }
 
+/// A work call waiting for the running writer, in call order.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct QueuedRole {
+    pub role: Option<crate::RoleIdentity>,
+    /// The Lead's instructions for the call.
+    pub instructions: String,
+}
+
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS role_stop_requests(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id) ON DELETE CASCADE,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE);")?;
     Ok(())
 }
 impl Store {
-    pub fn running_role(&self, task_id: i64) -> Result<Option<RunningRole>> {
-        let id = self
-            .db
-            .query_row(
-                "SELECT attempt_id FROM leases WHERE task_id=?1",
-                [task_id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?;
-        let Some(id) = id else {
-            return Ok(None);
-        };
-        let attempt = self.attempt(id)?;
-        if attempt.parent_attempt.is_none()
-            || attempt.ended_ms.is_some()
-            || attempt.stop_requested.is_some()
-        {
-            return Ok(None);
-        }
-        Ok(Some(RunningRole {
-            attempt_id: id,
-            role: self.attempt_role_identity(id)?,
-            started_ms: attempt.started_ms,
-        }))
+    /// Role calls running under the task's lease, oldest first.
+    pub fn running_roles(&self, task_id: i64) -> Result<Vec<RunningRole>> {
+        store::holders(&self.db, task_id)?
+            .into_iter()
+            .filter(store::running_role)
+            .map(|a| {
+                Ok(RunningRole {
+                    attempt_id: a.id,
+                    role: self.task_role_identity(task_id, &a.assignment.role)?,
+                    started_ms: a.started_ms,
+                })
+            })
+            .collect()
     }
-    /// Stop the displayed delegated attempt. Its lead resumes after cleanup.
+    pub(crate) fn queued_roles(
+        &self,
+        task_id: i64,
+        queued: &[crate::orchestration::QueuedCall],
+    ) -> Result<Vec<QueuedRole>> {
+        queued
+            .iter()
+            .map(|queued| {
+                Ok(QueuedRole {
+                    role: self.task_role_identity(task_id, &queued.request.role)?,
+                    instructions: queued.request.instructions.clone(),
+                })
+            })
+            .collect()
+    }
+    /// Stop one running role call. The others and the Lead keep working.
     pub fn stop_role(&mut self, task_id: i64, attempt_id: i64) -> Result<()> {
         let tx = self
             .db

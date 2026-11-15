@@ -252,6 +252,8 @@
 .elapsed { font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .relay-report { font-size: 14px; line-height: 1.6; }
 .relay-report.failed { color: var(--red); }
+/* A queued work call has not started; its tile stays still and faint. */
+.relay.queued .relay-tile { opacity: 0.5; }
 .relay-replies { all: unset; align-self: flex-start; margin-top: 4px; font-size: 12px; color: var(--quiet); cursor: default; }
 /* What a Review call caught: lines and type only, no box and no status colour.
    Product decision: a problem is one 14px line under the ask; its place, or who

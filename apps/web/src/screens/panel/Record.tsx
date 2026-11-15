@@ -13,7 +13,7 @@ import { loadAttemptFiles, showsChanges } from "../../app/attemptFiles";
 import { lineCounts } from "../../app/diff";
 import { activeMs, clock, counted, duration, tokenCount } from "../../app/format";
 import type { PanelFile } from "../../app/pane";
-import { recordRoles, recordScale, roleFiles, workingAttempt, type CallFiles, type RecordRole, type RoleFile } from "../../app/record";
+import { recordRoles, recordScale, roleFiles, sameAttempts, workingAttempts, type CallFiles, type RecordRole, type RoleFile } from "../../app/record";
 import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
 import type { TaskUsageReport } from "../../native/types";
@@ -34,7 +34,7 @@ const caches = new WeakMap<TaskView, CallCache>();
 export function RecordPanel({ view, select }: { view: TaskView; select: (file: PanelFile) => void }) {
   const report = useStore(view.store, (s) => s.report);
   const crew = useStore(view.store, (s) => s.taskCrew);
-  const working = useStore(view.store, (s) => workingAttempt(s.control, s.report));
+  const working = useStore(view.store, (s) => workingAttempts(s.control, s.report), sameAttempts);
   const roles = useMemo(() => recordRoles(report, crew, working, (id) => view.roleLabel(id)), [report, crew, working]);
   const sum = useMemo(() => ({
     calls: roles.reduce((n, role) => n + role.calls.length, 0),

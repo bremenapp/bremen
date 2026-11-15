@@ -359,7 +359,11 @@ impl Store {
         let task = writable(&tx, task_id)?;
         let mut flow = read(&tx, task_id)?.context("Task has no workflow")?;
         ensure!(
-            flow.revision == revision,
+            super::question_seen(
+                flow.asked.as_ref().map(|a| a.revision),
+                flow.revision,
+                revision
+            ),
             "The proposal changed. Review it again."
         );
         ensure!(

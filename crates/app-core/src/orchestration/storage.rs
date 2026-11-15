@@ -21,6 +21,20 @@ pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
     .transpose()
 }
 
+/// A new Lead or direct turn may start beside running role calls.
+fn claimable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
+    let task = store::task(db, id)?;
+    ensure!(
+        store::top_level_free(db, &task)?
+            && matches!(
+                task.state,
+                TaskState::Ready | TaskState::Waiting | TaskState::Running
+            ),
+        "stop and reconcile work, and explicitly resume cancellation before continuing orchestration"
+    );
+    Ok(task)
+}
+
 pub(super) fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     let task = store::task(db, id)?;
     ensure!(matches!(task.state, TaskState::Ready | TaskState::Waiting),
@@ -34,6 +48,7 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
         .revision
         .checked_add(1)
         .context("workflow revision overflow")?;
+    flow.track_question(next);
     ensure!(
         db.execute(
             "UPDATE orchestrations SET revision=?2,data=?3 WHERE task_id=?1 AND revision=?4",
@@ -181,13 +196,7 @@ impl Store {
             "completed task cannot be cancelled"
         );
         crate::messages::cancel_outstanding(&tx, task_id)?;
-        let attempt: Option<i64> = tx
-            .query_row(
-                "SELECT attempt_id FROM leases WHERE task_id=?1",
-                [task_id],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let attempts: Vec<i64> = store::holders(&tx, task_id)?.iter().map(|a| a.id).collect();
         let command: Option<i64> = tx
             .query_row(
                 "SELECT command_id FROM command_leases WHERE task_id=?1",
@@ -198,17 +207,19 @@ impl Store {
         if let Some((_, owner)) = expected {
             let matches = match owner {
                 ProcessOwner::Attempt { attempt_id } => {
-                    attempt == Some(attempt_id) && command.is_none()
+                    attempts.contains(&attempt_id) && command.is_none()
                 }
                 ProcessOwner::Command { command_id } => {
-                    command == Some(command_id) && attempt.is_none()
+                    command == Some(command_id) && attempts.is_empty()
                 }
             };
             ensure!(matches, "The termination confirmation target changed");
         }
-        if let Some(id) = attempt {
+        if !attempts.is_empty() {
             tx.execute("DELETE FROM role_stop_requests WHERE task_id=?1", [task_id])?;
-            store::stop_attempt(&tx, id, Outcome::Cancelled)?;
+            for id in attempts {
+                store::stop_attempt(&tx, id, Outcome::Cancelled)?;
+            }
         } else if let Some(id) = command {
             crate::command_store::stop_command(&tx, id, Outcome::Cancelled)?;
         } else {
@@ -273,6 +284,10 @@ impl Store {
             auto_team: (crew.config.composition == crate::CompositionKind::Auto)
                 .then(Default::default),
             roster: None,
+            awaiting_roles: false,
+            asked: None,
+            queued: vec![],
+            start_failures: vec![],
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
@@ -304,7 +319,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = writable(&tx, flow.task_id)?;
+        let task = claimable(&tx, flow.task_id)?;
         ensure!(
             task.crew == Some(flow.crew),
             "team changed; explicitly replan before continuing"
@@ -328,7 +343,7 @@ impl Store {
             task.crew == Some(flow.crew),
             "Team changed during execution"
         );
-        if flow.active.is_none() {
+        if flow.active.is_none() && !store::leased(&tx, task.id)? {
             store::workspace_free(&tx, &task.workspace)?;
         }
         flow.checkpoint = store::latest_checkpoint(&tx, task.id)?.map(|c| c.id);
@@ -413,20 +428,28 @@ impl Store {
             "workflow changed before applying user messages"
         );
         let task = store::task(&tx, flow.task_id)?;
-        store::workspace_free(&tx, &task.workspace)?;
+        // Role calls may still run; a message to the Lead starts its next turn
+        // beside them, and one to a running call waits for it to end.
+        let roles_running = store::leased(&tx, task.id)?;
         ensure!(
-            matches!(
-                task.state,
-                TaskState::Ready
-                    | TaskState::Waiting
-                    | TaskState::Interrupted
-                    | TaskState::Completed
-            ),
+            store::top_level_free(&tx, &task)?
+                && (roles_running
+                    || matches!(
+                        task.state,
+                        TaskState::Ready
+                            | TaskState::Waiting
+                            | TaskState::Interrupted
+                            | TaskState::Completed
+                    )),
             "previous execution still needs cleanup"
         );
         let saved = store::latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+        // A running writer owns its changes; files are compared after it ends.
+        let writing = store::writer(&tx, task.id)?.is_some();
         if previous.workspace_conflict.is_some()
-            || store::task_workspace_revision(&tx, &task.workspace)? != saved.workspace_revision
+            || (!writing
+                && store::task_workspace_revision(&tx, &task.workspace)?
+                    != saved.workspace_revision)
         {
             if previous.workspace_conflict.is_none() {
                 let mut next = previous;
@@ -448,8 +471,9 @@ impl Store {
         )?;
         if let Some(call) = to_attempt {
             // The Lead receives the messages it was given before this one
-            // first; its next role call then stops for the direct turn.
-            if crate::messages::lead_waiting(&tx, task.id)? {
+            // first; its next role call then stops for the direct turn. A
+            // running call answers once it ends.
+            if crate::messages::lead_waiting(&tx, task.id)? || store::holds(&tx, call, task.id)? {
                 return Ok(false);
             }
             let mut next = flow.clone();
@@ -514,7 +538,10 @@ impl Store {
             "UPDATE user_messages SET status='applied' WHERE task_id=?1 AND status='pending' AND to_attempt IS NULL AND id<=?2",
             params![task.id, last],
         )?;
-        store::state(&tx, task.id, TaskState::Waiting)?;
+        next.awaiting_roles = false;
+        if !roles_running {
+            store::state(&tx, task.id, TaskState::Waiting)?;
+        }
         update(&tx, &mut next)?;
         store::audit(
             &tx,

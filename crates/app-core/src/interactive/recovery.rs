@@ -4,28 +4,33 @@ use super::{
     InteractiveHost, Path, ProcessOwner, Result, Shared, StopEvidence, Store, TaskController,
 };
 use crate::supervisor::survivors;
+use rusqlite::OptionalExtension;
 
+/// The next execution to confirm stopped. Executions that ran together are
+/// confirmed one at a time, newest first, so role calls go before the Lead.
 pub(super) fn owner(store: &Store, task_id: i64) -> Result<Option<ProcessOwner>> {
-    let mut query = store.db.prepare(
-        "SELECT attempt_id,NULL FROM leases WHERE task_id=?1 UNION ALL SELECT NULL,command_id FROM command_leases WHERE task_id=?1",
-    )?;
-    let mut rows = query.query([task_id])?;
-    let owner = rows
-        .next()?
-        .map(|row| -> rusqlite::Result<ProcessOwner> {
-            Ok(match row.get::<_, Option<i64>>(0)? {
-                Some(attempt_id) => ProcessOwner::Attempt { attempt_id },
-                None => ProcessOwner::Command {
-                    command_id: row.get(1)?,
-                },
-            })
-        })
-        .transpose()?;
+    let attempt = store
+        .db
+        .query_row(
+            "SELECT MAX(attempt_id) FROM lease_holders WHERE task_id=?1",
+            [task_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )?
+        .map(|attempt_id| ProcessOwner::Attempt { attempt_id });
+    let command = store
+        .db
+        .query_row(
+            "SELECT command_id FROM command_leases WHERE task_id=?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .map(|command_id| ProcessOwner::Command { command_id });
     ensure!(
-        rows.next()?.is_none(),
+        attempt.is_none() || command.is_none(),
         "The workspace has multiple execution owners"
     );
-    Ok(owner)
+    Ok(attempt.or(command))
 }
 
 fn check(store: &Store, task_id: i64, revision: i64, expected: ProcessOwner) -> Result<()> {
@@ -192,18 +197,18 @@ fn recover(
     shared: Arc<Shared>,
 ) -> Result<bool> {
     let mut target = target;
+    // Capture the executions that ran together before cleanup, so a newly
+    // admitted, unrelated owner is never followed.
+    let together: Vec<ProcessOwner> = match target {
+        ProcessOwner::Attempt { .. } => crate::store::holders(&Store::open(path)?.db, task_id)?
+            .iter()
+            .map(|a| ProcessOwner::Attempt { attempt_id: a.id })
+            .collect(),
+        ProcessOwner::Command { .. } => vec![target],
+    };
     loop {
         let store = Store::open(path)?;
         check(&store, task_id, revision, target)?;
-        // A role returns its lease to the lead. Capture that relation before
-        // cleanup so a newly admitted, unrelated owner is never followed.
-        let parent = match target {
-            ProcessOwner::Attempt { attempt_id } => store
-                .attempt(attempt_id)?
-                .parent_attempt
-                .map(|attempt_id| ProcessOwner::Attempt { attempt_id }),
-            ProcessOwner::Command { .. } => None,
-        };
         drop(store);
         if !recover_owner(path, task_id, revision, target, shared.clone())? {
             return Ok(false);
@@ -217,7 +222,7 @@ fn recover(
             return Ok(false);
         }
         ensure!(
-            Some(next) == parent,
+            together.contains(&next),
             "The termination confirmation target changed"
         );
         check(&store, task_id, revision, next)?;

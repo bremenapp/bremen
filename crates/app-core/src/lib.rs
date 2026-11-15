@@ -137,7 +137,7 @@ pub use running_command::RunningCommand;
 mod lead_stop_reason;
 mod role_stop;
 pub use lead_stop_reason::LeadStopReason;
-pub use role_stop::RunningRole;
+pub use role_stop::{QueuedRole, RunningRole};
 #[cfg(target_os = "macos")]
 mod role_server;
 #[cfg(target_os = "macos")]

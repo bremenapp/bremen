@@ -1645,65 +1645,6 @@ fn platform_preapproved_tools_complete_without_a_duplicate_host_prompt() {
 }
 
 #[test]
-fn crew_calls_wait_only_for_native_tools_listed_before_them() {
-    let mut p = Project::new();
-    let mut s = connect(&mut p);
-    s.start_turn(&mut p.store, "write").unwrap();
-    approval(&mut s, &mut p.store);
-    assert!(!s.role_boundary_ready());
-    let call = |name: &str| crate::role_tools::Call {
-        receipt: json!(name),
-        name: name.into(),
-        arguments: json!({}),
-    };
-    s.tools.pending.push_back(call(crate::role_tools::TITLE));
-    s.tools.pending.push_back(call("team_role_1"));
-    let mut session = crate::providers::NativeSession::Claude(
-        Box::new(s),
-        crate::providers::usage_session::UsageSession::register(
-            &p.store,
-            crate::providers::Provider::Claude,
-            "test",
-        ),
-    );
-    assert_eq!(
-        session.take_role_call(&mut p.store).unwrap().unwrap().name,
-        crate::role_tools::TITLE
-    );
-    let crate::providers::NativeSession::Claude(s, _) = &mut session else {
-        unreachable!()
-    };
-    let role = |order| crate::claude::native::Tool {
-        name: "mcp__app_team__team_role_1".into(),
-        input: json!({}),
-        permission: None,
-        run: None,
-        parent: None,
-        order,
-        stopped: false,
-    };
-    // Listed after the native tool, the role waits for it to finish.
-    s.native
-        .tools
-        .insert("role".into(), role(s.native.next_order + 1));
-    assert!(
-        !s.role_boundary_ready(),
-        "An earlier native tool is still open"
-    );
-    // Listed first, the role call runs before Claude starts the later tool.
-    s.native.tools.insert("role".into(), role(0));
-    assert!(s.role_boundary_ready(), "A later tool has not started");
-    assert_eq!(
-        session.take_role_call(&mut p.store).unwrap().unwrap().name,
-        "team_role_1"
-    );
-    let crate::providers::NativeSession::Claude(s, _) = &mut session else {
-        unreachable!()
-    };
-    s.abort(&mut p.store, Outcome::Failed).unwrap();
-}
-
-#[test]
 fn quota_refresh_and_events_keep_unknown_meters_and_record_other_failures() {
     let log = crate::diagnostics::install_for_tests();
     for source in ["refresh", "event"] {
@@ -1848,8 +1789,6 @@ fn cached_usage_keeps_delayed_approval_and_retries_incomplete_metadata() {
             assert!(error.is::<crate::providers::ApprovalPendingInput>());
             assert_eq!(s.pending_approval(), Some(&request));
             assert!(!p.root.path().join("native-reply").exists());
-            s.before_role_result(&mut p.store).unwrap();
-            assert_eq!(p.store.attempt(p.attempt.id).unwrap().stop_requested, None);
             fs::remove_file(p.root.path().join("quota.json")).unwrap();
             // Advance the retry deadline without making the test wait a minute.
             s.native.quota_retry_after = Some(Instant::now());

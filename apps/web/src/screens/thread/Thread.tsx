@@ -8,7 +8,7 @@ import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
 import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thread";
-import type { RoleIdentity, RoleSymbol } from "../../native/types";
+import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
 import { call, native } from "../../native/host";
@@ -16,7 +16,7 @@ import { requests } from "../../native/requests";
 import { FindBar, FindMatches } from "./FindBar";
 import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
-import { Row } from "./rows";
+import { QueuedView, Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
 import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, union, type Span } from "./window";
 
@@ -42,6 +42,8 @@ export function Thread({ task, alone, openRole, result }: {
   const running = useStore(task.store, (s) => s.control?.running === true);
   // Until Auto's team is approved, the Lead's work is choosing one.
   const choosingTeam = useStore(task.store, (s) => s.control?.awaiting_team === true);
+  // Work calls waiting for the role that is changing files.
+  const queued = useStore(task.store, (s) => s.control?.queued_roles ?? NONE, sameQueue);
   const thread = task.thread;
   // A Lead run that ended before it wrote anything has only its name to show.
   const all = useMemo(
@@ -65,10 +67,10 @@ export function Thread({ task, alone, openRole, result }: {
   const turns = useMemo(() => turnFacts(items, running), [items, running]);
   const lastTurn = items[items.length - 1]?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
-  // The Lead waits while a role works; only the role's mark moves then.
+  const live = useMemo(() => livePart(items), [items]);
+  // Roles work beside the Lead, so its mark moves only while its own turn runs.
   const leadWorking = useMemo(() => {
     const working = new Set<string>();
-    if (items.some((e) => "branch" in e.value && e.value.branch._0.state === "now")) return working;
     // The mark sits on the first of a run of Lead entries; a live entry later
     // in the run lights that one.
     let head: string | undefined;
@@ -440,7 +442,6 @@ export function Thread({ task, alone, openRole, result }: {
     if (start !== atStart) setAtStart(start);
   };
 
-  const live = livePart(items);
   // A spacer stands for the items it replaces; the column's gap follows it.
   const spacer = (height: number) => Math.max(height - now.current.gap, 0);
   return (
@@ -484,6 +485,7 @@ export function Thread({ task, alone, openRole, result }: {
           {span.end < items.length
             ? <div ref={below} aria-hidden="true" style={{ height: spacer(tops[items.length]! - tops[span.end]!) }} />
             : null}
+          {queued.map((waiting, index) => <QueuedView key={index} call={waiting} />)}
           {result}
         </div>
       </div>
@@ -546,20 +548,29 @@ function scrollStatus({ opened, count, total, loading, atEnd, atStart, earlier }
   return loaded;
 }
 
-// The role at work, or the Lead while it works on its own.
+const NONE: readonly QueuedRoleData[] = [];
+function sameQueue(a: readonly QueuedRoleData[], b: readonly QueuedRoleData[]): boolean {
+  return a.length === b.length && a.every((call, i) => call.role?.id === b[i]!.role?.id && call.instructions === b[i]!.instructions);
+}
+
+// Who is at work, latest first: the Lead and any roles working beside it.
+// The chip shows the latest and counts the others.
 function livePart(items: readonly TrunkEntry[]): { symbol: RoleSymbol; name: string } | null {
+  const live: { symbol: RoleSymbol; name: string }[] = [];
   for (let i = items.length - 1; i >= 0; i--) {
     const value = items[i]!.value;
     if ("branch" in value) {
       const branch = value.branch._0;
-      const reply = [...replyAttempts(branch)].reverse().find((attempt) => attempt.state === "now");
-      if (reply) return { symbol: reply.symbol, name: reply.role };
-      if (branch.state === "now") return { symbol: branch.symbol, name: branch.role };
+      const reply = replyAttempts(branch).findLast((attempt) => attempt.state === "now");
+      if (reply) live.push({ symbol: reply.symbol, name: reply.role });
+      else if (branch.state === "now") live.push({ symbol: branch.symbol, name: branch.role });
     } else if ("lead" in value && value.lead._0.live) {
-      return { symbol: "compass", name: "Lead" };
+      live.push({ symbol: "compass", name: "Lead" });
     }
   }
-  return null;
+  const [latest] = live;
+  if (!latest) return null;
+  return live.length === 1 ? latest : { symbol: latest.symbol, name: `${latest.name} and ${live.length - 1} more` };
 }
 
 // Whether the selection is the whole conversation, as ⌘A in the thread makes it.

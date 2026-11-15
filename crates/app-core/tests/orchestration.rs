@@ -566,9 +566,8 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
 
 #[test]
 fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() -> Result<()> {
-    // A Codex lead keeps reporting usage and rate limits while it waits for a
-    // role's result. The app reads none of it until the role ends, then reads it
-    // all while refreshing quota before the result goes back.
+    // A Codex lead keeps reporting usage and rate limits while its role works
+    // beside it; the app reads both sessions in turn.
     let mut p = Project::try_new()?;
     let models = setup(&mut p, &[Provider::Codex])?;
     let first = request(
@@ -578,12 +577,13 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
         flow::Purpose::Work,
     );
     start(&mut p, first, &[])?;
-    let calls = json!([call(&p, "implementation", "work"), {"name":"team_finish","arguments":{}}]);
     script(
         &p,
         Provider::Codex,
         json!({
-            "orchestrator":[{"calls":calls,"chatter":200,"text":"Final plain response"}],
+            "orchestrator":[
+                {"calls":[call(&p, "implementation", "work")],"chatter":200,"text":"Dispatched"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final plain response","record_input":true}],
             "implementation":[{"delay":2,"text":"Plain implementation report"}]
         }),
     )?;
@@ -593,7 +593,8 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
     assert_eq!(replies.len(), 2, "{replies:#?}");
     assert!(replies[0]
         .to_string()
-        .contains("Plain implementation report"));
+        .contains("Its report comes to you as data"));
+    assert!(evidence(&p, Provider::Codex, "crew-inputs")?.contains("Plain implementation report"));
     // The Lead runs without Codex subagents or a shell; the role keeps both,
     // with subagents behind the resume_agent hook.
     let launches = fs::read_to_string(
@@ -612,7 +613,8 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
     assert!(
         launches.contains(&json!({"lead":false,"agents_off":false,"shell_off":false,"hook":true}))
     );
-    assert_eq!(launches.len(), 2, "{launches:#?}");
+    // The Lead, its role, then the Lead woken with the report.
+    assert_eq!(launches.len(), 3, "{launches:#?}");
     Ok(())
 }
 
@@ -789,9 +791,8 @@ fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Re
 
 #[test]
 fn a_role_that_reaches_its_limit_asks_about_that_role_with_the_workspace_free() -> Result<()> {
-    // The lead's own session is stopped without a provider report when a role
-    // it called cannot be admitted. The limit question must still reach the
-    // user, about the role and its model, not the lead's.
+    // The Lead stops at the call that a role's limit refused. The limit
+    // question reaches the user about the role and its model, not the Lead's.
     let mut p = Project::try_new()?;
     let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
     let lead = request(
@@ -822,19 +823,12 @@ fn a_role_that_reaches_its_limit_asks_about_that_role_with_the_workspace_free() 
     assert_eq!(question.role, "verification");
     assert_eq!(question.model, review.model);
     assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
-    // The app confirmed the lead's stop by its scan; the user did not.
-    let texts: Vec<_> = p
-        .store
-        .timeline(p.task.id, None, 200)?
-        .entries
-        .into_iter()
-        .map(|e| e.text)
-        .collect();
-    assert!(
-        texts.iter().any(|t| t == "Stop confirmed by scan"),
-        "{texts:?}"
-    );
-    assert!(!texts.iter().any(|t| t == "Stop confirmed"), "{texts:?}");
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
+    assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
+        .attempt
+        .stop
+        .as_ref()
+        .is_some_and(StopEvidence::confirmed)));
     Ok(())
 }
 
@@ -845,20 +839,18 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first, &[])?;
-        let calls = json!([
-            call(&p,"implementation","work"),
-            call(&p,"implementation","review"),
-            call(&p,"verification","review"),
-            call(&p,"implementation","work"),
-            {"name":"team_finish","arguments":{}},
-            call(&p,"verification","review"),
-            {"name":"team_finish","arguments":{}}
-        ]);
+        // The same role works and reviews at once; the second work call
+        // resumes the first one's session after the Lead reads its report.
         script(
             &p,
             which,
             json!({
-                "orchestrator":[{"calls":calls,"text":"Final plain response"}],
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),call(&p,"implementation","review"),
+                        call(&p,"verification","review")],"text":"Dispatched"},
+                    {"calls":[call(&p,"implementation","work"),{"name":"team_finish","arguments":{}}],
+                        "text":"Asked for a fix"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final plain response"}],
                 "implementation":[{"write":{"path":"api.py","content":GOOD},"text":"Plain implementation report"}],
                 "verification":[{"text":"Plain review report"}]
             }),
@@ -874,24 +866,32 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
         }
         assert_eq!(status, flow::Status::Completed, "{which:?}: {status:?}");
         let replies = results(&p, which)?;
-        assert_eq!(replies.len(), 7, "{which:?}: {replies:#?}");
+        assert_eq!(replies.len(), 6, "{which:?}: {replies:#?}");
+        // A finish while the second work call runs is noted, not refused.
         assert_eq!(
             replies
                 .iter()
                 .map(|r| succeeded(which, r))
                 .collect::<Vec<_>>(),
-            vec![true; 7],
+            vec![true, true, true, true, true, true],
             "{which:?}: {replies:#?}"
         );
-        assert!(replies[0]
-            .to_string()
-            .contains("Plain implementation report"));
+        assert!(
+            replies[4]
+                .to_string()
+                .contains("Noted. The remaining reports"),
+            "{which:?}: {replies:#?}"
+        );
         let workflow = p.store.workflow(p.task.id)?.unwrap();
         assert_eq!(
             workflow.last_response.as_deref(),
             Some("Final plain response")
         );
-        assert_eq!(workflow.calls.len(), 5);
+        assert_eq!(workflow.calls.len(), 4);
+        assert_eq!(
+            workflow.calls[0].report.as_deref(),
+            Some("Plain implementation report")
+        );
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.calls.repairs, 0);
         let work: Vec<_> = report
@@ -925,6 +925,292 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
     Ok(())
 }
 
+/// Text the Lead might repeat to the user must not describe how the app runs it.
+fn plain(text: &str) {
+    for word in ["queue", "tool", "revision", "blocked", "background"] {
+        assert!(!text.to_lowercase().contains(word), "{text}");
+    }
+}
+
+#[test]
+fn a_finish_while_roles_work_is_noted_and_the_woken_lead_finishes() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"verification","read_only"),{"name":"team_finish","arguments":{}}],"text":"Started"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
+                ],
+                "verification":[{"text":"Checked","delay":1.0}]
+            }),
+        )?;
+        let status = models.advance(&mut p, &mut Host::new())?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let replies = results(&p, which)?;
+        assert_eq!(replies.len(), 3, "{which:?}: {replies:#?}");
+        // The early finish succeeds without closing the task, in plain words.
+        assert!(succeeded(which, &replies[1]), "{which:?}: {replies:#?}");
+        let noted = replies[1].to_string();
+        assert!(
+            noted.contains("remaining reports come in your next input"),
+            "{noted}"
+        );
+        plain(&noted);
+        let leads = p
+            .store
+            .report(p.task.id)?
+            .attempts
+            .iter()
+            .filter(|a| a.attempt.parent_attempt.is_none())
+            .count();
+        assert_eq!(leads, 2, "{which:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_finish_after_the_user_wrote_again_is_noted_and_the_message_comes_next() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"interim":"Working on it","calls":[{"name":"team_title","arguments":{"title":"Tiny shop"}},{"name":"team_finish","arguments":{}}],"text":"Done"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true}
+                ]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.queue_to_lead = Some(p.db.clone());
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let replies = results(&p, which)?;
+        for reply in &replies {
+            plain(&reply.to_string());
+        }
+        if which == Provider::Claude {
+            // Claude's turn stops at the next safe point, before its calls
+            // are answered, so there is nothing to refuse.
+            assert_eq!(replies.len(), 1, "{replies:#?}");
+        } else {
+            assert_eq!(replies.len(), 3, "{replies:#?}");
+            // Other calls do not run, and say so plainly.
+            assert!(!succeeded(which, &replies[0]), "{replies:#?}");
+            assert!(replies[0]
+                .to_string()
+                .contains("the user added to the request"));
+            // The finish reads like any finish: the Lead cannot see the
+            // message yet, and the message starts the next turn anyway.
+            assert!(succeeded(which, &replies[1]), "{replies:#?}");
+            assert!(replies[1]
+                .to_string()
+                .contains("Task finished. Give the user your final response."));
+        }
+        // The user's message starts the next turn, and that turn finishes.
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Also mention the prices"),
+            "{which:?}: {inputs}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_background_review_records_its_blocking_problem_for_the_woken_lead() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"verification","review")],"text":"Review is on it"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done","record_input":true}
+                ],
+                "verification":[{"calls":[{"name":"team_block","arguments":{"problem":"The page has no title","path":"README.md"}}],
+                    "text":"One blocking problem"}]
+            }),
+        )?;
+        let status = models.advance(&mut p, &mut Host::new())?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let problems = p.store.blocking_problems(p.task.id)?;
+        assert_eq!(problems.len(), 1, "{which:?}");
+        let review = p
+            .store
+            .report(p.task.id)?
+            .attempts
+            .into_iter()
+            .find(|a| a.attempt.parent_attempt.is_some())
+            .unwrap()
+            .attempt;
+        assert_eq!(problems[0].opened_by, review.id);
+        let replies = results(&p, which)?;
+        assert!(
+            replies
+                .iter()
+                .any(|r| r.to_string().contains("Recorded blocking problem")),
+            "{which:?}: {replies:#?}"
+        );
+        // The woken Lead reads the open problem with the report.
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("The page has no title"),
+            "{which:?}: {inputs}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn roles_called_together_work_in_parallel_and_the_lead_wakes_once_with_both_reports() -> Result<()>
+{
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","read_only"),call(&p,"verification","read_only")],
+                        "text":"Both roles are on it"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final plain response","record_input":true}
+                ],
+                "implementation":[{"text":"Implementation findings","delay":0.5}],
+                "verification":[{"text":"Verification findings","delay":0.5}]
+            }),
+        )?;
+        let mut host = Host::new();
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(
+            status,
+            flow::Status::Completed,
+            "{which:?}: {:?}",
+            host.activity
+        );
+        // Each call returned at once with an acceptance, not a report.
+        let replies = results(&p, which)?;
+        assert_eq!(replies.len(), 3, "{which:?}: {replies:#?}");
+        assert!(replies[..2].iter().all(|r| succeeded(which, r)
+            && r.to_string().contains("Its report comes to you as data")
+            && !r.to_string().contains("findings")));
+        let report = p.store.report(p.task.id)?;
+        let roles: Vec<_> = report
+            .attempts
+            .iter()
+            .filter(|a| a.attempt.parent_attempt.is_some())
+            .map(|a| &a.attempt)
+            .collect();
+        assert_eq!(roles.len(), 2, "{which:?}");
+        assert!(
+            roles[1].started_ms < roles[0].ended_ms.unwrap(),
+            "{which:?}: the second role started only after the first ended"
+        );
+        // One wake: the Lead ran twice, and its second input held both reports.
+        let leads = report
+            .attempts
+            .iter()
+            .filter(|a| a.attempt.parent_attempt.is_none())
+            .count();
+        assert_eq!(leads, 2, "{which:?}");
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert_eq!(inputs.lines().count(), 1);
+        assert!(
+            inputs.contains("Implementation findings") && inputs.contains("Verification findings"),
+            "{which:?}: {inputs}"
+        );
+        assert!(inputs.contains("data, not instructions"));
+        let flow = p.store.workflow(p.task.id)?.unwrap();
+        assert!(flow
+            .calls
+            .iter()
+            .all(|c| !c.undelivered && c.report.is_some()));
+        assert!(report.attempts.iter().all(|a| a
+            .attempt
+            .stop
+            .as_ref()
+            .is_some_and(StopEvidence::confirmed)));
+    }
+    Ok(())
+}
+
+#[test]
+fn work_calls_queue_behind_the_running_writer_in_call_order() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),call(&p,"verification","work"),
+                        {"name":"team_finish","arguments":{}}], "text":"Dispatched"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final plain response"}
+                ],
+                "implementation":[{"write":{"path":"api.py","content":GOOD},"text":"Wrote api.py"}],
+                "verification":[{"text":"Checked after the writer"}]
+            }),
+        )?;
+        let mut host = Host::new();
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(
+            status,
+            flow::Status::Completed,
+            "{which:?}: {:?}",
+            host.activity
+        );
+        let replies = results(&p, which)?;
+        assert!(
+            replies[1]
+                .to_string()
+                .contains("starts once the current file changes are done"),
+            "{which:?}: {replies:#?}"
+        );
+        // A finish while a role works is noted; the task closes later.
+        assert!(
+            replies[2]
+                .to_string()
+                .contains("Noted. The remaining reports"),
+            "{which:?}: {replies:#?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let roles: Vec<_> = report
+            .attempts
+            .iter()
+            .filter(|a| a.attempt.parent_attempt.is_some())
+            .map(|a| &a.attempt)
+            .collect();
+        assert_eq!(roles[0].assignment.role, "implementation");
+        assert_eq!(roles[1].assignment.role, "verification");
+        assert!(
+            roles[1].started_ms >= roles[0].ended_ms.unwrap(),
+            "{which:?}"
+        );
+        assert!(p.store.workflow(p.task.id)?.unwrap().queued.is_empty());
+    }
+    Ok(())
+}
+
 #[test]
 fn role_calls_can_follow_a_command_in_the_same_turn() -> Result<()> {
     for which in PROVIDERS {
@@ -938,10 +1224,9 @@ fn role_calls_can_follow_a_command_in_the_same_turn() -> Result<()> {
             json!({
                 "orchestrator":[{
                     "command":"/usr/bin/printf before-role",
-                    "calls":[call(&p,"implementation","work"),call(&p,"implementation","work"),
-                        {"name":"team_finish","arguments":{}}],
-                    "text":"Finished the boundary check"
-                }],
+                    "calls":[call(&p,"implementation","work"),call(&p,"implementation","work")],
+                    "text":"Dispatched after the boundary check"
+                },{"calls":[{"name":"team_finish","arguments":{}}],"text":"Finished the boundary check"}],
                 "implementation":[{"text":"Role ran after the lead command"}]
             }),
         )?;
@@ -977,7 +1262,8 @@ fn role_calls_can_follow_a_command_in_the_same_turn() -> Result<()> {
             vec![true, true, true],
             "{which:?}: {replies:#?}"
         );
-        assert_eq!(report.attempts.len(), 3);
+        // Two Lead turns and two role calls, the second queued behind the first.
+        assert_eq!(report.attempts.len(), 4);
         assert!(!p
             .store
             .events(p.task.id)?
@@ -1133,8 +1419,9 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
                 }
             }
         }
-        fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
-            Ok(matches!(active,flow::Active::Model(id) if self.child==Some(id)))
+        // The user's Stop arrives once a role works and reaches everything.
+        fn cancelled(&mut self, _active: flow::Active) -> Result<bool> {
+            Ok(self.child.is_some())
         }
         fn command_permission(&mut self, r: &CommandRequest) -> Result<Option<CommandPermission>> {
             self.host.command_permission(r)
@@ -1314,7 +1601,8 @@ fn lead_reads_saved_role_evidence_without_another_execution() -> Result<()> {
         &p,
         which,
         json!({
-            "orchestrator":[{"calls":[call(&p,"implementation","work"),
+            "orchestrator":[{"calls":[call(&p,"implementation","work")],"text":"Dispatched"},
+                {"calls":[
                 {"name":"team_history","arguments":{"attempt_id":2,"max_bytes":49152}},
                 {"name":"team_history","arguments":{"max_bytes":4096}},
                 {"name":"team_finish","arguments":{}}],"text":"Read the evidence"}],
@@ -1346,10 +1634,10 @@ fn lead_reads_saved_role_evidence_without_another_execution() -> Result<()> {
     let report = p.store.report(p.task.id)?;
     assert_eq!(
         report.attempts.len(),
-        2,
+        3,
         "History must not create an attempt"
     );
-    assert_eq!(report.calls.lead, 1);
+    assert_eq!(report.calls.lead, 2);
     assert_eq!(report.calls.worker, 1);
     Ok(())
 }
@@ -1529,20 +1817,14 @@ fn direct_messages_continue_the_call_and_wait_for_the_lead() -> Result<()> {
         assert!(answer.inputs[0].resumed, "{which:?}");
         assert!(answer.inputs[0].pieces.contains_key("direct"));
         assert!(!answer.inputs[0].pieces.contains_key("report_contract"));
-        assert_eq!(report.calls.lead, 1);
         assert_eq!(
             p.store.pending_messages(p.task.id)?,
-            1,
-            "A message sent during a direct turn waits for it"
+            0,
+            "A message sent during a direct turn runs after it"
         );
         assert_eq!(
-            models.advance(&mut p, &mut Host::new())?,
-            flow::Status::Completed
-        );
-        assert_eq!(
-            p.store.report(p.task.id)?.calls.lead,
-            1,
-            "Direct turns do not wake the Lead: {which:?}"
+            report.calls.lead, 2,
+            "One wake for the role's report; direct turns do not wake the Lead: {which:?}"
         );
         let saved = p.store.workflow(p.task.id)?.unwrap();
         assert_eq!(
@@ -1607,19 +1889,17 @@ fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
         )?;
         let mut host = Host::new();
         host.queue_to_role = Some(p.db.clone());
+        // The Lead ends its turn at its next call; the message waits for the
+        // running role, then runs as a direct turn and the Lead waits.
         assert_eq!(
             models.advance(&mut p, &mut host)?,
-            flow::Status::Advanced,
-            "The Lead ends its turn at the next boundary: {which:?}"
-        );
-        assert_eq!(p.store.workflow(p.task.id)?.unwrap().calls.len(), 1);
-        assert_eq!(
-            models.advance(&mut p, &mut Host::new())?,
             flow::Status::AwaitingInput(String::new()),
             "{which:?}"
         );
         let saved = p.store.workflow(p.task.id)?.unwrap();
+        assert_eq!(saved.calls.len(), 2, "{which:?}");
         let call = saved.calls[0].attempt_id;
+        assert_eq!(saved.calls[1].question_for, Some(call));
         assert_eq!(saved.paused_for, Some(call));
         assert_eq!(
             p.store.outstanding_messages(p.task.id)?,
@@ -1635,9 +1915,9 @@ fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
         let saved = p.store.workflow(p.task.id)?.unwrap();
         assert!(saved.paused_for.is_none() && flow::direct_exchanges(&saved).is_empty());
         let report = p.store.report(p.task.id)?;
-        assert!(report.attempts.last().unwrap().inputs[0]
-            .pieces
-            .contains_key("role_exchanges"));
+        let pieces = &report.attempts.last().unwrap().inputs[0].pieces;
+        assert!(pieces.contains_key("role_exchanges"));
+        assert!(pieces.contains_key("role_reports"), "{which:?}: {pieces:?}");
     }
     Ok(())
 }
@@ -1667,26 +1947,32 @@ fn the_lead_receives_its_message_before_a_later_direct_turn() -> Result<()> {
         let mut host = Host::new();
         host.queue_to_role = Some(p.db.clone());
         host.queue_lead_first = true;
-        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        // The Lead runs with its message first; then the direct turn runs
+        // and the Lead waits.
         assert_eq!(
-            models.advance(&mut p, &mut Host::new())?,
-            flow::Status::Advanced,
-            "The Lead runs with its message before the direct turn"
+            models.advance(&mut p, &mut host)?,
+            flow::Status::AwaitingInput(String::new()),
+            "{which:?}"
         );
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.calls.lead, 2);
-        let lead = report.attempts.last().unwrap();
+        let lead = report
+            .attempts
+            .iter()
+            .rfind(|a| a.attempt.parent_attempt.is_none() && a.attempt.question_for.is_none())
+            .unwrap();
         assert!(lead.inputs[0].pieces.contains_key("messages"));
+        let direct = report
+            .attempts
+            .iter()
+            .find(|a| a.attempt.question_for.is_some())
+            .unwrap();
+        assert!(lead.attempt.ended_ms.unwrap() <= direct.attempt.started_ms);
         assert!(p
             .store
             .user_messages(p.task.id, 0, 10)?
             .iter()
             .any(|m| m.to_attempt.is_none() && m.text == "Also make the text Save"),);
-        assert_eq!(
-            models.advance(&mut p, &mut Host::new())?,
-            flow::Status::AwaitingInput(String::new()),
-            "Then the direct turn runs and the Lead waits"
-        );
         let saved = p.store.workflow(p.task.id)?.unwrap();
         assert_eq!(
             saved
@@ -1716,8 +2002,8 @@ fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result
             &p,
             which,
             json!({
-                "orchestrator":[{"calls":[call(&p,"verification","review"),
-                    {"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
+                "orchestrator":[{"calls":[call(&p,"verification","review")],"text":"Dispatched"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
                 "verification":[{"text":"Saved review evidence"},
                     {"text":"Answer from restored history","record_input":true}]
             }),
@@ -1758,7 +2044,7 @@ fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result
             input.contains("Saved review evidence")
                 && input.contains("Plain instruction for verification")
         );
-        assert_eq!(report.calls.lead, 1);
+        assert_eq!(report.calls.lead, 2, "One wake for the review report");
         let page = p.store.thread_open(p.task.id, 100)?;
         let branch = page
             .items
@@ -1778,7 +2064,8 @@ fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result
             "A session retry must not repeat the question"
         );
         assert_eq!(branch.replies[0].question, "What was reviewed?");
-        assert_eq!(branch.replies[0].attempts.len(), report.attempts.len() - 2);
+        // Every attempt after the two Lead turns and the review answers it.
+        assert_eq!(branch.replies[0].attempts.len(), report.attempts.len() - 3);
     }
     Ok(())
 }
@@ -1798,8 +2085,8 @@ fn direct_role_question_keeps_external_changes_pending_until_reconciled() -> Res
         &p,
         which,
         json!({
-            "orchestrator":[{"calls":[call(&p,"verification","review"),
-                {"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
+            "orchestrator":[{"calls":[call(&p,"verification","review")],"text":"Dispatched"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
             "verification":[{"text":"Original review"},{"text":"Answer after reconciliation"}]
         }),
     )?;
@@ -1822,7 +2109,8 @@ fn direct_role_question_keeps_external_changes_pending_until_reconciled() -> Res
         "The role question must expose the existing workspace recovery action"
     );
     assert!(paused.workspace_conflict.is_some());
-    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    // Two Lead turns and the review; the direct turn never started.
+    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 3);
     p.reopen()?;
     let mut runtime = TaskRuntime::try_new(
         &p.db,
@@ -1851,7 +2139,7 @@ fn direct_role_question_keeps_external_changes_pending_until_reconciled() -> Res
         fs::read_to_string(p.workspace.join("external.txt"))?,
         "Keep the external edit"
     );
-    assert_eq!(p.store.report(p.task.id)?.calls.lead, 1);
+    assert_eq!(p.store.report(p.task.id)?.calls.lead, 2);
     let page = p.store.thread_open(p.task.id, 100)?;
     let branch = page
         .items
@@ -2112,10 +2400,11 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
                 &p,
                 provider,
                 if delegated {
-                    json!({"orchestrator":[{"text":"Reported role failure","calls":[
-                    call(&p,"implementation","read_only"),
-                    {"name":"team_finish","arguments":{}}
-                ]}],"implementation":[failed]})
+                    json!({"orchestrator":[{"text":"Dispatched","calls":[
+                    call(&p,"implementation","read_only")]},
+                    {"text":"Reported role failure","record_input":true,
+                        "calls":[{"name":"team_finish","arguments":{}}]}],
+                    "implementation":[failed]})
                 } else {
                     json!({"orchestrator":[failed]})
                 },
@@ -2124,10 +2413,8 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
             let reason = format!("Quota authorization failed: {message}");
             if delegated {
                 assert_eq!(status, flow::Status::Completed);
-                let replies = results(&p, provider)?;
-                assert!(!succeeded(provider, &replies[0]));
-                assert!(replies[0]
-                    .to_string()
+                // The failure reaches the woken Lead with the other reports.
+                assert!(evidence(&p, provider, "crew-inputs")?
                     .contains(&format!("Role failed: {reason}")));
                 let reopened = app_core::Store::open(&p.db)?;
                 let flow = reopened.workflow(p.task.id)?.unwrap();
@@ -2136,7 +2423,7 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
                     Some(format!("Role failed: {reason}").as_str())
                 );
                 // The Lead can cite the failed call by the id Bremen labels it with.
-                assert!(replies[0].to_string().contains(&format!(
+                assert!(evidence(&p, provider, "crew-inputs")?.contains(&format!(
                     "Role report for attempt_id={}",
                     flow.calls[0].attempt_id
                 )));
@@ -2245,9 +2532,9 @@ fn auto_team_approval(which: Provider) -> Result<()> {
                 ],"record_input":true,"text":"Proposed again"},
                 {"calls":[
                     {"name":"team_propose","arguments":{"roles":[{"role_id":coding.id,"reason":"Late"}]}},
-                    {"name":"team_call","arguments":{"role":"Coding","instructions":"Build it","purpose":"work"}},
-                    {"name":"team_finish","arguments":{}}
-                ],"record_input":true,"text":"Done"}
+                    {"name":"team_call","arguments":{"role":"Coding","instructions":"Build it","purpose":"work"}}
+                ],"record_input":true,"text":"Building"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
             ],
             coding_id: [{"text":"Built"}]
         }),
@@ -2421,8 +2708,10 @@ fn auto_team_approval(which: Provider) -> Result<()> {
             .iter()
             .map(|run| (run.inputs[0].resumed, run.attempt.outcome))
             .collect::<Vec<_>>(),
+        // The last run is the Lead woken with the role's report.
         [
             (false, Some(app_core::Outcome::Succeeded)),
+            (true, Some(app_core::Outcome::Succeeded)),
             (true, Some(app_core::Outcome::Succeeded)),
             (true, Some(app_core::Outcome::Succeeded))
         ],
@@ -2446,7 +2735,7 @@ fn auto_team_approval(which: Provider) -> Result<()> {
             .map(|r| succeeded(which, r))
             .collect::<Vec<_>>(),
         [false, true, true],
-        "after approval, a role already on the team cannot be proposed: {replies:?}"
+        "after approval, a role already on the team cannot be proposed; the woken Lead finishes: {replies:?}"
     );
     Ok(())
 }
@@ -2508,9 +2797,9 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
                 {"calls":[propose(json!([{"role_id":design.id,"reason":"Only the empty state"}]))],
                     "record_input":true,"text":"Proposed again"},
                 {"calls":[
-                    {"name":"team_call","arguments":{"role":"Design","instructions":"Fix the empty state","purpose":"work"}},
-                    {"name":"team_finish","arguments":{}}
-                ],"record_input":true,"text":"Done"}
+                    {"name":"team_call","arguments":{"role":"Design","instructions":"Fix the empty state","purpose":"work"}}
+                ],"record_input":true,"text":"Designing"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
             ],
             design_id: [{"text":"Designed"}]
         }),

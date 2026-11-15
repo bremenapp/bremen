@@ -753,10 +753,6 @@ pub struct CodexAttempt {
 }
 
 impl CodexAttempt {
-    pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
-        self.refresh_quota(store)
-    }
-
     pub(crate) fn tool_result(&mut self, receipt: &Value, text: &str, success: bool) -> Result<()> {
         self.wire.send(&json!({"id":receipt,"result":{"success":success,"contentItems":[{"type":"inputText","text":text}]}}))
     }
