@@ -1,8 +1,9 @@
 //! Bremen's macOS shell: one window whose web view draws every screen from
 //! apps/web. The page owns screen state and reads the core through `core`;
 //! the shell relays those requests to the host unchanged, forwards change
-//! hints, and does what needs macOS: the window, menus, quitting, sleep, the
-//! Dock, files, the clipboard and notifications.
+//! hints, and does what needs macOS: the window, menus, the menu bar item,
+//! quitting, sleep, the Dock icon and badge, task links, files, the clipboard,
+//! notifications, and opening links and paths in other apps.
 #![cfg_attr(
     not(target_os = "macos"),
     allow(unused, reason = "The shell runs on macOS only.")

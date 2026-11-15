@@ -31,10 +31,79 @@
           "message": "no active turn to interrupt"
         }
       }
-    ]
+    ],
+    "accounts": {
+      "signed-out": {
+        "account/read": {
+          "result": {
+            "account": null,
+            "requiresOpenaiAuth": true,
+            "workspaceRouting": null
+          }
+        },
+        "account/rateLimits/read": {
+          "error": {
+            "code": -32600,
+            "message": "codex account authentication required to read rate limits"
+          }
+        }
+      },
+      "api-key": {
+        "account/read": {
+          "result": {
+            "account": {
+              "type": "apiKey"
+            },
+            "requiresOpenaiAuth": true,
+            "workspaceRouting": null
+          }
+        },
+        "account/rateLimits/read": {
+          "error": {
+            "code": -32600,
+            "message": "chatgpt authentication required to read rate limits"
+          }
+        }
+      }
+    }
   },
   "claude": {
     "version": "2.1.318 (Claude Code)\n",
-    "help": "Usage: claude auth login [options]\n\nSign in to your Anthropic account\n\nOptions:\n  --claudeai       Use Claude subscription (default)\n  --console        Use Anthropic Console (API usage billing) instead of Claude\n                   subscription\n  --email <email>  Pre-populate email address on the login page\n  -h, --help       Display help for command\n  --sso            Force SSO login flow\n"
+    "help": "Usage: claude auth login [options]\n\nSign in to your Anthropic account\n\nOptions:\n  --claudeai       Use Claude subscription (default)\n  --console        Use Anthropic Console (API usage billing) instead of Claude\n                   subscription\n  --email <email>  Pre-populate email address on the login page\n  -h, --help       Display help for command\n  --sso            Force SSO login flow\n",
+    "accounts": {
+      "signed-out": {
+        "account": {
+          "tokenSource": "none",
+          "apiProvider": "firstParty"
+        },
+        "usage": {
+          "subscription_type": null,
+          "rate_limits_available": false,
+          "rate_limits": null
+        }
+      },
+      "api-key": {
+        "account": {
+          "tokenSource": "none",
+          "apiKeySource": "ANTHROPIC_API_KEY",
+          "apiProvider": "firstParty"
+        },
+        "usage": {
+          "subscription_type": null,
+          "rate_limits_available": false,
+          "rate_limits": null
+        }
+      },
+      "bedrock": {
+        "account": {
+          "apiProvider": "bedrock"
+        },
+        "usage": {
+          "subscription_type": null,
+          "rate_limits_available": false,
+          "rate_limits": null
+        }
+      }
+    }
   }
 }

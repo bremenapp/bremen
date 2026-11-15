@@ -1,5 +1,10 @@
 // The page's app state and its link to the core: what the screens show and
 // when they read the core. The shell keeps only the window and macOS services.
+// AppModel holds what spans the window: Home, New task, Settings, Teams, the
+// panes and the focus. A task's draft, attachments and message receipts stay
+// here by task ID, so a pane that shows the task again picks them up. A
+// `core-changed` notice marks what to read again; a pane reads only when its
+// own task changed, and one timer here and one in each pane batch the reads.
 import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
@@ -1309,11 +1314,14 @@ export function creationActive(creation: TaskCreation): boolean {
 export function connectionRunning(connection: CLIConnectionProgress | null | undefined): boolean {
   return connection != null && !["connected", "failed", "cancelled"].includes(connection.stage);
 }
+export function connectionCheck(home: HomeReply | null, provider: string): CLIConnectionProgress | null {
+  return home?.connection_checks?.find((check) => check.provider === provider) ?? null;
+}
 // Why the provider's last connection check failed. Asking again hides it at once.
 export function connectionFailure(state: Pick<AppState, "home" | "connectionAsked">, provider: string): string | null {
-  const connection = state.home?.connection;
-  if (state.connectionAsked === provider || connection?.provider !== provider || connection.stage !== "failed") return null;
-  return connection.error ?? null;
+  const check = connectionCheck(state.home, provider);
+  if (state.connectionAsked === provider || check?.stage !== "failed") return null;
+  return check.error ?? null;
 }
 // Deleted or expired; the next maintenance pass removes it.
 export function trashRemoving(row: TrashReply["tasks"][number]): boolean {

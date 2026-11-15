@@ -1,3 +1,7 @@
+//! Codex app-server replies: account, models, quota buckets, usage and the
+//! saved thread state. A bucket's `primary` and `secondary` durations are its
+//! real limit windows. Admission also needs the account's ordinary-usage
+//! allowance, only `codex` product buckets, and no explicit block.
 use crate::policy;
 use crate::{
     Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaLimitReached,
@@ -132,12 +136,14 @@ impl CodexQuota {
         self.credits_available == Some(true) && self.plan.as_deref().is_some_and(super::credit_plan)
     }
 
+    /// Bremen runs on included usage only, never additional credits.
     pub(super) fn check_usage(&self) -> Result<()> {
-        ensure!(
-            self.ordinary_usage_allowed == Some(true),
-            "Could not verify included Codex usage; Bremen 0.1 does not use additional credits"
-        );
-        Ok(())
+        match self.ordinary_usage_allowed {
+            Some(true) => Ok(()),
+            Some(false) => Err(crate::providers::Refusal::UsageLimit.into()),
+            // Null means the backend gave no answer; an older CLI omits it.
+            None => anyhow::bail!("Could not verify included Codex usage"),
+        }
     }
 
     fn block(&mut self, product: &str, expiry: Option<i64>) {
@@ -407,10 +413,10 @@ pub(super) fn account(value: &Value) -> Result<(String, String)> {
         .get("account")
         .filter(|value| !value.is_null())
         .ok_or(crate::LeadStopReason::SignedOut)?;
-    ensure!(
-        text(account, "type")? == "chatgpt",
-        "The app requires ChatGPT sign-in for Codex"
-    );
+    // An API key or Amazon Bedrock reports its own account type.
+    if text(account, "type")? != "chatgpt" {
+        return Err(crate::providers::Refusal::SignInMethod.into());
+    }
     let id = text(
         value
             .get("workspaceRouting")

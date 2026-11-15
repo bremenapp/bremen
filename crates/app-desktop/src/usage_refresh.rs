@@ -2,6 +2,9 @@
 //! metadata path runs without a model call; the result lands in the saved
 //! provider snapshot and Home is told to refresh. One read per account at a
 //! time, and a refresh request never waits for it, so the screen stays responsive.
+//! The account's email from the same read reaches the host on its own as soon
+//! as the CLI reports it. A failed read keeps the last usage, and quitting
+//! does not wait for a read.
 use app_core::providers::Client;
 use app_core::Store;
 use serde::Serialize;

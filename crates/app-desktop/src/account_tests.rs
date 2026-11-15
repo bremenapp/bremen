@@ -371,7 +371,9 @@ fn account_removal_deletes_only_managed_profiles_for_both_providers() -> Result<
         let original_policy = host.settings.runtime.policy.models[0].clone();
         rename(&mut host, &second, "Renamed")?;
         assert_eq!(remove(&mut host, &second, None)?["uses"], json!([]));
-        assert!(remove(&mut host, &second, Some(vec![]))?["home"]["connection"].is_null());
+        assert!(
+            remove(&mut host, &second, Some(vec![]))?["home"]["connection_checks"][0].is_null()
+        );
         assert!(!profile.exists());
         assert_eq!(fs::read_to_string(sentinel)?, "project");
         assert_eq!(host.settings.runtime.policy.models, vec![original_policy]);

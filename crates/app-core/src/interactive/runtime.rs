@@ -1,3 +1,6 @@
+//! The task runtime, one per database. It holds each task's worker and user
+//! terminal. Deletion or shutdown closes terminals along with workers and
+//! reports any failure.
 use super::{
     ensure, flow, Arc, Context, Execution, ModelId, Mutex, Path, Policy, ProcessOwner, Result,
     RuntimeConfig, RuntimeSettings, Shared, State, Store, TaskController,
@@ -536,10 +539,7 @@ impl TaskRuntime {
             .terminals
             .get(&task_id)
             .context("Open the terminal first")?;
-        ensure!(
-            terminal.id == id,
-            "The terminal restarted. Reopen it before continuing."
-        );
+        ensure!(terminal.id == id, crate::terminal::StaleTerminal::Restarted);
         Ok(terminal)
     }
 

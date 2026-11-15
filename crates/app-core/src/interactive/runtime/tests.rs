@@ -393,8 +393,18 @@ fn terminals_are_lazy_survive_switches_restart_and_close_before_task_or_app_clea
     // Replacing a stopped shell uses a new generation and drops old output.
     let next_id = app.restart_terminal(first, &id, 80, 24)?.id;
     assert_ne!(id, next_id);
-    assert!(app.write_terminal(first, &id, b"stale\n".to_vec()).is_err());
-    assert!(app.read_terminal(first, &id, 0).is_err());
+    // A stale id or cursor is a typed fact the page rejoins on, not prose.
+    let stale = |result: Result<()>| result.is_err_and(|error| error.is::<crate::StaleTerminal>());
+    assert!(stale(
+        app.write_terminal(first, &id, b"stale\n".to_vec())
+            .map(drop)
+    ));
+    assert!(stale(app.read_terminal(first, &id, 0).map(drop)));
+    assert!(stale(app.resize_terminal(first, &id, 80, 24).map(drop)));
+    assert!(stale(app.restart_terminal(first, &id, 80, 24).map(drop)));
+    assert!(stale(
+        app.read_terminal(first, &next_id, u64::MAX).map(drop)
+    ));
     assert!(app.stop_terminal(first, &id).is_err());
     app.write_terminal(
         first,
@@ -430,7 +440,10 @@ fn terminals_are_lazy_survive_switches_restart_and_close_before_task_or_app_clea
     let other_id = terminal.id.clone();
     app.terminals.insert(other.id, terminal);
     app.shutdown()?;
-    assert!(app.read_terminal(other.id, &other_id, 0).is_err());
+    // A closed terminal is not rejoined: reopening would start a new shell.
+    assert!(app
+        .read_terminal(other.id, &other_id, 0)
+        .is_err_and(|error| !error.is::<crate::StaleTerminal>()));
     assert!(app.open_terminal(other.id, 80, 24).is_err());
     drop(app);
     let fresh = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;

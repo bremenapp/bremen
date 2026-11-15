@@ -2,6 +2,8 @@
 // content world: it shares the page's DOM but not its scripts, so the page
 // cannot see or replace these functions or the element refs they keep.
 // `step` is the action from the role tool; the shell appends the call.
+// It also marks where a role acts, and takes the element or area the user
+// points at for a note.
 async function bremen(step) {
   const state = (globalThis.__bremen ??= { refs: new Map(), ids: new WeakMap(), next: 1 });
   // Product decision: a read returns at most 24,000 characters; longer pages say so.

@@ -1,3 +1,5 @@
+//! Replies to Claude permission requests and `AskUserQuestion`. A reply must
+//! be one of the choices built from the current request.
 use crate::providers::{ApprovalChoice, ApprovalDecision, ApprovalResponse};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};

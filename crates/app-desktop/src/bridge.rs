@@ -1,3 +1,5 @@
+//! The host's entry for the shell: `request` answers one JSON request and
+//! `observe` forwards change notices.
 use crate::host::{AppHost, Request};
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -117,7 +119,7 @@ pub(crate) fn store_changed(change: &app_core::changes::Change) {
 
 /// Register a function that only schedules a screen refresh. Passing None
 /// detaches it. An already dispatched hint may still arrive; it carries no state
-/// or authority. At most one hint per scope waits for the next request.
+/// or authority. At most one hint per scope or task waits for the next request.
 pub fn observe(callback: Option<ChangeCallback>) {
     let attached = callback.is_some();
     {
@@ -235,7 +237,8 @@ pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
     json!({ "ok": false, "error": format!("{error:#}"),
         "folder_access": error.downcast_ref::<app_core::folder_access::FolderAccessError>()
             .map(|e| if e.pending { "pending" } else { "denied" }),
-        "stale_question": error.is::<app_core::StaleMessageQuestion>() })
+        "stale_question": error.is::<app_core::StaleMessageQuestion>(),
+        "stale_terminal": error.is::<app_core::StaleTerminal>() })
 }
 
 /// One host request: JSON in, the `{ok, data | error}` reply out. Callers
@@ -376,6 +379,21 @@ mod tests {
         assert_eq!(
             super::failure_response(&anyhow::anyhow!("snapshot failed after receipt"))
                 ["stale_question"],
+            false
+        );
+    }
+
+    #[test]
+    fn only_a_stale_terminal_id_or_cursor_asks_the_page_to_rejoin() {
+        for stale in [
+            app_core::StaleTerminal::Restarted,
+            app_core::StaleTerminal::Cursor,
+        ] {
+            let error = anyhow::Error::new(stale).context("terminal_read");
+            assert_eq!(super::failure_response(&error)["stale_terminal"], true);
+        }
+        assert_eq!(
+            super::failure_response(&anyhow::anyhow!("Open the terminal first"))["stale_terminal"],
             false
         );
     }

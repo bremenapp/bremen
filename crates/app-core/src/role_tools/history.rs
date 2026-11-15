@@ -1,4 +1,5 @@
 //! Bounded, task-scoped evidence read directly from SQLite, without execution.
+//! With an `attempt_id`, `report_offset` pages through that call's full saved report by byte.
 use crate::Store;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension};

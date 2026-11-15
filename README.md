@@ -15,7 +15,7 @@
 
 Bremen is a local macOS app for working with a team of AI models through a Lead. You give the Lead your goal; it delegates to roles as needed and brings their results together. Bremen connects official coding CLIs and uses their tools, settings and approval flows.
 
-Bremen 0.1 uses one task execution path for Lead and team work and for one role working alone. See the [product contract](docs/product-contract.md) for decisions and limitations, and [architecture](docs/architecture.md) for the current code layout.
+Bremen 0.1 uses one task execution path for Lead and team work and for one role working alone. See the [product contract](docs/product-contract.md) for decisions and limitations, and [architecture](docs/architecture.md) for the layers and structural invariants.
 
 ## Workflow
 

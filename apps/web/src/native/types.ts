@@ -881,8 +881,10 @@ export const HomeReply = obj({
   new_task_defaults: optional(obj({ who: Who, project: optional(str) })),
   recommendations: optional(RoleRecommendations),
   connections: optional(arr(ProviderConnectionInfo)),
-  // Last completed check per provider, retained while another provider connects.
-  connection: optional(CLIConnectionProgress),
+  // Each provider's latest check, at most one per provider. A new or queued
+  // check replaces only its own provider's entry, so another provider's
+  // failure stays. Removing the account drops its entry.
+  connection_checks: optional(arr(CLIConnectionProgress)),
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   response_needed: int,
   // Live provider work across every task page. Use this for the sleep assertion
@@ -1346,7 +1348,8 @@ export type { JSONValue };
 // its task/Chat workspace. Detaching the task or hiding the window keeps it.
 // Archive, Trash, Delete, workspace restore/move and app exit stop its session.
 // Shell exit is retained until an explicit restart; app restart retains neither
-// shell nor output. id changes after restart and rejects stale input/cursors.
+// shell nor output. id changes after restart. A request with an old id or a
+// cursor past the output fails with stale_terminal; rejoin with terminal_open.
 // Bytes never enter task history, provider input, Lead or role tools.
 export const TerminalState = obj({
   id: str,

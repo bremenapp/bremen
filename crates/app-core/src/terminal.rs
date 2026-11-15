@@ -1,5 +1,6 @@
 //! User-only PTY sessions. Bytes never enter SQLite, timelines or provider input.
 //! One bounded worker owns the PTY and unreaped shell independently of views.
+//! The shell leads its own session with the PTY as its controlling terminal.
 #[cfg(not(test))]
 use crate::login_shell::login_shell;
 use crate::{role_server, store, supervisor, ProcessIdentity, RoleServer, ServerRef, Store};
@@ -43,6 +44,25 @@ pub struct TerminalRead {
     pub bytes: Vec<u8>,
     pub truncated: bool,
 }
+
+/// The request named a shell that was restarted or an output cursor past the
+/// shell's output. The page rejoins the live shell instead of showing this.
+#[derive(Debug)]
+pub enum StaleTerminal {
+    Restarted,
+    Cursor,
+}
+
+impl std::fmt::Display for StaleTerminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Restarted => "The terminal restarted. Reopen it before continuing.",
+            Self::Cursor => "The terminal output cursor changed. Reopen the terminal.",
+        })
+    }
+}
+
+impl std::error::Error for StaleTerminal {}
 
 // The database writer serializes registration against durable restore leases.
 // These in-process guards also protect destructive Store APIs called outside
@@ -136,10 +156,7 @@ impl Output {
         self.bytes.drain(..excess);
     }
     fn read(&self, state: TerminalState, offset: u64) -> Result<TerminalRead> {
-        ensure!(
-            offset <= self.total,
-            "The terminal output cursor changed. Reopen the terminal."
-        );
+        ensure!(offset <= self.total, StaleTerminal::Cursor);
         let first = self.total - self.bytes.len() as u64;
         let start = offset.max(first);
         let bytes: Vec<_> = self

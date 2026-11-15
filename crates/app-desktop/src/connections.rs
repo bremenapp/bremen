@@ -1,4 +1,6 @@
 //! Discover existing executables and report metadata-only connection progress.
+//! A connection uses the account the CLI is already signed in to; the app does
+//! not sign in itself.
 use anyhow::{ensure, Context, Result};
 use app_core::providers::{
     CliCompatibility, Client, CompatibilityError, ConnectionStage, Discovery, InheritanceItem,
@@ -33,6 +35,15 @@ pub(super) struct Snapshot {
     pub inheritance: Vec<InheritanceItem>,
 }
 impl Snapshot {
+    fn pending(pending: &Pending) -> Self {
+        Self {
+            account: pending.account.clone(),
+            profile: pending.profile.clone(),
+            label: pending.label.clone(),
+            executable: pending.executable.clone(),
+            ..Self::new(pending.provider)
+        }
+    }
     fn new(provider: Provider) -> Self {
         Self {
             provider,
@@ -74,47 +85,53 @@ struct QueuedConnection {
     pending: Pending,
     database: PathBuf,
 }
+/// Snapshots: each provider's latest check, so one provider's failure stays
+/// while another provider connects. Checks still run one at a time.
 #[derive(Default)]
 pub(super) struct Connection {
     queued: VecDeque<QueuedConnection>,
-    state: Arc<Mutex<Option<Snapshot>>>,
+    state: Arc<Mutex<BTreeMap<Provider, Snapshot>>>,
+    // The provider of the running or most recently finished check.
+    current: Option<Provider>,
     worker: Option<JoinHandle<()>>,
     result: Option<mpsc::Receiver<Result<Connected>>>,
     cancelled: Arc<AtomicBool>,
 }
 impl Connection {
-    pub fn connected_account(&mut self, account: &str) {
-        if let Some(snapshot) = self
-            .state
-            .lock()
-            .expect("Shared state must not be used after a panicking update")
-            .as_mut()
-        {
-            snapshot.account = Some(account.into());
-        }
-    }
-    pub fn snapshot(&self) -> Option<Snapshot> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<Provider, Snapshot>> {
         self.state
             .lock()
             .expect("Shared state must not be used after a panicking update")
-            .clone()
+    }
+    pub fn connected_account(&mut self, account: &str) {
+        let Some(provider) = self.current else { return };
+        if let Some(snapshot) = self.lock().get_mut(&provider) {
+            snapshot.account = Some(account.into());
+        }
+    }
+    /// The running or most recently finished check.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        self.lock().get(&self.current?).cloned()
+    }
+    /// Each provider's latest check, in provider order.
+    pub fn snapshots(&self) -> Vec<Snapshot> {
+        self.lock().values().cloned().collect()
     }
     /// Completed connection progress must not advertise a removed registration.
     pub fn account_changed(&mut self, client: &Client, removed: bool) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("Shared state must not be used after a panicking update");
-        if let Some(snapshot) = state.as_mut().filter(|s| {
-            // A new login's progress may still lack the discovered account ID.
-            // Profiles (including the one default login) identify this progress.
-            s.provider == client.provider && s.profile == client.profile
-        }) {
-            if removed {
-                *state = None;
-            } else {
-                snapshot.label = client.label.clone();
-            }
+        let mut state = self.lock();
+        // A new login's progress may still lack the discovered account ID.
+        // Profiles (including the one default login) identify this progress.
+        let Some(snapshot) = state
+            .get_mut(&client.provider)
+            .filter(|s| s.profile == client.profile)
+        else {
+            return;
+        };
+        if removed {
+            state.remove(&client.provider);
+        } else {
+            snapshot.label = client.label.clone();
         }
     }
     pub fn busy(&self) -> bool {
@@ -128,6 +145,12 @@ impl Connection {
                     && queued.pending.profile == pending.profile
             }) {
                 return Ok(());
+            }
+            // A queued check already replaces the provider's last result,
+            // unless that provider's running check still owns the entry.
+            if !(self.worker.is_some() && self.current == Some(pending.provider)) {
+                self.lock()
+                    .insert(pending.provider, Snapshot::pending(&pending));
             }
             self.queued
                 .push_back(QueuedConnection { pending, database });
@@ -156,15 +179,9 @@ impl Connection {
 
     fn start_now(&mut self, pending: Pending, database: PathBuf) -> Result<()> {
         self.cancelled.store(false, Ordering::Release);
-        let mut snapshot = Snapshot::new(pending.provider);
-        snapshot.account = pending.account.clone();
-        snapshot.profile = pending.profile.clone();
-        snapshot.label = pending.label.clone();
-        snapshot.executable = pending.executable.clone();
-        *self
-            .state
-            .lock()
-            .expect("Shared state must not be used after a panicking update") = Some(snapshot);
+        let provider = pending.provider;
+        self.current = Some(provider);
+        self.lock().insert(provider, Snapshot::pending(&pending));
         crate::bridge::changed();
         let state = self.state.clone();
         let cancelled = self.cancelled.clone();
@@ -194,7 +211,7 @@ impl Connection {
                 state
                     .lock()
                     .expect("Shared state must not be used after a panicking update")
-                    .as_mut()
+                    .get_mut(&provider)
                     .expect("The connection snapshot exists until its worker is joined")
                     .executable = Some(client.executable.clone());
                 ensure!(
@@ -208,7 +225,7 @@ impl Connection {
                             .lock()
                             .expect("Shared state must not be used after a panicking update");
                         let snapshot = guard
-                            .as_mut()
+                            .get_mut(&provider)
                             .expect("The connection snapshot exists until its worker is joined");
                         snapshot.stage = stage;
                         snapshot.stages.push(stage);
@@ -252,11 +269,9 @@ impl Connection {
         compatibility: Option<CliCompatibility>,
         model_catalog: Option<ModelCatalogDiagnostics>,
     ) {
-        let mut guard = self
-            .state
-            .lock()
-            .expect("Shared state must not be used after a panicking update");
-        if let Some(snapshot) = guard.as_mut() {
+        let cancelled = self.cancelled();
+        let mut guard = self.lock();
+        if let Some(snapshot) = self.current.and_then(|provider| guard.get_mut(&provider)) {
             snapshot.cli_version = version.or_else(|| {
                 result
                     .as_ref()
@@ -264,12 +279,12 @@ impl Connection {
                     .and_then(|e| e.downcast_ref::<CompatibilityError>())
                     .map(|e| e.version.clone())
             });
-            snapshot.compatibility = if result.is_ok() && !self.cancelled() {
+            snapshot.compatibility = if result.is_ok() && !cancelled {
                 compatibility
             } else {
                 None
             };
-            snapshot.model_catalog = if self.cancelled() {
+            snapshot.model_catalog = if cancelled {
                 None
             } else {
                 model_catalog.or_else(|| {
@@ -283,7 +298,7 @@ impl Connection {
             match result {
                 // Cancellation owns the outcome even if the worker reports a
                 // process/pipe error. Cleanup ownership is tracked separately.
-                _ if self.cancelled() => {
+                _ if cancelled => {
                     app_core::diagnostic!(
                         "connection",
                         "{:?} check cancelled at {:?}",
@@ -458,7 +473,10 @@ mod tests {
     fn cancellation_wins_over_worker_success_or_error() {
         for result in [Ok(()), Err(anyhow::anyhow!("provider event stream closed"))] {
             let mut connection = Connection::default();
-            *connection.state.lock().unwrap() = Some(Snapshot::new(Provider::Codex));
+            connection.current = Some(Provider::Codex);
+            connection
+                .lock()
+                .insert(Provider::Codex, Snapshot::new(Provider::Codex));
             connection.cancel();
             connection.finish(&result, None, None, None);
             let snapshot = connection.snapshot().unwrap();

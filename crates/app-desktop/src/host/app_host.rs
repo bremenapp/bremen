@@ -1,3 +1,7 @@
+//! The app's host: the store, the task runtime, the settings file and one
+//! core view for each task a pane shows (two in split view). `open_task`
+//! opens a view, `close_view` closes one, and `detach` closes all of them when
+//! the window hides.
 use super::notifications::NotificationPreferences;
 use anyhow::{bail, ensure, Context, Result};
 use app_core::interactive::{self, RuntimeConfig, TaskController, TaskListItem, TaskRuntime};
@@ -732,10 +736,10 @@ impl AppHost {
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
                 "inheritance": provider.inheritance(self.settings.task_execution.inherit_cli_extensions),
             }))),
-            "connection": self.connection.snapshot().map(|mut snapshot| {
+            "connection_checks": self.connection.snapshots().into_iter().map(|mut snapshot| {
                 snapshot.inheritance = snapshot.provider.inheritance(self.settings.task_execution.inherit_cli_extensions);
                 snapshot
-            }), "storage": self.maintenance.as_ref().map(|m|m.status()),
+            }).collect::<Vec<_>>(), "storage": self.maintenance.as_ref().map(|m|m.status()),
             "usage_failures": self.usage_refresh.failures(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
         )

@@ -1,5 +1,6 @@
 //! macOS services the shell calls through objc2: the sleep assertion, user
-//! defaults, the pasteboard, the source editor, the Dock icon and notifications.
+//! defaults, the pasteboard, the source editor, app icons for the Open menu,
+//! the Dock icon, notifications, and the confirmation every quit goes through.
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString};
@@ -346,9 +347,11 @@ pub mod notifications {
 /// Quitting from the Dock, by logging out or by any other quit request asks
 /// first while work runs, as the menu's Quit does. tao, under Tauri, does not
 /// answer `applicationShouldTerminate:`, so the shell adds it to tao's app
-/// delegate: an unconfirmed quit is answered later and handed to the page,
-/// which asks, stops the core and then answers. Answering later rather than
-/// cancelling lets a logout or restart go on once the app agreed to quit.
+/// delegate: an unconfirmed quit is answered later and handed to the page.
+/// With nothing to ask, the page stops the core and answers yes; with work
+/// running, it answers no first, then asks, and a yes quits again. Answering
+/// later rather than cancelling lets a logout or restart go on once the app
+/// agreed to quit.
 pub mod terminate {
     use crate::window::{APP, MAIN};
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};

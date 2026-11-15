@@ -1,7 +1,7 @@
 //! `ChatGPT` app-server adapter with model-free protocol checks.
 //!
 //! One connection serves sequential turns of an admitted attempt. Orchestration
-//! uses native file/search/command tools and resumes a work role's saved thread.
+//! uses native file/search/command tools.
 pub(crate) mod cleanup;
 mod cli_text;
 pub(crate) use cli_text::CliText;
