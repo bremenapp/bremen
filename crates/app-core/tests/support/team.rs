@@ -44,6 +44,14 @@ pub struct Host {
     pub queue_to_role: Option<std::path::PathBuf>,
     /// Sends the Lead a message just before that direct message.
     pub queue_lead_first: bool,
+    /// Sends the Lead a message once, as its first provider event arrives.
+    pub queue_to_lead: Option<std::path::PathBuf>,
+}
+fn send_to_lead(path: &std::path::Path, task_id: i64) {
+    let mut store = app_core::Store::open(path).unwrap();
+    assert!(store
+        .send_message(task_id, "to-lead", "Also make the text Save")
+        .unwrap());
 }
 impl Host {
     pub fn new() -> Self {
@@ -60,6 +68,7 @@ impl Host {
             probe_question: None,
             queue_to_role: None,
             queue_lead_first: false,
+            queue_to_lead: None,
         }
     }
 }
@@ -97,15 +106,20 @@ impl flow::Host for Host {
                     .unwrap());
             }
         }
+        if let Activity::Provider { attempt, .. } = &activity {
+            if attempt.parent_attempt.is_none() {
+                if let Some(path) = self.queue_to_lead.take() {
+                    send_to_lead(&path, attempt.task_id);
+                }
+            }
+        }
         if let Activity::Assigned(attempt) = &activity {
             if attempt.parent_attempt.is_some() {
                 if let Some(path) = self.queue_to_role.take() {
-                    let mut store = app_core::Store::open(&path).unwrap();
                     if self.queue_lead_first {
-                        assert!(store
-                            .send_message(attempt.task_id, "to-lead", "Also make the text Save")
-                            .unwrap());
+                        send_to_lead(&path, attempt.task_id);
                     }
+                    let mut store = app_core::Store::open(&path).unwrap();
                     assert!(store
                         .send_message_to(
                             attempt.task_id,

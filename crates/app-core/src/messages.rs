@@ -63,7 +63,7 @@ pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
 /// New input stops the Lead and its role calls at a safe boundary. A direct
 /// turn is the user's own short exchange, so later input waits for it instead.
 /// A message to a role call never refuses a Lead turn: it stops the Lead at
-/// its next role call instead (`QUEUED_INPUT`).
+/// its next role call instead (`INPUT_FIRST`).
 pub(crate) fn blocking(db: &Connection, attempt: &crate::Attempt) -> Result<usize> {
     if attempt.question_for.is_some() {
         return Ok(0);

@@ -1605,6 +1605,15 @@ fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
             "The Lead ends its turn at the next boundary: {which:?}"
         );
         assert_eq!(p.store.workflow(p.task.id)?.unwrap().calls.len(), 1);
+        let seen = serde_json::to_string(&results(&p, which)?)?;
+        assert!(
+            seen.contains("The user sent new input first."),
+            "A cut-off call reports only that input came first: {which:?} {seen}"
+        );
+        assert!(
+            !seen.contains("must be applied") && !seen.contains("Role failed"),
+            "The Lead never sees app internals: {which:?} {seen}"
+        );
         assert_eq!(
             models.advance(&mut p, &mut Host::new())?,
             flow::Status::AwaitingInput(String::new()),
@@ -1630,6 +1639,56 @@ fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
         assert!(report.attempts.last().unwrap().inputs[0]
             .pieces
             .contains_key("role_exchanges"));
+    }
+    Ok(())
+}
+
+#[test]
+fn input_that_arrives_before_a_finish_ends_the_lead_turn_without_a_reply() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],
+                        "text":"Applied it","record_input":true}]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.queue_to_lead = Some(p.db.clone());
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Advanced,
+            "New input keeps the task open: {which:?}"
+        );
+        let seen = serde_json::to_string(&results(&p, which)?)?;
+        assert!(
+            !seen.contains("delivered automatically") && !seen.contains("retrying"),
+            "{which:?} {seen}"
+        );
+        if which == Provider::Codex {
+            // Claude's permission step can run the call before the input lands.
+            assert!(seen.contains("The user sent new input first."));
+        }
+        assert_ne!(
+            p.store.task(p.task.id)?.state,
+            app_core::TaskState::Completed
+        );
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "The next turn reads the input and finishes: {which:?}"
+        );
+        assert!(evidence(&p, which, "crew-inputs")?.contains("Also make the text Save"));
     }
     Ok(())
 }

@@ -6,7 +6,7 @@ use crate::providers::Client;
 use crate::providers::Terminal;
 use crate::providers::{ApprovalResponse, NativeApproval};
 use crate::store;
-use crate::store::{Store, WorkflowBoundary};
+use crate::store::{PendingUserMessages, Store, WorkflowBoundary};
 use crate::Purpose;
 use crate::{
     AgentStop, AgentToolRun, Assignment, Attempt, Billing, CommandPermission, CommandRequest,
@@ -191,7 +191,17 @@ pub enum Active {
     Command(i64),
 }
 
-pub(super) const QUEUED_INPUT: &str = "New user input is queued and will be delivered automatically when this turn ends. End this turn without retrying this call, then address the new input before finishing.";
+/// What a call or role report says when new user input came first. The turn
+/// ends right after it, so the model has no turn in which to explain it.
+pub(super) const INPUT_FIRST: &str = "The user sent new input first.";
+
+/// Give the pending call its result, then end the model turn so the model
+/// cannot describe the handoff. The input reaches the next turn.
+fn end_turn_for_input(session: &mut Session, store: &mut Store, stopping: &mut bool) -> Result<()> {
+    session.end_turn(store)?;
+    *stopping = true;
+    Ok(())
+}
 
 /// Implemented by the trusted application, never deserialized from model output.
 /// Command authorization must cover the exact invocation; cleanup evidence must
@@ -794,15 +804,13 @@ impl<H: Host> Runner<'_, H> {
                 });
             }
             if let Some(call) = session.take_role_call(store)? {
-                let superseded = if store.attempt(id)?.stop_requested.is_some() {
-                    Some("The user stopped this run. Do not continue or finish it.")
-                } else if store.pending_messages(attempt.task_id)? != 0 {
-                    Some(QUEUED_INPUT)
-                } else {
-                    None
-                };
-                if let Some(message) = superseded {
-                    session.role_result(&call.receipt, message, false)?;
+                if store.attempt(id)?.stop_requested.is_some() {
+                    session.role_result(&call.receipt, crate::browser::STOPPED, false)?;
+                    continue;
+                }
+                if store.pending_messages(attempt.task_id)? != 0 {
+                    session.role_result(&call.receipt, INPUT_FIRST, false)?;
+                    end_turn_for_input(session, store, &mut stopping)?;
                     continue;
                 }
                 if call.name == crate::browser::TOOL {
@@ -970,7 +978,12 @@ impl<H: Host> Runner<'_, H> {
                 let (report, success) = match report {
                     Ok(report) => (report.text, report.terminal == Terminal::Completed),
                     Err(error) => {
-                        let report = format!("Role failed: {error:#}");
+                        let report = if error.is::<PendingUserMessages>() {
+                            // The user's own message cut the call short.
+                            INPUT_FIRST.to_owned()
+                        } else {
+                            format!("Role failed: {error:#}")
+                        };
                         if let Some(ActiveStep::Model(child)) = flow.active {
                             if let Some(call) =
                                 flow.calls.iter_mut().find(|call| call.attempt_id == child)
@@ -1002,6 +1015,9 @@ impl<H: Host> Runner<'_, H> {
                     &super::prompt::role_report(&report),
                     success,
                 )?;
+                if !stopping && store.pending_messages(attempt.task_id)? != 0 {
+                    end_turn_for_input(session, store, &mut stopping)?;
+                }
             }
         }
     }
@@ -1050,7 +1066,7 @@ fn pause_for_user(
     };
     store.save_workflow(flow)?;
     session.role_result(receipt, result, true)?;
-    session.pause_for_question(store)
+    session.end_turn(store)
 }
 
 pub(super) fn role_request(

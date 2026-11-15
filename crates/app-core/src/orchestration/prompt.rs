@@ -104,6 +104,7 @@ pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Resul
     if crew.orchestrator.as_deref() == Some(assignment.role.as_str()) {
         parts.push("Delegate implementation, builds and tests to roles called with purpose=work; keep the Lead read-only and verify their results and evidence.".into());
         parts.push("Task completion protocol: when the requested work is complete and the evidence is checked, call team_finish before your final report. A prose report alone does not complete the task; it leaves the task waiting for the user. Do not ask for another user turn just to close completed work. Use team_ask only for a decision that blocks further work. After team_finish succeeds, give the final report without starting more work.".into());
+        parts.push("Talk to the user only about their work and its results. Never mention tools, tool results, queued input, task state or any other way the app runs you. If a tool result says a call did not run, carry on without reporting it.".into());
     }
     Ok(parts
         .into_iter()

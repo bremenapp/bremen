@@ -344,7 +344,7 @@ impl Store {
         let task = writable(&tx, flow.task_id)?;
         ensure!(
             crate::messages::pending(&tx, task.id)? == 0,
-            super::workflow::QUEUED_INPUT
+            super::workflow::INPUT_FIRST
         );
         let mut finished = flow.clone();
         finished.action = Action::Complete;

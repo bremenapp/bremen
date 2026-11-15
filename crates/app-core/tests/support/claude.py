@@ -196,6 +196,7 @@ crew_pending=[]
 crew_serial=0
 def next_crew_call():
  global crew_call,crew_serial,crew_key
+ if not active:return
  if not crew_pending:complete();return
  crew_serial+=1;crew_key='crew-tool-'+str(crew_serial)
  crew_call=crew_pending.pop(0)
@@ -373,6 +374,8 @@ for line in sys.stdin:
    if mode()=='native-child-cancel-read':send({'type':'control_cancel_request','request_id':'child-request-'+str(turn)})
    child_done(False,read=False)
  elif name=='interrupt':
+  # An interrupted model stops calling tools.
+  crew_pending.clear()
   if active:
    db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(state/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
   reply(i,{'still_queued':[]} if mode()=='missing-cancel-receipt' else {'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})

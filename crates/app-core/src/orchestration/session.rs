@@ -245,7 +245,8 @@ impl Session {
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         self.run.interrupt(store, Outcome::Cancelled)
     }
-    pub fn pause_for_question(&mut self, store: &mut Store) -> Result<()> {
+    /// End the model turn once its pending call has its result.
+    pub fn end_turn(&mut self, store: &mut Store) -> Result<()> {
         self.run.interrupt(store, Outcome::Fallback)
     }
     pub fn close(&mut self, store: &mut Store, _host: &mut impl Host) -> Result<StopEvidence> {

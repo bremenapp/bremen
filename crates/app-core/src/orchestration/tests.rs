@@ -195,6 +195,7 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     assert!(rules
         .contains("Delegate implementation, builds and tests to roles called with purpose=work"));
     assert!(rules.contains("keep the Lead read-only and verify their results and evidence"));
+    assert!(rules.contains("Never mention tools, tool results, queued input, task state"));
     assignment.role = crew
         .config
         .roles
@@ -1003,7 +1004,7 @@ fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read()
 }
 
 #[test]
-fn queued_input_finish_rejection_preserves_input_and_explains_automatic_delivery() -> Result<()> {
+fn finish_with_queued_input_preserves_it_and_says_only_that_input_came_first() -> Result<()> {
     let mut f = Fixture::try_new()?;
     f.store.send_message(
         f.flow.task_id,
@@ -1017,8 +1018,7 @@ fn queued_input_finish_rejection_preserves_input_and_explains_automatic_delivery
             .finish_workflow(&mut f.flow)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("delivered automatically when this turn ends"));
-        assert!(error.contains("without retrying this call"));
+        assert_eq!(error, super::workflow::INPUT_FIRST);
         assert_eq!(f.store.pending_messages(f.flow.task_id)?, 1);
         assert_eq!(serde_json::to_value(&f.flow)?, before);
         assert_ne!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
