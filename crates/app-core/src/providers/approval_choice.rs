@@ -6,4 +6,7 @@ use serde_json::Value;
 pub struct ApprovalChoice {
     pub label: String,
     pub response: Value,
+    /// How the answer reads in the thread once sent, such as "Allowed once".
+    #[serde(skip)]
+    pub answered: &'static str,
 }

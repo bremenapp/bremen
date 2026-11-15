@@ -572,6 +572,8 @@ impl CodexAttempt {
         mut decision: ApprovalDecision,
         content: Option<&Value>,
     ) -> Result<()> {
+        let requested = decision;
+        let mut answered = None;
         if request.method == super::user_input::METHOD {
             super::user_input::response(&request.params, decision, content)?;
         } else if request.method == "mcpServer/elicitation/request" {
@@ -583,6 +585,7 @@ impl CodexAttempt {
                 choice.decision == decision,
                 "The platform response changed its approval decision"
             );
+            answered = choice.answered;
         }
         store.refresh_policy(
             store.attempt(self.state.attempt_id)?.task_id,
@@ -655,15 +658,14 @@ impl CodexAttempt {
             self.interrupt(store, outcome)?;
             decision = ApprovalDecision::Cancel;
         }
+        // The platform's own option, unless the app sent another decision.
+        let chosen = content.filter(|_| decision == requested);
         let result = if request.method == super::user_input::METHOD {
             super::user_input::response(&request.params, decision, content)?
         } else if request.method == "mcpServer/elicitation/request" {
             json!({"action":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" },
                 "content":if decision == ApprovalDecision::Approve && request.params["mode"] != "url" { content.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
-        } else if let Some(content) = content.filter(|selected| {
-            super::approval_choice::response(&request.method, &request.params, selected)
-                .is_ok_and(|choice| choice.decision == decision)
-        }) {
+        } else if let Some(content) = chosen {
             content.clone()
         } else if request.method == "item/permissions/requestApproval" {
             json!({"permissions":if decision == ApprovalDecision::Approve {
@@ -702,8 +704,9 @@ impl CodexAttempt {
         }
         self.approvals.remove(index);
         self.emit(CodexEvent::ApprovalResolved {
-            request_id: request.request_id.clone(),
+            request,
             decision,
+            choice: answered.filter(|_| decision == requested),
         });
         Ok(())
     }

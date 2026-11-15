@@ -417,17 +417,20 @@ impl Store {
                     e.source = Some(super::source(&self.db, a.id)?);
                     self.observe_timeline(a.task_id, e)?;
                 }
-                EventView::ApprovalRevoked => {
-                    let mut e = super::entry(
-                        TimelineKind::Approval,
-                        "Provider resolved approval request".into(),
-                    );
-                    e.source = Some(super::source(&self.db, a.id)?);
-                    self.observe_timeline(a.task_id, e)?;
-                }
-                EventView::ApprovalResolved { title } => {
+                EventView::ApprovalResolved { title, answer } => {
                     let mut e = super::entry(TimelineKind::Approval, title.into());
                     e.source = Some(super::source(&self.db, a.id)?);
+                    e.payload = answer.map(|mut answer| {
+                        // One line, bounded like a plan step.
+                        let mut lines = answer.asked.lines().filter(|l| !l.trim().is_empty());
+                        let (line, cut) = super::clip(lines.next().unwrap_or_default(), 256);
+                        answer.asked = if cut || lines.next().is_some() {
+                            format!("{line} …")
+                        } else {
+                            line
+                        };
+                        TimelinePayload::Approval { answer }
+                    });
                     self.observe_timeline(a.task_id, e)?;
                 }
                 EventView::SubagentProgress { run_id, text } => {

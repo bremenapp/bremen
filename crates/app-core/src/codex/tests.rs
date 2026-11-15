@@ -1548,8 +1548,11 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
             let event = session
                 .next_event(&mut p.store, Duration::from_millis(10))
                 .unwrap();
-            if let Some(CodexEvent::ApprovalResolved { decision, .. }) = &event {
-                resolved.push(*decision);
+            if let Some(CodexEvent::ApprovalResolved {
+                decision, choice, ..
+            }) = &event
+            {
+                resolved.push((*decision, *choice));
             }
             if let Some(CodexEvent::Approval(request)) = event {
                 approval_seen = true;
@@ -1563,15 +1566,22 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                         .request_stop(p.attempt.id, Outcome::Cancelled)
                         .unwrap();
                 }
+                // The user picks the platform's own option.
+                let (label, decision) = match mode {
+                    "decline" => ("Decline", ApprovalDecision::Decline),
+                    "turn-grant" => ("Allow for this turn", ApprovalDecision::Approve),
+                    _ => ("Allow once", ApprovalDecision::Approve),
+                };
+                let option = super::approval_choice::choices(&request.method, &request.params)
+                    .into_iter()
+                    .find(|option| option.label == label)
+                    .unwrap();
                 session
-                    .answer_approval(
+                    .answer_approval_content(
                         &mut p.store,
                         &request,
-                        if mode == "decline" {
-                            ApprovalDecision::Decline
-                        } else {
-                            ApprovalDecision::Approve
-                        },
+                        decision,
+                        Some(&option.response),
                     )
                     .unwrap();
                 assert!(session
@@ -1580,12 +1590,14 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
             }
         }
         assert!(approval_seen);
+        // A stop sent another decision, so the chosen option is not recorded.
         assert_eq!(
             resolved,
             vec![match mode {
-                "allow" | "review" | "turn-grant" => ApprovalDecision::Approve,
-                "cancel" => ApprovalDecision::Cancel,
-                _ => ApprovalDecision::Decline,
+                "allow" | "review" => (ApprovalDecision::Approve, Some("Allowed once")),
+                "turn-grant" => (ApprovalDecision::Approve, Some("Allowed for this turn")),
+                "cancel" => (ApprovalDecision::Cancel, None),
+                _ => (ApprovalDecision::Decline, Some("Declined")),
             }]
         );
         let tools = session.settle_native(&mut p.store).unwrap();

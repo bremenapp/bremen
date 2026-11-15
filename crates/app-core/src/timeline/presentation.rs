@@ -46,6 +46,30 @@ pub enum TimelinePayload {
     Tool {
         activity: ToolActivity,
     },
+    /// How a native approval request ended. Question answers have none.
+    Approval {
+        answer: ApprovalAnswer,
+    },
+}
+/// What a native approval request asked and the answer it got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalAnswer {
+    pub outcome: ApprovalOutcome,
+    /// The chosen option in past tense, such as "Allowed for this session",
+    /// or the outcome when no option was chosen or the app sent another one.
+    pub verb: String,
+    /// The command, file or access the request asked for, on one line.
+    pub asked: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    Allowed,
+    Declined,
+    /// Declined and stopped the call.
+    Cancelled,
+    /// The provider withdrew the request or its turn ended before an answer.
+    Withdrawn,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

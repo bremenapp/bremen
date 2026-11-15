@@ -6,7 +6,7 @@ import { memo } from "preact/compat";
 import { useContext, useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import { replyFlight } from "../../app/flight";
 import { basename, clock, counted } from "../../app/format";
-import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
+import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
 import type { BlockingProblem, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
@@ -149,6 +149,7 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold }: {
   const first = branch.title.split("\n").find((line) => line !== "");
   const ask = first && first !== branch.role ? first : null;
   const report = summary && !failed ? summary : branch.summary;
+  const approvals = approvalSummary(branch);
   return (
     <div class="relay continuing copy-host">
       <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={22} working={branch.state === "now"} /></span>
@@ -169,6 +170,12 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold }: {
               ? <Markdown text={summary} class="relay-report" />
               : <div class={`relay-report selectable${failed ? " failed" : ""}`}>{branch.summary}</div>}
           </Folded>
+        ) : null}
+        {/* The answers its approval requests got; each one is in the role's Actions. */}
+        {approvals ? (
+          <button type="button" class="relay-replies" onClick={() => openRole(id)} aria-description={`Opens ${branch.role}'s conversation`}>
+            {approvals}
+          </button>
         ) : null}
         {/* The user's direct conversation with this call stays on record here. */}
         {branch.replies && branch.replies.length > 0 ? (

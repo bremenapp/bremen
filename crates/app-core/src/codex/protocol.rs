@@ -742,8 +742,10 @@ pub enum CodexEvent {
     /// The provider resolved this request elsewhere; its decision is not reported.
     ApprovalRevoked(super::native::CodexApproval),
     ApprovalResolved {
-        request_id: Value,
+        request: super::native::CodexApproval,
         decision: crate::providers::ApprovalDecision,
+        /// The chosen option in past tense, when the app sent that option.
+        choice: Option<&'static str>,
     },
     Tool(crate::AgentToolRun),
     Message {
