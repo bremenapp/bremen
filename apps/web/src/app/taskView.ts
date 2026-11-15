@@ -418,7 +418,7 @@ export class TaskView {
             name: config.composition === "saved_team" ? config.name : null,
             lead: lead ? memberModel(snapshot, lead) : null,
             members: config.roles.map((role) => ({
-              symbol: role.symbol, name: role.name, model: memberModel(snapshot, role), effort: memberEffort(snapshot, role),
+              id: role.id, symbol: role.symbol, name: role.name, model: memberModel(snapshot, role), effort: memberEffort(snapshot, role),
               lead: role.id === config.orchestrator,
             })),
           },

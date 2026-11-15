@@ -47,8 +47,11 @@ on("command", (name) => {
     case "openBrowser": model.focused()?.openBrowser(); break;
     case "togglePane": { const pane = model.focused(); if (pane) togglePane(pane.panel); break; }
     case "toggleTerminal": { const pane = model.focused(); if (pane && model.store.state.screen === "work") toggleTerminal(pane.panel); break; }
-    case "showPlan": { const pane = model.focused(); if (pane) showPaneTab(pane.panel, "plan"); break; }
-    case "showChanges": { const pane = model.focused(); if (pane) showPaneTab(pane.panel, "changes"); break; }
+    case "showPlan": case "showChanges": case "showRecord": {
+      const pane = model.focused();
+      if (pane) showPaneTab(pane.panel, ({ showPlan: "plan", showChanges: "changes", showRecord: "record" } as const)[name]);
+      break;
+    }
     case "focusMessage": focusMessageBox(model.store.state.focus); break;
   }
 });

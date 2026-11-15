@@ -2135,6 +2135,11 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
                     flow.calls[0].report.as_deref(),
                     Some(format!("Role failed: {reason}").as_str())
                 );
+                // The Lead can cite the failed call by the id Bremen labels it with.
+                assert!(replies[0].to_string().contains(&format!(
+                    "Role report for attempt_id={}",
+                    flow.calls[0].attempt_id
+                )));
             } else {
                 assert_eq!(status, flow::Status::Paused(reason.clone()));
             }

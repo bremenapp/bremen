@@ -4,6 +4,9 @@
 .diff-line { display: flex; gap: 12px; padding: 2px 16px 2px 0; align-items: flex-start; }
 .diff-line.added { background: var(--added-fill); }
 .diff-line.removed { background: var(--removed-fill); }
+.diff-word { color: inherit; border-radius: 2px; }
+.diff-line.added .diff-word { background: var(--added-word); }
+.diff-line.removed .diff-word { background: var(--removed-word); }
 .diff-number { flex: none; width: 32px; text-align: right; color: var(--fog); }
 .diff-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -71,6 +74,10 @@
 /* Diff comments: the line's number starts one, and the rows chosen are tinted. */
 .reviewable .diff-number { all: unset; flex: none; width: 32px; text-align: right; color: var(--fog); cursor: pointer; border-radius: 3px; }
 .reviewable .diff-number:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.diff-plus { display: none; }
+/* Product decision: the line number turns into a 16px + chip while the pointer or keyboard focus is on a commentable line. */
+.reviewable .diff-line:hover .diff-digits, .reviewable .diff-number:focus-visible .diff-digits { display: none; }
+.reviewable .diff-line:hover .diff-plus, .reviewable .diff-number:focus-visible .diff-plus { display: inline-block; width: 16px; height: 16px; line-height: 16px; text-align: center; border-radius: 4px; background: var(--brand); color: var(--on-brand); font-weight: 600; }
 .diff-line.chosen { box-shadow: inset 2px 0 var(--ink); background-image: linear-gradient(color-mix(in srgb, var(--ink) 6%, transparent) 0 0); }
 .diff-comment { margin: 6px 16px 8px 44px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--card); font: 14px/1.45 var(--text); display: flex; flex-direction: column; gap: 6px; }
 .diff-comment-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }

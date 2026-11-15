@@ -220,7 +220,15 @@ impl Project {
 }
 /// Holds the Git lock the way another process does: its own open file with
 /// an advisory lock, outside this host's coordination of its own threads.
-fn foreign_lock(store: &Store) -> File {
+/// Like `Lock`, it unlocks on drop instead of relying on close: a Git child
+/// that another test forks keeps this descriptor until its exec.
+struct ForeignLock(File);
+impl Drop for ForeignLock {
+    fn drop(&mut self) {
+        self.0.unlock().expect("this file holds the lock");
+    }
+}
+fn foreign_lock(store: &Store) -> ForeignLock {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -228,10 +236,8 @@ fn foreign_lock(store: &Store) -> File {
         .truncate(false)
         .open(store.path.with_extension("git-lock"))
         .unwrap();
-    // SAFETY: the File owns a live descriptor for this call.
-    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    assert_eq!(locked, 0);
-    file
+    file.try_lock().expect("no one else holds the Git lock");
+    ForeignLock(file)
 }
 /// A Git read on another thread of this host that ends after `wait`.
 fn read_on_another_thread(store: &Store, wait: Duration) -> thread::JoinHandle<()> {
@@ -1265,29 +1271,37 @@ fn unrelated_child_host() {
             unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) };
         }
     }
+    // Like the supervisor's pre-exec gate, the unrelated child inherits every
+    // lock descriptor and waits before exec. Only async-signal-safe calls run.
+    fn unrelated_child() -> Child {
+        let (parent, child) = UnixStream::pair().unwrap();
+        // SAFETY: The child below uses only async-signal-safe calls and exits without running Rust destructors.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            // SAFETY: Both descriptors predate fork; byte is writable for one byte. Only close/read/_exit run in the child.
+            unsafe {
+                libc::close(parent.as_raw_fd());
+                let mut byte = 0u8;
+                libc::read(child.as_raw_fd(), (&mut byte as *mut u8).cast(), 1);
+                libc::_exit(0);
+            }
+        }
+        Child { pid, gate: parent }
+    }
     let mut p = Project::new();
     let task = p.create();
     let lock = Lock::acquire(&p.store).unwrap();
-    let (parent, child) = UnixStream::pair().unwrap();
-    // Like the supervisor's pre-exec gate, the unrelated child inherits the
-    // lock descriptor and waits before exec. Only async-signal-safe calls run.
-    // SAFETY: The child below uses only async-signal-safe calls and exits without running Rust destructors.
-    let pid = unsafe { libc::fork() };
-    assert!(pid >= 0);
-    if pid == 0 {
-        // SAFETY: Both descriptors predate fork; byte is writable for one byte. Only close/read/_exit run in the child.
-        unsafe {
-            libc::close(parent.as_raw_fd());
-            let mut byte = 0u8;
-            libc::read(child.as_raw_fd(), (&mut byte as *mut u8).cast(), 1);
-            libc::_exit(0);
-        }
-    }
-    let _child = Child { pid, gate: parent };
-    drop(child);
+    let child = unrelated_child();
     super::metadata(&lock, &task.workspace, true, &["rev-parse", "HEAD"]).unwrap();
     drop(lock);
     assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    drop(child);
+    // The tests' stand-in for another process must release the same way.
+    let foreign = foreign_lock(&p.store);
+    let _child = unrelated_child();
+    drop(foreign);
+    drop(Lock::acquire(&p.store).unwrap());
 }
 
 #[test]
