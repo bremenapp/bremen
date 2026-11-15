@@ -42,9 +42,10 @@ fn unread(flow: &Workflow) -> bool {
 
 const STARTED: &str = "Its report comes to you as data in a later input, together with the other reports. Start any other independent role now, then end your turn; do not wait or poll.";
 const FINISHED: &str = "Task finished. Give the user your final response.";
-/// A finish while roles work: their reports start the Lead's next turn.
-const FINISH_AFTER_REPORTS: &str =
-    "Noted. The remaining reports come in your next input; give your final answer there.";
+/// A finish while roles work: their reports start the Lead's next turn. The
+/// text names nothing the Lead could explain to the user.
+const FINISH_WHILE_WORKING: &str =
+    "Noted. Tell the user briefly what is under way; you continue once that work is done.";
 
 impl<'a, H: Host> Pool<'a, H> {
     pub(super) fn new(runner: Runner<'a, H>, catalog: &'a [ModelCapabilities]) -> Self {
@@ -634,7 +635,7 @@ impl<'a, H: Host> Pool<'a, H> {
                 let later = if store.pending_messages(flow.task_id)? != 0 {
                     Some(FINISHED)
                 } else {
-                    self.busy(flow).then_some(FINISH_AFTER_REPORTS)
+                    self.busy(flow).then_some(FINISH_WHILE_WORKING)
                 };
                 if let Some(noted) = later {
                     live.finished = false;

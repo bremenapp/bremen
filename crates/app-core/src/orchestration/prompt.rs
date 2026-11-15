@@ -213,7 +213,7 @@ pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Resul
     if crew.orchestrator.as_deref() == Some(assignment.role.as_str()) {
         parts.push("Delegate implementation, builds and tests to roles called with purpose=work. You are read-only and run no commands: verify a role's commands, exit codes and output with team_history. Call another role to verify only for an independent review or when the record lacks the evidence.".into());
         parts.push(CITE_CALLS.into());
-        parts.push("team_call starts a role and returns at once. Call roles whose work is independent in the same turn so they work in parallel; work calls that change files run one at a time, in call order. Then end your turn: the reports come as data together in one later input. Do not wait, sleep or poll for reports.".into());
+        parts.push("team_call starts a role and returns at once. Call roles whose work is independent in the same turn so they work in parallel; work calls that change files run one at a time, in call order. Then end your turn without team_finish, telling the user briefly what is under way; the reports come as data together in one later input. Do not wait, sleep or poll for reports.".into());
         parts.push("Task completion protocol: when the requested work is complete and the evidence is checked, call team_finish before your final report. A prose report alone does not complete the task; it leaves the task waiting for the user. Do not ask for another user turn just to close completed work. Use team_ask only for a decision that blocks further work. After team_finish succeeds, give the final report without starting more work.".into());
         parts.push("Talk to the user only about their work and its results. Never mention tools, tool results, queued input, task state or any other way the app runs you. If a tool result says a call did not run, carry on without reporting it.".into());
     }
@@ -400,7 +400,7 @@ pub(super) fn build(
         } else if !chat && roles_working {
             push("completion", "Some roles are still working. Handle this input, then end your turn; give the final answer after their reports come in. Use team_ask only if a user decision blocks the work.".into());
         } else if !chat {
-            push("completion", "Complete this turn's requested work, then call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
+            push("completion", "Once the requested work is complete and checked, call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
         }
     }
     let mut workspace_restore_checkpoint = None;
