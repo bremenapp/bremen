@@ -1,5 +1,6 @@
 // A fake shell for page tests: commands go to handlers the test sets, and core
 // requests to a fake host, through the same @tauri-apps/api calls the page uses.
+// Tests run the real AppModel against it; drawing is checked in the real app.
 type Handler = (args: Record<string, unknown>) => unknown;
 
 export interface FakeShell {

@@ -1,4 +1,6 @@
 //! A lead CLI session with crew tools. Planning and completion judgment stay in the CLI.
+//! Each new Lead run of a team's task is read-only, set when the run starts so restored
+//! requests and the pinned team stay as saved. A role working alone writes files itself.
 mod activity;
 mod auto_team;
 pub(crate) mod direct;

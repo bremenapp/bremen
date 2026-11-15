@@ -1,3 +1,6 @@
+//! A task where one role works alone: the model of its next turn, and handing it to a team in
+//! the same folder. Neither runs while a turn is active, and both keep the conversation and its
+//! records.
 use crate::{
     store, CrewSelection, Effort, ExecutionPreferences, ExecutionSelection, ModelCapabilities,
     ModelId, Preference, Speed, Store, TaskModelChange,

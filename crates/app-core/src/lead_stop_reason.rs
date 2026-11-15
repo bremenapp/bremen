@@ -1,3 +1,5 @@
+//! Why a task's Lead stopped: signed out, disconnected or other. It decides
+//! whether a connection retry may follow.
 use crate::Store;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};

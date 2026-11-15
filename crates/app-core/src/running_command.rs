@@ -1,3 +1,4 @@
+//! The provider commands still running in a task, with the role running each.
 use crate::{store, AgentTool, AgentToolRun, RoleIdentity, Store};
 use anyhow::Result;
 use serde::Serialize;
