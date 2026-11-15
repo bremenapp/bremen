@@ -41,12 +41,12 @@ export function WaitSheet({ task }: { task: TaskView }) {
         <span class="spacer" />
         <span class={`wait-chevron${collapsed ? " collapsed" : ""}`}><Icon name="chevronDown" size={9} /></span>
       </button>
-      {collapsed ? null : <SheetContent key={key} task={task} />}
+      {collapsed ? null : <SheetContent key={key} task={task} asker={who.name} />}
     </div>
   );
 }
 
-function SheetContent({ task }: { task: TaskView }) {
+function SheetContent({ task, asker }: { task: TaskView; asker: string }) {
   const s = useStore(task.store, (state) => state);
   const canAct = useCanAct(task);
   const control = s.control;
@@ -67,7 +67,7 @@ function SheetContent({ task }: { task: TaskView }) {
   }
   if (prompt) return <ApprovalChoices task={task} prompt={prompt} />;
   if (control?.workspace_conflict != null) return <OutsideChangesChoices task={task} />;
-  if (control?.limit_question) return <LimitCard key={JSON.stringify(control.limit_question)} task={task} question={control.limit_question} />;
+  if (control?.limit_question) return <LimitCard key={JSON.stringify(control.limit_question)} task={task} question={control.limit_question} asker={asker} />;
   // Each proposal is a new question: edits never carry over to the next one.
   if (control?.team_proposal) return <TeamProposalCard key={control.workflow_revision} task={task} proposal={control.team_proposal} />;
   if (control?.question != null) return <QuestionChoices task={task} question={control.question} options={control.question_options} />;
@@ -650,11 +650,11 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
       {editing ? null : (
         <OwnAnswerRow index={null} prompt="Tell Lead what to change" value={typed} set={setTyped} submit={reject} />
       )}
-      <div class="proposal-actions">
+      <div class="sheet-footer">
         {editing ? (
-          <Button tactile="ghost" class="proposal-quiet" onClick={() => { setRows(proposalRows(proposal)); setEditing(false); }}>Cancel edits</Button>
+          <Button tactile="ghost" class="sheet-skip" onClick={() => { setRows(proposalRows(proposal)); setEditing(false); }}>Cancel edits</Button>
         ) : (
-          <Button tactile="ghost" class="proposal-edit" disabled={!canAct} onClick={() => setEditing(true)}>Edit team</Button>
+          <Button tactile="ghost" class="sheet-skip" disabled={!canAct} onClick={() => setEditing(true)}>Edit team</Button>
         )}
         <span class="spacer" />
         <Button tactile="solid" class={`sheet-answer${approvable ? " on" : ""}`} disabled={!approvable} onClick={approve}>Approve</Button>

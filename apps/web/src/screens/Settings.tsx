@@ -107,7 +107,7 @@ function AccountRow({ model, provider, children }: { model: AppModel; provider: 
             <span class="account-state">Connected</span>
           </>
         )}
-        <Button tactile="ghost" class="account-disconnect" disabled={s.busy} onClick={() => disconnect(client)}>Disconnect</Button>
+        <Button tactile="ghost" class="settings-quiet-action account-disconnect" disabled={s.busy} onClick={() => disconnect(client)}>Disconnect</Button>
       </>
     );
   } else {
