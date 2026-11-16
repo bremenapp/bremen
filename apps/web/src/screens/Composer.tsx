@@ -452,10 +452,9 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     // Bremen never signs in for the user: the row names the command, then checks again.
     return (
       <StopRow
-        line={<><ProblemMark />{mark}<span class="stop-detail copy-host">
-          {info ? <>{info.cli_name} signed out. Run <code>{info.login_command}</code> in Terminal, then reconnect.
-            <CopyButton text={() => info.login_command} tip="Copy command" reveal /></> : `${providerName} signed out`}
-        </span></>}
+        line={<><ProblemMark />{mark}<span class="stop-detail">
+          {info ? <>{info.cli_name} signed out. Run <code>{info.login_command}</code>, then reconnect.</> : `${providerName} signed out`}
+        </span>{info ? <CopyButton text={() => info.login_command} tip="Copy command" /> : null}</>}
         action={<Button tactile="ghost" class="stop-action" disabled={!info}
           onClick={() => { if (info) { setReconnecting(info.provider); model.beginConnection(info.provider); } }}>Reconnect</Button>} />
     );
