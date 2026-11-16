@@ -150,7 +150,6 @@
 .copy-button { width: 22px; height: 22px; display: inline-grid; place-items: center; color: var(--fog); }
 .copy-button:hover { color: var(--ink); }
 .copy-host { position: relative; }
-.copy-host.copy-text { padding-right: 30px; }
 .copy-button.corner { position: absolute; top: 4px; right: 4px; background: var(--paper); border-radius: 6px; }
 .copy-button.reveal { opacity: 0; transition: opacity var(--quick); }
 .copy-host:hover .copy-button.reveal, .copy-host:focus-within .copy-button.reveal { opacity: 1; }

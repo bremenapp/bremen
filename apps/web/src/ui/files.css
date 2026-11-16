@@ -16,7 +16,7 @@
 .diff-line.added .diff-word { background: var(--added-word); }
 .diff-line.removed .diff-word { background: var(--removed-word); }
 .diff-number { flex: none; width: 32px; text-align: right; color: var(--fog); }
-.diff-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-left: var(--hang, 0); text-indent: calc(-1 * var(--hang, 0)); }
 
 .preview-empty { flex: 1; }
 .preview-missing { padding: 14px; font-size: 12px; color: var(--fog); }
@@ -26,7 +26,7 @@
 .preview-markdown { padding: 14px; font-size: 14px; }
 .preview-patch { padding: 8px 0; width: max-content; min-width: 100%; }
 .preview-patch .diff-text { white-space: pre; }
-.preview-page { position: relative; width: 100%; height: 100%; overflow: hidden; background: #FFFFFF; }
+.preview-page { position: relative; width: 100%; height: 100%; overflow: hidden; background: var(--soft); }
 .preview-page iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: 0 0; background: #FFFFFF; }
 
 .draft-preview {
@@ -96,7 +96,8 @@
 .diff-comment { margin: 6px 16px 8px var(--diff-gutter); padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--card); font: 14px/1.45 var(--text); display: flex; flex-direction: column; gap: 6px; }
 .diff-comment-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }
 .diff-comment-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.diff-comment-action { all: unset; font-size: 12px; color: var(--quiet); }
+.diff-comment-action { all: unset; height: 24px; padding: 0 6px; margin: -4px 0; display: inline-flex; align-items: center; border-radius: 6px; font-size: 12px; color: var(--quiet); }
+.diff-comment-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .diff-comment-action:hover { color: var(--ink); }
 .diff-comment-field { height: auto; min-height: 44px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
 .diff-comment .dialog-buttons { padding-top: 0; }

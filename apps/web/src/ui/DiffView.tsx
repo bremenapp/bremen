@@ -1,6 +1,6 @@
-// A unified diff, one column: the line's number and its text on the added or
-// removed tint. The first hunk starts the list; a later one marks the lines
-// skipped with its context, or ⋯. A removed line and the added line that
+// A unified diff, one column: the line's number in the new file, blank on a
+// removed line, and its text on the added or removed tint. The first hunk
+// starts the list; a later one marks the lines skipped with its context, or ⋯. A removed line and the added line that
 // replaces it show the words that differ on a stronger tint. With `review`, a
 // press on a line's number (a + while the pointer or focus is on the line)
 // starts a comment on that line, and a Shift-press extends it to a range.
@@ -68,17 +68,19 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
           return <div key={row.id} class="diff-hunk">{row.text === "" ? "⋯" : row.text}</div>;
         }
         const runs = words.get(row.id);
-        const here = line !== undefined && (row.new ?? row.old) === line && (row.new !== null || row.kind === "removed");
+        const number = row.new ?? row.old;
+        const removed = row.kind === "removed";
+        const here = line !== undefined && number === line && (row.new !== null || row.kind === "removed");
         return (
           <Fragment key={row.id}>
             <div class={`diff-line ${row.kind}${chosen(index) ? " chosen" : ""}`} ref={here ? target : undefined}>
               {review ? (
-                <button type="button" class="diff-number" aria-label={`Comment on line ${row.new ?? row.old}`}
+                <button type="button" class="diff-number" aria-label={`Comment on ${removed ? "removed " : ""}line ${number}`}
                   onClick={(event) => press(index, event.shiftKey)}>
-                  <span class="diff-digits">{row.new ?? row.old}</span><span class="diff-plus" aria-hidden="true">+</span>
+                  <span class="diff-digits">{removed ? "" : number}</span><span class="diff-plus" aria-hidden="true">+</span>
                 </button>
-              ) : <span class="diff-number">{row.new ?? row.old}</span>}
-              <span class="diff-text">{runs ? runs.map((run, at) => run.changed
+              ) : <span class="diff-number">{removed ? "" : number}</span>}
+              <span class="diff-text" style={hang(row.text)}>{runs ? runs.map((run, at) => run.changed
                 ? <mark key={at} class="diff-word">{run.text}</mark> : run.text) : row.text || " "}</span>
             </div>
             {placed.get(index)?.map(card)}
@@ -92,6 +94,15 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
     </div>
   );
 });
+
+// A wrapped line's later rows start past the line's own indent and 2 more
+// columns, so they read as its continuation, not a line of their own.
+// Product decision: the indent counts up to 24 columns, a tab as 8.
+function hang(text: string) {
+  const lead = /^[ \t]*/.exec(text)![0];
+  const columns = Math.min(24, lead.length + 7 * (lead.split("\t").length - 1));
+  return { "--hang": `${columns + 2}ch` };
+}
 
 function CommentCard({ comment, edit }: { comment: ReviewComment; edit: () => void }) {
   return (

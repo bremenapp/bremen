@@ -17,6 +17,7 @@ import { DiffView } from "../../ui/DiffView";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { FilePreview } from "../../ui/FilePreview";
 import { RoleTile } from "../../ui/RoleTile";
+import { Segments } from "../../ui/Segments";
 import { Button, Copyable, CopyButton, Glyph, Icon, Spinner } from "../../ui/common";
 import { showMenu } from "../../ui/menu";
 import { RecordPanel } from "./Record";
@@ -128,9 +129,9 @@ function PlanPanel({ view }: { view: TaskView }) {
         <>
           <div class="panel-label">Decisions</div>
           {decisions.map((decision, index) => (
-            <div key={index} class="plan-decision copy-host">
-              {decision.source_role ? <RoleTile symbol={decision.source_role.symbol} size={18} /> : null}
-              <span>{decision.text}</span>
+            <div key={index} class="plan-item copy-host">
+              <span class="plan-text">{decision.text}</span>
+              {decision.source_role ? <RoleTile symbol={decision.source_role.symbol} size={22} /> : null}
               <CopyButton text={() => decision.text} reveal corner />
             </div>
           ))}
@@ -145,7 +146,7 @@ function PlanItem({ item }: { item: TaskPlanData["items"][number] }) {
     <div class="plan-item copy-host">
       <span class="plan-mark">
         {item.done ? <span class="plan-done"><Icon name="checkmark" size={8} /></span>
-          : item.running === true ? <Spinner size={10.5} /> : <span class="plan-open" />}
+          : item.running === true ? <Spinner size={14} /> : <span class="plan-open" />}
       </span>
       <span class={`plan-text${item.done ? " done" : ""}${item.running === true ? " running" : ""}`}>{item.text}</span>
       {item.role ? <RoleTile symbol={item.role.symbol} size={22} /> : null}
@@ -180,8 +181,11 @@ function ChangesList({ view, root, open }: { view: TaskView; root: string | null
   );
 }
 
+const MODES = [["preview", "Preview"], ["diff", "Diff"]] as const;
+
 // A page, image, Markdown or patch still in the workspace opens as itself, with
-// its diff one word away; everything else opens as its diff.
+// its diff on the other side of a Preview | Diff switch; everything else opens
+// as its diff.
 function FileDiff({ file, root, context, back, line, review, marks }: {
   file: FileChange; root: string | null; context?: string; back: () => void; line?: number;
   review?: { task: number; path: string; basis: ReviewBasis };
@@ -195,16 +199,16 @@ function FileDiff({ file, root, context, back, line, review, marks }: {
   const seen = useStore(viewed, (v) => marks === true && isViewed(marksFor(task, v.marks), file));
   return (
     <div class="file-diff">
-      <FileBar path={file.display_path} context={context} back={back}>
-        {previewable ? (
-          <Button tactile="ghost" class="file-mode" onClick={() => setPreviewing(!previewing)}>{previewing ? "Diff" : "Preview"}</Button>
-        ) : null}
+      <FileBar path={file.display_path} context={context} back={back} patch={file.patch_omitted ? null : file.patch}>
         <FileCounts file={file} />
-        {file.patch != null && !file.patch_omitted ? <CopyButton text={() => file.patch!} tip="Copy diff" /> : null}
+        {previewable ? (
+          <Segments options={MODES} value={previewing ? "preview" : "diff"} choose={(mode) => setPreviewing(mode === "preview")} />
+        ) : null}
         {marks ? (
           <label class="viewed-toggle" data-tip="Clears when the file changes again">
             <input type="checkbox" checked={seen} onChange={(event) => setViewed(task, file, event.currentTarget.checked)} />
-            <span>Viewed</span>
+            <span class="viewed-box" aria-hidden="true"><Icon name="checkmark" size={8} /></span>
+            <span class="viewed-label">Viewed</span>
           </label>
         ) : null}
       </FileBar>
@@ -237,8 +241,11 @@ function WorkspaceOpenMenu({ path }: { path: string | null }) {
   );
 }
 
-// A file's header: back to the list, then the file's name and folder, then its controls.
-function FileBar({ path, context, back, children }: { path: string; context?: string; back: () => void; children?: ComponentChildren }) {
+// A file's header: back to the list, then the file's name and folder, then its
+// controls. With a diff, the one copy button offers the path or the diff.
+function FileBar({ path, context, back, patch, children }: {
+  path: string; context?: string; back: () => void; patch?: string | null; children?: ComponentChildren;
+}) {
   return (
     <div class="file-diff-bar">
       <button type="button" class="file-back" onClick={back} aria-label="Back to changes">
@@ -247,7 +254,15 @@ function FileBar({ path, context, back, children }: { path: string; context?: st
         <span class="file-name">{basename(path)}</span>
         <span class="file-folder">{dirname(path)}</span>
       </button>
-      <CopyButton text={() => path} tip="Copy path" />
+      {patch == null ? <CopyButton text={() => path} tip="Copy path" /> : (
+        <Button tactile="ghost" class="copy-button" tip="Copy path or diff" aria-label="Copy"
+          onClick={(event) => showMenu(event, [
+            { title: "Copy Path", run: () => void native.copy(path) },
+            { title: "Copy Diff", run: () => void native.copy(patch) },
+          ])}>
+          <Icon name="copy" size={12} />
+        </Button>
+      )}
       <span class="spacer" />
       {children}
     </div>
@@ -319,7 +334,7 @@ function ReviewBar({ view }: { view: TaskView }) {
     <div class="review-bar">
       <span>{comments.length === 1 ? "1 comment" : `${comments.length} comments`}</span>
       <span class="spacer" />
-      <Button tactile="ghost" class="file-mode" onClick={() => removeComments(ids)}>Discard</Button>
+      <Button tactile="ghost" class="review-discard" onClick={() => removeComments(ids)}>Discard</Button>
       <Button tactile="plain" class="dialog-button primary" disabled={!ready} onClick={send}
         tip={waits ? "Answer the Lead first" : undefined}>Send to Lead</Button>
     </div>
