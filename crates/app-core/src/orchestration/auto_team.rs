@@ -258,7 +258,7 @@ pub(super) fn team_roster(config: &CrewConfig) -> String {
         return "Team roster: no roles besides you. Do the coordination yourself.".into();
     }
     format!(
-        "Team roster. Call a role with team_call by its id or name; give the result you need and the relevant paths or references.\n{}",
+        "Team roster. Call a role with team_call by its id or name; give the result you need and the relevant paths or references. Ids are for tools; name roles to the user by name.\n{}",
         lines.join("\n")
     )
 }
@@ -299,7 +299,7 @@ pub(super) fn library_roster(library: &[RoleRevision]) -> String {
         })
         .collect();
     format!(
-        "Role library. This task has no team yet: read what you need, then propose one with team_propose and end your turn. team_call works after the user approves the team.\n{}",
+        "Role library. This task has no team yet: read what you need, then propose one with team_propose and end your turn. team_call works after the user approves the team. role_id is for tools; name roles to the user by name.\n{}",
         lines.join("\n")
     )
 }

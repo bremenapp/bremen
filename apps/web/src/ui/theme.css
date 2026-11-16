@@ -115,10 +115,12 @@
   --role-lead-mark: var(--brass);
   --role-tile: var(--card);
   --role-edge: color-mix(in srgb, var(--ink) 13%, transparent);
-  /* A role's record calendar: no calls, then four steps of brass. */
+  /* A role's record calendar: no calls, then four steps of brass.
+     Product decision: a one-call day stands apart from an empty one (about
+     1.3:1 in light, 1.9:1 in dark) and each step about 1.4:1 from the next. */
   --grass-0: color-mix(in srgb, var(--ink) 6%, transparent);
-  --grass-1: color-mix(in srgb, var(--brass-fill) 30%, var(--sheet));
-  --grass-2: color-mix(in srgb, var(--brass-fill) 62%, var(--sheet));
+  --grass-1: color-mix(in srgb, var(--brass-stop-1) 40%, var(--sheet));
+  --grass-2: color-mix(in srgb, var(--brass-stop-1) 70%, var(--sheet));
   --grass-3: var(--brass-stop-1);
   --grass-4: var(--brass-stop-2);
 
@@ -192,9 +194,9 @@
     --role-tile: var(--soft);
     --role-edge: transparent;
     --grass-0: color-mix(in srgb, var(--ink) 8%, transparent);
-    --grass-1: color-mix(in srgb, var(--brass) 26%, var(--sheet));
-    --grass-2: color-mix(in srgb, var(--brass) 50%, var(--sheet));
-    --grass-3: color-mix(in srgb, var(--brass) 80%, var(--sheet));
+    --grass-1: color-mix(in srgb, var(--brass) 45%, var(--sheet));
+    --grass-2: color-mix(in srgb, var(--brass) 65%, var(--sheet));
+    --grass-3: color-mix(in srgb, var(--brass) 85%, var(--sheet));
     --grass-4: var(--brass-fill);
   }
 }
