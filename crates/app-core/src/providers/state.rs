@@ -116,9 +116,14 @@ fn rules_in_revision(
 
 pub(crate) trait State: Serialize + DeserializeOwned {
     fn transition(&self) -> Transition;
+    /// Turns this attempt has submitted, counting the one being submitted.
+    fn turns_started(&self) -> u64;
 }
 
 impl State for CodexState {
+    fn turns_started(&self) -> u64 {
+        self.turns_started
+    }
     fn transition(&self) -> Transition {
         Transition {
             conversation_id: self.thread_id.clone(),
@@ -130,6 +135,9 @@ impl State for CodexState {
     }
 }
 impl State for ClaudeState {
+    fn turns_started(&self) -> u64 {
+        self.turns_started
+    }
     fn transition(&self) -> Transition {
         Transition {
             conversation_id: Some(self.session_id.clone()),

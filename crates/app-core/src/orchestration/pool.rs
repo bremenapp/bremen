@@ -130,17 +130,23 @@ impl<'a, H: Host> Pool<'a, H> {
             }
             return Ok(());
         }
-        if matches!(flow.action, Action::Model { .. }) && !(flow.awaiting_roles && self.busy(flow))
+        if matches!(flow.action, Action::Model { .. })
+            && !(flow.awaiting_roles && self.busy(flow))
+            && self.start_lead(store, flow)?
         {
-            self.start_lead(store, flow)?;
+            // The user wrote while the Lead was being prepared.
+            self.status = None;
+            return self.start_top(store, flow);
         }
         Ok(())
     }
 
-    fn start_lead(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
+    /// Returns true when user messages that arrived before the Lead started
+    /// were applied instead, so the caller decides again what starts.
+    fn start_lead(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<bool> {
         if let Some(status) = store.limit_status(flow)? {
             self.status = Some(status);
-            return Ok(());
+            return Ok(false);
         }
         // A limit decision may have changed a worker's execution. The lead
         // receives the saved reports and continues from its session.
@@ -158,9 +164,18 @@ impl<'a, H: Host> Pool<'a, H> {
         store.clear_lead_error(flow.task_id)?;
         match self.runner.launch(store, flow, request, None) {
             Ok(live) => self.top = Some(live),
-            Err(error) => self.lead_failed(store, flow, error)?,
+            Err(error) => {
+                if error.is::<store::PendingUserMessages>() {
+                    self.idle(flow);
+                    store.save_workflow(flow)?;
+                    if store.apply_pending_messages(flow)? {
+                        return Ok(true);
+                    }
+                }
+                self.lead_failed(store, flow, error)?;
+            }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn start_direct(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {

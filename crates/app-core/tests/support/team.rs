@@ -46,6 +46,10 @@ pub struct Host {
     pub queue_lead_first: bool,
     /// Sends the Lead a message once, while its first turn runs.
     pub queue_to_lead: Option<std::path::PathBuf>,
+    /// Sends the Lead a message once, after its run is prepared and before it starts.
+    pub queue_before_lead: Option<std::path::PathBuf>,
+    /// Sends the Lead a message once, after its attempt is saved and before its first turn.
+    pub queue_before_turn: Option<std::path::PathBuf>,
 }
 impl Host {
     pub fn new() -> Self {
@@ -63,8 +67,17 @@ impl Host {
             queue_to_role: None,
             queue_lead_first: false,
             queue_to_lead: None,
+            queue_before_lead: None,
+            queue_before_turn: None,
         }
     }
+}
+/// Sends the Lead the message the queue tests look for in its input.
+fn queue_lead_message(path: &std::path::Path, task_id: i64, client_id: &str) {
+    let mut store = app_core::Store::open(path).unwrap();
+    assert!(store
+        .send_message(task_id, client_id, "Also mention the prices")
+        .unwrap());
 }
 impl flow::Host for Host {
     fn approval(&mut self, request: &NativeApproval) -> Result<Option<codex::ApprovalDecision>> {
@@ -89,15 +102,28 @@ impl flow::Host for Host {
     }
     fn activity(&mut self, activity: flow::Activity<'_>) {
         use flow::{Activity, ProviderEvent};
+        if let Activity::Preparing { task_id, .. } = &activity {
+            if let Some(path) = self.queue_before_lead.take() {
+                queue_lead_message(&path, *task_id, "lead-before-start");
+            }
+        }
         // After the turn was submitted, so the message waits for the next turn.
-        if let Activity::Provider { attempt, .. } = &activity {
-            if attempt.parent_attempt.is_none() && attempt.question_for.is_none() {
-                if let Some(path) = self.queue_to_lead.take() {
-                    let mut store = app_core::Store::open(&path).unwrap();
-                    assert!(store
-                        .send_message(attempt.task_id, "lead-mid-turn", "Also mention the prices")
-                        .unwrap());
-                }
+        let lead = match &activity {
+            Activity::Assigned(a) | Activity::Provider { attempt: a, .. }
+                if a.parent_attempt.is_none() && a.question_for.is_none() =>
+            {
+                Some(a.task_id)
+            }
+            _ => None,
+        };
+        if let (Some(task_id), Activity::Assigned(_)) = (lead, &activity) {
+            if let Some(path) = self.queue_before_turn.take() {
+                queue_lead_message(&path, task_id, "lead-before-turn");
+            }
+        }
+        if let (Some(task_id), Activity::Provider { .. }) = (lead, &activity) {
+            if let Some(path) = self.queue_to_lead.take() {
+                queue_lead_message(&path, task_id, "lead-mid-turn");
             }
         }
         if let (Some((path, original)), Activity::Assigned(attempt)) =

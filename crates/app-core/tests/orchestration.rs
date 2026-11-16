@@ -1035,6 +1035,64 @@ fn a_finish_after_the_user_wrote_again_is_noted_and_the_message_comes_next() -> 
     Ok(())
 }
 
+/// A message sent right after the task starts is ordinary input: the Lead
+/// reads it, and the thread shows no error, gap or stop for it.
+fn lead_reads_a_message_sent_at(
+    queue: impl Fn(&mut Host, std::path::PathBuf),
+    orchestrator: serde_json::Value,
+) -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(&p, which, json!({ "orchestrator": orchestrator }))?;
+        let mut host = Host::new();
+        queue(&mut host, p.db.clone());
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Also mention the prices"),
+            "{which:?}: {inputs}"
+        );
+        let page = p.store.timeline(p.task.id, None, 200)?;
+        let noisy: Vec<_> = page
+            .entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    app_core::timeline::TimelineKind::Error | app_core::timeline::TimelineKind::Gap
+                ) || e.text.starts_with("Stop confirmed")
+            })
+            .map(|e| format!("{:?} {} {}", e.kind, e.text, e.detail))
+            .collect();
+        ensure!(noisy.is_empty(), "{which:?}: {noisy:#?}");
+    }
+    Ok(())
+}
+
+fn finish_with_prices() -> serde_json::Value {
+    json!({"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true})
+}
+
+#[test]
+fn a_message_sent_while_the_lead_starts_joins_its_first_input() -> Result<()> {
+    lead_reads_a_message_sent_at(
+        |host, db| host.queue_before_lead = Some(db),
+        json!([finish_with_prices()]),
+    )
+}
+
+#[test]
+fn a_message_sent_before_the_leads_first_turn_comes_next_without_a_stop() -> Result<()> {
+    lead_reads_a_message_sent_at(
+        |host, db| host.queue_before_turn = Some(db),
+        json!([{"text":"Hello"}, finish_with_prices()]),
+    )
+}
+
 #[test]
 fn a_background_review_records_its_blocking_problem_for_the_woken_lead() -> Result<()> {
     for which in PROVIDERS {
