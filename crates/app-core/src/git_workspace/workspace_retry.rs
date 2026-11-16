@@ -78,17 +78,18 @@ impl Store {
             let commit = if value.retired {
                 retired_commit(&lock, &value)?.0
             } else {
-                value
+                let commit = value
                     .checkout_commit
                     .clone()
-                    .unwrap_or_else(|| value.source_head.clone())
+                    .unwrap_or_else(|| value.source_head.clone());
+                metadata(
+                    &lock,
+                    &value.source,
+                    false,
+                    &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+                )?;
+                commit
             };
-            metadata(
-                &lock,
-                &value.source,
-                false,
-                &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-            )?;
             let token = format!(
                 "{:x}",
                 Sha256::digest(serde_json::to_vec(&(&value, &commit))?)

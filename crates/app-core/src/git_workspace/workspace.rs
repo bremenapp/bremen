@@ -1642,15 +1642,7 @@ impl Store {
             return Ok(None);
         };
         store::workspace_writers_free(&self.db, &value.directory)?;
-        // A restore that stopped before Git registered the worktree left no
-        // files to inspect, so it runs again from the retired record.
-        if value.phase == GitWorkspacePhase::Restoring
-            && value.retired
-            && nothing_at(&value.directory)?
-        {
-            value.phase = GitWorkspacePhase::Ready;
-            save(&self.db, &value)?;
-        }
+        self.reset_unregistered_restore(&mut value)?;
         ensure!(
             value.phase != GitWorkspacePhase::Restoring,
             "Worktree restoration was interrupted; inspect the partial files before recovery"
@@ -1789,12 +1781,7 @@ impl Store {
         value.phase = GitWorkspacePhase::Restoring;
         save(&self.db, &value)?;
         if let Err(error) = git(&lock, &value.source, false, &add, None, None, 1024) {
-            // Git registers nothing when it refuses, such as while the branch
-            // is checked out in another worktree.
-            if nothing_at(&value.directory)? {
-                value.phase = GitWorkspacePhase::Ready;
-                save(&self.db, &value)?;
-            }
+            self.reset_unregistered_restore(&mut value)?;
             return Err(error.context(format!(
                 "Could not check out the task branch {} again",
                 worktree.branch
@@ -1839,6 +1826,21 @@ impl Store {
         Ok(Some(value))
     }
 
+    /// Return a restore that stopped before Git registered the worktree to its
+    /// retired record, so it runs again. Git registers nothing when it refuses,
+    /// such as while the branch is checked out elsewhere, and an earlier
+    /// version left an empty folder. A folder with files needs an explicit retry.
+    fn reset_unregistered_restore(&self, value: &mut GitWorkspace) -> Result<()> {
+        if value.phase == GitWorkspacePhase::Restoring
+            && value.retired
+            && remove_if_empty(&value.directory)?
+        {
+            value.phase = GitWorkspacePhase::Ready;
+            save(&self.db, value)?;
+        }
+        Ok(())
+    }
+
     pub fn merged_workspace_can_retire(&self, task_id: i64) -> Result<bool> {
         let Some(value) = load(&self.db, task_id)? else {
             return Ok(false);
@@ -1870,20 +1872,7 @@ impl Store {
                 .common_directory
                 .to_str()
                 .context("The Git directory path is invalid")?;
-            let reference = format!("refs/heads/{}^{{commit}}", tree.branch);
-            let current = oid(&metadata(
-                &lock,
-                &tree.common_directory,
-                false,
-                &[
-                    "--git-dir",
-                    directory,
-                    "rev-parse",
-                    "--verify",
-                    "--end-of-options",
-                    &reference,
-                ],
-            )?)?;
+            let current = branch_commit(&lock, tree)?;
             let (files, patch) = diff_trees(
                 &lock,
                 &tree.common_directory,
@@ -2024,9 +2013,9 @@ pub(crate) fn ensure_no_nested_git(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether `directory` is missing. An empty folder is removed first; one with
-/// anything in it is left alone.
-fn nothing_at(directory: &Path) -> Result<bool> {
+/// Remove `directory` when it is empty. Returns whether nothing is there now;
+/// a folder with anything in it is left alone.
+fn remove_if_empty(directory: &Path) -> Result<bool> {
     match fs::remove_dir(directory) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
@@ -2158,9 +2147,9 @@ impl Store {
             .as_ref()
             .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
         // Restoring recreates the branch here if the user deletes it meanwhile.
-        let commit = branch_commit(&lock, worktree).ok();
+        let commit = || branch_commit(&lock, worktree).ok();
         if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
-            value.checkout_commit = commit.or(value.checkout_commit);
+            value.checkout_commit = commit().or(value.checkout_commit);
             value.retired = true;
             save(&self.db, &value)?;
             return Ok(true); // Git removal succeeded before a database/crash failure.
@@ -2185,10 +2174,9 @@ impl Store {
                 ensure_no_nested_git(&value.directory)?;
                 if partial {
                     // A nonempty checkout without its pointer is retained.
-                    if fs::read_dir(&value.directory)?.next().is_some() {
+                    if !remove_if_empty(&value.directory)? {
                         return Ok(false);
                     }
-                    fs::remove_dir(&value.directory)?;
                 } else {
                     // Only the saved branch survives removal. A detached HEAD
                     // or a stopped rebase stands on commits it does not hold.
@@ -2248,7 +2236,7 @@ impl Store {
             None,
             1024,
         )?;
-        value.checkout_commit = commit.or(value.checkout_commit);
+        value.checkout_commit = commit().or(value.checkout_commit);
         value.retired = true;
         save(&self.db, &value)?;
         Ok(true)
