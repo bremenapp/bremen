@@ -315,3 +315,48 @@ test("showing the window again reattaches the view and catches the thread up ins
   } }));
   assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["u1", "u2", "u3"]);
 });
+
+test("Changes still being written are asked again at a steady pace, and a run's end reads them at once", async () => {
+  const host = quiet(setup());
+  let updating = true;
+  const at: number[] = [];
+  host.auto.diff = () => {
+    at.push(performance.now());
+    return { ...changes(), updating };
+  };
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one", { running: true }));
+  const reads = () => host.sentCount("diff");
+  await waitFor(() => reads() === 1, "the first Changes read");
+  // Not a failure: the next asks come a second apart, not twice as far each time.
+  await waitFor(() => reads() === 3, "two more Changes reads", 3000);
+  const gaps = [at[1]! - at[0]!, at[2]! - at[1]!];
+  assert.ok(gaps.every((gap) => gap > 900 && gap < 1400), `steady asks, not a back-off: ${gaps.map(Math.round).join(", ")} ms`);
+  assert.equal(pane(model).store.state.changes, null);
+  updating = false;
+  await waitFor(() => pane(model).store.state.changes !== null, "the written Changes");
+
+  // Stop's own reply ends the run: the finished card's changes are read again
+  // without waiting for a poll to see it.
+  const before = reads();
+  pane(model).action({ kind: "cancel" });
+  await host.reply("action", { control: taskView("one").control });
+  await waitFor(() => reads() === before + 1, "the Changes read after Stop", 600);
+});
+
+test("an unchanged poll keeps the shown snapshots and wakes no screen", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const shown = view([userItem("u1", 1, "Hello")]);
+  await host.reply("open_task", structuredClone(shown));
+  await sleep(300);
+  let published = 0;
+  pane(model).store.subscribe(() => published++);
+  for (let i = 0; i < 10; i++) {
+    pane(model).poll();
+    await host.reply("poll", structuredClone(shown));
+  }
+  assert.equal(published, 0);
+});

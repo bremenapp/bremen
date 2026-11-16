@@ -18,7 +18,7 @@ import type {
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { basename, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
-import { Store } from "./store";
+import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
 
 export type Screen = "work" | "newTask" | "settings" | "teams";
@@ -133,6 +133,13 @@ export class RefreshRead {
   resetRetry(): void {
     this.delay = 500;
     this.readyAt = performance.now();
+  }
+  // The answer is not ready yet, which is no failure: the read runs again
+  // after `wait`, and a later failure backs off from the start.
+  again(wait: number): void {
+    this.finish(true);
+    this.needed = true;
+    this.readyAt += wait;
   }
   finish(success: boolean): void {
     this.inFlight = false;
@@ -779,7 +786,7 @@ export class AppModel {
   }
   // Every task poll carries the storage status; an unchanged one wakes no screen.
   applyStorage(storage: StorageStatus): void {
-    if (JSON.stringify(storage) !== JSON.stringify(this.s.storage)) this.set({ storage });
+    if (!sameJSON(storage, this.s.storage)) this.set({ storage });
   }
   showDetail(detail: Detail): void {
     this.set({ detail });

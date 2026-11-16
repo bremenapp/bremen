@@ -19,7 +19,7 @@ import {
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
 import { newPanel, type Panel, type PanelState } from "./pane";
-import { Store } from "./store";
+import { sameJSON, Store } from "./store";
 import { FOLLOWING, ThreadStore, type ReadingPlace } from "./thread";
 
 export interface TaskState {
@@ -57,6 +57,8 @@ export interface TaskState {
 }
 
 let views = 0;
+// Product decision: Changes that are still being written are read again after a second.
+const CHANGES_UPDATING_MS = 1000;
 
 export class TaskView {
   // Each view is a new screen, even of the same task opened again.
@@ -314,20 +316,28 @@ export class TaskView {
   }
 
   private applyState(value: ControlSnapshot, storage: StorageStatus): void {
+    this.applyControl(value);
+    this.set({ connected: true });
+    this.app.applyStorage(storage);
+  }
+  // Every control snapshot the core returns, from a read or an action, passes
+  // here, so a run that ends is seen whichever reply says so first. An
+  // unchanged snapshot keeps the shown one and wakes no screen.
+  private applyControl(value: ControlSnapshot): void {
+    const previous = this.s.control;
     // The Lead's own last edits may not open a new chapter, so a run that ends
-    // reads its changes once more for the finished-task card.
-    if (this.s.control?.running === true && !value.running) {
+    // reads its changes once more for the finished-task card, at once.
+    if (previous?.running === true && !value.running) {
       this.changesKey = null;
       this.changesRefresh.needed = true;
+      this.changesRefresh.resetRetry();
     }
-    const previous = this.s.control;
     if (previous?.workflow_revision !== value.workflow_revision) this.refreshPlan();
     // A new team copy (approved, handed over, or changed elsewhere) means the who chip reads it again.
     if (previous && (previous.crew.id !== value.crew.id || previous.crew.revision !== value.crew.revision)) {
       this.executionRefresh.needed = true;
     }
-    this.set({ control: value, connected: true });
-    this.app.applyStorage(storage);
+    if (!sameJSON(previous, value)) this.set({ control: value });
     this.app.dropStaleElicitation(this.id, value);
   }
   private applyReport(value: TaskUsageReport | null, revision: number | null | undefined): void {
@@ -379,10 +389,15 @@ export class TaskView {
           this.changesRefresh.needed = true;
           return;
         }
-        // While a role writes, the comparison is not ready: keep the last files and ask again.
-        const updating = value.updating === true;
-        this.changesRefresh.finish(!updating);
-        if (key !== this.currentChangesKey() || updating) {
+        // While a role writes, the comparison is not ready. That is no
+        // failure, and the core sends no notice once it is, so the last
+        // files stay and the read runs again after a fixed wait.
+        if (value.updating === true) {
+          this.changesRefresh.again(CHANGES_UPDATING_MS);
+          return;
+        }
+        this.changesRefresh.finish(true);
+        if (key !== this.currentChangesKey()) {
           this.changesRefresh.needed = true;
           return;
         }
@@ -454,12 +469,15 @@ export class TaskView {
     this.applyReport(value.report, value.report_revision);
     this.applyThread(value.thread);
     this.loadExecution(value.control.session);
-    this.set({ workspace: value.workspace, workspaceRestore: value.workspace_restore ?? null });
+    // Unchanged snapshots keep the shown ones, so an idle poll wakes no screen.
     // A saved problem changes only by being fixed, so its ID and fix tell.
+    const restore = value.workspace_restore ?? null;
     const key = (list: readonly BlockingProblem[]) => list.map((p) => `${p.id}:${p.fixed_in ?? ""}`).join();
-    if (key(value.blocking_problems) !== key(this.s.blockingProblems)) {
-      this.set({ blockingProblems: value.blocking_problems });
-    }
+    this.set({
+      workspace: sameJSON(this.s.workspace, value.workspace) ? this.s.workspace : value.workspace,
+      workspaceRestore: sameJSON(this.s.workspaceRestore, restore) ? this.s.workspaceRestore : restore,
+      blockingProblems: key(value.blocking_problems) === key(this.s.blockingProblems) ? this.s.blockingProblems : value.blocking_problems,
+    });
     // Keep recovery actions unavailable until the post-action read has told us
     // whether a backup was saved, including after a failed native action.
     if (!this.s.busy) this.restoringFiles = false;
@@ -716,7 +734,7 @@ export class TaskView {
         break;
     }
     this.submit(requests.action(this.id, action), {}, (value) => {
-      this.set({ control: value.control });
+      this.applyControl(value.control);
       this.poll();
       this.app.refreshHome();
     });
@@ -728,7 +746,7 @@ export class TaskView {
     this.submit(requests.action(this.id, actions.editPendingMessage({
       session: control.session, id: item.id, expectedText: item.text, text,
     })), {}, (value) => {
-      this.set({ control: value.control });
+      this.applyControl(value.control);
       this.poll();
     });
   }
@@ -738,7 +756,7 @@ export class TaskView {
     this.submit(requests.action(this.id, actions.deletePendingMessage({
       session: control.session, id: item.id, expectedText: item.text,
     })), {}, (value) => {
-      this.set({ control: value.control });
+      this.applyControl(value.control);
       this.poll();
     });
   }
@@ -801,7 +819,7 @@ export class TaskView {
           if (composedDraft !== undefined) this.set({ attachments: [] });
         }
         if (!reopened && this.generation === epoch && this.live) {
-          this.set({ control: value.control });
+          this.applyControl(value.control);
           // A window away from the end would leave the message out of it. A
           // message to a role shows under its call, which the window holds.
           if (to === undefined) void this.latest();
@@ -863,7 +881,7 @@ export class TaskView {
       onFailure: () => this.poll(),
       formError: (message) => { this.rewindFailure = { attempt, role, message, undo }; },
     }, (value) => {
-      this.set({ control: value.control });
+      this.applyControl(value.control);
       this.changesKey = null;
       this.changesRefresh.needed = true;
       this.poll();
