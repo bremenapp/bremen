@@ -1,6 +1,7 @@
 //! Explicit retry of an interrupted checkout. The user confirms a token over the
 //! checked record and commit; the retry then gives the task a new path and
-//! branch. The old record stays in `git_workspace_retries`. The commit to check
+//! branch. The old record stays in `git_workspace_retries`, which also lists a
+//! checkout that a continuation after a merge left in place. The commit to check
 //! out is kept apart from `source_head`, the base of the task's whole diff.
 use super::workspace::{identity, load, metadata, relative, retired_commit, save, validate};
 use super::{GitCreationControl, Lock};
@@ -25,6 +26,15 @@ pub struct WorkspaceRetryInfo {
 }
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS git_workspace_retries(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,previous TEXT NOT NULL);")?;
+    Ok(())
+}
+/// Record a checkout whose folder stays on disk after the task moved on, so
+/// `preserved_paths` can name it.
+pub(super) fn keep_previous(db: &Connection, previous: &crate::GitWorkspace) -> Result<()> {
+    db.execute(
+        "INSERT INTO git_workspace_retries(task_id,previous) VALUES(?1,?2)",
+        params![previous.task_id, store::encode(previous)?],
+    )?;
     Ok(())
 }
 impl Store {
@@ -196,10 +206,7 @@ impl Store {
             [task_id],
             |r| r.get(0),
         )?;
-        tx.execute(
-            "INSERT INTO git_workspace_retries(task_id,previous) VALUES(?1,?2)",
-            params![task_id, store::encode(&old)?],
-        )?;
+        keep_previous(&tx, &old)?;
         tx.execute(
             "UPDATE tasks SET workspace=?2,state=?3 WHERE id=?1",
             params![

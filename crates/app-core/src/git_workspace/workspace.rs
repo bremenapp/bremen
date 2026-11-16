@@ -1653,7 +1653,8 @@ impl Store {
     }
     /// Recreate a removed checkout on the saved task branch, recreating the
     /// branch at its saved commit if the user deleted it. A newly observed
-    /// merged PR instead starts a fresh branch at the saved starting branch.
+    /// merged PR instead starts a fresh branch at the saved starting branch,
+    /// refreshed from its remote like a new task's.
     /// This runs only at explicit execution admission, never while listing.
     pub fn continue_git_workspace(&mut self, task_id: i64) -> Result<Option<GitWorkspace>> {
         let Some(mut value) = load(&self.db, task_id)? else {
@@ -1676,23 +1677,19 @@ impl Store {
         if merged > value.continued_after_merge {
             // A dirty old checkout remains on its old branch. It never becomes
             // the input for the new continuation branch.
-            self.retire_git_workspace(task_id)?;
-            let lock = Lock::acquire_waiting(self)?;
+            let kept = !self.retire_git_workspace(task_id)?;
             let base = value
                 .base_reference
                 .as_deref()
                 .context("This task has no saved starting branch")?;
-            let commit = oid(&metadata(
-                &lock,
-                &value.source,
-                false,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--end-of-options",
-                    &format!("{base}^{{commit}}"),
-                ],
-            )?)?;
+            // The merge happened on the remote, so refresh the starting branch
+            // the way a new task does. This takes the Git lock itself.
+            let start = self
+                .git_task_start(&value.source, base, &GitCreationControl::new(|| {}))?
+                .context("The source project is no longer a Git repository")?;
+            let lock = Lock::acquire_waiting(self)?;
+            let commit = start.commit;
+            value.fetch_error = start.fetch_error;
             let manager = self.path.with_extension("workspaces");
             let directory = tempfile::Builder::new()
                 .prefix("task-")
@@ -1729,6 +1726,9 @@ impl Store {
             )?;
             store::state(&tx, task_id, TaskState::Blocked)?;
             save(&tx, &value)?;
+            if kept {
+                super::workspace_retry::keep_previous(&tx, &old)?;
+            }
             store::audit(
                 &tx,
                 task_id,

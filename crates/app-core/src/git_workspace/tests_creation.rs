@@ -572,10 +572,8 @@ fn cleanup_retains_uncommitted_worktrees_even_when_records_are_trashed() {
     );
 }
 
-#[test]
-fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_base() -> Result<()>
-{
-    let mut p = Project::new();
+/// A task with a saved workflow, which is where an observed pull request lives.
+fn task_with_workflow(p: &mut Project) -> Result<(Task, crate::orchestration::Workflow)> {
     let saved = p.store.default_crew()?;
     let mut config = saved.config;
     config.preferences = crate::ExecutionPreferences {
@@ -593,8 +591,8 @@ fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_
         role.execution = crate::ExecutionOverrides::default();
     }
     p.store.update_crew(saved.reference, config)?;
-    let selected = start(&p, "main");
-    let task = create(&mut p, &selected, &control())?;
+    let selected = start(p, "main");
+    let task = create(p, &selected, &control())?;
     let crew = p.store.task_crew_revision(task.id)?;
     let request = crate::orchestration::ModelRequest::configured(
         &crew,
@@ -603,7 +601,67 @@ fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_
         "Continue".into(),
         "Fixture".into(),
     )?;
-    let mut flow = p.store.start_workflow(task.id, request)?;
+    let flow = p.store.start_workflow(task.id, request)?;
+    Ok((task, flow))
+}
+fn observe_merged_pull_request(
+    p: &mut Project,
+    flow: &mut crate::orchestration::Workflow,
+) -> Result<()> {
+    flow.pull_requests.push(serde_json::from_value(serde_json::json!({"tool_id":7,"attempt_id":1,"observed_ms":1,"number":1,"url":"https://example.test/pr/1","state":"merged","head_commit":"0000000000000000000000000000000000000000","base":"main"}))?);
+    p.store.save_workflow(flow)
+}
+
+#[test]
+fn post_merge_continuation_starts_from_the_remote_and_lists_the_checkout_it_left() -> Result<()> {
+    let mut p = Project::new();
+    let remote = p.root.path().join("remote.git");
+    let source = p.source.to_str().unwrap().to_owned();
+    p.git(&["clone", "-q", "--bare", &source, remote.to_str().unwrap()]);
+    p.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    p.git(&["fetch", "-q", "origin"]);
+    let (task, mut flow) = task_with_workflow(&mut p)?;
+    // The pull request merges on the remote. The local starting branch and
+    // its remote-tracking ref stay where they were.
+    let local = p.git(&["rev-parse", "main"]);
+    p.git(&["checkout", "-qb", "merged"]);
+    fs::write(p.source.join("tracked.txt"), "merged on the remote\n")?;
+    p.git(&["commit", "-qam", "merge the pull request"]);
+    let merged = String::from_utf8(p.git(&["rev-parse", "HEAD"]))?;
+    p.git(&["push", "-q", "origin", "HEAD:main"]);
+    p.git(&["checkout", "-q", "main"]);
+    observe_merged_pull_request(&mut p, &mut flow)?;
+    // An uncommitted change keeps the old checkout in place.
+    fs::write(task.workspace.join("tracked.txt"), "uncommitted\n")?;
+    assert!(p
+        .store
+        .workspace_retry_info(task.id)?
+        .preserved_paths
+        .is_empty());
+
+    let next = p.store.continue_git_workspace(task.id)?.unwrap();
+    assert_eq!(next.source_head, merged.trim());
+    assert_eq!(
+        fs::read_to_string(next.directory.join("tracked.txt"))?,
+        "merged on the remote\n"
+    );
+    assert_eq!(p.git(&["rev-parse", "main"]), local);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "uncommitted\n"
+    );
+    assert_eq!(
+        p.store.workspace_retry_info(task.id)?.preserved_paths,
+        [task.workspace]
+    );
+    Ok(())
+}
+
+#[test]
+fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_base() -> Result<()>
+{
+    let mut p = Project::new();
+    let (task, mut flow) = task_with_workflow(&mut p)?;
     let old = p.store.git_workspace(task.id)?.unwrap();
     let old_branch = old.worktree.as_ref().unwrap().branch.clone();
     crate::git_protection::GitProtection::prepare(&p.store, task.id)?;
@@ -615,8 +673,7 @@ fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_
         "-qam",
         "task change",
     ]);
-    flow.pull_requests.push(serde_json::from_value(serde_json::json!({"tool_id":7,"attempt_id":1,"observed_ms":1,"number":1,"url":"https://example.test/pr/1","state":"merged","head_commit":selected.commit,"base":"main"}))?);
-    p.store.save_workflow(&mut flow)?;
+    observe_merged_pull_request(&mut p, &mut flow)?;
     assert!(p.store.retire_git_workspace(task.id)?);
     let diff = p.store.git_diff(task.id)?;
     assert_eq!(diff.files.len(), 1);
