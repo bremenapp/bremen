@@ -222,9 +222,12 @@ export function appliedRewind(status: WorkspaceRestoreStatus | null | undefined)
 // A Lead or role run whose file changes the rewind took back.
 export function rewound(entry: TrunkEntry, rewind: Rewind | null): boolean {
   if (!rewind || entry.render.files.length === 0) return false;
-  const value = entry.value;
-  const run = "lead" in value ? value.lead._0 : "branch" in value ? value.branch._0 : null;
+  const run = runOf(entry.value);
   return !!run && run.attemptID >= rewind.attempt && (run.startedMs ?? 0) < rewind.at;
+}
+// The Lead or role run an entry shows, if any.
+function runOf(value: TrunkItem): { attemptID: number; startedMs?: number | null; endedMs?: number | null } | null {
+  return "lead" in value ? value.lead._0 : "branch" in value ? value.branch._0 : null;
 }
 
 // What sits under a finished Lead turn: how long it took, its words as
@@ -252,13 +255,10 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
     const taken = new Set<string>();
     for (const entry of turn) {
       const value = entry.value;
-      let run: { startedMs?: number | null; endedMs?: number | null } | null = null;
+      const run = runOf(value);
       if (byLead(value)) {
         spoke = true;
-        if ("lead" in value) run = value.lead._0;
         words.push(...leadWords(value));
-      } else if ("branch" in value) {
-        run = value.branch._0;
       }
       if (run) {
         if (run.startedMs == null || run.endedMs == null) timed = false;
@@ -277,10 +277,11 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
         files.set(file.path, file);
       }
     }
-    for (const path of files.keys()) taken.delete(path);
     if (finished && spoke && last) {
       facts.set(last.id, {
-        ms: timed && end >= start ? end - start : null, markdown: words.join("\n\n"), files: [...files.values()], rewound: taken.size,
+        ms: timed && end >= start ? end - start : null, markdown: words.join("\n\n"), files: [...files.values()],
+        // A file an earlier run of the turn changed is still changed.
+        rewound: [...taken].filter((path) => !files.has(path)).length,
       });
     }
     turn = [];

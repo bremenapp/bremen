@@ -8,7 +8,7 @@
 .pr-title { color: var(--added-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .changed-files { max-width: 560px; display: flex; flex-direction: column; border-radius: 10px; border: 1px solid var(--rule); background: var(--card); overflow: hidden; }
 .changed-head, .changed-more { display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; }
-.changed-files .file-row, .changed-files .file-row.selected { margin: 0; width: 100%; padding: 9px 12px; border: 0; border-radius: 0; }
+.changed-files .file-row { padding: 9px 12px; border: 0; }
 /* After the rules above, which clear a row's own borders. */
 .changed-files > :not(:first-child) { border-top: 1px solid var(--hair); }
 .changed-head { height: 36px; }

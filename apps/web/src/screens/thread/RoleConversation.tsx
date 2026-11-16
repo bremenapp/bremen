@@ -69,7 +69,7 @@ function Conversation({ task, branch, render, openFile, back }: {
   });
   return (
     <div class="thread">
-      <div ref={scroller} class="thread-scroll call-scroll" onScroll={(event) => view.scrolled(event.currentTarget)}>
+      <div ref={scroller} class="thread-scroll" onScroll={(event) => view.scrolled(event.currentTarget)}>
         <div class="thread-column call-column">
           <Button tactile="ghost" class="call-back" onClick={back} aria-label="Back to Lead">
             <Icon name="chevronLeft" size={9} />

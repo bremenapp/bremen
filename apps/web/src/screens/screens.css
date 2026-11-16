@@ -460,8 +460,8 @@
 .chooser-button .chip .icon, .make-task .icon, .branch-choice .icon { color: var(--quiet); }
 .chooser-button { border-radius: 8px; }
 .make-task { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); white-space: nowrap; }
-.usage-strip > * { white-space: nowrap; }
 .usage-strip { min-height: 18px; margin-bottom: 8px; padding: 0 6px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
+.usage-strip > * { white-space: nowrap; }
 .usage-strip-time { display: inline-flex; align-items: center; gap: 6px; }
 .error-banner { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--red); }
 .error-banner > span { flex: 1; }
