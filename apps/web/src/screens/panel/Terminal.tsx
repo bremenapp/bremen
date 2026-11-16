@@ -48,12 +48,18 @@ function theme(): ITheme {
 export function TerminalView({ view, below }: { view: TaskView; below: boolean }) {
   const task = view.id;
   const session = useStore(view.store, (s) => s.control?.session ?? null);
+  // The view reattaches under a new session when the window shows again; the
+  // shell and its screen carry on.
+  const current = useRef(session);
+  current.current = session;
+  const has = session !== null;
   const host = useRef<HTMLDivElement>(null);
   const link = useRef<TerminalLink | null>(null);
   const [state, setState] = useState<TerminalState | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const element = host.current;
+    const session = current.current;
     if (session === null || !element) return;
     let gone = false;
     let term: Terminal | null = null;
@@ -85,7 +91,7 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
         write: (bytes, done) => shown.write(bytes, done),
         reset: () => shown.reset(),
         show: (value, message) => { setState(value); setError(message); },
-      }, { columns: shown.cols, rows: shown.rows });
+      }, { columns: shown.cols, rows: shown.rows }, undefined, undefined, () => view.store.state.connected);
       link.current = next;
       shown.onData((text) => next.input([...encoder.encode(text)]));
       shown.onBinary((text) => next.input(Array.from(text, (c) => c.charCodeAt(0) & 0xff)));
@@ -111,7 +117,10 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
       dark?.removeEventListener("change", repaint);
       term?.dispose();
     };
-  }, [task, session]);
+  }, [task, has]);
+  useEffect(() => {
+    if (session !== null) link.current?.rejoin(session);
+  }, [session]);
   const ended = state !== null && !state.running;
   return (
     <section class={`terminal-pane${below ? " below" : ""}`} aria-label="Terminal">

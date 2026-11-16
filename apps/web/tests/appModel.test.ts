@@ -16,7 +16,7 @@ test("a close and reopen during opening reattaches fresh; stale replies never ap
   shown(model);
   await host.reply("open_task", taskView("old"));
   assert.equal(pane(model).store.state.connected, false);
-  assert.equal(pane(model).store.state.busy, true);
+  await waitFor(() => host.count("open_task") === 1, "the reattach");
   await host.reply("open_task", taskView("fresh"));
   assert.equal(pane(model).store.state.connected, true);
   assert.equal(pane(model).store.state.control?.session, "fresh");

@@ -292,3 +292,26 @@ test("a quit check waits for chained saves, freezes new work, and a cancel or fa
   await host.reply("shutdown_status", shutdownStatus());
   assert.equal((await last).running_tasks, 0);
 });
+
+test("showing the window again reattaches the view and catches the thread up instead of opening it anew", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([userItem("u1", 1, "Hello"), userItem("u2", 2, "Again")], { control: control({ session: "one" }) }));
+  const thread = pane(model).thread;
+  thread.opened_("u1").add("fold");
+  hidden(model);
+  shown(model);
+  // The reattach carries a fresh full view; the thread keeps its items and folds.
+  await host.reply("open_task", view([userItem("u1", 1, "Hello")], { control: control({ session: "two" }) }));
+  assert.equal(pane(model).thread, thread);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["u1", "u2"]);
+  assert.ok(pane(model).thread.opened_("u1").has("fold"));
+  await waitFor(() => host.count("poll") === 1, "the catch-up poll");
+  const poll = host.request("poll");
+  assert.deepEqual([poll.session, poll.since_revision], ["two", 2]);
+  await host.reply("poll", view([userItem("u3", 3, "New", 3)], { control: control({ session: "two" }), thread: {
+    items: [userItem("u3", 3, "New", 3)], deleted: [], total: 3, head_revision: 3, has_earlier: false, queued: [], changes_revision: 0,
+  } }));
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["u1", "u2", "u3"]);
+});

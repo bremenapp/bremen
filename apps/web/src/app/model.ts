@@ -464,9 +464,11 @@ export class AppModel {
   private shown(): void {
     if (!this.s.opened) return;
     this.refreshHome();
+    // Each pane reattaches its view and catches its thread up, so the reader
+    // keeps their place, folds, find and terminal.
     if (!this.openPendingNotificationTask()) {
       if (this.s.busy) this.reattachRequested = true;
-      else for (const pane of this.s.panes) pane.open();
+      else for (const pane of this.s.panes) pane.reattach();
     }
     this.requestRefresh(Scope.all);
   }
@@ -482,7 +484,7 @@ export class AppModel {
     } else if (this.reattachRequested && this.s.visible && !this.s.closing) {
       this.reattachRequested = false;
       this.refreshHome();
-      for (const pane of this.s.panes) pane.open();
+      for (const pane of this.s.panes) pane.reattach();
     }
     this.scheduleRefresh();
   }

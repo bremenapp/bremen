@@ -213,9 +213,7 @@ export class TaskView {
     }
     const epoch = ++this.generation;
     this.needsReattach = false;
-    this.taskRefresh.resetRetry();
-    this.changesRefresh.resetRetry();
-    this.executionRefresh.resetRetry();
+    this.resetReads();
     this.reportRevision = null;
     this.thread = new ThreadStore();
     this.restoringFiles = false;
@@ -271,6 +269,17 @@ export class TaskView {
     this.needsReattach = true;
     this.taskRefresh.needed = false;
     this.set({ connected: false });
+  }
+  // The window shows again: the view reattaches and the thread catches up from
+  // its last revision instead of opening anew. Reads that backed off before
+  // the window hid start over.
+  reattach(): void {
+    this.resetReads();
+    this.requestRefresh();
+    this.poll();
+  }
+  private resetReads(): void {
+    for (const read of [this.taskRefresh, this.changesRefresh, this.executionRefresh]) read.resetRetry();
   }
   // The pane closed or shows another task. Its draft stays with the task.
   close(): void {
