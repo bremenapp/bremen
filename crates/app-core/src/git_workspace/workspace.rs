@@ -925,27 +925,83 @@ pub(super) fn resolve_link(
 // Disable every configured filter, including process and required filters. Git
 // still handles built-in attributes (EOL/encoding) consistently on checkout/add.
 pub(super) fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec<OsString>> {
+    Ok(disabled(&filter_settings(lock, root, own)?))
+}
+
+/// Each configured filter setting that can run a command or require one, as
+/// the filter's name and the property.
+fn filter_settings(lock: &Lock, root: &Path, own: bool) -> Result<Vec<(String, String)>> {
     let keys = metadata(lock, root, own, &["config", "--name-only", "--list", "-z"])?;
-    let mut values = Vec::new();
-    let config_keys = keys.split(|b| *b == 0).filter(|k| !k.is_empty());
-    for key in config_keys {
+    let mut settings = Vec::new();
+    for key in keys.split(|b| *b == 0).filter(|k| !k.is_empty()) {
         let key = std::str::from_utf8(key)?;
-        if key.starts_with("filter.") {
-            if let Some((_, property)) = key.rsplit_once('.') {
-                if ["clean", "smudge", "process", "required"].contains(&property) {
-                    values.push("-c".into());
-                    values.push(
-                        format!(
-                            "{key}={}",
-                            if property == "required" { "false" } else { "" }
-                        )
-                        .into(),
-                    );
-                }
-            }
+        let Some((name, property)) = key
+            .strip_prefix("filter.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        else {
+            continue;
+        };
+        if ["clean", "smudge", "process", "required"].contains(&property) {
+            settings.push((name.to_owned(), property.to_owned()));
         }
     }
-    Ok(values)
+    Ok(settings)
+}
+
+fn disabled(settings: &[(String, String)]) -> Vec<OsString> {
+    let mut values = Vec::new();
+    for (name, property) in settings {
+        let value = if property == "required" { "false" } else { "" };
+        values.push("-c".into());
+        values.push(format!("filter.{name}.{property}={value}").into());
+    }
+    values
+}
+
+/// The filters that `commit`'s attributes name and that the user's Git is set
+/// up to run, such as `lfs`. The app never runs a filter, so a worktree holds
+/// those files as stored: pointer files or ciphertext.
+fn unrun_filters(
+    lock: &Lock,
+    source: &Path,
+    settings: &[(String, String)],
+    commit: &str,
+) -> Vec<String> {
+    let configured: BTreeSet<&str> = settings
+        .iter()
+        .filter(|(_, property)| property != "required")
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if configured.is_empty() {
+        return Vec::new();
+    }
+    // Git exits with 1 when no attribute file names a filter, and a project
+    // without a commit has none either.
+    let named = metadata(
+        lock,
+        source,
+        false,
+        &[
+            "--no-literal-pathspecs",
+            "grep",
+            "-h",
+            "-o",
+            "-E",
+            "filter=[^[:space:]]+",
+            commit,
+            "--",
+            ":(glob)**/.gitattributes",
+        ],
+    )
+    .unwrap_or_default();
+    let named: BTreeSet<&str> = named
+        .split(|b| *b == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok()?.strip_prefix("filter="))
+        .collect();
+    configured
+        .intersection(&named)
+        .map(|name| (*name).to_owned())
+        .collect()
 }
 
 // Native staging replaces repeated hash-object calls. Neither the real
@@ -1171,7 +1227,8 @@ impl Store {
         });
         let truncated = branches.len() > BRANCH_LIMIT;
         branches.truncate(BRANCH_LIMIT);
-        let mut status_args = without_filters(&lock, &source, false)?;
+        let filter_settings = filter_settings(&lock, &source, false)?;
+        let mut status_args = disabled(&filter_settings);
         status_args.extend(args(&[
             "status",
             "--porcelain=v1",
@@ -1193,6 +1250,7 @@ impl Store {
             branches,
             truncated,
             uncommitted,
+            filters: unrun_filters(&lock, &source, &filter_settings, "HEAD"),
         }))
     }
 
