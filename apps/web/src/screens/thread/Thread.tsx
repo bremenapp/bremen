@@ -3,7 +3,7 @@
 // scroll back or ask for the end. New rows and a resized window never decide that.
 import { Fragment, type ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
-import { catches, LOOP, type Catch } from "../../app/catches";
+import { catches, drawsItem, LOOP, matchRows, type Catch, type MatchRow } from "../../app/catches";
 import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
@@ -56,8 +56,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
   // A Lead run that ended before it wrote anything has only its name to show,
   // and a failure right after a failed call repeats that call's red line.
   const all = useMemo(
-    () => thread.items.filter((e, index) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)
-      && !repeatsFailure(e, thread.items[index - 1])),
+    () => thread.items.filter((e, index) => drawsItem(e, thread.items[index - 1])),
     [shownVersion.current],
   );
   // The task card lists the finished task's files; a turn that changed the same leaves them to it.
@@ -70,6 +69,11 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
   // Bumped when a Review's fold opens or closes; the row keeps which.
   const [loops, bump] = useReducer((n: number) => n + 1, 0);
   const refold = useCallback(() => bump(0), []);
+  // Where find lights a match in a loaded item the thread leaves out or folds.
+  const rowsOfMatches = useMemo(() => matchRows(thread.items, caught), [shownVersion.current, caught]);
+  const shownIn = useRef<ReadonlyMap<string, MatchRow>>(rowsOfMatches);
+  shownIn.current = rowsOfMatches;
+  const matchRow = (id: string) => shownIn.current.get(id)?.row ?? id;
   const items = useMemo(() => {
     const hidden = new Set<string>();
     for (const [id, c] of caught) {
@@ -277,19 +281,31 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
   }, []);
   // Find's current match: loaded around it first when it is outside the
   // loaded items, then drawn, then moved into view.
+  // A match in a folded item opens its Review's fold first; one in a left-out
+  // problem line goes to the failed call's row that says the same.
   const reveal = useCallback((match: { id: string; ordinal: number }) => {
-    const go = () => {
-      target.current = { id: match.id, by: "find" };
-      painted.current = "";
-      frame();
-      lightFinds();
-    };
-    if (now.current.indexOf.has(match.id)) return go();
+    if (task.thread.entries.has(match.id)) return goToMatch(match.id);
     view.following = false;
+    // Its rows and folds are known once the loaded items render.
     void task.around(match.ordinal, PAGE).then((loaded) => {
-      if (loaded && finds.current?.id === match.id) go();
+      if (loaded && finds.current?.id === match.id) revealing.current = match.id;
     });
   }, []);
+  const revealing = useRef<string | null>(null);
+  const goToMatch = (id: string) => {
+    const shown = shownIn.current.get(id);
+    target.current = { id: shown?.row ?? id, by: "find" };
+    painted.current = "";
+    const fold = shown?.fold != null ? task.thread.opened_(shown.fold) : null;
+    if (fold && !fold.has(LOOP)) {
+      // The fold's rows join on the next render, which reaches the target.
+      fold.add(LOOP);
+      refold();
+      return;
+    }
+    frame();
+    lightFinds();
+  };
   // WebKit keeps painting a highlight after it is replaced; redrawing the
   // thread's layer clears what no longer matches. The layer must reach one
   // drawn frame: a single frame callback runs before that frame's paint.
@@ -300,7 +316,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
     requestAnimationFrame(() => requestAnimationFrame(() => { inner.style.transform = ""; }));
   };
   const repaint = useCallback(() => {
-    if (content.current) finds.paint(content.current);
+    if (content.current) finds.paint(content.current, matchRow);
     nudge();
   }, []);
   // What the last paint lit, so renders that change none of it paint nothing.
@@ -315,7 +331,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
     const key = `${finds.serial} ${finds.at} ${span.start} ${span.end} ${task.thread.version}`;
     if (key === painted.current && target.current?.by !== "find") return;
     painted.current = key;
-    const current = finds.paint(inner);
+    const current = finds.paint(inner, matchRow);
     if (target.current?.by !== "find" || !current) return;
     target.current = null;
     nudge();
@@ -401,6 +417,11 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
     // A window away from the latest items has no end to follow: following it
     // would load every later page in turn.
     if (thread.hasLater) view.following = false;
+    if (revealing.current !== null) {
+      const id = revealing.current;
+      revealing.current = null;
+      goToMatch(id);
+    }
     if (thread.returnTo) {
       const { id, offset } = thread.returnTo;
       thread.returnTo = null;
@@ -641,9 +662,3 @@ function selectedSpan(column: HTMLElement, indexOf: ReadonlyMap<string, number>)
 }
 
 const sameRewind = (a: Rewind | null, b: Rewind | null) => a?.attempt === b?.attempt && a?.at === b?.at;
-
-// A problem line right after a call that ended in an error says again why the
-// work stopped; the call's own line and the stop row under the thread say it.
-function repeatsFailure(entry: TrunkEntry, previous: TrunkEntry | undefined): boolean {
-  return "problem" in entry.value && !!previous && "branch" in previous.value && previous.value.branch._0.endReason === "error";
-}

@@ -57,3 +57,29 @@ export function catches(items: readonly TrunkEntry[], problems: readonly Blockin
   }
   return out;
 }
+
+// The thread leaves out a Lead run that ended before it wrote anything, and a
+// problem line right after a call that ended in an error: that call's own
+// line and the stop row under the thread say it again.
+export function drawsItem(entry: TrunkEntry, previous: TrunkEntry | undefined): boolean {
+  if ("lead" in entry.value && !entry.value.lead._0.live && entry.value.lead._0.blocks.length === 0) return false;
+  if ("problem" in entry.value && previous && "branch" in previous.value && previous.value.branch._0.endReason === "error") return false;
+  return true;
+}
+
+// Loaded items whose words show in another row or behind a fold, for find
+// matches in them: a left-out problem line in the failed call's row before it,
+// an item in a Review's fold in its own row once that fold (`fold`, the
+// Review's ID) opens. Every other loaded item shows in its own row.
+export type MatchRow = { readonly row: string; readonly fold: string | null };
+export function matchRows(items: readonly TrunkEntry[], caught: ReadonlyMap<string, Catch>): Map<string, MatchRow> {
+  const rows = new Map<string, MatchRow>();
+  items.forEach((entry, index) => {
+    const previous = items[index - 1];
+    if (previous && !drawsItem(entry, previous)) rows.set(entry.id, { row: previous.id, fold: null });
+  });
+  for (const [review, c] of caught) {
+    for (const id of c.loop?.ids ?? []) rows.set(id, { row: id, fold: review });
+  }
+  return rows;
+}

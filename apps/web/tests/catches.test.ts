@@ -27,3 +27,15 @@ test("nothing open or running is folded away", () => {
   const user = [call("r", 2), { ...lead("u"), value: { user: { id: "u", text: "x" } } } as never, call("r2", 4)];
   assert.equal(catches(user, [problem(2, 4)]).get("r")?.loop, null);
 });
+
+test("find shows a match in a left-out problem line in the failed call's row, and one in a fold behind its Review", async () => {
+  const { matchRows } = await import("../src/app/catches");
+  const failed = { id: "call", ordinal: 1, value: { branch: { _0: { endReason: "error" } } } };
+  const problem = { id: "problem", ordinal: 2, value: { problem: { text: "Stopped" } } };
+  const folded = { id: "fix", ordinal: 3, value: { lead: { _0: { live: false, blocks: [{}] } } } };
+  const items = [failed, problem, folded] as never;
+  const rows = matchRows(items, new Map([["review", { problems: [], loop: { ids: ["fix"], calls: 1 } }]]));
+  assert.deepEqual(rows.get("problem"), { row: "call", fold: null });
+  assert.deepEqual(rows.get("fix"), { row: "fix", fold: "review" });
+  assert.equal(rows.get("call"), undefined);
+});
