@@ -19,7 +19,7 @@ use serde_json::json;
 use std::fs;
 use std::process::Command;
 use support::team::{
-    call, evidence, git, request, results, script, setup, start, succeeded, Host, BAD, GOOD,
+    call, evidence, git, request, results, script, setup, start, succeeded, Host, Models, BAD, GOOD,
 };
 use support::{Project, Provider, PROVIDERS};
 
@@ -2210,6 +2210,85 @@ fn a_lead_message_waits_for_a_direct_turn_held_by_the_running_writer() -> Result
         );
         let inputs = evidence(&p, which, "crew-inputs")?;
         assert!(inputs.contains("Also mention the prices"), "{which:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lead_message_waits_for_a_direct_turn_that_failed_to_start() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead finished"},
+                    // The role may end before the Lead's first turn does, so
+                    // either later turn can be the one that reads the message.
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead read the report","record_input":true},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true}],
+                "implementation":[
+                    {"text":"Original role report"},
+                    {"text":"Ink answer","record_input":true}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let original = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
+        p.store
+            .send_message_to(p.task.id, "first", "Use ink", original)?;
+        // The account is gone when the direct turn starts.
+        let disconnected = Models {
+            clients: Vec::new(),
+            catalog: models.catalog.clone(),
+            policy: models.policy.clone(),
+        };
+        assert!(
+            matches!(
+                disconnected.advance(&mut p, &mut Host::new())?,
+                flow::Status::Paused(_)
+            ),
+            "{which:?}"
+        );
+        assert!(
+            p.store.workflow(p.task.id)?.unwrap().direct.is_some(),
+            "{which:?}"
+        );
+        p.store
+            .send_message(p.task.id, "to-lead", "Also mention the prices")?;
+        // The saved direct turn runs first; the Lead then reads both.
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let page = p.store.thread_open(p.task.id, 100)?;
+        let branch = role_branch(&page, original).unwrap();
+        assert_eq!(branch.replies.len(), 1, "{which:?}");
+        assert!(
+            serde_json::to_string(&branch.replies)?.contains("Ink answer"),
+            "The direct turn ran: {which:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let last = report.attempts.last().unwrap();
+        assert!(last.attempt.question_for.is_none(), "{which:?}");
+        assert!(
+            last.inputs[0].pieces.contains_key("role_exchanges"),
+            "{which:?}"
+        );
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(inputs.contains("Also mention the prices"), "{which:?}");
+        assert_eq!(p.store.pending_messages(p.task.id)?, 0, "{which:?}");
     }
     Ok(())
 }
