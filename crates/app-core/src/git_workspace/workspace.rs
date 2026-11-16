@@ -826,21 +826,17 @@ pub(super) fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths>
         include_baseline: true,
     })
 }
-// Index/baseline paths may now name directories or have a file in place of an
-// old parent directory. Those old files are deleted; current descendants or
-// replacement files are selected separately. Never traverse a symlink parent.
+// Index/baseline paths may now name directories or have a file or a link in
+// place of an old parent directory. Those old files are deleted, as Git reports
+// them; current descendants, replacement files and the link itself are selected
+// separately. Never traverse a symlink parent.
 pub(super) fn entry(root: &Path, relative: &Path) -> Result<Option<(PathBuf, fs::Metadata)>> {
     let mut parent = root.to_path_buf();
     for part in relative.parent().unwrap_or(Path::new("")).components() {
         parent.push(part);
         match fs::symlink_metadata(&parent) {
-            Ok(info) => {
-                ensure!(!info.file_type().is_symlink(), "Git path crosses a symlink");
-                if info.is_file() {
-                    return Ok(None);
-                }
-                ensure!(info.is_dir(), "unsupported Git parent directory");
-            }
+            Ok(info) if info.is_dir() => {}
+            Ok(_) => return Ok(None),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         }

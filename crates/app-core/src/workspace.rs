@@ -168,16 +168,14 @@ fn git_revision(
     field(hash, b"git-artifacts-v1");
     for path in paths {
         // Never follow a replaced parent into files outside the task workspace.
+        // Like Git, read a path beyond a link or a file as missing; the link
+        // is listed as a path of its own.
         let mut parent = workspace.to_path_buf();
         let mut absent = false;
         for part in path.parent().unwrap_or(Path::new("")).components() {
             parent.push(part);
             match fs::symlink_metadata(&parent) {
                 Ok(meta) => {
-                    ensure!(
-                        !meta.file_type().is_symlink(),
-                        "Git artifact crosses a symlink"
-                    );
                     if !meta.is_dir() {
                         absent = true;
                         break;

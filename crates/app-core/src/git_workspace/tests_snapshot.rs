@@ -324,6 +324,63 @@ fn restore_and_undo_preserve_exact_trees_and_do_not_move_head() {
 }
 
 #[test]
+fn a_tracked_folder_replaced_by_a_link_reads_as_deleted_files_and_a_new_link() {
+    let mut p = Project::new();
+    for folder in ["docs", "other"] {
+        fs::create_dir(p.source.join(folder)).unwrap();
+        fs::write(p.source.join(folder).join("page.md"), folder).unwrap();
+    }
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "folders"]);
+    let task = p.create();
+    let call = start(&mut p, &task, true);
+    let before = crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap();
+    fs::remove_dir_all(task.workspace.join("docs")).unwrap();
+    std::os::unix::fs::symlink("other", task.workspace.join("docs")).unwrap();
+    // The fingerprint, the task diff and the end snapshot all still work.
+    let after = crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap();
+    assert_ne!(after, before);
+    finish(&mut p, &call);
+    let changed = |files: &[FileChange]| -> Vec<(String, FileChangeStatus)> {
+        files
+            .iter()
+            .map(|f| (f.display_path.clone(), f.status))
+            .collect()
+    };
+    let expected = [
+        ("docs".to_owned(), FileChangeStatus::Added),
+        ("docs/page.md".to_owned(), FileChangeStatus::Deleted),
+    ];
+    assert_eq!(changed(&p.store.git_diff(task.id).unwrap().files), expected);
+    assert_eq!(
+        changed(&p.store.attempt_diff(task.id, call.id).unwrap().files),
+        expected
+    );
+    // The linked folder's own file is never read as the replaced one.
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("other/page.md")).unwrap(),
+        "other"
+    );
+    // Rewinding removes the link and brings the folder back.
+    let latest = checkpoint(&p, &task);
+    p.store.restore_attempt(task.id, call.id, latest).unwrap();
+    assert!(task
+        .workspace
+        .join("docs")
+        .symlink_metadata()
+        .unwrap()
+        .is_dir());
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("docs/page.md")).unwrap(),
+        "docs"
+    );
+    assert_eq!(
+        crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap(),
+        before
+    );
+}
+
+#[test]
 fn running_restore_and_undo_are_rejected_without_touching_files() {
     let mut p = Project::new();
     let task = p.create();
