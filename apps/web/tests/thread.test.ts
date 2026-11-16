@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalSummary, ThreadStore, turnFacts } from "../src/app/thread";
+import { appliedRewind, approvalSummary, ThreadStore, turnFacts } from "../src/app/thread";
 import type { ApprovalOutcome, ThreadBatch, TrunkBlock, TrunkBranch } from "../src/native/types";
 import { userItem } from "./support/shell";
 
@@ -72,6 +72,27 @@ test("each finished turn gets its time, words and files; a running turn gets not
   const stopped = turnFacts(store.items, false);
   assert.equal(stopped.get("l3")?.ms, null);
   assert.equal(stopped.get("l3")?.markdown, "On it.");
+});
+
+test("a rewind takes back the files of the runs from the rewound call until the rewind, and Undo gives them back", () => {
+  const store = new ThreadStore();
+  store.apply(batch([
+    userItem("u1", 1, "Build it"),
+    lead("l2", 2, "Drafted.", 1_000, 2_000, ["drafts/a.html"]),
+    lead("l3", 3, "Built.", 2_000, 3_000, ["src/Teaser.tsx", "drafts/a.html"]),
+    lead("l4", 4, "Again.", 6_000, 7_000, ["src/Home.tsx"]),
+  ]), "open");
+  const status = (phase: "restore" | "undo", applied: boolean) => ({
+    checkpoint_id: 10, role: "Design", later_calls: 0, execution_started: true,
+    checkpoint: { id: 10, task_id: 1, created_ms: 5_000, workspace_revision: "r",
+      workspace_snapshot: { phase, restore: { attempt_id: 3, target_commit: "c", pending: false, applied } } },
+  });
+  // Run 3 is rewound; run 2 kept drafts/a.html, and run 4 came after the rewind.
+  const facts = turnFacts(store.items, false, appliedRewind(status("restore", true))).get("l4")!;
+  assert.deepEqual(facts.files.map((f) => f.path), ["drafts/a.html", "src/Home.tsx"]);
+  assert.equal(facts.rewound, 1);
+  assert.equal(appliedRewind(status("undo", true)), null);
+  assert.equal(appliedRewind(status("restore", false)), null);
 });
 
 const item = (ordinal: number, revision: number, text = "Saved") => userItem(`item-${ordinal}`, ordinal, text, revision);

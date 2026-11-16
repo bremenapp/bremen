@@ -2,7 +2,7 @@
 // projection, retention window or interpretation of provider text lives here.
 // The items are many, so they stay here rather than in the task's store.
 import { capitalized, counted } from "./format";
-import { type ApprovalOutcome, type FileTouch, type ThreadBatch, type ThreadItem, type TrunkBlock, type TrunkBranch, type TrunkItem } from "../native/types";
+import { type ApprovalOutcome, type FileTouch, type ThreadBatch, type ThreadItem, type TrunkBlock, type TrunkBranch, type TrunkItem, type WorkspaceRestoreStatus } from "../native/types";
 
 export interface TrunkEntry {
   readonly id: string;
@@ -208,16 +208,40 @@ function leadWords(item: TrunkItem): string[] {
 // Product decision: a question up to 120 characters is the card's title, a longer one a paragraph.
 export const questionHeadingLength = 120;
 
+// A rewind that took and was not undone: the runs from the rewound call up to
+// the rewind lost their file changes. Later runs started from the rewound files.
+export interface Rewind {
+  readonly attempt: number;
+  readonly at: number;
+}
+export function appliedRewind(status: WorkspaceRestoreStatus | null | undefined): Rewind | null {
+  const snapshot = status?.checkpoint.workspace_snapshot;
+  if (!status || snapshot?.phase !== "restore" || snapshot.restore?.applied !== true) return null;
+  return { attempt: snapshot.restore.attempt_id, at: status.checkpoint.created_ms };
+}
+// A Lead or role run whose file changes the rewind took back.
+export function rewound(entry: TrunkEntry, rewind: Rewind | null): boolean {
+  if (!rewind || entry.render.files.length === 0) return false;
+  const run = runOf(entry.value);
+  return !!run && run.attemptID >= rewind.attempt && (run.startedMs ?? 0) < rewind.at;
+}
+// The Lead or role run an entry shows, if any.
+function runOf(value: TrunkItem): { attemptID: number; startedMs?: number | null; endedMs?: number | null } | null {
+  return "lead" in value ? value.lead._0 : "branch" in value ? value.branch._0 : null;
+}
+
 // What sits under a finished Lead turn: how long it took, its words as
-// Markdown, and the files it changed. A turn runs from a user message to the
-// next. Only facts the core recorded are used: the time is null unless every
-// Lead and role run in the turn has both its start and its end.
+// Markdown, the files it changed, and how many of its changed files a rewind
+// took back. A turn runs from a user message to the next. Only facts the core
+// recorded are used: the time is null unless every Lead and role run in the
+// turn has both its start and its end.
 export interface TurnFacts {
   readonly ms: number | null;
   readonly markdown: string;
   readonly files: readonly FileTouch[];
+  readonly rewound: number;
 }
-export function turnFacts(items: readonly TrunkEntry[], running: boolean): Map<string, TurnFacts> {
+export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind: Rewind | null = null): Map<string, TurnFacts> {
   const facts = new Map<string, TurnFacts>();
   let turn: TrunkEntry[] = [];
   const close = (finished: boolean) => {
@@ -228,15 +252,13 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean): Map<s
     let timed = true;
     let spoke = false;
     const files = new Map<string, FileTouch>();
+    const taken = new Set<string>();
     for (const entry of turn) {
       const value = entry.value;
-      let run: { startedMs?: number | null; endedMs?: number | null } | null = null;
+      const run = runOf(value);
       if (byLead(value)) {
         spoke = true;
-        if ("lead" in value) run = value.lead._0;
         words.push(...leadWords(value));
-      } else if ("branch" in value) {
-        run = value.branch._0;
       }
       if (run) {
         if (run.startedMs == null || run.endedMs == null) timed = false;
@@ -245,13 +267,22 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean): Map<s
           end = Math.max(end, run.endedMs);
         }
       }
+      const back = rewound(entry, rewind);
       for (const file of entry.render.files) {
+        if (back) {
+          taken.add(file.path);
+          continue;
+        }
         files.delete(file.path);
         files.set(file.path, file);
       }
     }
     if (finished && spoke && last) {
-      facts.set(last.id, { ms: timed && end >= start ? end - start : null, markdown: words.join("\n\n"), files: [...files.values()] });
+      facts.set(last.id, {
+        ms: timed && end >= start ? end - start : null, markdown: words.join("\n\n"), files: [...files.values()],
+        // A file an earlier run of the turn changed is still changed.
+        rewound: [...taken].filter((path) => !files.has(path)).length,
+      });
     }
     turn = [];
   };

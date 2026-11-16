@@ -6,7 +6,9 @@
 .md h1 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
 .md h2, .md h3, .md h4, .md h5, .md h6 { font-weight: 600; margin: 4px 0 6px; }
 .md h2 { margin-bottom: 8px; }
+/* A list's markers stay inside the text column; three-digit numbers need the wider ol indent. */
 .md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
+.md ol { padding-left: 2.6em; }
 .md li { margin: 2px 0; }
 .md li > ul, .md li > ol { margin: 2px 0 0; }
 .md li::marker { color: var(--fog); font-variant-numeric: tabular-nums; }
@@ -25,10 +27,10 @@
 .md hr { border: 0; border-top: 1px solid var(--rule); margin: 12px 0; }
 .md img { max-width: 100%; }
 .hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-type { color: var(--brass); }
-.hljs-string, .hljs-attr, .hljs-template-string, .hljs-addition { color: var(--added); }
+.hljs-string, .hljs-attr, .hljs-template-string, .hljs-addition { color: var(--added-text); }
 .hljs-number, .hljs-literal { color: var(--merged); }
 .hljs-comment, .hljs-meta { color: var(--faint); font-style: italic; }
-.hljs-deletion { color: var(--red); }
+.hljs-deletion { color: var(--removed-text); }
 .hljs-title, .hljs-function { font-weight: 500; }
 /* A workspace file named in the text opens in the app. */
 .md .path-link { cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 2px; }

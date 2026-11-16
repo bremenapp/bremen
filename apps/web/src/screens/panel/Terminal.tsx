@@ -15,7 +15,10 @@ const encoder = new TextEncoder();
 const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 
 // Product decision: ink on the sheet, the app's own red, green and brass for the
-// ANSI colors, and no blinking cursor, so an idle terminal draws nothing.
+// ANSI colors, and no blinking cursor, so an idle terminal draws nothing. Text
+// keeps 4.5:1 against the sheet: xterm darkens or lightens a color that falls
+// short, and panel.css draws dim text in the default color (xterm halves the
+// floor for dim).
 function theme(): ITheme {
   const root = getComputedStyle(document.documentElement);
   const token = (name: string) => root.getPropertyValue(name).trim();
@@ -69,6 +72,7 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
         fontSize: 12,
         lineHeight: 1.4,
         cursorBlink: false,
+        minimumContrastRatio: 4.5,
         scrollback: 5000,
         theme: theme(),
       });

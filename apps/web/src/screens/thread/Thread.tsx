@@ -7,7 +7,7 @@ import { catches, LOOP, type Catch } from "../../app/catches";
 import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
-import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thread";
+import { appliedRewind, byLead, rewound, replyAttempts, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
 import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
@@ -45,11 +45,16 @@ export function Thread({ task, alone, openRole, result }: {
   // Work calls waiting for the role that is changing files.
   const queued = useStore(task.store, (s) => s.control?.queued_roles ?? NONE, sameQueue);
   const thread = task.thread;
-  // A Lead run that ended before it wrote anything has only its name to show.
+  // A Lead run that ended before it wrote anything has only its name to show,
+  // and a failure right after a failed call repeats that call's red line.
   const all = useMemo(
-    () => thread.items.filter((e) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)),
+    () => thread.items.filter((e, index) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)
+      && !repeatsFailure(e, thread.items[index - 1])),
     [version],
   );
+  // The task card lists the finished task's files; a turn that changed the same leaves them to it.
+  const card = useStore(task.store, (s) => (doneShown ? s.changes?.files ?? null : null));
+  const rewind = useStore(task.store, (s) => appliedRewind(s.workspaceRestore), sameRewind);
   // A Review's fix and second look stay folded under it until opened.
   const problems = useStore(task.store, (s) => s.blockingProblems);
   const caughtBefore = useRef(new Map<string, Catch>());
@@ -64,7 +69,7 @@ export function Thread({ task, alone, openRole, result }: {
     }
     return hidden.size === 0 ? all : all.filter((e) => !hidden.has(e.id));
   }, [all, caught, loops]);
-  const turns = useMemo(() => turnFacts(items, running), [items, running]);
+  const turns = useMemo(() => turnFacts(items, running, rewind), [items, running, rewind]);
   const lastTurn = items[items.length - 1]?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
   const live = useMemo(() => livePart(items), [items]);
@@ -470,7 +475,7 @@ export function Thread({ task, alone, openRole, result }: {
             const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
                 doneShown={doneShown} alone={alone} hold={hold} openRole={openRole}
-                caught={caught.get(entry.id)} refold={refold}
+                caught={caught.get(entry.id)} refold={refold} rewound={rewound(entry, rewind)}
                 leadWorking={leadWorking.has(entry.id)} choosingTeam={choosingTeam && "lead" in entry.value && entry.value.lead._0.live} lastUser={entry.id === lastUser} />
             );
             if (!facts) return row;
@@ -478,7 +483,7 @@ export function Thread({ task, alone, openRole, result }: {
               <Fragment key={entry.id}>
                 {row}
                 {/* The finished task's own card lists its changed files; the last turn leaves them to it. */}
-                <TurnFooter facts={facts} files={!(doneShown && entry.id === lastTurn)} />
+                <TurnFooter facts={doneShown && entry.id === lastTurn ? { ...facts, files: [] } : facts} card={card} />
               </Fragment>
             );
           })}
@@ -601,4 +606,12 @@ function selectedSpan(column: HTMLElement, indexOf: ReadonlyMap<string, number>)
   const a = rowSpan(end(selection.anchorNode, selection.anchorOffset), column, indexOf);
   const b = rowSpan(end(selection.focusNode, selection.focusOffset), column, indexOf);
   return a && b ? union(a, b) : a ?? b;
+}
+
+const sameRewind = (a: Rewind | null, b: Rewind | null) => a?.attempt === b?.attempt && a?.at === b?.at;
+
+// A problem line right after a call that ended in an error says again why the
+// work stopped; the call's own line and the stop row under the thread say it.
+function repeatsFailure(entry: TrunkEntry, previous: TrunkEntry | undefined): boolean {
+  return "problem" in entry.value && !!previous && "branch" in previous.value && previous.value.branch._0.endReason === "error";
 }

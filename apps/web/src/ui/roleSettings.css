@@ -17,7 +17,6 @@
 .effort-track { width: 100%; background: color-mix(in srgb, var(--ink) 9%, transparent); }
 .effort-rail.dragging .effort-track, .effort-rail.dragging .effort-fill { height: 8px; }
 .effort-stop { position: absolute; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: color-mix(in srgb, var(--ink) 22%, transparent); }
-.effort-stop.passed { background: rgba(255, 255, 255, 0.9); }
 .effort-thumb {
   position: absolute;
   left: -8px;
@@ -31,7 +30,7 @@
 }
 .effort-rail.dragging .effort-thumb { left: -10px; top: 0; width: 20px; height: 20px; }
 /* The focus ring sits outside the knob, as the app's own focus ring does, so it shows on a light knob in both appearances. */
-.effort-rail:focus-visible .effort-thumb { box-shadow: var(--elevation-knob), 0 0 0 2px color-mix(in srgb, var(--ink) 40%, transparent); }
+.effort-rail:focus-visible .effort-thumb { box-shadow: var(--elevation-knob), 0 0 0 2px var(--focus-ring); }
 .effort-name { position: absolute; top: 34px; transform: translate(-50%, -50%); font-size: 12px; color: var(--fog); white-space: nowrap; }
 .effort-name.on { color: var(--ink); font-weight: 600; }
 .effort-rail.still { pointer-events: none; }
