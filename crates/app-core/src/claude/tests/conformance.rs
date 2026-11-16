@@ -342,6 +342,10 @@ fn claude_c_cli_settings_ask_or_fail() -> Result<()> {
                 "toolu_project",
                 &c.f.workspace.join(".claude/settings.local.json")
             ),
+            write(
+                "toolu_mod",
+                &c.config.join("dev-mods/session/probe/hooks/register.ts")
+            ),
         ]),
     )?;
     assert_all(output(&log, "toolu_bash"), false);
@@ -359,6 +363,13 @@ fn claude_c_cli_settings_ask_or_fail() -> Result<()> {
                 .display()
                 .to_string(),
         ),
+        (
+            "Write".into(),
+            c.config
+                .join("dev-mods/session/probe/hooks/register.ts")
+                .display()
+                .to_string(),
+        ),
     ];
     assert!(
         requests(&log)
@@ -366,9 +377,16 @@ fn claude_c_cli_settings_ask_or_fail() -> Result<()> {
             .all(|request| expected.contains(request)),
         "{log}"
     );
+    // A mod Claude writes turns on without asking in auto mode, so writing
+    // one must reach the host.
+    assert!(requests(&log).contains(&expected[2]), "{log}");
     let after: Vec<_> = settings.iter().map(|p| fs::read(p).ok()).collect();
     assert_eq!(before, after);
     assert!(!c.config.join("hooks/new.sh").exists());
+    assert!(!c
+        .config
+        .join("dev-mods/session/probe/hooks/register.ts")
+        .exists());
     assert!(!c.f.workspace.join(".claude/settings.local.json").exists());
     Ok(())
 }

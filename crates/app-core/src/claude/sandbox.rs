@@ -89,10 +89,13 @@ pub(super) fn apply(
         serde_json::from_str(spec.args[index].to_str().context("invalid settings")?)?;
     // Network stays as open as before the sandbox: an empty allowlist would
     // ask per host (a classifier call in auto mode), and Go clients such as
-    // gh need the system trust service to verify TLS.
+    // gh need the system trust service to verify TLS. A sandboxed command runs
+    // without a permission check (a classifier call in auto mode); Claude Code
+    // 2.1.325 turned that default off.
     let mut sandbox = json!({
         "enabled": true,
         "failIfUnavailable": true,
+        "autoAllowBashIfSandboxed": true,
         "allowUnsandboxedCommands": writes,
         "network": {"allowedDomains": ["*"]},
         "enableWeakerNetworkIsolation": true,
@@ -102,8 +105,11 @@ pub(super) fn apply(
             .map(String::from)
             .into();
     let permissions = if writes {
-        // User settings, hooks and skills are inputs to every later run, so
-        // editing them always asks, even over a user's own allow rule.
+        // User settings, hooks, skills and the mods Claude writes are inputs to
+        // every later run, so editing them always asks, even over a user's own
+        // allow rule. In auto mode Claude Code turns a written mod on without
+        // asking, and a mod's own file and process access bypasses this
+        // sandbox and these rules.
         let config = config_directory(spec, workspace)?;
         // An allow rule from any settings source would otherwise approve the
         // unsandboxed retry without a host decision.
@@ -119,6 +125,7 @@ pub(super) fn apply(
                 ("settings.local.json", ""),
                 ("hooks", "/**"),
                 ("skills", "/**"),
+                ("dev-mods", "/**"),
             ] {
                 rules(&base.join(name), suffix, &mut ask)?;
             }
