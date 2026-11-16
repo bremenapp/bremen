@@ -930,83 +930,90 @@ pub(super) fn resolve_link(
 // Disable every configured filter, including process and required filters. Git
 // still handles built-in attributes (EOL/encoding) consistently on checkout/add.
 pub(super) fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec<OsString>> {
-    Ok(disabled(&filter_settings(lock, root, own)?))
+    Ok(filter_overrides(&filter_keys(lock, root, own)?))
 }
 
-/// Each configured filter setting that can run a command or require one, as
-/// the filter's name and the property.
-fn filter_settings(lock: &Lock, root: &Path, own: bool) -> Result<Vec<(String, String)>> {
+/// The configuration keys that give a filter a command or require one.
+fn filter_keys(lock: &Lock, root: &Path, own: bool) -> Result<Vec<String>> {
     let keys = metadata(lock, root, own, &["config", "--name-only", "--list", "-z"])?;
-    let mut settings = Vec::new();
+    let mut found = Vec::new();
     for key in keys.split(|b| *b == 0).filter(|k| !k.is_empty()) {
         let key = std::str::from_utf8(key)?;
-        let Some((name, property)) = key
-            .strip_prefix("filter.")
-            .and_then(|rest| rest.rsplit_once('.'))
-        else {
-            continue;
-        };
-        if ["clean", "smudge", "process", "required"].contains(&property) {
-            settings.push((name.to_owned(), property.to_owned()));
+        let property = key.rsplit_once('.').map(|(_, property)| property);
+        if key.starts_with("filter.")
+            && property.is_some_and(|p| ["clean", "smudge", "process", "required"].contains(&p))
+        {
+            found.push(key.to_owned());
         }
     }
-    Ok(settings)
+    Ok(found)
 }
 
-fn disabled(settings: &[(String, String)]) -> Vec<OsString> {
+fn filter_overrides(keys: &[String]) -> Vec<OsString> {
     let mut values = Vec::new();
-    for (name, property) in settings {
-        let value = if property == "required" { "false" } else { "" };
+    for key in keys {
+        let value = if key.ends_with(".required") {
+            "false"
+        } else {
+            ""
+        };
         values.push("-c".into());
-        values.push(format!("filter.{name}.{property}={value}").into());
+        values.push(format!("{key}={value}").into());
     }
     values
 }
 
-/// The filters that `commit`'s attributes name and that the user's Git is set
-/// up to run, such as `lfs`. The app never runs a filter, so a worktree holds
-/// those files as stored: pointer files or ciphertext.
-fn unrun_filters(
-    lock: &Lock,
-    source: &Path,
-    settings: &[(String, String)],
-    commit: &str,
-) -> Vec<String> {
-    let configured: BTreeSet<&str> = settings
+/// The filters that the project's `.gitattributes` files name and that the
+/// user's Git is set up to run, such as `lfs`. The app never runs a filter, so
+/// a worktree holds those files as stored: pointer files or ciphertext. This
+/// is a hint read from the source's own files, not from one commit.
+fn skipped_filters(lock: &Lock, source: &Path, keys: &[String]) -> Result<Vec<String>> {
+    let configured: BTreeSet<&str> = keys
         .iter()
-        .filter(|(_, property)| property != "required")
-        .map(|(name, _)| name.as_str())
+        .filter_map(|key| key.strip_prefix("filter.")?.rsplit_once('.'))
+        .filter(|(_, property)| *property != "required")
+        .map(|(name, _)| name)
         .collect();
+    // Most projects use no filter the user's Git runs; skip the listing then.
     if configured.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    // Git exits with 1 when no attribute file names a filter, and a project
-    // without a commit has none either.
-    let named = metadata(
+    let listed = metadata(
         lock,
         source,
         false,
         &[
             "--no-literal-pathspecs",
-            "grep",
-            "-h",
-            "-o",
-            "-E",
-            "filter=[^[:space:]]+",
-            commit,
+            "ls-files",
+            "-z",
             "--",
             ":(glob)**/.gitattributes",
         ],
-    )
-    .unwrap_or_default();
-    let named: BTreeSet<&str> = named
-        .split(|b| *b == b'\n')
-        .filter_map(|line| std::str::from_utf8(line).ok()?.strip_prefix("filter="))
-        .collect();
-    configured
-        .intersection(&named)
-        .map(|name| (*name).to_owned())
-        .collect()
+    )?;
+    let mut skipped = BTreeSet::new();
+    for raw in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let Some((path, info)) = entry(source, &relative(raw)?)? else {
+            continue;
+        };
+        if !info.is_file() || info.len() > 1024 * 1024 {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&admin_file(&path, 1024 * 1024)?).into_owned();
+        for line in text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+        {
+            for name in line
+                .split_whitespace()
+                .filter_map(|w| w.strip_prefix("filter="))
+            {
+                if let Some(name) = configured.get(name) {
+                    skipped.insert((*name).to_owned());
+                }
+            }
+        }
+    }
+    Ok(skipped.into_iter().collect())
 }
 
 // Native staging replaces repeated hash-object calls. Neither the real
@@ -1232,8 +1239,8 @@ impl Store {
         });
         let truncated = branches.len() > BRANCH_LIMIT;
         branches.truncate(BRANCH_LIMIT);
-        let filter_settings = filter_settings(&lock, &source, false)?;
-        let mut status_args = disabled(&filter_settings);
+        let filter_keys = filter_keys(&lock, &source, false)?;
+        let mut status_args = filter_overrides(&filter_keys);
         status_args.extend(args(&[
             "status",
             "--porcelain=v1",
@@ -1255,7 +1262,7 @@ impl Store {
             branches,
             truncated,
             uncommitted,
-            filters: unrun_filters(&lock, &source, &filter_settings, "HEAD"),
+            filters: skipped_filters(&lock, &source, &filter_keys)?,
         }))
     }
 
