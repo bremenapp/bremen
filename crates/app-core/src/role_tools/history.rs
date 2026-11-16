@@ -1,5 +1,6 @@
 //! Bounded, task-scoped evidence read directly from SQLite, without execution.
 //! With an `attempt_id`, `report_offset` pages through that call's full saved report by byte.
+//! A task's only session reads a note instead of the timeline it already holds.
 use crate::Store;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension};
@@ -58,6 +59,9 @@ impl History {
                 "next_report_offset":more.then_some(offset + text.len()),
                 "report":text,
             }))?);
+        }
+        if self.attempt_id.is_none() && self.offset == 0 && only_caller(store, task)? {
+            return page(&[], None, LONE);
         }
         // Each source retains its own identity. The cursor indexes this stable
         // source order; callers should read finished calls for a stable snapshot.
@@ -118,12 +122,35 @@ impl History {
             bytes += size;
             records.push(record);
         }
-        Ok(serde_json::to_string(&json!({
-            "records":records,"truncated":more,
-            "next_offset":more.then_some(self.offset + records.len()),
-            "scope":"Saved observations only; missing records are not evidence that an action did not occur."
-        }))?)
+        page(
+            &records,
+            more.then_some(self.offset + records.len()),
+            "Saved observations only; missing records are not evidence that an action did not occur.",
+        )
     }
+}
+
+const LONE: &str = "Only your session has worked on this task; your input already holds everything recorded. Read history after a role reports.";
+
+fn page(records: &[Value], next: Option<usize>, scope: &str) -> Result<String> {
+    Ok(serde_json::to_string(&json!({
+        "records":records,"truncated":next.is_some(),"next_offset":next,"scope":scope,
+    }))?)
+}
+
+/// The caller is the task's one attempt and no role call or saved command
+/// exists, so its own context already holds the record. Checkpoints do not
+/// count: the app saves one when the workspace is ready, before any session.
+/// Indexed checks run before the call list parse.
+fn only_caller(store: &Store, task: i64) -> Result<bool> {
+    Ok(store.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE task_id=?1)
+         AND NOT EXISTS(SELECT 1 FROM attempts WHERE task_id=?1 LIMIT 1 OFFSET 1)
+         AND NOT EXISTS(SELECT 1 FROM commands WHERE task_id=?1)
+         AND NOT EXISTS(SELECT 1 FROM orchestrations o,json_each(o.data,'$.calls') WHERE o.task_id=?1)",
+        [task],
+        |row| row.get(0),
+    )?)
 }
 
 fn clip(value: &mut Value, path: &str, limit: usize, cut: &mut Vec<String>) {
@@ -214,6 +241,46 @@ mod tests {
         }
         Ok(())
     }
+    /// An attempt row without an admitted provider run.
+    fn insert_attempt(store: &Store, id: i64, task: i64, role: &str) -> Result<()> {
+        let attempt = json!({"id":id,"task_id":task,"assignment":{
+            "model":{"provider":"openai","account":"fixture","product":"codex","model":"fixture"},
+            "role":role,"billing":"Subscription","writes_workspace":false},
+            "started_ms":0,"last_seq":0,"reason":"Fixture call"});
+        store.db.execute(
+            "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
+            params![id, task, attempt.to_string()],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_lone_session_reads_a_note_until_another_acts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let task = store.create_task("Fix the cart", &workspace)?;
+        let read = || -> Result<Value> {
+            Ok(serde_json::from_str(
+                &History::default().read(&store, task.id)?,
+            )?)
+        };
+        // The app saves a checkpoint when the workspace is ready.
+        store.db.execute(
+            "INSERT INTO checkpoints(task_id,data) VALUES(?1,?2)",
+            params![
+                task.id,
+                json!({"attempt_id":null,"progress":{"completed":[],"remaining":[]}}).to_string()
+            ],
+        )?;
+        insert_attempt(&store, 1, task.id, "orchestrator")?;
+        assert_eq!(read()?["records"], json!([]));
+        insert_attempt(&store, 2, task.id, "implementation")?;
+        assert!(!read()?["records"].as_array().unwrap().is_empty());
+        Ok(())
+    }
+
     #[test]
     fn scope_and_oversized_records_cannot_escape_the_budget() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -222,14 +289,7 @@ mod tests {
         std::fs::create_dir(&workspace)?;
         let task = store.create_task("Read this task", &workspace)?;
         let other = store.create_task("Another task", &workspace)?;
-        let attempt = json!({"id":42,"task_id":other.id,"assignment":{
-            "model":{"provider":"openai","account":"fixture","product":"codex","model":"fixture"},
-            "role":"review","billing":"Subscription","writes_workspace":false},
-            "started_ms":0,"last_seq":0,"reason":"Fixture call"});
-        store.db.execute(
-            "INSERT INTO attempts(id,task_id,data) VALUES(42,?1,?2)",
-            params![other.id, attempt.to_string()],
-        )?;
+        insert_attempt(&store, 42, other.id, "review")?;
         assert!(History {
             attempt_id: Some(42),
             ..History::default()
