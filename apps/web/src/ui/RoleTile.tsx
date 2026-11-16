@@ -107,6 +107,11 @@ function drawing(symbol: RoleSymbol): JSX.Element | null {
 // Product decision: in conversations and lists, marks are not solid ink. Role
 // marks draw in quiet gray with 1.1–1.8pt strokes, and the Lead mark is a brass
 // B on a soft tile with the same edge as role tiles.
+// A tile's corner for its size, shared by role and team tiles.
+export function tileRadius(size: number): number {
+  return size >= 28 ? 7 : size >= 22 ? 6 : 5;
+}
+
 // While a role works a thin arc travels around its tile; while the Lead
 // thinks or works its B's four parts part and gather like a breath. One motion
 // for whoever is working, and none for anyone else. With Reduce Motion both
@@ -114,7 +119,7 @@ function drawing(symbol: RoleSymbol): JSX.Element | null {
 export function RoleTile({ symbol, size = 28, working = false }: {
   symbol: RoleSymbol; size?: number; working?: boolean;
 }) {
-  const radius = size >= 28 ? 7 : size >= 22 ? 6 : 5;
+  const radius = tileRadius(size);
   const art = symbol === "compass" ? null : drawing(symbol);
   const lead = symbol === "compass";
   return (
