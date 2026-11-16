@@ -488,7 +488,16 @@ pub(super) fn failed(
         store.save_workflow(flow)?;
         store.ask_limit(flow, catalog, limit)
     } else {
-        Ok(Status::Paused(format!("{error:#}")))
+        Ok(Status::Paused(stopped_detail(error)))
+    }
+}
+
+/// What a stopped task shows. A connection failure is already a whole
+/// sentence with its remedy; anything else says execution stopped.
+pub(crate) fn stopped_detail(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<crate::providers::CompatibilityError>() {
+        Some(connection) => connection.to_string(),
+        None => format!("Execution stopped: {error:#}"),
     }
 }
 

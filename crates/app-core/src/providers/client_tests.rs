@@ -446,7 +446,7 @@ fn failed_execution_rechecks_keep_identity_and_settings_denials_and_update_the_r
                 });
             assert!(
                 format!("{error:#}").contains(if wrong_account {
-                    "signed-in account differs"
+                    "signed in to a different account"
                 } else {
                     reason
                 }),
@@ -651,7 +651,9 @@ fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<
             .err()
             .unwrap();
         assert!(
-            error.to_string().contains("signed-in account differs"),
+            error
+                .to_string()
+                .contains("signed in to a different account"),
             "{error:#}"
         );
         client.account = original;
@@ -869,20 +871,20 @@ fn a_sign_out_holds_until_its_account_passes_a_later_check() -> Result<()> {
         .unwrap()
         .clients
         .push(client.clone());
-    let account = Some(assignment.model.account.clone());
-    assert_eq!(project.store.signed_out_account(task.id)?, account);
+    let account = Some(assignment.model.account);
+    assert_eq!(project.store.sign_out(task.id)?, (true, account.clone()));
     // Neither does a later check that failed.
     {
         let mut connections = project.store.connections.write().unwrap();
         connections.clients[0].reject_connection("signed out".into())?;
     }
-    assert_eq!(project.store.signed_out_account(task.id)?, account);
+    assert_eq!(project.store.sign_out(task.id)?, (true, account));
     // A later passing check of the same account does.
     {
         let mut connections = project.store.connections.write().unwrap();
         connections.clients[0] = client.clone();
         connections.clients[0].connection_checked_at_ns = stopped_ns + 1;
     }
-    assert_eq!(project.store.signed_out_account(task.id)?, None);
+    assert_eq!(project.store.sign_out(task.id)?, (false, None));
     Ok(())
 }

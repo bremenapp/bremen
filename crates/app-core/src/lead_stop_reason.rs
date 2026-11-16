@@ -92,15 +92,17 @@ impl Store {
             .optional()?;
         raw.map(crate::store::decode).transpose()
     }
-    /// The account a signed-out Lead ran on, while the sign-out still holds:
-    /// None once that account passed a connection check after the Lead
-    /// stopped, so the task can go on from wherever the user reconnected.
-    pub(crate) fn signed_out_account(&self, task: i64) -> Result<Option<String>> {
+    /// Whether a signed-out Lead's sign-out still holds, and the account the
+    /// Lead ran on when one did. It lifts once that account passed a
+    /// connection check after the Lead stopped, so the task can go on from
+    /// wherever the user reconnected. A sign-out before any Lead ran holds
+    /// with no account.
+    pub(crate) fn sign_out(&self, task: i64) -> Result<(bool, Option<String>)> {
         if self.lead_stop_reason(task)? != Some(LeadStopReason::SignedOut) {
-            return Ok(None);
+            return Ok((false, None));
         }
         let Some(lead) = self.last_lead(task)? else {
-            return Ok(None);
+            return Ok((true, None));
         };
         let model = &lead.assignment.model;
         let stopped_ns =
@@ -115,7 +117,11 @@ impl Store {
                 && client.connection_error.is_none()
                 && client.connection_checked_at_ns > stopped_ns
         });
-        Ok((!signed_in_again).then(|| model.account.clone()))
+        Ok(if signed_in_again {
+            (false, None)
+        } else {
+            (true, Some(model.account.clone()))
+        })
     }
     pub(crate) fn clear_lead_error(&self, id: i64) -> Result<()> {
         self.db

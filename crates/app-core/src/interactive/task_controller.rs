@@ -428,10 +428,10 @@ impl TaskController {
         let stopped = !((state.running && !state.retrying_connection)
             || limit.is_some()
             || matches!(task.state, TaskState::Interrupted | TaskState::Completed));
-        let lead_account = if stopped {
-            store.signed_out_account(self.task_id)?
+        let (signed_out, lead_account) = if stopped {
+            store.sign_out(self.task_id)?
         } else {
-            None
+            (false, None)
         };
         Ok(Snapshot {
             session: self.session.clone(),
@@ -454,9 +454,7 @@ impl TaskController {
                 .then(|| store.lead_stop_reason(self.task_id))
                 .transpose()?
                 .flatten()
-                .filter(|reason| {
-                    *reason != crate::LeadStopReason::SignedOut || lead_account.is_some()
-                }),
+                .filter(|reason| *reason != crate::LeadStopReason::SignedOut || signed_out),
             lead_account,
             cancelling: state.cancelling,
             recovering: state.recovering,
@@ -1113,13 +1111,13 @@ impl TaskController {
                             flow::Status::Completed => "Task completed".into(),
                             flow::Status::Interrupted => "Task interrupted".into(),
                             flow::Status::AwaitingInput(_) => "Awaiting a response".into(),
-                            flow::Status::Paused(error) => format!("Execution stopped: {error}"),
+                            flow::Status::Paused(detail) => detail,
                             flow::Status::QuotaWait { reason, .. } => {
                                 format!("Usage limit wait stopped: {reason}")
                             }
                             flow::Status::Advanced => unreachable!(),
                         },
-                        Ok(Err(error)) => format!("Execution stopped: {error:#}"),
+                        Ok(Err(error)) => flow::stopped_detail(&error),
                         Err(_) => {
                             "The worker exited. Confirm termination before resuming the task."
                                 .into()
@@ -1391,7 +1389,7 @@ pub(super) fn run(
         )
         .unwrap_or_else(|error| {
             let _ = store.record_lead_error(task_id, &error);
-            flow::Status::Paused(format!("{error:#}"))
+            flow::Status::Paused(flow::stopped_detail(&error))
         });
         // Input can arrive after the last boundary check, including during a
         // completion transaction. Drain it only after the old owner has stopped.

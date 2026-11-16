@@ -183,7 +183,7 @@ fn unreadable_settings_do_not_publish_caps_or_admit_work() -> Result<()> {
         state
             .status
             .as_deref()
-            .is_some_and(|s| s.contains("Execution stopped:")),
+            .is_some_and(|s| s.contains("failed a required check")),
         "{state:?}"
     );
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
