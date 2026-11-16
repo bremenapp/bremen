@@ -81,6 +81,9 @@ pub(crate) enum FailureCause {
     SignedOut,
     Disconnected,
     Refused(Refusal),
+    /// The CLI did not run at all: its launcher is missing, broken or exits
+    /// before answering `--version`.
+    NotStarted,
     /// The CLI did not give the expected answer. An untested version may
     /// explain this, and so may a missing file: an older CLI may not write a
     /// schema file at all.
@@ -93,6 +96,9 @@ impl FailureCause {
         }
         if let Some(refusal) = error.downcast_ref::<Refusal>() {
             return Self::Refused(*refusal);
+        }
+        if error.is::<crate::providers::ConnectionLost>() {
+            return Self::Disconnected;
         }
         match error.downcast_ref::<crate::LeadStopReason>() {
             Some(crate::LeadStopReason::SignedOut) => return Self::SignedOut,
@@ -166,25 +172,50 @@ impl std::fmt::Display for CompatibilityError {
                 f,
                 "{name} has no included usage left. Connect again after the usage limit resets."
             ),
-            FailureCause::Disconnected | FailureCause::Unverified => {
-                write!(
-                    f,
-                    "{name} {} cannot connect because {} could not be verified.",
-                    self.version, self.feature
-                )?;
-                if self.version_may_explain() {
-                    write!(
-                        f,
-                        " Tested versions: {}.",
-                        self.provider.tested_versions().join(", ")
-                    )?;
+            FailureCause::NotStarted => write!(
+                f,
+                "{name} could not be started. Reinstall it, then connect again."
+            ),
+            FailureCause::Disconnected => {
+                write!(f, "{name} stopped responding. Connect again.")
+            }
+            FailureCause::Unverified => {
+                write!(f, "{name} ")?;
+                if self.version != "unknown" {
+                    write!(f, "{} ", self.version)?;
                 }
-                Ok(())
+                write!(f, "cannot connect because {} could not be verified.", self.feature)?;
+                // The remedy depends on which side is behind: an older CLI
+                // updates, a newer one waits for Bremen or installs the
+                // tested release. Bremen keeps no minimum version.
+                let tested = self.provider.tested_versions();
+                match self.version_may_explain().then(|| newer(&self.version, tested)).flatten() {
+                    Some(false) => write!(
+                        f,
+                        " Update {name} to {} or later, then connect again.",
+                        tested.join(", ")
+                    ),
+                    Some(true) => write!(
+                        f,
+                        " Bremen is tested with {name} {}. Install that version, then connect again.",
+                        tested.join(", ")
+                    ),
+                    None => write!(f, " Connect again."),
+                }
             }
         }
     }
 }
 impl std::error::Error for CompatibilityError {}
+
+/// Whether `version` is newer than every tested version, compared by dotted
+/// numbers. None when either side is not a plain dotted version.
+fn newer(version: &str, tested: &[&str]) -> Option<bool> {
+    let parse = |v: &str| -> Option<Vec<u64>> { v.split('.').map(|n| n.parse().ok()).collect() };
+    let version = parse(version)?;
+    let tested: Vec<Vec<u64>> = tested.iter().map(|v| parse(v)).collect::<Option<_>>()?;
+    Some(tested.iter().all(|t| &version > t))
+}
 
 pub(crate) struct Check {
     provider: Provider,
@@ -206,17 +237,24 @@ impl Check {
     /// approval, termination and write-stop confirmation, account identity and
     /// the model catalog. Failure refuses the connection with this feature name.
     pub fn require<T>(&self, feature: &'static str, result: Result<T>) -> Result<T> {
-        result.map_err(|error| {
-            CompatibilityError {
-                provider: self.provider,
-                version: self.version.clone(),
-                model_catalog: self.model_catalog.clone(),
-                feature,
-                cause: FailureCause::of(&error),
-                retryable: crate::LeadStopReason::retryable_error(&error),
-            }
-            .into()
-        })
+        result.map_err(|error| self.failure(feature, &error, FailureCause::of(&error)))
+    }
+
+    fn failure(
+        &self,
+        feature: &'static str,
+        error: &anyhow::Error,
+        cause: FailureCause,
+    ) -> anyhow::Error {
+        CompatibilityError {
+            provider: self.provider,
+            version: self.version.clone(),
+            model_catalog: self.model_catalog.clone(),
+            feature,
+            cause,
+            retryable: crate::LeadStopReason::retryable_error(error),
+        }
+        .into()
     }
 
     /// An optional capability: the connection proceeds without it and names
@@ -251,7 +289,15 @@ impl Check {
     pub fn version(provider: Provider, mut spec: ProcessCommand, workspace: &Path) -> Result<Self> {
         spec.args = vec!["--version".into()];
         let unknown = Self::new(provider, "unknown");
-        let output = unknown.require("CLI version metadata", output(spec, workspace))?;
+        // A CLI that cannot answer `--version` is broken or gone, whatever its
+        // version; only a stall keeps its own cause.
+        let output = output(spec, workspace).map_err(|error| {
+            let cause = match FailureCause::of(&error) {
+                FailureCause::Disconnected => FailureCause::Disconnected,
+                _ => FailureCause::NotStarted,
+            };
+            unknown.failure("CLI version metadata", &error, cause)
+        })?;
         let version = match provider {
             Provider::Codex => crate::codex::CliText::version(&output),
             Provider::Claude => crate::claude::CliText::version(&output),
@@ -424,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn tested_versions_appear_only_when_the_version_may_explain_the_failure() {
+    fn an_unverified_check_names_the_remedy_for_the_side_that_is_behind() {
         let message = |version: &str, error: anyhow::Error| {
             Check::new(Provider::Claude, version)
                 .require::<()>("account identity", Err(error))
@@ -441,23 +487,48 @@ mod tests {
                 message("2.1.305", error),
                 format!(
                     "Claude Code 2.1.305 cannot connect because account identity could not be verified. \
-                     Tested versions: {tested}."
+                     Update Claude Code to {tested} or later, then connect again."
                 )
             );
         }
+        assert_eq!(
+            message("9.0.0", anyhow::anyhow!("missing field")),
+            format!(
+                "Claude Code 9.0.0 cannot connect because account identity could not be verified. \
+                 Bremen is tested with Claude Code {tested}. Install that version, then connect again."
+            )
+        );
+        assert_eq!(
+            message(crate::claude::CLI_VERSION, anyhow::anyhow!("missing field")),
+            format!(
+                "Claude Code {} cannot connect because account identity could not be verified. Connect again.",
+                crate::claude::CLI_VERSION
+            )
+        );
         for error in [
             anyhow::anyhow!("pipe closed").context(crate::providers::ConnectionLost("closed")),
             std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
         ] {
             assert_eq!(
                 message("2.1.305", error),
-                "Claude Code 2.1.305 cannot connect because account identity could not be verified."
+                "Claude Code stopped responding. Connect again."
             );
         }
-        assert!(
-            !message(crate::claude::CLI_VERSION, anyhow::anyhow!("missing field"))
-                .contains("Tested versions")
+    }
+
+    #[test]
+    fn a_cli_that_does_not_run_is_not_blamed_on_its_version() -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let mut spec = ProcessCommand::new("/nonexistent/claude".into());
+        spec.args = Vec::new();
+        let error = Check::version(Provider::Claude, spec, workspace.path())
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Claude Code could not be started. Reinstall it, then connect again."
         );
+        Ok(())
     }
 
     #[test]
