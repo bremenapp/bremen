@@ -1804,6 +1804,46 @@ fn retirement_keeps_a_checkout_that_left_its_task_branch() -> Result<()> {
 }
 
 #[test]
+fn permanent_deletion_finishes_after_the_source_repository_moved() -> Result<()> {
+    for retired in [false, true] {
+        let mut p = Project::new();
+        let task = p.create();
+        if retired {
+            assert!(p.store.retire_git_workspace(task.id)?);
+        }
+        p.store.trash_task(task.id)?;
+        expire_trash(&p.store, task.id);
+        fs::rename(&p.source, p.root.path().join("moved"))?;
+        assert_eq!(p.store.purge_expired_tasks()?, Vec::<String>::new());
+        assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+        // A checkout that can no longer be checked for changes stays.
+        assert_eq!(task.workspace.join("tracked.txt").exists(), !retired);
+    }
+    Ok(())
+}
+
+#[test]
+fn permanent_deletion_unlocks_the_registration_of_a_checkout_it_leaves() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    fs::write(task.workspace.join("tracked.txt"), "uncommitted\n")?;
+    let locked = |p: &Project| {
+        String::from_utf8_lossy(&p.git(&["worktree", "list", "--porcelain"])).contains("\nlocked")
+    };
+    assert!(locked(&p));
+    p.store.trash_task(task.id)?;
+    expire_trash(&p.store, task.id);
+    assert!(p.store.purge_expired_tasks()?.is_empty());
+    assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+    assert!(!locked(&p));
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "uncommitted\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn trash_retains_nested_git_used_by_managed_and_external_worktrees() {
     let mut p = Project::new();
     let parent = p.create();

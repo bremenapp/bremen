@@ -2,8 +2,8 @@
 //! restore, pinned by hidden refs. They serve call diffs, restore, undo and ref
 //! cleanup.
 use super::workspace::{
-    args, diff_trees, entry, git, identity, load, metadata, oid, paths, relative, tree, validate,
-    without_filters, GitFiles, Lock,
+    args, diff_trees, entry, git, identity, load, metadata, oid, paths, relative,
+    source_repository_present, tree, validate, without_filters, GitFiles, Lock,
 };
 use crate::{
     store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
@@ -814,8 +814,11 @@ impl Store {
         let Some(workspace) = load(&self.db, task_id)? else {
             return Ok(());
         };
-        if workspace.worktree.is_none() {
-            return Ok(());
+        // Refs in a repository the user moved, deleted or replaced are out of
+        // reach; the records must not wait for them.
+        match &workspace.worktree {
+            Some(worktree) if source_repository_present(worktree)? => {}
+            _ => return Ok(()),
         }
         let repository = repository(&workspace)?;
         let directory = repository.to_str().context("Invalid Git directory path")?;

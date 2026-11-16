@@ -2086,6 +2086,47 @@ pub(super) fn retired_commit(lock: &Lock, value: &GitWorkspace) -> Result<(Strin
     Ok((commit, false))
 }
 
+/// Whether the repository the worktree belongs to is still at its recorded
+/// path. Once the user has moved, deleted or replaced it, its refs and its
+/// registration of the worktree are out of reach.
+pub(super) fn source_repository_present(worktree: &GitWorktree) -> Result<bool> {
+    match fs::symlink_metadata(&worktree.common_directory) {
+        Ok(info) => Ok(info.is_dir()
+            && (info.dev(), info.ino())
+                == (
+                    worktree.common_identity.device,
+                    worktree.common_identity.inode,
+                )),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Release the lock creation put on the registration. A failure is ignored:
+/// it may already be unlocked after an interrupted cleanup.
+fn unlock_worktree(lock: &Lock, directory: &Path, worktree: &GitWorktree) {
+    let mut unlock = args(&["--git-dir"]);
+    unlock.push(worktree.common_directory.as_os_str().to_owned());
+    unlock.extend(args(&["worktree", "unlock", "--"]));
+    unlock.push(directory.as_os_str().to_owned());
+    let _ = git(
+        lock,
+        &worktree.common_directory,
+        false,
+        &unlock,
+        None,
+        None,
+        1024,
+    );
+}
+
 pub(super) fn validate_removal_registration(value: &GitWorkspace) -> Result<()> {
     let worktree = value.worktree.as_ref().context("missing Git worktree")?;
     ensure!(
@@ -2108,8 +2149,22 @@ pub(super) fn validate_removal_registration(value: &GitWorkspace) -> Result<()> 
 }
 
 impl Store {
+    /// A checkout that stays after its records are gone becomes the user's, so
+    /// its registration is unlocked and plain `git worktree` commands work on it.
     pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<()> {
-        self.remove_owned_git_workspace(id, true).map(|_| ())
+        if self.remove_owned_git_workspace(id, true)? {
+            return Ok(());
+        }
+        let Some(value) = load(&self.db, id)? else {
+            return Ok(());
+        };
+        if let Some(worktree) = &value.worktree {
+            if source_repository_present(worktree)? && validate_removal_registration(&value).is_ok()
+            {
+                unlock_worktree(&Lock::acquire(self)?, &value.directory, worktree);
+            }
+        }
+        Ok(())
     }
 
     /// Remove a stopped, clean managed checkout. Branches and records survive.
@@ -2164,6 +2219,11 @@ impl Store {
             .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
         // Restoring recreates the branch here if the user deletes it meanwhile.
         let commit = || branch_commit(&lock, worktree).ok();
+        // Without its repository the checkout can be neither verified nor
+        // checked for changes. It stays, and the records may still go.
+        if !source_repository_present(worktree)? {
+            return Ok(false);
+        }
         if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
             value.checkout_commit = commit().or(value.checkout_commit);
             value.retired = true;
@@ -2226,21 +2286,9 @@ impl Store {
         }
         // Git removes the linked checkout and its own registration. Keep the
         // branch/objects in the user's shared repository; never prune globally.
+        unlock_worktree(&lock, &value.directory, worktree);
         let mut arguments = args(&["--git-dir"]);
         arguments.push(worktree.common_directory.as_os_str().to_owned());
-        let mut unlock = arguments.clone();
-        unlock.extend(args(&["worktree", "unlock", "--"]));
-        unlock.push(value.directory.as_os_str().to_owned());
-        // It may already be unlocked after an interrupted cleanup.
-        let _ = git(
-            &lock,
-            &worktree.common_directory,
-            false,
-            &unlock,
-            None,
-            None,
-            1024,
-        );
         arguments.extend(args(&["worktree", "remove", "--"]));
         arguments.push(value.directory.as_os_str().to_owned());
         git(
