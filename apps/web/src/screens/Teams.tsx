@@ -18,6 +18,7 @@ import { askName, confirm } from "../ui/Modal";
 import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
 import { Segments } from "../ui/Segments";
+import { tipped } from "../ui/tips";
 
 // Product decision: typing saves after a short pause.
 const SAVE_DELAY = 700;
@@ -169,7 +170,7 @@ function TeamRole({ model, team, custom, role, capabilities, record, remove }: {
         <Button tactile="plain" class="team-role-open" aria-expanded={open} onClick={() => setOpen(!open)}>
           <RoleTile symbol={role.definition.symbol} size={28} />
           <span class="team-role-name">{role.definition.name}</span>
-          {custom ? <span class="team-role-own" data-tip="Set for this team"><Icon name="pencil" size={12} /></span> : null}
+          {custom ? <span class="team-role-own" {...tipped("Set for this team")}><Icon name="pencil" size={12} /></span> : null}
         </Button>
         <span class="team-model-column">
           <ModelName model={custom?.run?.model ?? role.definition.model ?? null} />
@@ -356,7 +357,7 @@ function RecordNumbers({ totals }: { totals: CallTotals }) {
       {totals.failed ? <span class="red">{totals.failed} failed</span> : null}
       {totals.active_ms ? <span>{duration(totals.active_ms)}</span> : null}
       {totals.tokens != null ? (
-        <span data-tip={totals.tokens_incomplete ? "Some calls did not report tokens" : undefined}>
+        <span {...tipped(totals.tokens_incomplete ? "Some calls did not report tokens" : null)}>
           {tokenCount(totals.tokens)}{totals.tokens_incomplete ? "+" : ""} tokens
         </span>
       ) : null}

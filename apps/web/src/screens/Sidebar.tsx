@@ -16,6 +16,7 @@ import { confirm, dismiss, present } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { TeamTile } from "../ui/Who";
 import { composingKey } from "../ui/sendsOnReturn";
+import { tipped } from "../ui/tips";
 
 // The sidebar's remembered choices, kept in user defaults under the native
 // app's keys: when each finished task was last opened, and folded groups.
@@ -449,7 +450,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
                   <span class={`usage-popover-percent${isOver ? " over" : ""}`}>
                     {window.used_percent == null ? "–" : `${Math.round(window.used_percent)}%`}
                   </span>
-                  <span class="usage-popover-reset" data-tip={window.resets_ms != null ? `Resets ${stamp(window.resets_ms)}` : undefined}>
+                  <span class="usage-popover-reset" {...tipped(window.resets_ms != null ? `Resets ${stamp(window.resets_ms)}` : null)}>
                     {window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : ""}
                   </span>
                 </div>

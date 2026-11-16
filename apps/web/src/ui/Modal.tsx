@@ -1,8 +1,11 @@
 // One modal card at a time, drawn over the whole window. Clicking the backdrop
-// or pressing Escape dismisses it.
+// or pressing Escape dismisses it. While it shows, the window under it is
+// inert, so Tab and VoiceOver stay in the card; the card's default button (or
+// its first control) takes the focus, which goes back where it was after.
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Store, useStore } from "../app/store";
+import { controlsIn } from "./focus";
 import { ProductBadge } from "./ProductMark";
 import { composingKey } from "./sendsOnReturn";
 
@@ -104,6 +107,22 @@ export function askName(title: string, action: string, create: (name: string) =>
 
 export function ModalHost() {
   const card = useStore(modal, (s) => s.card);
+  const layer = useRef<HTMLDivElement>(null);
+  const shown = card !== null;
+  useLayoutEffect(() => {
+    const host = layer.current;
+    if (!shown || !host) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const under = [...(host.parentElement?.children ?? [])].filter((e): e is HTMLElement => e !== host && e instanceof HTMLElement);
+    for (const element of under) element.inert = true;
+    if (!host.contains(document.activeElement)) {
+      (host.querySelector<HTMLElement>("[data-default]") ?? controlsIn(host)[0])?.focus();
+    }
+    return () => {
+      for (const element of under) element.inert = false;
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [shown]);
   useEffect(() => {
     if (!card) return;
     const key = (event: KeyboardEvent) => {
@@ -124,7 +143,7 @@ export function ModalHost() {
   }, [card]);
   if (!card) return null;
   return (
-    <div class="modal-layer">
+    <div class="modal-layer" ref={layer}>
       <div class="modal-backdrop" onClick={dismiss} />
       <div class="modal-card" aria-modal="true">{card}</div>
     </div>

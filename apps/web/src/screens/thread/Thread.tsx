@@ -9,6 +9,7 @@ import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
 import { appliedRewind, byLead, FOLLOWING, rewound, replyAttempts, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
 import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
+import { controlsIn } from "../../ui/focus";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
 import { call, native } from "../../native/host";
@@ -18,7 +19,7 @@ import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
 import { QueuedView, Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
-import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, union, type Span } from "./window";
+import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, tabSpan, union, type Span } from "./window";
 
 // Product decision: a task opens on its latest 40 items, each page adds 40,
 // and returning to the end keeps the latest 40 again.
@@ -429,6 +430,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
       target.current = { id, by: "place", offset };
     }
     view.settle(element, anchor?.row.isConnected ? placeOf(anchor.row, element) - anchor.top : 0);
+    moveTab();
     if (thread.opened && items.length > 0 && !placed) setPlaced(true);
     frame();
     lightFinds();
@@ -484,6 +486,36 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
     };
   }, []);
 
+  // Tab from the last control in the drawn rows draws the next rows and moves
+  // into them; Shift-Tab from the first does the same above.
+  const tabbing = useRef<{ from: number; back: boolean } | null>(null);
+  const tab = (event: KeyboardEvent) => {
+    const inner = content.current;
+    if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey || !inner) return;
+    const back = event.shiftKey;
+    const stops = controls(inner);
+    if (stops.length === 0 || document.activeElement !== (back ? stops[0] : stops.at(-1))) return;
+    const { span, ids } = now.current;
+    const next = tabSpan(span, ids.length, back);
+    if (!next) return;
+    event.preventDefault();
+    tabbing.current = { from: back ? span.start : span.end - 1, back };
+    draw(next);
+  };
+  // After the rows are drawn: the first control past where Tab left off.
+  const moveTab = () => {
+    const going = tabbing.current;
+    const inner = content.current;
+    if (!going || !inner) return;
+    tabbing.current = null;
+    const { indexOf } = now.current;
+    const stop = controls(inner).filter((element) => {
+      const index = rowSpan(element, inner, indexOf)?.start;
+      return index !== undefined && (going.back ? index < going.from : index > going.from);
+    });
+    (going.back ? stop.at(-1) : stop[0])?.focus();
+  };
+
   const scrolled = () => {
     const element = scroller.current;
     if (!element) return;
@@ -505,7 +537,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
   return (
     <div class={`thread${covered ? " covered" : ""}`} inert={covered}>
       <FindBar task={task} matches={finds} focused={() => task.app.focused() === task && !coveredNow.current} reveal={reveal} repaint={repaint} />
-      <div class="thread-scroll" ref={scroller} onScroll={scrolled}
+      <div class="thread-scroll" ref={scroller} onScroll={scrolled} onKeyDown={tab}
         // The reader's own scroll ends a smooth move's claim on the view.
         onWheel={() => { heading.current = null; }} onPointerDown={() => { heading.current = null; }} style={{ opacity: placed ? 1 : 0 }}
         aria-label="Conversation"
@@ -640,6 +672,9 @@ function editable(element: Element | null): boolean {
   return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
     || (element instanceof HTMLElement && element.isContentEditable);
 }
+
+// The controls the keyboard reaches in the drawn rows, in order.
+const controls = (column: HTMLElement) => controlsIn(column, ":scope > .entry");
 
 // The item holding a node of the column, as a span of one.
 function rowSpan(node: Node | null, column: HTMLElement, indexOf: ReadonlyMap<string, number>): Span | null {

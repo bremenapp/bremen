@@ -274,7 +274,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
           }
         }}
       />
-      <span class="find-count">
+      <span class="find-count" role="status">
         {query.trim() ? (count.total ? `${count.current + 1} of ${count.total}` : "No results") : ""}
       </span>
     </div>

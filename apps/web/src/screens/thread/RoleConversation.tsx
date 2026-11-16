@@ -20,6 +20,7 @@ import { ApprovalText, BlockList } from "./blocks";
 import { RowContext, type RowState } from "./context";
 import { AuthorRow, UserBubble } from "./rows";
 import { ThreadScroll } from "./scroll";
+import { tipped } from "../../ui/tips";
 
 // A call whose entry leaves the loaded items is found again by its attempt,
 // loading the items around it; one that no longer exists goes back to the Lead.
@@ -322,7 +323,7 @@ function AttemptFilesView({ files, shown, open }: {
   return (
     <div class="attempt-files">
       {reason !== null ? (
-        <div class="changes-note" data-tip={reason}>{files.error === null ? "Changes not recorded" : "Couldn't load changes"}</div>
+        <div class="changes-note" {...tipped(reason, true)}>{files.error === null ? "Changes not recorded" : "Couldn't load changes"}</div>
       ) : files.diff ? (
         <>
           {files.diff.files.length === 0 ? <div class="changes-note">No changed files</div> : null}

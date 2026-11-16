@@ -27,6 +27,8 @@ import { autosize } from "../ui/messageBox";
 import { LimitCard } from "./LimitCard";
 import { useCanAct, useFocusedKey, useSheetDraft } from "./paneHooks";
 import type { TaskView } from "../app/taskView";
+import { announce } from "../ui/announce";
+import { tipped } from "../ui/tips";
 
 
 export function WaitSheet({ task }: { task: TaskView }) {
@@ -35,6 +37,8 @@ export function WaitSheet({ task }: { task: TaskView }) {
   const who = task.askingRole(s);
   const [{ key, collapsed }, change] = useSheetDraft(task);
   const setCollapsed = (on: boolean) => change((d) => { d.collapsed = on; });
+  // A new request is news to VoiceOver; the sheet itself appears silently.
+  useEffect(() => { if (key) announce(`${who.name} needs your answer`); }, [key]);
   return (
     <div class="wait-sheet">
       <button type="button" class="wait-head" onClick={() => setCollapsed(!collapsed)}
@@ -95,7 +99,7 @@ function SheetQuestion({ text: words }: { text: string }) {
   return <Copyable class="sheet-question selectable" text={words} />;
 }
 function SheetTitle({ children, tip }: { children: ComponentChildren; tip?: string }) {
-  return <div class="sheet-title" data-tip={tip}>{children}</div>;
+  return <div class="sheet-title" {...tipped(tip)}>{children}</div>;
 }
 
 // A row on the sheet: its number key, its words and the Recommended tag.

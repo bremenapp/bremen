@@ -171,8 +171,11 @@ export function ProviderMark({ provider, size = 6 }: { provider: string; size?: 
 export type Tactile = "row" | "ghost" | "solid" | "plain";
 export function Button(props: JSX.ButtonHTMLAttributes<HTMLButtonElement> & { tactile?: Tactile; tip?: string; children?: ComponentChildren }) {
   const { tactile = "row", tip, class: extra, children, ...rest } = props;
+  // The tip describes the button to VoiceOver too, unless its name already says it.
+  const describes = tip && tip !== rest["aria-label"] ? tip : undefined;
   return (
-    <button type="button" class={`tactile ${tactile}${extra ? ` ${extra}` : ""}`} data-tip={tip || undefined} {...rest}>
+    <button type="button" class={`tactile ${tactile}${extra ? ` ${extra}` : ""}`} data-tip={tip || undefined}
+      aria-description={describes} {...rest}>
       {children}
     </button>
   );

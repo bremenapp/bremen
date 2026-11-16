@@ -125,8 +125,14 @@ function markCalls(element: HTMLElement, links: CallLinks | null): void {
     const attempt = links ? citedAttempt(link.getAttribute("href")) : null;
     const call = attempt === null ? undefined : links?.calls.get(attempt);
     link.classList.toggle("call-missing", attempt === null);
-    if (attempt === null) link.removeAttribute("data-tip");
-    else link.setAttribute("data-tip", call ? `Open ${call.role}'s conversation` : "Open the role's conversation");
+    if (attempt === null) {
+      link.removeAttribute("data-tip");
+      link.removeAttribute("aria-description");
+    } else {
+      const tip = call ? `Open ${call.role}'s conversation` : "Open the role's conversation";
+      link.setAttribute("data-tip", tip);
+      link.setAttribute("aria-description", tip);
+    }
   }
 }
 
