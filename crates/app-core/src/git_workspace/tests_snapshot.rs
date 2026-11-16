@@ -435,6 +435,36 @@ fn files_the_users_own_git_ignores_stay_out_of_changes_snapshots_and_rewind() {
 }
 
 #[test]
+fn a_calls_changes_follow_the_projects_attributes_like_the_task_diff() {
+    let mut p = Project::new();
+    fs::write(p.source.join(".gitattributes"), "*.dat -diff\n").unwrap();
+    fs::write(p.source.join("table.dat"), "one\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "attributes"]);
+    let task = p.create();
+    let call = start(&mut p, &task, true);
+    fs::write(task.workspace.join("table.dat"), "two\n").unwrap();
+    finish(&mut p, &call);
+    // The project marks the file as not for diffing, so neither view shows
+    // its text. The retired task's diff reads the branch the same way.
+    let shown = |files: &[FileChange]| -> Vec<(String, Option<u64>, bool)> {
+        files
+            .iter()
+            .map(|f| (f.display_path.clone(), f.additions, f.patch.is_some()))
+            .collect()
+    };
+    let expected = [("table.dat".to_owned(), None, false)];
+    assert_eq!(shown(&p.store.git_diff(task.id).unwrap().files), expected);
+    assert_eq!(
+        shown(&p.store.attempt_diff(task.id, call.id).unwrap().files),
+        expected
+    );
+    git(&p, &task, &["commit", "-qam", "task change"]);
+    assert!(p.store.retire_git_workspace(task.id).unwrap());
+    assert_eq!(shown(&p.store.git_diff(task.id).unwrap().files), expected);
+}
+
+#[test]
 fn running_restore_and_undo_are_rejected_without_touching_files() {
     let mut p = Project::new();
     let task = p.create();

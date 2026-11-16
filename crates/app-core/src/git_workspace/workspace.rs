@@ -151,6 +151,11 @@ pub(super) fn diff_trees(
     overrides: &[OsString],
 ) -> Result<(Vec<FileChange>, Capture)> {
     let mut flags = overrides.to_vec();
+    // Outside a checkout Git finds no `.gitattributes`. Read the newer tree's,
+    // so a saved comparison marks the same files binary as the live diff.
+    if storage.is_none() {
+        flags.push(format!("--attr-source={}", commits.1).into());
+    }
     flags.extend(args(&[
         "diff",
         "--no-color",
