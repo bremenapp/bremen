@@ -420,10 +420,17 @@ fn files_the_users_own_git_ignores_stay_out_of_changes_snapshots_and_rewind() {
         "finder"
     );
     assert!(task.workspace.join(".idea/workspace.xml").exists());
-    // The fingerprint leaves them out too.
+    // The fingerprint and the `@` file list leave them out too.
     assert_eq!(
         crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap(),
         clean
+    );
+    let listed = crate::WorkspaceFiles::read(&task.workspace)
+        .unwrap()
+        .entries;
+    assert_eq!(
+        listed.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+        ["tracked.txt"]
     );
 }
 

@@ -492,9 +492,7 @@ pub(super) fn git_in(
             *cached = Some((directory.to_path_buf(), excludes));
         }
         if let Some((_, Some(excludes))) = &*cached {
-            let mut setting = OsString::from("core.excludesFile=");
-            setting.push(excludes);
-            command.arg("-c").arg(setting);
+            command.arg("-c").arg(excludes);
         }
     }
     if !matches!(context, GitContext::Source | GitContext::Fetch) {
