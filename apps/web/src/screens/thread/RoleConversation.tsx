@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
 } from "../../app/attemptFiles";
-import { clock, counted, modelTitle } from "../../app/format";
+import { counted, modelTitle } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
@@ -14,11 +14,11 @@ import { approvals, proseWords, steps, type ApprovalBlock } from "../../app/thre
 import type { ReviewBasis } from "../../app/review";
 import type { CommandRecord, FileChange, RunningCommandData as RunningCommand, ThreadRender, TrunkBlock, TrunkBranch } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
-import { Button, Copyable, CopyButton, Icon, IconAction, ProviderMark, Spinner, useNow } from "../../ui/common";
+import { Button, Copyable, CopyButton, Icon, IconAction, ProviderMark, Spinner } from "../../ui/common";
 import { FileRow } from "../../ui/FileRow";
 import { ApprovalText, BlockList } from "./blocks";
 import { RowContext, type RowState } from "./context";
-import { AuthorRow, UserBubble } from "./rows";
+import { AuthorRow, Elapsed, UserBubble } from "./rows";
 import { ThreadScroll } from "./scroll";
 import { tipped } from "../../ui/tips";
 
@@ -265,7 +265,7 @@ function ActionList({ rows, root, running }: {
               {state === "running" ? "Running" : "Ran"} <span class="mono">{record.command ?? "a command"}</span>
               {state === "unobserved" ? " until the call ended" : null}
             </span>
-            {started != null ? <CommandClock since={started} /> : null}
+            {started != null ? <Elapsed since={started} /> : null}
             {record.command ? <CopyButton text={() => record.command!} reveal /> : null}
           </div>
         );
@@ -292,11 +292,6 @@ function ApprovalLine({ answer }: { answer: ApprovalBlock }) {
 // A command the call ended before it reported is neither a success nor a failure.
 export function commandState(record: CommandRecord): "running" | "failed" | "unobserved" | "ran" {
   return record.running ? "running" : record.failed ? "failed" : record.unobserved ? "unobserved" : "ran";
-}
-
-function CommandClock({ since }: { since: number }) {
-  const now = useNow(1000);
-  return <span class="elapsed">{clock(now - since)}</span>;
 }
 
 // The call's files load again when its run, the task's session or the workflow moves on.

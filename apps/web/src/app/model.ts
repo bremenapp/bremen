@@ -13,11 +13,11 @@ import type {
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskRow, TaskViewReply,
-  TrashReply, UsageAccount, WorkspaceChanges, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
+  TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { SheetDraft, sheetKey } from "./sheet";
-import { basename, usageFresh } from "./format";
+import { basename, observedAt, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
@@ -62,8 +62,6 @@ export interface OlderTasks {
 export interface Detail {
   readonly title: string;
   readonly text: string;
-  // Set for the full diff, shown as colored patches instead of raw text.
-  readonly changes: WorkspaceChanges | null;
 }
 
 export interface AppState {
@@ -105,7 +103,7 @@ export interface AppState {
   readonly startNotices: Readonly<Record<number, string>>;
   readonly trash: TrashReply | null;
   readonly archive: ArchiveReply | null;
-  // A saved record or a task's changes, in a modal card over the window.
+  // A saved record, in a modal card over the window.
   readonly detail: Detail | null;
   // Accounts whose usage the core is reading, or that were just asked for.
   readonly usageAsked: readonly string[];
@@ -370,7 +368,7 @@ export class AppModel {
     const refreshing = this.refreshingUsage();
     const dues = this.usageAccounts()
       .filter((a) => !refreshing.has(usageKey(a.provider, a.account)))
-      .map((a) => this.usageDue(usageKey(a.provider, a.account), observedMS(this.savedUsage(a)), now));
+      .map((a) => this.usageDue(usageKey(a.provider, a.account), observedAt(this.savedUsage(a)), now));
     if (dues.length === 0) return null;
     return performance.now() + (Math.min(...dues) - now);
   }
@@ -393,7 +391,7 @@ export class AppModel {
     const refreshing = this.refreshingUsage();
     for (const [key, account] of keys) {
       if (refreshing.has(key)) continue;
-      const observed = observedMS(usages.find((u) => usageKey(u.provider, u.account) === key));
+      const observed = observedAt(usages.find((u) => usageKey(u.provider, u.account) === key));
       if (!force && this.usageDue(key, observed, now) > now) continue;
       this.usageRequested.set(key, now);
       this.set({ usageAsked: [...this.s.usageAsked, key] });
@@ -780,9 +778,7 @@ export class AppModel {
   }
   // A pane's error shows under the focused pane; one line serves the window.
   failed(error: unknown, formError?: (message: string) => void): void {
-    const failure = error instanceof NativeFailure ? error : new NativeFailure(message(error));
-    if (formError) formError(failure.message);
-    else this.set({ error: failure.message, errorOpensSettings: failure.detail.folderAccess !== undefined });
+    showFailure(error, (patch) => this.set(patch), formError);
   }
   dismissError(): void {
     this.set({ error: null, errorOpensSettings: false });
@@ -1344,10 +1340,6 @@ export function restoreText(status: WorkspaceRestoreStatus): string {
   if (restoreFailed(status)) return `Rewind ${point} unfinished`;
   if (status.checkpoint.workspace_snapshot?.phase === "undo") return `Rewind ${point} undone`;
   return `Files rewound ${point}${calls}`;
-}
-function observedMS(usage: ProviderUsage | undefined): number | null {
-  if (!usage || usage.windows.length === 0) return null;
-  return Math.max(...usage.windows.map((w) => w.observed_ms));
 }
 // A window past its reset time has started over: until the next read, the
 // figure saved before the reset would overstate it, so it reads as empty.

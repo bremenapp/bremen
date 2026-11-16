@@ -2,7 +2,7 @@
 // list by folder with No folder last, and the usage gauges at the bottom.
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { capitalized, countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
+import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { shownTasks, sidebarGroups, TASK_KEYS } from "../app/taskOrder";
@@ -324,7 +324,7 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
           return (
             // An old read fades instead of passing for the current value.
             <div key={`${reading.provider}/${reading.account}`} class="usage-provider"
-              style={{ opacity: usageStale(observed(reading)) ? 0.45 : 1 }}
+              style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}
               aria-label={model.usageName(reading)}>
               <div class="usage-line">
                 <ProviderMark provider={reading.provider} size={7} />
@@ -352,9 +352,6 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
   );
 }
 
-function observed(usage: ProviderUsage): number | null {
-  return usage.windows.length ? Math.max(...usage.windows.map((w) => w.observed_ms)) : null;
-}
 // At its saved cap, or used up.
 function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
   if (window.used_percent == null) return false;
@@ -425,7 +422,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
   return (
     <div class="usage-popover">
       {usage.map((reading) => {
-        const seenAt = observed(reading);
+        const seenAt = observedAt(reading);
         return (
           <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
             <div class="usage-popover-head">

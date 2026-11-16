@@ -15,7 +15,7 @@ import type {
 import { effortForModel } from "./effort";
 import { sameModel } from "./format";
 import {
-  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed,
+  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, showFailure,
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
 import { newPanel, type Panel, type PanelState } from "./pane";
@@ -486,14 +486,13 @@ export class TaskView {
     this.loadChanges(value.control.session);
   }
   failed(error: unknown, formError?: (message: string) => void): void {
-    const failure = error instanceof NativeFailure ? error : new NativeFailure(message(error));
+    const failure = showFailure(error, (patch) => this.set(patch), formError);
+    // A reply that is not the view's own: the view reattaches.
     if (failure.detail.invalidResponse) {
       this.needsReattach = true;
       this.set({ connected: false });
       this.requestRefresh();
     }
-    if (formError) formError(failure.message);
-    else this.set({ error: failure.message, errorOpensSettings: failure.detail.folderAccess !== undefined });
   }
   dismissError(): void {
     this.set({ error: null, errorOpensSettings: false });
@@ -955,20 +954,7 @@ export class TaskView {
     const control = this.s.control;
     if (!this.canAct() || !control) return;
     this.submit(requests.reference(this.id, control.session, reference), {},
-      (text) => this.app.showDetail({ title: "Saved run evidence", text, changes: null }));
-  }
-  // The panel already holds the task's changes; asking again could be dropped
-  // while another request runs, leaving the button without an answer.
-  diff(): void {
-    const { changes, control } = this.s;
-    if (changes) {
-      this.app.showDetail({ title: "Task changes", text: "", changes });
-      return;
-    }
-    if (!this.canAct() || !control) return;
-    this.submit(requests.diff(this.id, control.session), {}, (value) => {
-      this.app.showDetail({ title: "Task changes", text: "", changes: value.updating === true ? (this.s.changes ?? value) : value });
-    });
+      (text) => this.app.showDetail({ title: "Saved run evidence", text }));
   }
   refreshPlan(): void {
     call(requests.taskPlan(this.id)).then((plan) => { if (!this.closed) this.set({ taskPlan: plan }); }, () => {});
