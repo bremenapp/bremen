@@ -213,6 +213,13 @@ impl std::fmt::Display for CompatibilityError {
 }
 impl std::error::Error for CompatibilityError {}
 
+/// Whether a connection check failed because the CLI stopped answering, which
+/// one more try usually clears, rather than for a reason the user must fix.
+#[must_use]
+pub fn connection_stalled(error: &anyhow::Error) -> bool {
+    FailureCause::of(error) == FailureCause::Disconnected
+}
+
 /// Whether `version` is newer than every tested version, compared by dotted
 /// numbers. None when either side is not a plain dotted version.
 fn newer(version: &str, tested: &[&str]) -> Option<bool> {

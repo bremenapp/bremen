@@ -219,19 +219,33 @@ impl Connection {
                     "Account connection cancelled"
                 );
                 let mut store = Store::open(&database)?;
-                let discovery =
-                    client.discover_with_progress(&mut store, &pending.workspace, &mut |stage| {
-                        let mut guard = state
-                            .lock()
-                            .expect("Shared state must not be used after a panicking update");
-                        let snapshot = guard
-                            .get_mut(&provider)
-                            .expect("The connection snapshot exists until its worker is joined");
-                        snapshot.stage = stage;
-                        snapshot.stages.push(stage);
-                        drop(guard);
-                        crate::bridge::changed();
-                    });
+                let mut progress = |stage| {
+                    let mut guard = state
+                        .lock()
+                        .expect("Shared state must not be used after a panicking update");
+                    let snapshot = guard
+                        .get_mut(&provider)
+                        .expect("The connection snapshot exists until its worker is joined");
+                    snapshot.stage = stage;
+                    snapshot.stages.push(stage);
+                    drop(guard);
+                    crate::bridge::changed();
+                };
+                let mut discovery =
+                    client.discover_with_progress(&mut store, &pending.workspace, &mut progress);
+                // A CLI that stalls once usually answers the next time; try
+                // once more before showing the user a failure.
+                if discovery
+                    .as_ref()
+                    .is_err_and(app_core::providers::connection_stalled)
+                    && !cancelled.load(Ordering::Acquire)
+                {
+                    discovery = client.discover_with_progress(
+                        &mut store,
+                        &pending.workspace,
+                        &mut progress,
+                    );
+                }
                 ensure!(
                     !cancelled.load(Ordering::Acquire),
                     "Account connection cancelled"

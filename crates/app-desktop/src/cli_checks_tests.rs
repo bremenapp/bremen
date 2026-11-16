@@ -207,7 +207,10 @@ fn a_cli_that_stopped_running_fails_the_launch_check_instead_of_skipping_it() ->
     // The saved launcher is still there but no longer runs.
     fs::remove_file(&executable)?;
     fs::write(&executable, "#!/bin/sh\nexit 1\n")?;
-    fs::set_permissions(&executable, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    fs::set_permissions(
+        &executable,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )?;
     let mut host = AppHost::open(p.root.path())?;
     until(&mut host, |host, _| {
         !host.cli_checks.busy() && !host.cli_checks.rows.is_empty()

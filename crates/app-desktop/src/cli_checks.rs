@@ -215,7 +215,17 @@ impl Checks {
                         if let Some(policy) = &policy {
                             store.set_metadata_policy(policy.clone());
                         }
-                        match client.discover(&mut store, &workspace) {
+                        // One more try for a CLI that stalled, as a user check does.
+                        let discovery = match client.discover(&mut store, &workspace) {
+                            Err(error)
+                                if app_core::providers::connection_stalled(&error)
+                                    && !cancelled.load(Ordering::Acquire) =>
+                            {
+                                client.discover(&mut store, &workspace)
+                            }
+                            result => result,
+                        };
+                        match discovery {
                             Ok(discovery) => {
                                 let mut updated = client.clone();
                                 match updated.accept_discovery(&discovery) {

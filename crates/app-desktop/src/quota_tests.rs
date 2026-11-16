@@ -732,3 +732,37 @@ fn new_codex_periods_keep_settings_and_enforce_the_provider_limit() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn a_launch_check_that_stalls_once_tries_again_before_it_fails() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    host.cli_checks.stop();
+    let mut next = host.settings.clone();
+    next.runtime.clients[0].connection_evidence = None;
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    p.mode(FixtureProvider::Codex, "pause-model-list-once")?;
+    host.cli_checks.reset_started();
+    host.check_cli_versions();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while host.cli_checks.busy() {
+        ensure!(Instant::now() < deadline, "The launch check did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+        host.dispatch(Request::Home { before: None })?;
+    }
+    host.finish_cli_checks()?;
+    let client = &host.settings.runtime.clients[0];
+    assert!(client
+        .executable
+        .parent()
+        .unwrap()
+        .join("paused-once")
+        .exists());
+    assert!(
+        client.connection_error.is_none(),
+        "{:?}",
+        client.connection_error
+    );
+    assert!(client.has_current_evidence());
+    Ok(())
+}
