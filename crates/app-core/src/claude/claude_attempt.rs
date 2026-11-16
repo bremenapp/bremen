@@ -608,7 +608,8 @@ impl ClaudeDiscovery {
         )?;
         ensure!(
             client.account.as_deref() == Some(&account),
-            "The signed-in account differs from the registered account. Check the connection."
+            "{}",
+            Provider::Claude.changed_account()
         );
         // Hook isolation during metadata reads is optional, as in full discovery.
         let _ = check

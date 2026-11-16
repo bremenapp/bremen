@@ -398,7 +398,8 @@ impl CodexDiscovery {
         )?;
         ensure!(
             client.account.as_deref() == Some(&account),
-            "The signed-in account differs from the registered account. Check the connection."
+            "{}",
+            Provider::Codex.changed_account()
         );
         // Account, billing and user configuration can change without a new executable.
         let usage = wire.call("account/rateLimits/read", json!({}), metadata_event)?;

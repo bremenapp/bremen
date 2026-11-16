@@ -419,7 +419,12 @@ fn resolve(
     candidates
         .into_iter()
         .find(|p| executable(p))
-        .with_context(|| format!("Could not find the {name} CLI. Install it, then try again."))
+        .with_context(|| {
+            format!(
+                "Could not find {}. Install it, then connect again.",
+                provider.properties().cli_name
+            )
+        })
 }
 pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Result<PathBuf> {
     resolve(

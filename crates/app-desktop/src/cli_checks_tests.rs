@@ -109,7 +109,7 @@ fn cli_checks_preserves_account_mismatch_from_checks_and_reconnection() -> Resul
         .required_error
         .as_deref()
         .unwrap()
-        .contains("signed-in account differs"));
+        .contains("signed in to a different account"));
     assert_eq!(host.cli_checks.rows[0].recovery.account, client.account);
 
     // The explicit connection path records the same plain account-check error.
