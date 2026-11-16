@@ -113,6 +113,9 @@ export function modelSections(
 }
 
 const FILTER_FROM = 8;
+const MAX_ROWS_HEIGHT = 360;
+// Product decision: below this many pixels of rows, the list opens above the button instead.
+const MIN_ROWS_HEIGHT = 200;
 
 // Drawn once at the root of the window; shows the chooser that is open.
 export function ChooserHost() {
@@ -141,11 +144,19 @@ function ChoiceList({ open }: { open: Open }) {
   );
   const list = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
-  // Under the button, or above it when the window has no room below.
+  const rowsRef = useRef<HTMLDivElement>(null);
+  // Under the button, so it never covers what is above the button; a long list
+  // scrolls in the room below. Above only when that room is too short.
   const [top, setTop] = useState(open.anchor.bottom + 6);
+  const [rowsHeight, setRowsHeight] = useState(MAX_ROWS_HEIGHT);
   useLayoutEffect(() => {
     const height = list.current?.getBoundingClientRect().height ?? 0;
-    if (open.anchor.bottom + 6 + height > window.innerHeight - 8) setTop(Math.max(8, open.anchor.top - 6 - height));
+    const rows = rowsRef.current?.offsetHeight ?? 0;
+    const overflow = open.anchor.bottom + 6 + height - (window.innerHeight - 8);
+    if (overflow > 0) {
+      if (rows - overflow >= MIN_ROWS_HEIGHT) setRowsHeight(rows - overflow);
+      else setTop(Math.max(8, open.anchor.top - 6 - height));
+    }
     (field.current ?? list.current)?.focus();
   }, []);
   // The current choice is in view when the list opens, and the keyboard's or
@@ -185,8 +196,11 @@ function ChoiceList({ open }: { open: Open }) {
       close();
     }
   };
-  // Centered on the button, kept inside the window.
-  const left = Math.min(Math.max(8, open.anchor.left + open.anchor.width / 2 - open.width / 2), window.innerWidth - open.width - 8);
+  // Starts at the button's left edge, as a menu does; ends at its right edge
+  // when that would leave the window.
+  const left = open.anchor.left + open.width <= window.innerWidth - 8
+    ? open.anchor.left
+    : Math.max(8, open.anchor.right - open.width);
   return (
     <div class="chooser" style={{ left, top, width: open.width }} onKeyDown={keys} ref={list} tabIndex={-1} role="listbox">
       {filters ? (
@@ -195,7 +209,7 @@ function ChoiceList({ open }: { open: Open }) {
           <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => setQuery(e.currentTarget.value)} />
         </label>
       ) : null}
-      <div class="chooser-rows" style={{ maxHeight: 360 }}>
+      <div class="chooser-rows" ref={rowsRef} style={{ maxHeight: rowsHeight }}>
         {shown.map((section, index) => (
           <div key={section.title ?? index}>
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}

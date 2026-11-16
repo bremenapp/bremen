@@ -8,7 +8,7 @@ import { showDialog } from "../ui/Modal";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
 import { RoleTile } from "../ui/RoleTile";
-import { AutoChip, ModelLabel, RoleChip, TeamChip, TeamGlyph } from "../ui/Who";
+import { AutoChip, ModelLabel, RoleChip, TeamChip, TeamTile } from "../ui/Who";
 import { ProductMark } from "../ui/ProductMark";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -68,7 +68,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
     {
       title: "Teams",
       choices: teams.map((t) => ({
-        id: `team-${t.reference.id}`, title: t.config.name, leading: <TeamGlyph />, note: teamMembers(t.config),
+        id: `team-${t.reference.id}`, title: t.config.name, leading: <TeamTile size={22} />, note: teamMembers(t.config),
         selected: who.kind === "team" && who.id === t.reference.id,
         pick: () => model.setNewChoice({ kind: "team", id: t.reference.id }),
       })),
