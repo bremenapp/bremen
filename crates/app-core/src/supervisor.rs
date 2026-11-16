@@ -467,11 +467,8 @@ fn group_stopped(pgid: i32, observed: &[Observed], pinned_terminal: Option<i32>)
     }
     Ok(true)
 }
-fn refresh(
-    store: &mut Store,
-    record: &mut ProcessRecord,
-    child: Option<&Child>,
-) -> Result<Vec<Observed>> {
+/// The record's group as the kernel reports it now. Writes nothing.
+fn observe_group(record: &ProcessRecord, child: Option<&Child>) -> Result<Vec<Observed>> {
     // libproc may omit an exited leader, even while waitid(WNOWAIT) proves it
     // is our unreaped child. The original runtime can still pin that PID; a
     // restarted runtime cannot and must use a persisted live member instead.
@@ -507,6 +504,17 @@ fn refresh(
                 .any(|p| p.identity == *leader || record.members.contains(&p.identity)),
         "process group ownership cannot be established"
     );
+    Ok(members)
+}
+
+/// Observe the group and keep its members in the record. Only the run's own
+/// supervisor, or a recovery that holds its claim, saves the record.
+fn refresh(
+    store: &mut Store,
+    record: &mut ProcessRecord,
+    child: Option<&Child>,
+) -> Result<Vec<Observed>> {
+    let members = observe_group(record, child)?;
     let mut identities: Vec<_> = members.iter().map(|p| p.identity.clone()).collect();
     identities.sort_by_key(|p| (p.pid, p.started_seconds, p.started_microseconds));
     if record.members != identities {
@@ -574,12 +582,15 @@ fn report_signal_error(
     result
 }
 
-pub(crate) fn owned_members(store: &mut Store, attempt_id: i64) -> Result<Vec<ProcessIdentity>> {
+/// A running attempt's live group members other than its leader. It reads
+/// from any connection and saves nothing: the record belongs to the run's
+/// supervisor, and a copy read here can be older than what that has saved.
+pub(crate) fn owned_members(store: &Store, attempt_id: i64) -> Result<Vec<ProcessIdentity>> {
     let attempt = store.attempt(attempt_id)?;
     if attempt.ended_ms.is_some() {
         return Ok(Vec::new());
     }
-    let Some(mut record) = store.process(attempt_id)? else {
+    let Some(record) = store.process(attempt_id)? else {
         return Ok(Vec::new());
     };
     if !matches!(
@@ -593,7 +604,7 @@ pub(crate) fn owned_members(store: &mut Store, attempt_id: i64) -> Result<Vec<Pr
         .as_ref()
         .context("missing group identity")?
         .pid;
-    Ok(refresh(store, &mut record, None)?
+    Ok(observe_group(&record, None)?
         .into_iter()
         .filter(|p| !p.zombie && p.identity.pid != leader)
         .map(|p| p.identity)
