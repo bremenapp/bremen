@@ -775,6 +775,10 @@ export const ProviderConnectionInfo = obj({
   provider: str,
   usage_provider: str,
   display_name: str,
+  // The CLI's own name ("Claude Code") and the command that signs it in,
+  // for messages that send the user to a terminal.
+  cli_name: str,
+  login_command: str,
   brand_key: str,
   model_menu_order: int,
   multiple_accounts: bool,

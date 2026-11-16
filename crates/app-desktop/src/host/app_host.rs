@@ -736,6 +736,8 @@ impl AppHost {
                 "provider": provider,
                 "usage_provider": provider.identity().0,
                 "display_name": provider.properties().display_name,
+                "cli_name": provider.properties().cli_name,
+                "login_command": provider.login_command(),
                 "brand_key": provider.properties().brand_key,
                 "model_menu_order": provider.properties().model_menu_order,
                 "multiple_accounts": provider.properties().multiple_accounts,

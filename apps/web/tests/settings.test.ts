@@ -264,7 +264,7 @@ test("caps for several accounts save one after another, even with the window hid
 test("provider names, usage IDs, order and colors come from the host, and leave with it", async () => {
   const host = quiet(setup());
   const connection = (provider: string, usage: string, name: string, brand: string, order: number) => ({
-    provider, usage_provider: usage, display_name: name, brand_key: brand, model_menu_order: order,
+    provider, usage_provider: usage, display_name: name, cli_name: name, login_command: "new login", brand_key: brand, model_menu_order: order,
     multiple_accounts: true, executable: null, inheritance: [],
   });
   const data = home({ connections: [connection("new-cli", "new-vendor", "New provider", "new-brand", 0)] });
