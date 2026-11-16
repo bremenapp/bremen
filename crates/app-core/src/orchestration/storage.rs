@@ -46,6 +46,38 @@ pub(super) fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     Ok(task)
 }
 
+/// The saved workflow is newer than the copy being saved.
+#[derive(Debug)]
+struct Stale;
+impl std::fmt::Display for Stale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("orchestration changed; reload before dispatch")
+    }
+}
+impl std::error::Error for Stale {}
+
+/// Save the running worker's copy. A Stop that found no execution to stop
+/// saves the cancellation itself, ahead of that copy; the worker then keeps
+/// what its run recorded and takes the Stop instead of failing as changed.
+pub(super) fn update_running(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
+    let Err(error) = update(db, flow) else {
+        return Ok(());
+    };
+    if !error.is::<Stale>() {
+        return Err(error);
+    }
+    let saved = read(db, flow.task_id)?.context("workflow disappeared")?;
+    if store::task(db, flow.task_id)?.state != TaskState::Interrupted
+        || !matches!(saved.active, Some(ActiveStep::Cancelled))
+    {
+        return Err(error);
+    }
+    flow.revision = saved.revision;
+    flow.workspace_conflict = saved.workspace_conflict;
+    flow.discard_waiting();
+    update(db, flow)
+}
+
 pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
     let next = flow
         .revision
@@ -57,7 +89,7 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
             "UPDATE orchestrations SET revision=?2,data=?3 WHERE task_id=?1 AND revision=?4",
             params![flow.task_id, next, store::encode(flow)?, flow.revision]
         )? == 1,
-        "orchestration changed; reload before dispatch"
+        Stale
     );
     flow.revision = next;
     store::audit(
@@ -161,14 +193,14 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = store::task(&tx, task_id)?;
+        let mut recovered = None;
         if let Some((revision, _)) = expected {
+            let flow = read(&tx, task_id)?.context("missing recovery workflow")?;
             ensure!(
-                read(&tx, task_id)?
-                    .context("missing recovery workflow")?
-                    .revision
-                    == revision,
+                flow.revision == revision,
                 "The task execution record changed. Reload it."
             );
+            recovered = Some(flow);
         }
         if allow_completed {
             if let Some(mut question) = crate::limits::read(&tx, task_id)? {
@@ -232,9 +264,17 @@ impl Store {
             tx.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
             flow.workspace_conflict = None;
             flow.active = Some(ActiveStep::Cancelled);
+            flow.discard_waiting();
             update(&tx, &mut flow)?;
             store::state(&tx, task_id, TaskState::Interrupted)?;
             store::audit(&tx, task_id, None, "user_cancelled", &())?;
+        }
+        // A live worker owns the saved workflow and discards what waited when
+        // it stops. A recovered run has no worker, so it is done here.
+        if let Some(mut flow) = recovered {
+            if flow.discard_waiting() {
+                update(&tx, &mut flow)?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -310,6 +350,7 @@ impl Store {
         crate::messages::cancel_outstanding(&tx, flow.task_id)?;
         let mut cancelled = flow.clone();
         cancelled.active = Some(ActiveStep::Cancelled);
+        cancelled.discard_waiting();
         update(&tx, &mut cancelled)?;
         store::state(&tx, flow.task_id, TaskState::Interrupted)?;
         store::audit(&tx, flow.task_id, None, "user_cancelled", &())?;
@@ -350,7 +391,7 @@ impl Store {
             store::workspace_free(&tx, &task.workspace)?;
         }
         flow.checkpoint = store::latest_checkpoint(&tx, task.id)?.map(|c| c.id);
-        update(&tx, flow)?;
+        update_running(&tx, flow)?;
         tx.commit()?;
         Ok(())
     }

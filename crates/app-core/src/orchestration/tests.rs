@@ -173,6 +173,11 @@ impl Fixture {
             .as_ref()
             .map(|turn| turn.request.instructions.as_str())
     }
+    fn queue_work_call(&mut self, parent: i64) -> Result<()> {
+        let request = self.request()?;
+        self.flow.queued.push(QueuedCall { request, parent });
+        self.store.save_workflow(&mut self.flow)
+    }
 }
 fn stopped() -> StopEvidence {
     StopEvidence {
@@ -1065,6 +1070,92 @@ fn a_message_waiting_for_its_running_call_does_not_compare_the_files() -> Result
         .unwrap()
         .workspace_conflict
         .is_some());
+    Ok(())
+}
+
+#[test]
+fn a_stop_with_nothing_running_discards_what_waited_to_start() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let (parent, call) = f.finished_call()?;
+    // A worker that ended on an error leaves both saved.
+    f.store.send_message_to(task, "one", "First", call)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    f.queue_work_call(parent)?;
+    f.store.send_message(task, "later", "Also this")?;
+    f.store.cancel_task(task)?;
+    let saved = f.store.workflow(task)?.unwrap();
+    assert!(saved.queued.is_empty() && saved.direct.is_none());
+    assert_eq!(f.store.task(task)?.state, TaskState::Interrupted);
+    Ok(())
+}
+
+#[test]
+fn a_stop_keeps_a_direct_turn_whose_start_was_tried() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let (_, call) = f.finished_call()?;
+    f.store.send_message_to(task, "one", "First", call)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    f.flow.direct.as_mut().unwrap().attempted = true;
+    f.store.save_workflow(&mut f.flow)?;
+    f.store.send_message(task, "later", "Also this")?;
+    f.store.cancel_task(task)?;
+    assert_eq!(
+        f.store
+            .workflow(task)?
+            .unwrap()
+            .direct
+            .map(|turn| turn.request.instructions),
+        Some("First".into()),
+        "Its delivery is not known, so only the user retries or replaces it"
+    );
+    Ok(())
+}
+
+#[test]
+fn stopping_a_run_left_by_a_closed_app_discards_its_queued_work_calls() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    f.reload()?;
+    f.queue_work_call(parent.id)?;
+    // No worker runs it any more: the app was closed by force.
+    let revision = f.store.workflow(task)?.unwrap().revision;
+    f.store.cancel_recovered_task(
+        task,
+        revision,
+        crate::ProcessOwner::Attempt {
+            attempt_id: parent.id,
+        },
+    )?;
+    assert!(f.store.workflow(task)?.unwrap().queued.is_empty());
+    assert_eq!(
+        f.store.attempt(parent.id)?.stop_requested,
+        Some(Outcome::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_worker_save_after_a_stop_that_found_nothing_running_takes_the_stop() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    // The worker is about to start the Lead; no execution exists yet.
+    f.store.claim_workflow(&mut f.flow)?;
+    let mut app = Store::open(&f.store.path)?;
+    app.cancel_task(task)?;
+    // What the worker's run recorded is kept under that Stop.
+    f.flow.title = Some("Kept".into());
+    f.flow.active = None;
+    f.store.save_workflow(&mut f.flow)?;
+    let saved = f.store.workflow(task)?.unwrap();
+    assert_eq!(saved.title.as_deref(), Some("Kept"));
+    assert_eq!(f.store.task(task)?.state, TaskState::Interrupted);
+    // Any other newer save still refuses the worker's older copy.
+    let mut stale = f.flow.clone();
+    app.resume_workflow(task, saved.revision)?;
+    assert!(f.store.save_workflow(&mut stale).is_err());
     Ok(())
 }
 #[test]

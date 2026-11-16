@@ -222,6 +222,17 @@ impl Workflow {
     pub(super) fn direct_waiting(&self) -> bool {
         self.direct.as_ref().is_some_and(|turn| !turn.attempted)
     }
+    /// A full Stop discards what was accepted and has not started: the
+    /// queued work calls and a direct turn still waiting to run. Returns
+    /// whether anything was discarded.
+    pub(super) fn discard_waiting(&mut self) -> bool {
+        let waited = !self.queued.is_empty() || self.direct_waiting();
+        self.queued.clear();
+        if self.direct_waiting() {
+            self.direct = None;
+        }
+        waited
+    }
     /// The open question's detail for the conversation history.
     pub(super) fn question_detail(&self) -> String {
         self.team_proposal.as_ref().map_or_else(

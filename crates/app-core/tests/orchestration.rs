@@ -19,7 +19,7 @@ use serde_json::json;
 use std::fs;
 use std::process::Command;
 use support::team::{
-    call, evidence, git, request, results, script, setup, start, succeeded, Host, BAD, GOOD,
+    call, evidence, git, request, results, script, setup, start, succeeded, Host, Moment, BAD, GOOD,
 };
 use support::{Project, Provider, PROVIDERS};
 
@@ -1332,6 +1332,41 @@ fn a_role_that_dies_with_its_request_shown_leaves_the_other_role_working() -> Re
         .stop
         .as_ref()
         .is_some_and(StopEvidence::confirmed)));
+    Ok(())
+}
+
+#[test]
+fn a_stop_while_the_lead_is_prepared_ends_as_stopped_not_as_an_error() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[{"calls":[{"name":"team_finish","arguments":{}}],"text":"Unused"}]}),
+        )?;
+        // The app saves the Stop from its own connection before any
+        // execution exists, so it stops nothing and marks the task itself.
+        let (db, task) = (p.db.clone(), p.task.id);
+        let mut host = Host::new();
+        host.watch = Some(Box::new(move |moment| {
+            if matches!(moment, Moment::Preparing) {
+                let mut app = app_core::Store::open(&db).unwrap();
+                if app.task(task).unwrap().state != TaskState::Interrupted {
+                    app.cancel_task(task).unwrap();
+                }
+            }
+        }));
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Interrupted,
+            "{which:?}"
+        );
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+        assert_eq!(p.store.lead_stop_reason(p.task.id)?, None, "{which:?}");
+    }
     Ok(())
 }
 #[test]

@@ -212,7 +212,7 @@ impl<'a, H: Host> Pool<'a, H> {
         let next = flow.queued.remove(0);
         store.save_workflow(flow)?;
         if self.cancelled(store, flow)? {
-            flow.queued.clear();
+            flow.discard_waiting();
             return store.save_workflow(flow);
         }
         let before = flow.calls.len();
@@ -473,7 +473,7 @@ impl<'a, H: Host> Pool<'a, H> {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         flow.checkpoint = store::latest_checkpoint(&tx, flow.task_id)?.map(|c| c.id);
-        storage::update(&tx, flow)?;
+        storage::update_running(&tx, flow)?;
         if !interrupted && !store::leased(&tx, flow.task_id)? {
             store::state(&tx, flow.task_id, turn.state)?;
         }
@@ -498,7 +498,7 @@ impl<'a, H: Host> Pool<'a, H> {
     fn finish(mut self, store: &mut Store, flow: &mut Workflow) -> Result<Status> {
         self.idle(flow);
         if self.cancelled(store, flow)? {
-            flow.queued.clear();
+            flow.discard_waiting();
             if store.task(flow.task_id)?.state == TaskState::Interrupted {
                 store.save_workflow(flow)?;
             } else {
