@@ -2031,9 +2031,9 @@ impl Store {
     }
 
     /// Remove a stopped, clean managed checkout. Branches and records survive.
-    /// A checkout with uncommitted changes or local files only it holds
-    /// (`holds_local_files`) stays in place, including on permanent record
-    /// deletion.
+    /// A checkout that has left its task branch, has uncommitted changes or
+    /// holds local files of its own (`holds_local_files`) stays in place,
+    /// including on permanent record deletion.
     pub fn retire_git_workspace(&mut self, id: i64) -> Result<bool> {
         self.remove_owned_git_workspace(id, false)
     }
@@ -2110,6 +2110,17 @@ impl Store {
                     }
                     fs::remove_dir(&value.directory)?;
                 } else {
+                    // Only the saved branch survives removal. A detached HEAD
+                    // or a stopped rebase stands on commits it does not hold.
+                    let head = metadata(
+                        &lock,
+                        &value.directory,
+                        true,
+                        &["rev-parse", "--symbolic-full-name", "HEAD"],
+                    )?;
+                    if head != format!("refs/heads/{}\n", worktree.branch).as_bytes() {
+                        return Ok(false);
+                    }
                     let mut status = without_filters(&lock, &value.directory, true)?;
                     status.extend(args(&[
                         "status",

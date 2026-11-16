@@ -169,7 +169,17 @@ impl Project {
         value
     }
     fn git(&self, values: &[&str]) -> Vec<u8> {
-        let out = Command::new("/usr/bin/git")
+        let out = self.try_git(values);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+    /// For a command the test expects Git to refuse.
+    fn try_git(&self, values: &[&str]) -> std::process::Output {
+        Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -187,13 +197,7 @@ impl Project {
             .args(values)
             .current_dir(&self.source)
             .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out.stdout
+            .unwrap()
     }
     fn create(&mut self) -> Task {
         let task = self
@@ -1747,6 +1751,48 @@ fn retirement_keeps_a_checkout_whose_local_files_exist_nowhere_else() -> Result<
         assert!(p.store.purge_expired_tasks()?.is_empty());
         assert_eq!(fs::read_to_string(task.workspace.join(name))?, text);
         assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn retirement_keeps_a_checkout_that_left_its_task_branch() -> Result<()> {
+    for stopped_rebase in [false, true] {
+        let mut p = Project::new();
+        let task = p.create();
+        let workspace = task.workspace.to_str().unwrap();
+        let head = |p: &Project| p.git(&["-C", workspace, "rev-parse", "HEAD"]);
+        let commit = |p: &Project| {
+            p.git(&[
+                "-C",
+                workspace,
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "work",
+            ]);
+        };
+        if stopped_rebase {
+            commit(&p);
+            // The command fails after the first replayed commit, which leaves
+            // the rebase stopped with a clean detached checkout.
+            let rebase = ["-C", workspace, "rebase", "-q", "--exec", "false", "HEAD~1"];
+            assert!(!p.try_git(&rebase).status.success());
+        } else {
+            p.git(&["-C", workspace, "checkout", "-q", "--detach"]);
+            commit(&p);
+        }
+        let kept = head(&p);
+        assert!(p
+            .git(&["-C", workspace, "status", "--porcelain"])
+            .is_empty());
+        assert!(!p.store.retire_git_workspace(task.id)?);
+        // Permanent deletion leaves it too.
+        p.store.trash_task(task.id)?;
+        expire_trash(&p.store, task.id);
+        assert!(p.store.purge_expired_tasks()?.is_empty());
+        assert_eq!(head(&p), kept);
     }
     Ok(())
 }
