@@ -39,7 +39,8 @@ export function ModelChooser({ capabilities, model, effort, label, choose }: {
 
 // Product decision: effort is a rail with a stop per level, 240pt on a role's
 // page and 72pt with a thin line and small knob (`compact`) on a proposal row.
-// It takes the model's provider color. Names show only while it is being
+// It takes the model's provider color; the fill stands for the stops it passed,
+// so only the stops ahead show. Names show only while it is being
 // changed; at rest it stays still and unlabeled. Without `choose` it only shows.
 export function EffortRail({ width, compact = false, levels, model, value, choose }: {
   width: number; compact?: boolean; levels: readonly string[]; model: ModelIdentity | null;
@@ -76,8 +77,8 @@ export function EffortRail({ width, compact = false, levels, model, value, choos
       }}>
       <span class="effort-track" />
       <span class="effort-fill" style={{ width: Math.max(4, x(index)), background: tint }} />
-      {levels.map((_, stop) => (
-        <span key={stop} class={`effort-stop${stop < index ? " passed" : ""}`} style={{ left: x(stop) - 2, opacity: stop === index ? 0 : 1 }} />
+      {levels.map((_, stop) => stop > index && (
+        <span key={stop} class="effort-stop" style={{ left: x(stop) - 2 }} />
       ))}
       <span class="effort-thumb" style={{ transform: `translateX(${x(index)}px)` }} />
       {dragging ? levels.map((name, stop) => (

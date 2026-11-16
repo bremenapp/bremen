@@ -24,7 +24,7 @@ if (root/"trace-metadata").exists():
 profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else None
 fixture_mode_path = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
 fixture_mode = fixture_mode_path.read_text() if fixture_mode_path.exists() else ''
-fixture_version = fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '0.166.0'
+fixture_version = fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '0.169.0'
 if sys.argv[1:] == ['update']:
  os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 if '--version' in sys.argv:
@@ -397,7 +397,7 @@ for line in sys.stdin:
     if method == 'initialized': continue
     if mode() == 'stderr': sys.stderr.write('x'*200000); sys.stderr.flush()
     if method == 'initialize':
-        version = mode()[8:] if mode().startswith('version-') else '0.166.0'
+        version = mode()[8:] if mode().startswith('version-') else '0.169.0'
         reply(i, {'userAgent':'Codex Desktop/'+version+' (fixture)', 'codexHome':str(profile or root)})
     elif method == 'server/diagnostics':
         if mode() == 'pause-runtime-check':
@@ -522,7 +522,7 @@ for line in sys.stdin:
                 thread_records[thread_id] = {'id':thread_id, 'cwd':p['cwd'], 'originator':'app', 'status':{'type':'notLoaded'}}
                 write_native_json(metadata_file, thread_records)
         (root/'thread-params').write_text(json.dumps(p))
-        version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.166.0')
+        version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.169.0')
         t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}
         if native and mode() != 'missing-thread-source': t['threadSource'] = sources.get(thread_id)
         notify('thread/started', {'thread':t})

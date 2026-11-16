@@ -17,7 +17,6 @@
 .effort-track { width: 100%; background: color-mix(in srgb, var(--ink) 9%, transparent); }
 .effort-rail.dragging .effort-track, .effort-rail.dragging .effort-fill { height: 8px; }
 .effort-stop { position: absolute; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: color-mix(in srgb, var(--ink) 22%, transparent); }
-.effort-stop.passed { background: rgba(255, 255, 255, 0.9); }
 .effort-thumb {
   position: absolute;
   left: -8px;

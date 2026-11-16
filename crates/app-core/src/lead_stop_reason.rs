@@ -92,7 +92,7 @@ mod tests {
     fn classification_uses_machine_errors_and_survives_sanitization() {
         let check = crate::providers::compatibility::Check::new(
             crate::providers::Provider::Codex,
-            "0.166.0",
+            "0.169.0",
         );
         for (error, expected) in [
             (
