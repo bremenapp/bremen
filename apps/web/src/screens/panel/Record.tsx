@@ -95,9 +95,10 @@ function useClock(view: TaskView, on: boolean): number {
   return useNow(1000, useStore(view.app.store, (s) => s.visible) && on);
 }
 
+// The task's working time, as the clock under the message box shows it.
 function ActiveTime({ view, totals }: { view: TaskView; totals: NonNullable<TaskUsageReport["totals"]> }) {
   const active = activeMs(totals, useClock(view, totals.running));
-  return active ? <>{duration(active)} · </> : null;
+  return active ? <>{clock(active)} · </> : null;
 }
 
 function RoleDetail({ view, role, start, files, select }: {
