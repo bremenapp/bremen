@@ -457,7 +457,9 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.lead_stop_reason === "disconnected") {
     return <StopRow line={<><Icon name="wifiSlash" size={11} /><span>Connection lost</span></>} action={resume("Try again")} />;
   }
-  if (task?.status?.kind === "stopped" && task.status.reason === "error") {
+  // Every Lead failure records a stop reason; none left means a sign-out that a
+  // later check lifted, which an ordinary Resume answers.
+  if (task?.status?.kind === "stopped" && task.status.reason === "error" && control?.lead_stop_reason !== null) {
     return <StopRow line={<><ProblemMark /><span class="stop-detail">{task.status.detail ?? "Lead stopped on an error"}</span></>}
       action={resume("Try again")} />;
   }
