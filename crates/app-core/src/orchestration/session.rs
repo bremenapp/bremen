@@ -16,6 +16,8 @@ pub(super) struct Session {
     waiting_for_message_boundary: bool,
     role_calls_ready: bool,
     awaiting_user: bool,
+    /// The last request this session put before the user.
+    shown: Option<NativeApproval>,
 }
 
 const END_TURN: &str = "End your turn now.";
@@ -72,6 +74,7 @@ impl Session {
             waiting_for_message_boundary: false,
             role_calls_ready: false,
             awaiting_user: false,
+            shown: None,
         })
     }
     pub fn turns_started(&self) -> u64 {
@@ -159,6 +162,9 @@ impl Session {
                     self.message_handoff_requested = true;
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel.into()));
                 } else if self.answer.is_none() {
+                    if self.shown.as_ref() != Some(&request) {
+                        self.shown = Some(request.clone());
+                    }
                     self.answer = host
                         .approval_response(&request)?
                         .map(|decision| (request.clone(), decision));
@@ -238,6 +244,17 @@ impl Session {
             self.waiting_for_message_boundary = false;
         }
         Ok((text, self.pending_terminal.take()))
+    }
+
+    /// The session ended, so the host stops showing its request. A session
+    /// that died gets no cancellation from its provider, and the host would
+    /// refuse every other execution's request while it still held this one.
+    /// The host ignores a request it has already retired.
+    pub fn retire_approval(&mut self, host: &mut impl Host) -> Result<()> {
+        match self.shown.take() {
+            Some(request) => host.approval_resolved(&request),
+            None => Ok(()),
+        }
     }
 
     pub fn settled(&self) -> bool {

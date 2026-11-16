@@ -801,7 +801,8 @@ impl<H: Host> Runner<'_, H> {
         live: &mut Live,
         result: Result<RunResult>,
     ) -> Result<RunResult> {
-        let response = match result {
+        let retired = live.session.retire_approval(self.host);
+        let response = match result.and_then(|response| retired.map(|()| response)) {
             Ok(response) => response,
             Err(error) => return Err(self.abort(store, flow, live, error)),
         };

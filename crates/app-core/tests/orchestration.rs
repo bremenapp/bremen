@@ -1217,6 +1217,123 @@ fn roles_called_together_work_in_parallel_and_the_lead_wakes_once_with_both_repo
     Ok(())
 }
 
+/// One request at a time, as the app's sheet holds it: while one is shown,
+/// another execution's request is refused. The first execution that asks
+/// never gets an answer.
+struct Sheet {
+    host: Host,
+    shown: Option<NativeApproval>,
+    asked: Vec<i64>,
+}
+impl flow::Host for Sheet {
+    fn approval_response(
+        &mut self,
+        request: &NativeApproval,
+    ) -> Result<Option<app_core::providers::ApprovalResponse>> {
+        ensure!(
+            self.shown.as_ref().is_none_or(|shown| shown == request),
+            "This approval request belongs to another execution"
+        );
+        self.shown = Some(request.clone());
+        let attempt = match request {
+            NativeApproval::Codex(r) => r.attempt_id,
+            NativeApproval::Claude(r) => r.attempt_id,
+        };
+        if !self.asked.contains(&attempt) {
+            self.asked.push(attempt);
+        }
+        Ok((self.asked[0] != attempt).then(|| codex::ApprovalDecision::Approve.into()))
+    }
+    fn approval_resolved(&mut self, request: &NativeApproval) -> Result<()> {
+        if self.shown.as_ref() == Some(request) {
+            self.shown = None;
+        }
+        Ok(())
+    }
+    fn activity(&mut self, activity: flow::Activity<'_>) {
+        self.host.activity(activity);
+    }
+    fn command_permission(
+        &mut self,
+        request: &CommandRequest,
+    ) -> Result<Option<CommandPermission>> {
+        self.host.command_permission(request)
+    }
+    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
+        self.host.command_stop(command)
+    }
+    fn agent_stop(
+        &mut self,
+        attempt: &Attempt,
+        turn_id: &str,
+        tools: &[AgentToolRun],
+    ) -> Result<Option<AgentStop>> {
+        self.host.agent_stop(attempt, turn_id, tools)
+    }
+    fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
+        self.host.cancelled(active)
+    }
+}
+
+#[test]
+fn a_role_that_dies_with_its_request_shown_leaves_the_other_role_working() -> Result<()> {
+    let which = Provider::Claude;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[
+                {"calls":[call(&p,"implementation","work"),call(&p,"verification","read_only")],
+                    "text":"Both roles are on it"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final plain response"}
+            ],
+            // Its CLI exits while the request waits and never cancels it.
+            "implementation":[{"write":{"path":"a.txt","content":"x"},"text":"Unused",
+                "exit_during_approval":0.6}],
+            "verification":[{"command":"printf ok","text":"Verification findings","delay":1.5}]
+        }),
+    )?;
+    let mut sheet = Sheet {
+        host: Host::new(),
+        shown: None,
+        asked: Vec::new(),
+    };
+    let status = models.advance(&mut p, &mut sheet)?;
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(saved.calls.len(), 2);
+    assert_eq!(
+        sheet.asked,
+        [saved.calls[0].attempt_id, saved.calls[1].attempt_id],
+        "Both roles asked, the one that died first"
+    );
+    assert!(
+        saved.calls[0]
+            .report
+            .as_deref()
+            .is_some_and(|report| report.starts_with("Role failed")),
+        "{:?}",
+        saved.calls[0].report
+    );
+    assert_eq!(
+        saved.calls[1].report.as_deref(),
+        Some("Verification findings"),
+        "The other role's request was answered"
+    );
+    assert!(sheet.shown.is_none());
+    // The role that died left nothing in the workspace: the process the scan
+    // sees there is the other role, which this app still runs.
+    assert_eq!(status, flow::Status::Completed);
+    assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
+        .attempt
+        .stop
+        .as_ref()
+        .is_some_and(StopEvidence::confirmed)));
+    Ok(())
+}
 #[test]
 fn work_calls_queue_behind_the_running_writer_in_call_order() -> Result<()> {
     for which in PROVIDERS {

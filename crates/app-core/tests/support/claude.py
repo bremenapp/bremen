@@ -138,6 +138,9 @@ def native_tool(name,args):
  if mode() in ['native-preapproved','native-preapproved-mcp']:
   native_result(True);return
  send({'type':'control_request','request_id':'native-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'tool-'+str(turn),'input':args}})
+ if crew_plan.get('exit_during_approval'):
+  # The process dies while its request waits, without cancelling it.
+  time.sleep(crew_plan['exit_during_approval']);os.close(sys.stdout.fileno());os._exit(0)
  plan=workflow()
  if plan.get('approval_event')=='quota':
   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.99,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
@@ -200,7 +203,7 @@ def tool():
   native_tool('Write',{'file_path':str(Path(args['path']).absolute()),'content':args['content']});return
  send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__app__app_write_file','input':args}]}})
  send({'type':'control_request','request_id':'tool-request-'+str(turn),'request':{'subtype':'mcp_message','server_name':'app','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'app_write_file','arguments':args}}}})
-crew_pending=[]
+crew_pending=[];crew_plan={}
 crew_serial=0
 def next_crew_call():
  global crew_call,crew_serial,crew_key
@@ -266,7 +269,7 @@ for line in sys.stdin:
   if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
   if mode()=='crew-tools':
    import crew_fixture
-   plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,m['message']['content'])
+   plan=crew_plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,m['message']['content'])
    time.sleep(plan.get('delay',0))
    if plan.get('interim'):
     # A streamed line first, so the host sees the turn running before any call.
