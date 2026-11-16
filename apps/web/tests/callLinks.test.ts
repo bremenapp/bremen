@@ -66,3 +66,14 @@ test("a link within the page never leaves the app; a cited call opens through th
   await settle();
   assert.equal(shell.calls.filter((c) => c.cmd === "open_url").length, 1);
 });
+
+test("a streaming reply's finished code blocks keep their highlighting from one chunk to the next", async () => {
+  const { renderMarkdown } = await import("../src/ui/Markdown");
+  const block = "```ts\nconst value = compute(1);\n```\n\n";
+  const first = renderMarkdown(`${block}Then`, true, true);
+  const next = renderMarkdown(`${block}Then more`, true, true);
+  assert.match(first, /hljs-keyword/);
+  assert.equal(next.slice(0, next.indexOf("<p>")), first.slice(0, first.indexOf("<p>")));
+  // A finished reply shows exactly what its last chunk did.
+  assert.equal(renderMarkdown(`${block}Then more`, true, false), next);
+});

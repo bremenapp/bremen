@@ -52,9 +52,9 @@ test("Home and storage changes read only those, retry a failed read on their own
   host.auto.task_execution = () => execution();
   host.auto.diff = () => changes("");
   const model = await opened(host);
-  await waitFor(() => host.count("home") === 1 && host.count("storage") === 1, "the first Home and storage reads");
-  await host.reply("home", home());
-  await host.reply("storage", storage());
+  // The open reply is Home with storage; neither is read again.
+  await sleep(200);
+  assert.equal(host.sentCount("home") + host.sentCount("storage"), 0);
   assert.equal(model.store.state.selected, null);
   assert.equal(host.sentCount("poll"), 0);
   hidden(model);
@@ -359,4 +359,22 @@ test("an unchanged poll keeps the shown snapshots and wakes no screen", async ()
     await host.reply("poll", structuredClone(shown));
   }
   assert.equal(published, 0);
+});
+
+test("showing the window reads Home once, which carries storage", async () => {
+  const host = setup();
+  host.auto.home = () => home();
+  host.auto.storage = () => storage();
+  const model = await opened(host);
+  hidden(model);
+  shown(model);
+  await sleep(300);
+  assert.deepEqual([host.sentCount("home"), host.sentCount("storage")], [1, 0]);
+});
+
+test("a folder's @ file list leaves once it is stale and another folder is read", async () => {
+  const { dropStale } = await import("../src/app/model");
+  const lists = new Map([["/old", { at: 1 }], ["/recent", { at: 20 }]]);
+  dropStale(lists, 10);
+  assert.deepEqual([...lists.keys()], ["/recent"]);
 });

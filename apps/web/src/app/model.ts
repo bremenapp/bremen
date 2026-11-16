@@ -453,7 +453,8 @@ export class AppModel {
       this.set({ opened: true, startupFailure: null });
       this.updateHome(home);
       this.refreshUsage(this.scheduledUsage(), true);
-      this.requestRefresh(Scope.all);
+      // The reply is Home, storage included; only a task being created reads on.
+      this.requestRefresh(Scope.task);
       this.openPendingNotificationTask();
     } catch (error) {
       this.finishedRequest();
@@ -478,7 +479,8 @@ export class AppModel {
       if (this.s.busy) this.reattachRequested = true;
       else for (const pane of this.s.panes) pane.reattach();
     }
-    this.requestRefresh(Scope.all);
+    // Home carries storage too, and is already on its way.
+    this.requestRefresh(Scope.task);
   }
   private detached(): void {
     for (const pane of this.s.panes) pane.detach();
@@ -1172,13 +1174,16 @@ export class AppModel {
 
   // The host copies the file into app data, so the source can go away.
   // A work folder's files for @ mentions, read again once a list opens after
-  // a short while so new files show up. Failures leave the list empty.
+  // a short while so new files show up. Failures leave the list empty. Lists
+  // past that while leave as a new one is read, so only recent folders' stay.
   private folderFiles = new Map<string, { at: number; list: Promise<readonly WorkspaceEntry[]> }>();
   mentionFiles(folder: string): Promise<readonly WorkspaceEntry[]> {
+    const now = Date.now();
     const cached = this.folderFiles.get(folder);
-    if (cached && Date.now() - cached.at < MENTION_FILES_FRESH) return cached.list;
+    if (cached && now - cached.at < MENTION_FILES_FRESH) return cached.list;
+    dropStale(this.folderFiles, now - MENTION_FILES_FRESH);
     const list = call(requests.workspaceFiles(folder)).then((reply) => reply.entries, () => []);
-    this.folderFiles.set(folder, { at: Date.now(), list });
+    this.folderFiles.set(folder, { at: now, list });
     return list;
   }
   // An attachment joins the new task's draft, or a task's draft in the pane that shows it.
@@ -1355,6 +1360,21 @@ function restarted(usage: ProviderUsage, now: number): ProviderUsage {
 }
 export function bindingsOf(team: ExecutionSnapshot): RoleBinding[] {
   return team.config.roles.flatMap((member) => (member.definition ? [{ role: member.definition, required: member.required }] : []));
+}
+
+// Removes the entries read before `since`.
+export function dropStale(entries: Map<string, { at: number }>, since: number): void {
+  for (const [key, entry] of entries) if (entry.at < since) entries.delete(key);
+}
+
+// A failed request's message, on the form that sent it or on the screen's
+// error line, which offers System Settings when folder access is missing.
+export function showFailure(error: unknown, show: (patch: { error: string; errorOpensSettings: boolean }) => void,
+  formError?: (message: string) => void): NativeFailure {
+  const failure = error instanceof NativeFailure ? error : new NativeFailure(message(error));
+  if (formError) formError(failure.message);
+  else show({ error: failure.message, errorOpensSettings: failure.detail.folderAccess !== undefined });
+  return failure;
 }
 
 export function message(error: unknown): string {
