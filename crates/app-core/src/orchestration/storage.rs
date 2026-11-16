@@ -428,6 +428,14 @@ impl Store {
             "workflow changed before applying user messages"
         );
         let task = store::task(&tx, flow.task_id)?;
+        // A saved direct turn runs before newer input, as a running one does.
+        // It may wait for the running writer or be retried after a failed
+        // start; applying a message now would replace it and leave the user's
+        // question unanswered. Stop ends that wait, so new input replaces a
+        // direct turn that never started.
+        if previous.direct.is_some() && task.state != TaskState::Interrupted {
+            return Ok(false);
+        }
         // Role calls may still run; a message to the Lead starts its next turn
         // beside them, and one to a running call waits for it to end.
         let roles_running = store::leased(&tx, task.id)?;

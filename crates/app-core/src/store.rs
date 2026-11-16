@@ -128,15 +128,19 @@ pub(crate) fn check_workflow_boundary(
     boundary: Option<WorkflowBoundary>,
 ) -> Result<()> {
     if let Some(boundary) = boundary {
+        let (revision, direct): (i64, bool) = db.query_row(
+            "SELECT revision,json_extract(data,'$.direct') IS NOT NULL FROM orchestrations WHERE task_id=?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        // A saved direct turn is admitted as that turn (`question_for`), and
+        // it was accepted from the oldest pending message, so every message
+        // still pending is newer. Like any message during a direct turn, it
+        // waits for the turn to end instead of refusing it.
         ensure!(
-            crate::messages::ahead_of_lead(db, task_id)? == 0,
+            direct || crate::messages::ahead_of_lead(db, task_id)? == 0,
             PendingUserMessages
         );
-        let revision: i64 = db.query_row(
-            "SELECT revision FROM orchestrations WHERE task_id=?1",
-            [task_id],
-            |r| r.get(0),
-        )?;
         ensure!(
             boundary.checkpoint == Some(checkpoint) && boundary.revision == revision,
             "orchestration or checkpoint changed; reload before continuing"
