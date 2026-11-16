@@ -176,9 +176,11 @@ impl std::fmt::Display for CompatibilityError {
                 f,
                 "{name} could not be started. Reinstall it, then connect again."
             ),
-            FailureCause::Disconnected => {
-                write!(f, "{name} stopped responding. Connect again.")
-            }
+            FailureCause::Disconnected => write!(
+                f,
+                "{name} stopped responding while checking {}. Connect again.",
+                self.feature
+            ),
             FailureCause::Unverified => {
                 write!(f, "{name} ")?;
                 if self.version != "unknown" {
@@ -511,7 +513,7 @@ mod tests {
         ] {
             assert_eq!(
                 message("2.1.305", error),
-                "Claude Code stopped responding. Connect again."
+                "Claude Code stopped responding while checking account identity. Connect again."
             );
         }
     }
