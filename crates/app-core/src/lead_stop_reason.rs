@@ -80,6 +80,43 @@ impl Store {
             .unwrap_or(false)
             && self.lead_stop_reason(id)? == Some(LeadStopReason::Disconnected))
     }
+    /// The model the task's latest Lead ran on, and when it ended.
+    fn last_lead(&self, task: i64) -> Result<Option<crate::Attempt>> {
+        let raw: Option<String> = self
+            .db
+            .query_row(
+                "SELECT data FROM attempts WHERE task_id=?1 AND json_extract(data,'$.parent_attempt') IS NULL ORDER BY id DESC LIMIT 1",
+                [task],
+                |r| r.get(0),
+            )
+            .optional()?;
+        raw.map(crate::store::decode).transpose()
+    }
+    /// The account a signed-out Lead ran on, while the sign-out still holds:
+    /// None once that account passed a connection check after the Lead
+    /// stopped, so the task can go on from wherever the user reconnected.
+    pub(crate) fn signed_out_account(&self, task: i64) -> Result<Option<String>> {
+        if self.lead_stop_reason(task)? != Some(LeadStopReason::SignedOut) {
+            return Ok(None);
+        }
+        let Some(lead) = self.last_lead(task)? else {
+            return Ok(None);
+        };
+        let model = &lead.assignment.model;
+        let stopped_ns =
+            u128::try_from(lead.ended_ms.unwrap_or(lead.started_ms)).unwrap_or(0) * 1_000_000;
+        let connections = self.connections.read().map_err(|_| {
+            anyhow::anyhow!("Connection evidence is unavailable after a failed update")
+        })?;
+        let signed_in_again = connections.clients.iter().any(|client| {
+            client.provider.identity().0 == model.provider
+                && client.account.as_deref() == Some(model.account.as_str())
+                && client.compatibility.is_some()
+                && client.connection_error.is_none()
+                && client.connection_checked_at_ns > stopped_ns
+        });
+        Ok((!signed_in_again).then(|| model.account.clone()))
+    }
     pub(crate) fn clear_lead_error(&self, id: i64) -> Result<()> {
         self.db
             .execute("DELETE FROM task_stop_reasons WHERE task_id=?1", [id])?;

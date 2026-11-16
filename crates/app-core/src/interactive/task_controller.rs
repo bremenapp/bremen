@@ -105,6 +105,9 @@ pub struct Snapshot {
     pub queued_roles: Vec<crate::QueuedRole>,
     pub status: Option<String>,
     pub lead_stop_reason: Option<crate::LeadStopReason>,
+    /// With a `signed_out` stop, the account the Lead ran on, for Reconnect.
+    /// A passing check of that account after the stop clears both.
+    pub lead_account: Option<String>,
     pub can_run: bool,
     pub can_resume: bool,
     pub can_cancel: bool,
@@ -422,6 +425,14 @@ impl TaskController {
             } else {
                 None
             };
+        let stopped = !((state.running && !state.retrying_connection)
+            || limit.is_some()
+            || matches!(task.state, TaskState::Interrupted | TaskState::Completed));
+        let lead_account = if stopped {
+            store.signed_out_account(self.task_id)?
+        } else {
+            None
+        };
         Ok(Snapshot {
             session: self.session.clone(),
             revision: state.revision,
@@ -439,14 +450,14 @@ impl TaskController {
             } else {
                 Vec::new()
             },
-            lead_stop_reason: if (state.running && !state.retrying_connection)
-                || limit.is_some()
-                || matches!(task.state, TaskState::Interrupted | TaskState::Completed)
-            {
-                None
-            } else {
-                store.lead_stop_reason(self.task_id)?
-            },
+            lead_stop_reason: stopped
+                .then(|| store.lead_stop_reason(self.task_id))
+                .transpose()?
+                .flatten()
+                .filter(|reason| {
+                    *reason != crate::LeadStopReason::SignedOut || lead_account.is_some()
+                }),
+            lead_account,
             cancelling: state.cancelling,
             recovering: state.recovering,
             waiting_until: state.waiting_until,

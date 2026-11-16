@@ -836,3 +836,53 @@ fn runtime_settings_retire_only_antigravity_connections() -> Result<()> {
     assert!(serde_json::from_value::<RuntimeConfig>(saved).is_err());
     Ok(())
 }
+
+#[test]
+fn a_sign_out_holds_until_its_account_passes_a_later_check() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    let task = project.store.create_task("x", &project.workspace)?;
+    let super::Discovery::Codex(codex) = &discovery else {
+        anyhow::bail!("Codex fixture");
+    };
+    let lead = project.store.start_attempt(
+        task.id,
+        assignment.clone(),
+        &policy(&discovery, &assignment),
+        &codex.quota.observations,
+        "test",
+    )?;
+    project
+        .store
+        .record_lead_error(task.id, &crate::LeadStopReason::SignedOut.into())?;
+    let stopped_ns = u128::try_from(lead.started_ms)? * 1_000_000;
+    // A check from before the Lead stopped does not lift the sign-out.
+    client.connection_checked_at_ns = stopped_ns - 1;
+    project
+        .store
+        .connections
+        .write()
+        .unwrap()
+        .clients
+        .push(client.clone());
+    let account = Some(assignment.model.account.clone());
+    assert_eq!(project.store.signed_out_account(task.id)?, account);
+    // Neither does a later check that failed.
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients[0].reject_connection("signed out".into())?;
+    }
+    assert_eq!(project.store.signed_out_account(task.id)?, account);
+    // A later passing check of the same account does.
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients[0] = client.clone();
+        connections.clients[0].connection_checked_at_ns = stopped_ns + 1;
+    }
+    assert_eq!(project.store.signed_out_account(task.id)?, None);
+    Ok(())
+}
