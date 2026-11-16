@@ -1678,6 +1678,79 @@ fn expire_trash(store: &Store, task_id: i64) {
         .unwrap();
 }
 
+/// A source project that ignores its local files and names one for worktrees.
+fn project_with_local_files() -> Project {
+    let p = Project::new();
+    fs::write(
+        p.source.join(".gitignore"),
+        ".env\n.env.*\nnode_modules/\n*.log\nlocal.db\n",
+    )
+    .unwrap();
+    fs::write(p.source.join(".worktreeinclude"), "local.db\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "ignore local files"]);
+    fs::write(p.source.join(".env"), "TOKEN=source\n").unwrap();
+    fs::write(p.source.join("local.db"), "source rows\n").unwrap();
+    p
+}
+
+#[test]
+fn retirement_removes_a_checkout_whose_ignored_files_can_be_made_again() -> Result<()> {
+    let mut p = project_with_local_files();
+    let task = p.create();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join(".env"))?,
+        "TOKEN=source\n"
+    );
+    // Installed dependencies and build output do not keep the checkout, even
+    // when a dependency ships its own environment file.
+    fs::create_dir_all(task.workspace.join("node_modules/package"))?;
+    fs::write(
+        task.workspace.join("node_modules/package/.env.example"),
+        "A=1\n",
+    )?;
+    fs::write(task.workspace.join("build.log"), "output\n")?;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    assert!(!task.workspace.exists());
+    // Recreating it copies the source's local files again.
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(
+        fs::read_to_string(task.workspace.join(".env"))?,
+        "TOKEN=source\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("local.db"))?,
+        "source rows\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn retirement_keeps_a_checkout_whose_local_files_exist_nowhere_else() -> Result<()> {
+    for (name, text) in [
+        (".env", "TOKEN=task\n"),
+        (".env.local", "ONLY=here\n"),
+        ("local.db", "task rows\n"),
+    ] {
+        let mut p = project_with_local_files();
+        let task = p.create();
+        fs::write(task.workspace.join(name), text)?;
+        assert!(!p.store.retire_git_workspace(task.id)?, "{name}");
+        assert_eq!(fs::read_to_string(task.workspace.join(name))?, text);
+        if name != ".env" {
+            continue;
+        }
+        // Neither Trash nor permanent deletion removes the file.
+        p.store.trash_task(task.id)?;
+        assert!(!p.store.retire_git_workspace(task.id)?, "{name}");
+        expire_trash(&p.store, task.id);
+        assert!(p.store.purge_expired_tasks()?.is_empty());
+        assert_eq!(fs::read_to_string(task.workspace.join(name))?, text);
+        assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+    }
+    Ok(())
+}
+
 #[test]
 fn trash_retains_nested_git_used_by_managed_and_external_worktrees() {
     let mut p = Project::new();

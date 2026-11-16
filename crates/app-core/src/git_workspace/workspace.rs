@@ -630,15 +630,18 @@ pub(super) fn regular_identity(path: &Path) -> Result<FileIdentity> {
         inode: meta.ino(),
     })
 }
-pub(super) fn admin_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+/// Open a regular file for reading without following a final link or waiting
+/// on a FIFO that replaced it.
+fn open_regular(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    ensure!(
-        file.metadata()?.is_file(),
-        "invalid Git administrative file"
-    );
+    ensure!(file.metadata()?.is_file(), "not a regular file");
+    Ok(file)
+}
+pub(super) fn admin_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = open_regular(path)?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(
@@ -2027,8 +2030,10 @@ impl Store {
         self.remove_owned_git_workspace(id, true).map(|_| ())
     }
 
-    /// Remove a stopped, clean managed checkout. Branches and records survive;
-    /// dirty checkouts stay in place, including on permanent record deletion.
+    /// Remove a stopped, clean managed checkout. Branches and records survive.
+    /// A checkout with uncommitted changes or local files only it holds
+    /// (`holds_local_files`) stays in place, including on permanent record
+    /// deletion.
     pub fn retire_git_workspace(&mut self, id: i64) -> Result<bool> {
         self.remove_owned_git_workspace(id, false)
     }
@@ -2112,7 +2117,9 @@ impl Store {
                         "-z",
                         "--untracked-files=all",
                     ]));
-                    if !refreshed_status(&lock, &self.path, &value.directory, &status)?.is_empty() {
+                    if !refreshed_status(&lock, &self.path, &value.directory, &status)?.is_empty()
+                        || holds_local_files(&lock, &value)?
+                    {
                         return Ok(false);
                     }
                 }
@@ -2171,6 +2178,7 @@ fn copy_local_files(lock: &Lock, value: &mut GitWorkspace) -> Result<()> {
 
 /// Copy ignored .env files only. Ordinary dirty or untracked source files never
 /// enter the task, and a link cannot turn this into an arbitrary directory copy.
+/// `holds_local_files` keeps a checkout whose copies have since changed.
 fn copy_environment_files(lock: &Lock, source: &Path, destination: &Path) -> Result<()> {
     let output = metadata(
         lock,
@@ -2204,57 +2212,15 @@ const WORKTREE_INCLUDE: &str = ".worktreeinclude";
 /// would show as untracked never enter the task. One failed file does not stop
 /// the others; the error names every failure.
 pub(super) fn copy_included_files(lock: &Lock, source: &Path, destination: &Path) -> Result<()> {
-    let list = source.join(WORKTREE_INCLUDE);
-    match fs::symlink_metadata(&list) {
-        Ok(info) => ensure!(
-            info.is_file() && !info.file_type().is_symlink(),
-            "{WORKTREE_INCLUDE} is not a regular file"
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    }
-    let exclude = format!(
-        "--exclude-from={}",
-        list.to_str().context("The project path must be UTF-8")?
-    );
-    let matched = metadata(
-        lock,
-        source,
-        false,
-        &["ls-files", "--others", "--ignored", &exclude, "-z"],
-    )?;
-    // `--directory` lists a wholly ignored folder as one `dir/` entry, so this
-    // listing stays short even when a large build folder is ignored.
-    let ignored = metadata(
-        lock,
-        source,
-        false,
-        &[
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-            "-z",
-        ],
-    )?;
-    let ignored: BTreeSet<&[u8]> = ignored.split(|b| *b == 0).collect();
-    let is_ignored = |path: &[u8]| {
-        ignored.contains(path)
-            || (0..path.len()).any(|end| path[end] == b'/' && ignored.contains(&path[..=end]))
-    };
     let mut failures = Vec::new();
-    for raw in matched.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+    for raw in included_files(lock, source, false, &[&source.join(WORKTREE_INCLUDE)], None)? {
         if let Some(control) = &lock.creation {
             control.check()?;
         }
-        if !is_ignored(raw) {
-            continue;
-        }
         let copied =
-            relative(raw).and_then(|path| copy_ignored_file(source, destination, &path, None));
+            relative(&raw).and_then(|path| copy_ignored_file(source, destination, &path, None));
         if let Err(error) = copied {
-            failures.push(format!("{}: {error:#}", String::from_utf8_lossy(raw)));
+            failures.push(format!("{}: {error:#}", String::from_utf8_lossy(&raw)));
         }
     }
     ensure!(
@@ -2263,6 +2229,137 @@ pub(super) fn copy_included_files(lock: &Lock, source: &Path, destination: &Path
         failures.join("; ")
     );
     Ok(())
+}
+
+/// The ignored paths under `root`, NUL-separated. `--directory` lists a wholly
+/// ignored folder as one `dir/` entry, so the listing stays short even when a
+/// large build folder is ignored.
+fn ignored_entries(lock: &Lock, root: &Path, own: bool) -> Result<Vec<u8>> {
+    metadata(
+        lock,
+        root,
+        own,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )
+}
+
+/// The paths under `root` that match a `.worktreeinclude` in `lists` and that
+/// Git also ignores. A missing list matches nothing. `ignored` is the result
+/// of `ignored_entries` when the caller already has it.
+fn included_files(
+    lock: &Lock,
+    root: &Path,
+    own: bool,
+    lists: &[&Path],
+    ignored: Option<&[u8]>,
+) -> Result<Vec<Vec<u8>>> {
+    let mut values = vec!["ls-files".to_owned(), "--others".into(), "--ignored".into()];
+    for list in lists {
+        match fs::symlink_metadata(list) {
+            Ok(info) => ensure!(
+                info.is_file() && !info.file_type().is_symlink(),
+                "{WORKTREE_INCLUDE} is not a regular file"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+        values.push(format!(
+            "--exclude-from={}",
+            list.to_str().context("The project path must be UTF-8")?
+        ));
+    }
+    if values.len() == 3 {
+        return Ok(Vec::new());
+    }
+    values.push("-z".into());
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    let matched = metadata(lock, root, own, &values)?;
+    let listed;
+    let ignored = match ignored {
+        Some(ignored) => ignored,
+        None => {
+            listed = ignored_entries(lock, root, own)?;
+            &listed
+        }
+    };
+    let ignored: BTreeSet<&[u8]> = ignored.split(|b| *b == 0).collect();
+    let is_ignored = |path: &[u8]| {
+        ignored.contains(path)
+            || (0..path.len()).any(|end| path[end] == b'/' && ignored.contains(&path[..=end]))
+    };
+    Ok(matched
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty() && is_ignored(path))
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// Whether the checkout holds ignored local files whose contents exist nowhere
+/// else. Git removes ignored files with a worktree, and these are the files a
+/// new worktree is given: `.env` files and `.worktreeinclude` matches. One that
+/// equals the source project's file at the same path is copied again when the
+/// worktree is recreated; any other exists only here. A `.env` file inside a
+/// wholly ignored folder, such as an installed dependency, counts only when
+/// `.worktreeinclude` names it.
+fn holds_local_files(lock: &Lock, value: &GitWorkspace) -> Result<bool> {
+    let root = &value.directory;
+    let only_here =
+        |raw: &[u8]| -> Result<bool> { Ok(!same_file(root, &value.source, &relative(raw)?)?) };
+    let ignored = ignored_entries(lock, root, true)?;
+    for raw in ignored.split(|b| *b == 0) {
+        let name = raw.rsplit(|b| *b == b'/').next().unwrap_or(raw);
+        if (name == b".env" || name.starts_with(b".env.")) && only_here(raw)? {
+            return Ok(true);
+        }
+    }
+    // The task branch may have changed the list the source project started with.
+    let lists = [value.source.as_path(), root].map(|folder| folder.join(WORKTREE_INCLUDE));
+    let lists = [lists[0].as_path(), lists[1].as_path()];
+    for raw in included_files(lock, root, true, &lists, Some(&ignored))? {
+        if only_here(&raw)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `path` is the same regular file or the same link under both roots.
+/// Nothing is read through a link, and a path the source cannot offer is not
+/// the same.
+fn same_file(root: &Path, source: &Path, path: &Path) -> Result<bool> {
+    let Some((ours, info)) = entry(root, path)? else {
+        return Ok(true); // Nothing here to lose.
+    };
+    let Ok(Some((theirs, other))) = entry(source, path) else {
+        return Ok(false);
+    };
+    if info.file_type().is_symlink() {
+        return Ok(other.file_type().is_symlink() && fs::read_link(ours)? == fs::read_link(theirs)?);
+    }
+    if !info.is_file() || !other.is_file() || info.len() != other.len() {
+        return Ok(false);
+    }
+    let mut ours = open_regular(&ours)?;
+    let Ok(mut theirs) = open_regular(&theirs) else {
+        return Ok(false);
+    };
+    let (mut left, mut right) = ([0; 16384], [0; 16384]);
+    loop {
+        let count = ours.read(&mut left)?;
+        if count == 0 {
+            return Ok(theirs.read(&mut right)? == 0);
+        }
+        if theirs.read_exact(&mut right[..count]).is_err() || left[..count] != right[..count] {
+            return Ok(false);
+        }
+    }
 }
 
 /// Copy one ignored regular file without following links or replacing a file
@@ -2295,14 +2392,7 @@ fn copy_ignored_file(
     if fs::symlink_metadata(&target).is_ok() {
         return Ok(());
     }
-    let mut input = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    ensure!(
-        input.metadata()?.is_file(),
-        "The copied file changed while copying"
-    );
+    let mut input = open_regular(&path)?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
