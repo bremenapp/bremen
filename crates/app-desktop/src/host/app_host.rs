@@ -1127,7 +1127,10 @@ impl AppHost {
                 account: saved.and_then(|c| c.account.clone()),
                 profile: saved.and_then(|c| c.profile.clone()),
                 label: saved.and_then(|c| c.label.clone()),
-                executable: executable.or_else(|| saved.map(|c| c.executable.clone())),
+                executable: crate::connections::launcher(
+                    executable,
+                    saved.map(|c| c.executable.clone()),
+                ),
                 workspace,
                 max_percent,
                 limits,
