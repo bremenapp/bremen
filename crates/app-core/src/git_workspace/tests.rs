@@ -1831,8 +1831,13 @@ fn retirement_keeps_a_checkout_that_left_its_task_branch() -> Result<()> {
 }
 
 #[test]
-fn permanent_deletion_finishes_after_the_source_repository_moved() -> Result<()> {
-    for retired in [false, true] {
+fn permanent_deletion_finishes_after_the_source_repository_is_gone() -> Result<()> {
+    for (gone, retired) in [
+        ("moved", false),
+        ("moved", true),
+        ("deleted", false),
+        ("replaced", true),
+    ] {
         let mut p = Project::new();
         let task = p.create();
         if retired {
@@ -1840,8 +1845,19 @@ fn permanent_deletion_finishes_after_the_source_repository_moved() -> Result<()>
         }
         p.store.trash_task(task.id)?;
         expire_trash(&p.store, task.id);
-        fs::rename(&p.source, p.root.path().join("moved"))?;
-        assert_eq!(p.store.purge_expired_tasks()?, Vec::<String>::new());
+        match gone {
+            "deleted" => fs::remove_dir_all(&p.source)?,
+            _ => fs::rename(&p.source, p.root.path().join("moved"))?,
+        }
+        if gone == "replaced" {
+            fs::create_dir(&p.source)?;
+            p.git(&["init", "--quiet"]);
+        }
+        assert_eq!(
+            p.store.purge_expired_tasks()?,
+            Vec::<String>::new(),
+            "{gone}"
+        );
         assert!(p.store.trashed_tasks(None, 50)?.is_empty());
         // A checkout that can no longer be checked for changes stays.
         assert_eq!(task.workspace.join("tracked.txt").exists(), !retired);

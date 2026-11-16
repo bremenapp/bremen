@@ -816,11 +816,10 @@ impl Store {
         };
         // Refs in a repository the user moved, deleted or replaced are out of
         // reach; the records must not wait for them.
-        match &workspace.worktree {
-            Some(worktree) if source_repository_present(worktree)? => {}
+        let repository = match &workspace.worktree {
+            Some(worktree) if source_repository_present(worktree)? => &worktree.common_directory,
             _ => return Ok(()),
-        }
-        let repository = repository(&workspace)?;
+        };
         let directory = repository.to_str().context("Invalid Git directory path")?;
         let lock = Lock::acquire(self)?;
         let prefix = prefix(&self.db, task_id)?;

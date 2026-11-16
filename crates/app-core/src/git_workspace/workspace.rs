@@ -2209,22 +2209,8 @@ pub(super) fn validate_removal_registration(value: &GitWorkspace) -> Result<()> 
 }
 
 impl Store {
-    /// A checkout that stays after its records are gone becomes the user's, so
-    /// its registration is unlocked and plain `git worktree` commands work on it.
     pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<()> {
-        if self.remove_owned_git_workspace(id, true)? {
-            return Ok(());
-        }
-        let Some(value) = load(&self.db, id)? else {
-            return Ok(());
-        };
-        if let Some(worktree) = &value.worktree {
-            if source_repository_present(worktree)? && validate_removal_registration(&value).is_ok()
-            {
-                unlock_worktree(&Lock::acquire(self)?, &value.directory, worktree);
-            }
-        }
-        Ok(())
+        self.remove_owned_git_workspace(id, true).map(|_| ())
     }
 
     /// Remove a stopped, clean managed checkout. Branches and records survive.
@@ -2279,16 +2265,24 @@ impl Store {
             .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
         // Restoring recreates the branch here if the user deletes it meanwhile.
         let commit = || branch_commit(&lock, worktree).ok();
-        // Without its repository the checkout can be neither verified nor
-        // checked for changes. It stays, and the records may still go.
-        if !source_repository_present(worktree)? {
-            return Ok(false);
-        }
+        // A checkout that stays after permanent deletion becomes the user's,
+        // so its registration is unlocked for plain `git worktree` commands.
+        let keep = || {
+            if purging {
+                unlock_worktree(&lock, &value.directory, worktree);
+            }
+            Ok(false)
+        };
         if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
             value.checkout_commit = commit().or(value.checkout_commit);
             value.retired = true;
             save(&self.db, &value)?;
             return Ok(true); // Git removal succeeded before a database/crash failure.
+        }
+        // Without its repository the checkout can be neither verified nor
+        // checked for changes, and its registration is out of reach.
+        if !source_repository_present(worktree)? {
+            return Ok(false);
         }
         match fs::symlink_metadata(&value.directory) {
             Ok(_) => {
@@ -2311,7 +2305,7 @@ impl Store {
                 if partial {
                     // A nonempty checkout without its pointer is retained.
                     if !remove_if_empty(&value.directory)? {
-                        return Ok(false);
+                        return keep();
                     }
                 } else {
                     // Only the saved branch survives removal. A detached HEAD
@@ -2323,7 +2317,7 @@ impl Store {
                         &["rev-parse", "--symbolic-full-name", "HEAD"],
                     )?;
                     if head != format!("refs/heads/{}\n", worktree.branch).as_bytes() {
-                        return Ok(false);
+                        return keep();
                     }
                     let mut status = without_filters(&lock, &value.directory, true)?;
                     status.extend(args(&[
@@ -2335,7 +2329,7 @@ impl Store {
                     if !refreshed_status(&lock, &self.path, &value.directory, &status)?.is_empty()
                         || holds_local_files(&lock, &value)?
                     {
-                        return Ok(false);
+                        return keep();
                     }
                 }
             }
