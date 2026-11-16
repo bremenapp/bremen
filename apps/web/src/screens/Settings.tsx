@@ -77,7 +77,8 @@ function AccountRow({ model, provider, children }: { model: AppModel; provider: 
   const usageID = providers.usage(provider);
   const usage = model.activeUsage(s).find((u) => u.provider === usageID);
   const connecting = connectionRunning(connectionCheck(s.home, provider));
-  const name = providers.name(usageID);
+  // The CLI's own name, as the failure under it and the task rows say it.
+  const name = providers.info(provider)?.cli_name ?? providers.name(usageID);
   const failure = connectionFailure(s, provider);
   // The core first lists the roles that would lose their model; removal echoes
   // that list. The CLI itself stays signed in.

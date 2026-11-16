@@ -176,34 +176,37 @@ impl std::fmt::Display for CompatibilityError {
                 f,
                 "{name} could not be started. Reinstall it, then connect again."
             ),
+            // What happened and what to do come first; the check the CLI
+            // stopped on comes last, for a copied report.
             FailureCause::Disconnected => write!(
                 f,
-                "{name} stopped responding while checking {}. Connect again.",
+                "{name} stopped responding. Connect again. Stopped at: {}.",
                 self.feature
             ),
             FailureCause::Unverified => {
-                write!(f, "{name} ")?;
-                if self.version != "unknown" {
-                    write!(f, "{} ", self.version)?;
-                }
-                write!(f, "cannot connect because {} could not be verified.", self.feature)?;
                 // The remedy depends on which side is behind: an older CLI
-                // updates, a newer one waits for Bremen or installs the
-                // tested release. Bremen keeps no minimum version.
+                // updates. A newer one needs a Bremen update: installing the
+                // tested release would not last, as Claude Code updates
+                // itself. Bremen keeps no minimum version.
                 let tested = self.provider.tested_versions();
-                match self.version_may_explain().then(|| newer(&self.version, tested)).flatten() {
+                let latest = tested.last().copied().unwrap_or_default();
+                let version = &self.version;
+                match self.version_may_explain().then(|| newer(version, tested)).flatten() {
                     Some(false) => write!(
                         f,
-                        " Update {name} to {} or later, then connect again.",
-                        tested.join(", ")
-                    ),
+                        "{name} {version} is older than Bremen's tested {latest}. Run \"{}\" in Terminal, then connect again.",
+                        self.provider.update_command()
+                    )?,
                     Some(true) => write!(
                         f,
-                        " Bremen is tested with {name} {}. Install that version, then connect again.",
-                        tested.join(", ")
-                    ),
-                    None => write!(f, " Connect again."),
+                        "{name} {version} is newer than Bremen's tested {latest}. Bremen needs an update for it."
+                    )?,
+                    None if version == "unknown" => {
+                        write!(f, "{name} failed a required check. Connect again.")?
+                    }
+                    None => write!(f, "{name} {version} failed a required check. Connect again.")?,
                 }
+                write!(f, " Failed check: {}.", self.feature)
             }
         }
     }
@@ -473,38 +476,37 @@ mod tests {
 
     #[test]
     fn an_unverified_check_names_the_remedy_for_the_side_that_is_behind() {
-        let message = |version: &str, error: anyhow::Error| {
-            Check::new(Provider::Claude, version)
+        let message = |provider: Provider, version: &str, error: anyhow::Error| {
+            Check::new(provider, version)
                 .require::<()>("account identity", Err(error))
                 .unwrap_err()
                 .to_string()
         };
-        let tested = Provider::Claude.tested_versions().join(", ");
+        let tested = crate::claude::CLI_VERSION;
         for error in [
             anyhow::anyhow!("missing field"),
             // An older CLI may not write a schema file at all.
             std::io::Error::from(std::io::ErrorKind::NotFound).into(),
         ] {
             assert_eq!(
-                message("2.1.305", error),
+                message(Provider::Claude, "2.1.305", error),
                 format!(
-                    "Claude Code 2.1.305 cannot connect because account identity could not be verified. \
-                     Update Claude Code to {tested} or later, then connect again."
+                    "Claude Code 2.1.305 is older than Bremen's tested {tested}. Run \"claude update\" in Terminal, \
+                     then connect again. Failed check: account identity."
                 )
             );
         }
         assert_eq!(
-            message("9.0.0", anyhow::anyhow!("missing field")),
+            message(Provider::Claude, "9.0.0", anyhow::anyhow!("missing field")),
             format!(
-                "Claude Code 9.0.0 cannot connect because account identity could not be verified. \
-                 Bremen is tested with Claude Code {tested}. Install that version, then connect again."
+                "Claude Code 9.0.0 is newer than Bremen's tested {tested}. Bremen needs an update for it. \
+                 Failed check: account identity."
             )
         );
         assert_eq!(
-            message(crate::claude::CLI_VERSION, anyhow::anyhow!("missing field")),
+            message(Provider::Claude, tested, anyhow::anyhow!("missing field")),
             format!(
-                "Claude Code {} cannot connect because account identity could not be verified. Connect again.",
-                crate::claude::CLI_VERSION
+                "Claude Code {tested} failed a required check. Connect again. Failed check: account identity."
             )
         );
         for error in [
@@ -512,8 +514,8 @@ mod tests {
             std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
         ] {
             assert_eq!(
-                message("2.1.305", error),
-                "Claude Code stopped responding while checking account identity. Connect again."
+                message(Provider::Claude, "2.1.305", error),
+                "Claude Code stopped responding. Connect again. Stopped at: account identity."
             );
         }
     }
