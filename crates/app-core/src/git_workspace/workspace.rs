@@ -1682,9 +1682,11 @@ impl Store {
                 .context("This task has no saved starting branch")?;
             // The merge happened on the remote, so refresh the starting branch
             // the way a new task does. This takes the Git lock itself.
-            let start = self
-                .git_task_start(&value.source, base, &GitCreationControl::new(|| {}))?
-                .context("The source project is no longer a Git repository")?;
+            let start = self.refresh_git_start(
+                &value.source,
+                base.to_owned(),
+                &GitCreationControl::new(|| {}),
+            )?;
             let lock = Lock::acquire_waiting(self)?;
             let commit = start.commit;
             value.fetch_error = start.fetch_error;

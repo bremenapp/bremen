@@ -134,9 +134,7 @@ impl Store {
         let Some(summary) = self.source_summary(source, true)? else {
             return Ok(None);
         };
-        let mut lock = Lock::acquire_waiting(self)?;
-        lock.creation = Some(control.clone());
-        let mut selected = if base.trim().is_empty() {
+        let selected = if base.trim().is_empty() {
             summary
                 .branches
                 .iter()
@@ -146,6 +144,21 @@ impl Store {
         } else {
             base.to_owned()
         };
+        let mut start = self.refresh_git_start(source, selected, control)?;
+        start.uncommitted = summary.uncommitted;
+        Ok(Some(start))
+    }
+
+    /// Resolve a named starting branch and refresh it from its remote, without
+    /// reading the rest of the source project. `uncommitted` is left at zero.
+    pub(super) fn refresh_git_start(
+        &self,
+        source: &Path,
+        mut selected: String,
+        control: &GitCreationControl,
+    ) -> Result<GitStart> {
+        let mut lock = Lock::acquire_waiting(self)?;
+        lock.creation = Some(control.clone());
         ensure!(
             selected.len() <= 1024 && !selected.starts_with('-'),
             "Check the starting branch"
@@ -235,7 +248,7 @@ impl Store {
             commit: local,
             source: "local_only".into(),
             fetch_error: None,
-            uncommitted: summary.uncommitted,
+            uncommitted: 0,
         };
         if super::metadata(&lock, source, false, &["remote", "get-url", &remote]).is_ok() {
             let fetched = match remote_branch.strip_prefix("refs/heads/") {
@@ -297,7 +310,7 @@ impl Store {
             }
         }
         control.check()?;
-        Ok(Some(start))
+        Ok(start)
     }
 
     pub fn promote_chat_to_git_task(
