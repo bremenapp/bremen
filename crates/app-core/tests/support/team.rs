@@ -118,21 +118,18 @@ impl flow::Host for Host {
                 let mut store = app_core::Store::open(&path).unwrap();
                 if let Some(direct) = store.workflow(*task_id).unwrap().and_then(|f| f.direct) {
                     self.queue_before_direct = None;
-                    assert!(if to_role {
-                        store.send_message_to(
-                            *task_id,
-                            "direct-before-start",
-                            "And the border",
-                            direct.call,
-                        )
+                    if to_role {
+                        assert!(store
+                            .send_message_to(
+                                *task_id,
+                                "direct-before-start",
+                                "And the border",
+                                direct.call
+                            )
+                            .unwrap());
                     } else {
-                        store.send_message(
-                            *task_id,
-                            "lead-before-direct",
-                            "Also mention the prices",
-                        )
+                        queue_lead_message(&path, *task_id, "lead-before-direct");
                     }
-                    .unwrap());
                 }
             }
         }

@@ -414,6 +414,15 @@ impl Store {
         if self.pending_messages(flow.task_id)? == 0 {
             return Ok(false);
         }
+        // A saved direct turn runs before newer input, as a running one does.
+        // It may wait for the running writer or be retried after a failed
+        // start; applying a message now would replace it and leave the user's
+        // question unanswered. Stop ends that wait, so new input replaces a
+        // direct turn that never started. The transaction below rejects a
+        // stale `flow`.
+        if flow.direct.is_some() && self.task(flow.task_id)?.state != TaskState::Interrupted {
+            return Ok(false);
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -428,14 +437,6 @@ impl Store {
             "workflow changed before applying user messages"
         );
         let task = store::task(&tx, flow.task_id)?;
-        // A saved direct turn runs before newer input, as a running one does.
-        // It may wait for the running writer or be retried after a failed
-        // start; applying a message now would replace it and leave the user's
-        // question unanswered. Stop ends that wait, so new input replaces a
-        // direct turn that never started.
-        if previous.direct.is_some() && task.state != TaskState::Interrupted {
-            return Ok(false);
-        }
         // Role calls may still run; a message to the Lead starts its next turn
         // beside them, and one to a running call waits for it to end.
         let roles_running = store::leased(&tx, task.id)?;
@@ -517,6 +518,7 @@ impl Store {
         next.feedback.clear();
         next.source = request.clone();
         next.orchestration_request = Some(request.clone());
+        // Only a direct turn that Stop left unstarted is still saved here.
         next.direct = None;
         next.action = Action::Model { request };
         next.active = None;

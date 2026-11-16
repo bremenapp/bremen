@@ -1056,17 +1056,15 @@ fn lead_reads_a_message_sent_at(
             inputs.contains("Also mention the prices"),
             "{which:?}: {inputs}"
         );
-        let noisy = noisy(&p)?;
-        ensure!(noisy.is_empty(), "{which:?}: {noisy:#?}");
+        ensure_quiet(&p, which)?;
     }
     Ok(())
 }
 
-/// Thread lines that an ordinary message must not cause: errors, gaps and
-/// stop confirmations.
-fn noisy(p: &Project) -> Result<Vec<String>> {
+/// An ordinary message leaves no error, gap or stop confirmation in the thread.
+fn ensure_quiet(p: &Project, which: Provider) -> Result<()> {
     let page = p.store.timeline(p.task.id, None, 200)?;
-    Ok(page
+    let noisy: Vec<_> = page
         .entries
         .iter()
         .filter(|e| {
@@ -1076,7 +1074,9 @@ fn noisy(p: &Project) -> Result<Vec<String>> {
             ) || e.text.starts_with("Stop confirmed")
         })
         .map(|e| format!("{:?} {} {}", e.kind, e.text, e.detail))
-        .collect())
+        .collect();
+    ensure!(noisy.is_empty(), "{which:?}: {noisy:#?}");
+    Ok(())
 }
 
 fn finish_with_prices() -> serde_json::Value {
@@ -2103,8 +2103,7 @@ fn a_message_sent_while_a_direct_turn_starts_comes_after_it(to_role: bool) -> Re
             "{which:?}"
         );
         assert!(host.queue_before_direct.is_none(), "{which:?}");
-        let noisy = noisy(&p)?;
-        ensure!(noisy.is_empty(), "{which:?}: {noisy:#?}");
+        ensure_quiet(&p, which)?;
         assert_eq!(p.store.pending_messages(p.task.id)?, 0, "{which:?}");
         let page = p.store.thread_open(p.task.id, 100)?;
         assert!(page.queued.is_empty(), "{which:?}");
@@ -2119,18 +2118,18 @@ fn a_message_sent_while_a_direct_turn_starts_comes_after_it(to_role: bool) -> Re
         let answers = serde_json::to_string(&branch.replies)?;
         assert!(answers.contains("Ink answer"), "{which:?}: {answers}");
         let report = p.store.report(p.task.id)?;
-        let last = &report.attempts.last().unwrap().attempt;
+        let last = report.attempts.last().unwrap();
         if to_role {
             assert!(answers.contains("Border answer"), "{which:?}: {answers}");
             assert_eq!(
-                last.question_for,
+                last.attempt.question_for,
                 Some(original),
                 "Direct turns do not wake the Lead: {which:?}"
             );
         } else {
             // The Lead's turn comes after the direct turn and carries both.
-            assert!(last.question_for.is_none(), "{which:?}");
-            let pieces = &report.attempts.last().unwrap().inputs[0].pieces;
+            assert!(last.attempt.question_for.is_none(), "{which:?}");
+            let pieces = &last.inputs[0].pieces;
             assert!(
                 pieces.contains_key("role_exchanges"),
                 "{which:?}: {pieces:?}"
@@ -2186,8 +2185,7 @@ fn a_lead_message_waits_for_a_direct_turn_held_by_the_running_writer() -> Result
             "{which:?}"
         );
         assert!(host.queue_behind_writer.is_none(), "{which:?}");
-        let noisy = noisy(&p)?;
-        ensure!(noisy.is_empty(), "{which:?}: {noisy:#?}");
+        ensure_quiet(&p, which)?;
         let saved = p.store.workflow(p.task.id)?.unwrap();
         let first = saved.calls[0].attempt_id;
         let page = p.store.thread_open(p.task.id, 100)?;
