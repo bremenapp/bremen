@@ -659,31 +659,37 @@ fn diff_preserves_current_index_conversion_metadata_without_stat_flags() {
     );
 }
 
+/// Give only an isolated child a fixture HOME; parallel tests retain the host
+/// environment. The named test is the child's entry point: the parent gets
+/// None after the child passes, and the child gets its HOME.
+pub(super) fn fixture_home(test: &str) -> Option<PathBuf> {
+    if std::env::var_os("APP_GIT_HOME_FIXTURE").is_some() {
+        return Some(PathBuf::from(std::env::var_os("HOME").unwrap()));
+    }
+    let fixture_home = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("HOME", fixture_home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env("APP_GIT_HOME_FIXTURE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    None
+}
+
 #[test]
 fn managed_git_expands_home_includes_without_loading_global_config() {
-    // Give only the isolated child a fixture HOME; parallel tests retain the
-    // host environment. Reuse this test as the child entry point.
-    if std::env::var_os("APP_GIT_HOME_FIXTURE").is_none() {
-        let fixture_home = tempfile::tempdir().unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "git_workspace::tests::managed_git_expands_home_includes_without_loading_global_config",
-                "--nocapture",
-            ])
-            .env("HOME", fixture_home.path())
-            .env("APP_GIT_HOME_FIXTURE", "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    let Some(fixture_home) = fixture_home(
+        "git_workspace::tests::managed_git_expands_home_includes_without_loading_global_config",
+    ) else {
         return;
-    }
-    let fixture_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    };
     fs::write(
         fixture_home.join(".gitconfig"),
         "[app]\n globalValue = must-not-load\n",

@@ -1,6 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -68,7 +69,32 @@ fn field(hasher: &mut Sha256, value: &[u8]) {
     hasher.update((value.len() as u64).to_le_bytes());
     hasher.update(value);
 }
+/// The ignore file the user's own Git applies in `directory`, from their
+/// configuration. App Git operations pass it back as `core.excludesFile` so
+/// they skip the same files while loading nothing else the user configured.
+pub(crate) fn user_excludes(directory: &Path) -> Option<OsString> {
+    let mut command = Command::new("/usr/bin/git");
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(directory)
+        .args(["config", "--type=path", "--get", "core.excludesFile"]);
+    for name in ["HOME", "XDG_CONFIG_HOME"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    let output = command.output().ok().filter(|o| o.status.success())?;
+    let path = output.stdout.strip_suffix(b"\n")?;
+    (!path.is_empty()).then(|| OsStr::from_bytes(path).to_owned())
+}
+
 pub(crate) fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
+    git_with_excludes(workspace, None, args)
+}
+
+fn git_with_excludes(workspace: &Path, excludes: Option<&OsStr>, args: &[&str]) -> Result<Output> {
     // Metadata only. Do not inherit alternate indexes/worktrees or invoke a
     // configured filesystem monitor. These calls never stage or execute hooks.
     let mut command = Command::new("/usr/bin/git");
@@ -91,8 +117,13 @@ pub(crate) fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
         ])
         .arg(workspace)
         // Resolve against -C so relative workspace arguments also stay pinned.
-        .arg("--work-tree=.")
-        .args(args);
+        .arg("--work-tree=.");
+    if let Some(excludes) = excludes {
+        let mut setting = OsString::from("core.excludesFile=");
+        setting.push(excludes);
+        command.arg("-c").arg(setting);
+    }
+    command.args(args);
     // Repository-local ~/includes still need the existing home directory for
     // expansion; that does not opt into global configuration.
     if let Some(home_directory) = std::env::var_os("HOME") {
@@ -118,7 +149,7 @@ pub(crate) fn git_paths(workspace: &Path, baseline: Option<&str>) -> Result<BTre
         // Keep HEAD paths even after `git rm --cached` or index edits.
         args.push("--with-tree=HEAD");
     }
-    let result = git(workspace, &args)?;
+    let result = git_with_excludes(workspace, user_excludes(workspace).as_deref(), &args)?;
     ensure!(
         result.status.success(),
         "cannot enumerate Git task artifacts"
@@ -263,7 +294,8 @@ fn walk(root: &Path, relative: &Path, hash: &mut Sha256, buffer: &mut [u8]) -> R
 }
 /// Content fingerprint for checkpoint/assignment boundaries, not a watcher or sandbox.
 /// At a Git root, includes HEAD/index paths (even if ignored) and nonignored
-/// untracked files. Ignored caches/build output are outside that artifact scope.
+/// untracked files. Ignored caches/build output are outside that artifact scope,
+/// by the repository's rules and the user's own ignore file.
 /// Other directories include all files. Deletions, modes and symlinks are covered.
 /// Symlink entries record their targets rather than hashing the target contents.
 /// External symlink target contents and `.git` metadata are outside this revision.

@@ -14,7 +14,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -189,6 +189,9 @@ pub(crate) struct Lock {
     pub(super) child_running: Cell<bool>,
     pub(super) creation: Option<GitCreationControl>,
     claim: (u64, u64),
+    /// The user's ignore file for the last managed directory, read once per
+    /// operation so every command in it applies the same rules.
+    excludes: RefCell<Option<(PathBuf, Option<OsString>)>>,
 }
 
 /// Lock files that a thread of this host holds, by device and inode. An
@@ -278,6 +281,7 @@ impl Lock {
             child_running: Cell::new(false),
             creation: None,
             claim,
+            excludes: RefCell::new(None),
         };
         // SAFETY: the File owns a live descriptor for this call. flock has no
         // pointer arguments; std does not expose the required nonblocking advisory lock.
@@ -346,7 +350,8 @@ pub(super) fn args(values: &[&str]) -> Vec<OsString> {
 
 // These operations never execute a project hook, filter, pager or diff driver.
 // Source queries and worktree registration retain standard ignore configuration.
-// Managed operations override unsafe settings and discard Git environment overrides.
+// Managed operations override unsafe settings and discard Git environment
+// overrides; of the user's configuration they apply only the ignore file.
 pub(super) fn git(
     lock: &Lock,
     directory: &Path,
@@ -480,6 +485,18 @@ pub(super) fn git_in(
     if let Some(home_directory) = std::env::var_os("HOME") {
         command.env("HOME", home_directory);
     }
+    if matches!(context, GitContext::Managed) {
+        let mut cached = lock.excludes.borrow_mut();
+        if cached.as_ref().is_none_or(|(path, _)| path != directory) {
+            let excludes = crate::workspace::user_excludes(directory);
+            *cached = Some((directory.to_path_buf(), excludes));
+        }
+        if let Some((_, Some(excludes))) = &*cached {
+            let mut setting = OsString::from("core.excludesFile=");
+            setting.push(excludes);
+            command.arg("-c").arg(setting);
+        }
+    }
     if !matches!(context, GitContext::Source | GitContext::Fetch) {
         command
             .arg("--git-dir")
@@ -493,9 +510,10 @@ pub(super) fn git_in(
         command
             .env_remove("GIT_CONFIG_GLOBAL")
             .env_remove("GIT_CONFIG_NOSYSTEM");
-        if let Some(config_directory) = std::env::var_os("XDG_CONFIG_HOME") {
-            command.env("XDG_CONFIG_HOME", config_directory);
-        }
+    }
+    // Git's default ignore file lives here when no setting names one.
+    if let Some(config_directory) = std::env::var_os("XDG_CONFIG_HOME") {
+        command.env("XDG_CONFIG_HOME", config_directory);
     }
     if let Some(files) = files {
         command.env("GIT_INDEX_FILE", files.index);
@@ -2414,6 +2432,8 @@ fn holds_local_files(lock: &Lock, value: &GitWorkspace) -> Result<bool> {
 /// Nothing is read through a link, and a path the source cannot offer is not
 /// the same.
 fn same_file(root: &Path, source: &Path, path: &Path) -> Result<bool> {
+    // Also for a path beyond a link: removing the worktree removes the link,
+    // never what it points to.
     let Some((ours, info)) = entry(root, path)? else {
         return Ok(true); // Nothing here to lose.
     };

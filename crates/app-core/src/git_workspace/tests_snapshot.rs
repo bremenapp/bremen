@@ -381,6 +381,53 @@ fn a_tracked_folder_replaced_by_a_link_reads_as_deleted_files_and_a_new_link() {
 }
 
 #[test]
+fn files_the_users_own_git_ignores_stay_out_of_changes_snapshots_and_rewind() {
+    let Some(home) = fixture_home(
+        "git_workspace::tests::snapshots::files_the_users_own_git_ignores_stay_out_of_changes_snapshots_and_rewind",
+    ) else {
+        return;
+    };
+    fs::write(
+        home.join(".gitconfig"),
+        "[core]\n excludesFile = ~/.gitignore_global\n",
+    )
+    .unwrap();
+    fs::write(home.join(".gitignore_global"), ".DS_Store\n.idea/\n").unwrap();
+    let mut p = Project::new();
+    let task = p.create();
+    let clean = crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap();
+    let call = start(&mut p, &task, true);
+    fs::write(task.workspace.join(".DS_Store"), "finder").unwrap();
+    fs::create_dir(task.workspace.join(".idea")).unwrap();
+    fs::write(task.workspace.join(".idea/workspace.xml"), "editor").unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "role edit\n").unwrap();
+    finish(&mut p, &call);
+    let paths = |files: &[FileChange]| -> Vec<String> {
+        files.iter().map(|f| f.display_path.clone()).collect()
+    };
+    assert_eq!(
+        paths(&p.store.git_diff(task.id).unwrap().files),
+        ["tracked.txt"]
+    );
+    assert_eq!(
+        paths(&p.store.attempt_diff(task.id, call.id).unwrap().files),
+        ["tracked.txt"]
+    );
+    let latest = checkpoint(&p, &task);
+    p.store.restore_attempt(task.id, call.id, latest).unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join(".DS_Store")).unwrap(),
+        "finder"
+    );
+    assert!(task.workspace.join(".idea/workspace.xml").exists());
+    // The fingerprint leaves them out too.
+    assert_eq!(
+        crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap(),
+        clean
+    );
+}
+
+#[test]
 fn running_restore_and_undo_are_rejected_without_touching_files() {
     let mut p = Project::new();
     let task = p.create();
