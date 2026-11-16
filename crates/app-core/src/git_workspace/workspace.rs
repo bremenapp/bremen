@@ -1637,7 +1637,8 @@ impl Store {
         }
         Ok(value)
     }
-    /// Recreate a removed checkout on the saved task branch. A newly observed
+    /// Recreate a removed checkout on the saved task branch, recreating the
+    /// branch at its saved commit if the user deleted it. A newly observed
     /// merged PR instead starts a fresh branch at the saved starting branch.
     /// This runs only at explicit execution admission, never while listing.
     pub fn continue_git_workspace(&mut self, task_id: i64) -> Result<Option<GitWorkspace>> {
@@ -1645,6 +1646,15 @@ impl Store {
             return Ok(None);
         };
         store::workspace_writers_free(&self.db, &value.directory)?;
+        // A restore that stopped before Git registered the worktree left no
+        // files to inspect, so it runs again from the retired record.
+        if value.phase == GitWorkspacePhase::Restoring
+            && value.retired
+            && nothing_at(&value.directory)?
+        {
+            value.phase = GitWorkspacePhase::Ready;
+            save(&self.db, &value)?;
+        }
         ensure!(
             value.phase != GitWorkspacePhase::Restoring,
             "Worktree restoration was interrupted; inspect the partial files before recovery"
@@ -1755,21 +1765,9 @@ impl Store {
             !value.directory.try_exists()?,
             "The previous worktree path is occupied"
         );
-        value.phase = GitWorkspacePhase::Restoring;
-        save(&self.db, &value)?;
-        fs::create_dir(&value.directory)?;
-        value.directory_identity = identity(&value.directory)?;
-        let commit = oid(&metadata(
-            &lock,
-            &value.source,
-            false,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("refs/heads/{}^{{commit}}", worktree.branch),
-            ],
-        )?)?;
+        // Resolve what can be refused before the record changes, so a failed
+        // restore leaves the task retired and able to try again.
+        let (commit, branch_exists) = retired_commit(&lock, &value)?;
         let mut add = args(&[
             "worktree",
             "add",
@@ -1778,9 +1776,35 @@ impl Store {
             "--reason",
             "App task",
         ]);
+        if !branch_exists {
+            add.extend(args(&["-b", &worktree.branch]));
+        }
         add.push(value.directory.as_os_str().to_owned());
-        add.push(worktree.branch.clone().into());
-        git(&lock, &value.source, false, &add, None, None, 1024)?;
+        add.push(
+            if branch_exists {
+                &worktree.branch
+            } else {
+                &commit
+            }
+            .into(),
+        );
+        // Saved first: a host killed during the next command leaves a
+        // registered worktree that only an explicit retry may replace.
+        value.phase = GitWorkspacePhase::Restoring;
+        save(&self.db, &value)?;
+        if let Err(error) = git(&lock, &value.source, false, &add, None, None, 1024) {
+            // Git registers nothing when it refuses, such as while the branch
+            // is checked out in another worktree.
+            if nothing_at(&value.directory)? {
+                value.phase = GitWorkspacePhase::Ready;
+                save(&self.db, &value)?;
+            }
+            return Err(error.context(format!(
+                "Could not check out the task branch {} again",
+                worktree.branch
+            )));
+        }
+        value.directory_identity = identity(&value.directory)?;
         let git_directory = output_path(
             &value.directory,
             &metadata(
@@ -2004,6 +2028,63 @@ pub(crate) fn ensure_no_nested_git(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether `directory` is missing. An empty folder is removed first; one with
+/// anything in it is left alone.
+fn nothing_at(directory: &Path) -> Result<bool> {
+    match fs::remove_dir(directory) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(false),
+        Err(error) => match fs::symlink_metadata(directory) {
+            Ok(_) => Ok(false),
+            Err(_) => Err(error.into()),
+        },
+    }
+}
+
+fn branch_commit(lock: &Lock, worktree: &GitWorktree) -> Result<String> {
+    let directory = worktree
+        .common_directory
+        .to_str()
+        .context("The Git directory path is invalid")?;
+    oid(&metadata(
+        lock,
+        &worktree.common_directory,
+        false,
+        &[
+            "--git-dir",
+            directory,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("refs/heads/{}^{{commit}}", worktree.branch),
+        ],
+    )?)
+}
+
+/// The commit a retired checkout returns to, and whether its branch still
+/// exists. When the user deleted the branch, this is the commit saved at
+/// retirement, as long as the repository still has it.
+pub(super) fn retired_commit(lock: &Lock, value: &GitWorkspace) -> Result<(String, bool)> {
+    let worktree = value
+        .worktree
+        .as_ref()
+        .context("The saved task branch is missing")?;
+    if let Ok(commit) = branch_commit(lock, worktree) {
+        return Ok((commit, true));
+    }
+    let deleted = || format!("The task branch {} was deleted", worktree.branch);
+    let commit = value.checkout_commit.clone().with_context(deleted)?;
+    metadata(
+        lock,
+        &value.source,
+        false,
+        &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+    )
+    .with_context(|| format!("{} and the repository no longer has its commits", deleted()))?;
+    Ok((commit, false))
+}
+
 pub(super) fn validate_removal_registration(value: &GitWorkspace) -> Result<()> {
     let worktree = value.worktree.as_ref().context("missing Git worktree")?;
     ensure!(
@@ -2080,7 +2161,10 @@ impl Store {
             .worktree
             .as_ref()
             .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
+        // Restoring recreates the branch here if the user deletes it meanwhile.
+        let commit = branch_commit(&lock, worktree).ok();
         if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
+            value.checkout_commit = commit.or(value.checkout_commit);
             value.retired = true;
             save(&self.db, &value)?;
             return Ok(true); // Git removal succeeded before a database/crash failure.
@@ -2168,6 +2252,7 @@ impl Store {
             None,
             1024,
         )?;
+        value.checkout_commit = commit.or(value.checkout_commit);
         value.retired = true;
         save(&self.db, &value)?;
         Ok(true)

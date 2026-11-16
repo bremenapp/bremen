@@ -2,7 +2,7 @@
 //! checked record and commit; the retry then gives the task a new path and
 //! branch. The old record stays in `git_workspace_retries`. The commit to check
 //! out is kept apart from `source_head`, the base of the task's whole diff.
-use super::workspace::{identity, load, metadata, oid, relative, save, validate};
+use super::workspace::{identity, load, metadata, relative, retired_commit, save, validate};
 use super::{GitCreationControl, Lock};
 use crate::{store, GitWorkspacePhase, Store, Task};
 use anyhow::{ensure, Context, Result};
@@ -51,15 +51,17 @@ impl Store {
         ) {
             store::workspace_writers_free(&self.db, &value.directory)?;
             let exists = value.directory.try_exists()?;
-            if exists {
+            // A restore that stopped before it was sealed has not recorded the
+            // folder Git made, so there is no identity to compare yet.
+            if exists && !value.retired {
                 ensure!(
                     identity(&value.directory)? == value.directory_identity,
                     "The partial worktree directory changed. Inspect it before retrying."
                 );
-                if value.worktree.is_some() && !value.retired {
+                if value.worktree.is_some() {
                     validate(&value)?;
                 }
-            } else {
+            } else if !exists {
                 ensure!(
                     value.retired && value.phase == GitWorkspacePhase::Restoring,
                     "The partial worktree directory is missing"
@@ -71,27 +73,15 @@ impl Store {
                     "The source Git repository changed"
                 );
             }
-            let commit = if let Some(commit) = &value.checkout_commit {
-                commit.clone()
-            } else if value.phase == GitWorkspacePhase::Restoring {
-                let branch = &value
-                    .worktree
-                    .as_ref()
-                    .context("The saved task branch is missing")?
-                    .branch;
-                oid(&metadata(
-                    &lock,
-                    &value.source,
-                    false,
-                    &[
-                        "rev-parse",
-                        "--verify",
-                        "--end-of-options",
-                        &format!("refs/heads/{branch}^{{commit}}"),
-                    ],
-                )?)?
+            // Before the seal the branch is the newest record of the task's
+            // work; after it `checkout_commit` is what the checkout was given.
+            let commit = if value.retired {
+                retired_commit(&lock, &value)?.0
             } else {
-                value.source_head.clone()
+                value
+                    .checkout_commit
+                    .clone()
+                    .unwrap_or_else(|| value.source_head.clone())
             };
             metadata(
                 &lock,

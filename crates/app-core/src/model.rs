@@ -126,6 +126,7 @@ pub struct GitWorktree {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitWorkspace {
     /// Retry/restore checkout input; `source_head` remains the task's diff baseline.
+    /// A retired record keeps the task branch's commit at removal here.
     #[serde(default)]
     pub checkout_commit: Option<String>,
     /// The checkout was removed; the branch and ownership record remain for continuation.

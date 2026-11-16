@@ -2301,6 +2301,101 @@ fn restoration_retry_keeps_task_commits_and_the_original_diff_baseline() -> Resu
     Ok(())
 }
 
+/// A retired task with one commit on its branch.
+fn retired_with_task_commit() -> Result<(Project, Task, String)> {
+    let mut p = Project::new();
+    let task = p.create();
+    let workspace = task.workspace.to_str().unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "task commit\n")?;
+    p.git(&["-C", workspace, "commit", "-qam", "task change"]);
+    let branch = p.worktree(task.id).branch;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    Ok((p, task, branch))
+}
+
+#[test]
+fn a_refused_restore_leaves_the_task_retired_and_able_to_try_again() -> Result<()> {
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    // The user checks the task branch out in their own project, so Git
+    // refuses a second checkout of it.
+    p.git(&["checkout", "-q", &branch]);
+    for _ in 0..2 {
+        let error = p.store.continue_git_workspace(task.id).unwrap_err();
+        assert!(format!("{error:#}").contains("already used by worktree"));
+        let value = p.store.git_workspace(task.id)?.unwrap();
+        assert!(value.retired && value.phase == GitWorkspacePhase::Ready);
+        assert!(!task.workspace.exists());
+    }
+    p.git(&["checkout", "-q", "main"]);
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn restoring_recreates_a_deleted_task_branch_at_its_last_commit() -> Result<()> {
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    let commit = p.git(&["rev-parse", &branch]);
+    p.git(&["branch", "-q", "-D", &branch]);
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(p.git(&["rev-parse", &branch]), commit);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    assert!(p
+        .store
+        .git_diff(task.id)?
+        .patch
+        .windows(b"+task commit".len())
+        .any(|v| v == b"+task commit"));
+    Ok(())
+}
+
+#[test]
+fn a_restore_left_unfinished_by_an_earlier_version_recovers() -> Result<()> {
+    // An earlier version saved the phase and made the folder before Git
+    // refused. Nothing was registered, so the task simply continues.
+    let (mut p, task, _) = retired_with_task_commit()?;
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.phase = GitWorkspacePhase::Restoring;
+    super::workspace::save(&p.store.db, &value)?;
+    fs::create_dir(&task.workspace)?;
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+
+    // A folder with files in it is kept, and the explicit retry starts a
+    // new checkout from the branch.
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.phase = GitWorkspacePhase::Restoring;
+    super::workspace::save(&p.store.db, &value)?;
+    fs::create_dir(&task.workspace)?;
+    fs::write(task.workspace.join("partial"), "keep")?;
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    let retry = p.store.workspace_retry_info(task.id)?.retry.unwrap();
+    assert_eq!(retry.preserved_path.as_ref(), Some(&task.workspace));
+    assert_eq!(
+        retry.checkout_commit.as_bytes(),
+        p.git(&["rev-parse", &branch]).trim_ascii_end()
+    );
+    let next =
+        p.store
+            .retry_git_workspace(task.id, &retry.token, &GitCreationControl::new(|| {}))?;
+    assert_eq!(
+        fs::read_to_string(next.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    assert_eq!(fs::read_to_string(task.workspace.join("partial"))?, "keep");
+    Ok(())
+}
+
 #[test]
 fn checkout_retry_rejects_a_replaced_directory() -> Result<()> {
     let mut p = Project::new();
