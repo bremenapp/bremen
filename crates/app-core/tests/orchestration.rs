@@ -3237,3 +3237,164 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
         .any(|m| m["role_id"] == design.id));
     Ok(())
 }
+
+#[test]
+fn an_addition_approved_while_a_role_works_starts_the_lead_beside_it() -> Result<()> {
+    approve_addition_while_coding_works(false)
+}
+
+#[test]
+fn a_stop_right_after_an_addition_is_approved_keeps_the_team_for_resume() -> Result<()> {
+    approve_addition_while_coding_works(true)
+}
+
+/// The Lead proposes Design while Coding works and the user approves at once.
+/// With `stop`, the user also stops the task before the worker has read the
+/// approval, then resumes it.
+fn approve_addition_while_coding_works(stop: bool) -> Result<()> {
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let model = models.catalog[0].model.clone();
+    let effort = Effort::Level("high".into());
+    for role in p.store.roles()? {
+        let mut definition = role.definition;
+        definition.model = Some(model.clone());
+        definition.effort = Some(effort.clone());
+        p.store
+            .update_role(role.reference, definition, &models.catalog)?;
+    }
+    let design = p
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Design")
+        .unwrap()
+        .reference;
+    let saved = p
+        .store
+        .saved_crews()?
+        .into_iter()
+        .find(|c| c.config.name == "Bug fix")
+        .unwrap();
+    let workspace = p.root.path().join("saved");
+    fs::create_dir(&workspace)?;
+    p.task = p.store.create_task_with_crew(
+        "Fix the cart, and the empty state looks off too",
+        &workspace,
+        &app_core::CrewSelection::Saved {
+            crew: saved.reference,
+        },
+    )?;
+    p.workspace = workspace;
+    let crew = p.store.task_crew_revision(p.task.id)?;
+    let lead_id = crew.config.orchestrator.clone().unwrap();
+    let coding_id = crew
+        .config
+        .roles
+        .iter()
+        .find(|r| r.name == "Coding")
+        .unwrap()
+        .id
+        .clone();
+    p.store.start_workflow(
+        p.task.id,
+        flow::ModelRequest::configured(&crew, &lead_id, None, "Go".into(), "User request".into())?,
+    )?;
+    let team_call = |role: &str, purpose: &str| json!({"name":"team_call","arguments":{"role":role,"instructions":"Do your part","purpose":purpose}});
+    script(
+        &p,
+        which,
+        json!({
+            lead_id.clone(): [
+                {"calls":[team_call("Coding","work"),
+                    {"name":"team_propose","arguments":{"roles":[{"role_id":design.id,"reason":"The empty state needs design"}]}}],
+                    "text":"Proposed"},
+                {"calls":[team_call("Design","read_only")],"record_input":true,"text":"Designing"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
+            ],
+            coding_id.clone(): [{"text":"Coded","delay":3}],
+            format!("role-{}", design.id): [{"text":"Designed"}]
+        }),
+    )?;
+    // The user approves from the app's own connection once the proposal
+    // shows, while Coding still works.
+    let approved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (db, task, catalog) = (p.db.clone(), p.task.id, models.catalog.clone());
+    let approval: flow::TeamApproval = serde_json::from_value(json!({"roles":[
+        {"proposed":0,"model":model,"effort":effort}]}))?;
+    let mut host = Host::new();
+    let seen = approved.clone();
+    host.watch = Some(Box::new(move |moment| {
+        if !matches!(moment, Moment::Poll) || matches!(*seen.borrow(), Some(Ok(_))) {
+            return;
+        }
+        let mut app = app_core::Store::open(&db).unwrap();
+        let saved = app.workflow(task).unwrap().unwrap();
+        if saved.team_proposal.is_some() && app.pending_messages(task).unwrap() == 0 {
+            let state = app.task(task).unwrap().state;
+            let result = app
+                .approve_team(task, saved.revision, &approval, &catalog)
+                .map(|()| state)
+                .map_err(|error| format!("{error:#}"));
+            if stop && result.is_ok() {
+                app.cancel_task(task).unwrap();
+            }
+            *seen.borrow_mut() = Some(result);
+        }
+    }));
+    let status = models.advance(&mut p, &mut host)?;
+    assert_eq!(
+        *approved.borrow(),
+        Some(Ok(TaskState::Running)),
+        "The proposal can be approved while the role works"
+    );
+    let inputs = |p: &Project| evidence(p, which, "crew-inputs");
+    if stop {
+        // The Stop cancelled the approval's message with the roles. The task
+        // keeps the approved team, and the resumed Lead starts under it.
+        assert_eq!(status, flow::Status::Interrupted);
+        let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+        p.store.resume_workflow(p.task.id, revision)?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let inputs = inputs(&p)?;
+        assert!(
+            inputs.contains("Team roster") && inputs.contains("Design"),
+            "{inputs}"
+        );
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        assert_eq!(Some(saved.crew), p.store.task(p.task.id)?.crew);
+        return Ok(());
+    }
+    assert_eq!(status, flow::Status::Completed);
+    let inputs = inputs(&p)?;
+    assert!(
+        inputs.contains("Added to the team: Design") && inputs.contains("Team roster"),
+        "{inputs}"
+    );
+    let report = p.store.report(p.task.id)?;
+    let ended = |role: &str| {
+        report
+            .attempts
+            .iter()
+            .find(|a| a.attempt.assignment.role == role)
+            .and_then(|a| a.attempt.ended_ms)
+            .unwrap()
+    };
+    let second_lead = report
+        .attempts
+        .iter()
+        .filter(|a| a.attempt.assignment.role == lead_id)
+        .nth(1)
+        .unwrap();
+    assert!(
+        second_lead.attempt.started_ms < ended(&coding_id),
+        "The Lead read the approval beside the working role"
+    );
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(Some(saved.crew), p.store.task(p.task.id)?.crew);
+    Ok(())
+}

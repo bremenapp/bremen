@@ -344,8 +344,9 @@ fn free_name(library: &[RoleRevision], wanted: &str) -> String {
 impl Store {
     /// Fix the approved team, or the approved additions, as the task's team
     /// copy and save new roles to the library, in one transaction, only at the
-    /// idle proposal boundary. A saved team is never changed: its first
-    /// addition makes the task a private copy.
+    /// proposal boundary: the Lead waits, alone or while its roles still work.
+    /// Those roles keep the team revision they started under. A saved team is
+    /// never changed: its first addition makes the task a private copy.
     pub fn approve_team(
         &mut self,
         task_id: i64,
@@ -356,7 +357,11 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = writable(&tx, task_id)?;
+        let task = store::task(&tx, task_id)?;
+        let roles_working = store::roles_only(&tx, &task)?;
+        if !roles_working {
+            writable(&tx, task_id)?;
+        }
         let mut flow = read(&tx, task_id)?.context("Task has no workflow")?;
         ensure!(
             super::question_seen(
@@ -366,15 +371,16 @@ impl Store {
             ),
             "The proposal changed. Review it again."
         );
+        let adding = !flow.awaiting_team();
         ensure!(
-            flow.active.is_none() && matches!(flow.action, Action::Ask { .. }),
+            (flow.active.is_none() || (roles_working && adding))
+                && matches!(flow.action, Action::Ask { .. }),
             "Lead is not waiting for a team approval"
         );
         ensure!(
             crate::messages::pending(&tx, task_id)? == 0,
             "Lead has a newer message to read first"
         );
-        let adding = !flow.awaiting_team();
         let proposal = flow
             .team_proposal
             .as_ref()
@@ -483,14 +489,19 @@ impl Store {
             Some(revision),
             None,
         )?;
-        flow.crew = crew.reference;
-        if !adding {
-            flow.auto_team = Some(AutoTeam {
-                approved: true,
-                rejected: false,
-            });
+        // The worker running the roles owns the saved workflow. It takes the
+        // new team when it applies this approval's message, which starts the
+        // Lead's next turn; until then the open proposal accounts for the gap.
+        if !roles_working {
+            flow.crew = crew.reference;
+            if !adding {
+                flow.auto_team = Some(AutoTeam {
+                    approved: true,
+                    rejected: false,
+                });
+            }
+            update(&tx, &mut flow)?;
         }
-        update(&tx, &mut flow)?;
         store::audit(
             &tx,
             task_id,

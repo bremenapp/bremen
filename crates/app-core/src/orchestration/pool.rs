@@ -178,6 +178,10 @@ impl<'a, H: Host> Pool<'a, H> {
         // receives the saved reports and continues from its session.
         let crew = store.task_crew_revision(flow.task_id)?;
         let request = storage::lead_request(&crew, flow, &flow.feedback)?;
+        // An addition approved while roles worked may not have reached the
+        // workflow, if its message was stopped first. The Lead starts under
+        // the task's team either way.
+        flow.crew = crew.reference;
         flow.source = request.clone();
         flow.orchestration_request = Some(request.clone());
         flow.action = Action::Model {

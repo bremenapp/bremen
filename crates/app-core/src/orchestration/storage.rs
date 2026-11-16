@@ -38,6 +38,13 @@ fn claimable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     Ok(task)
 }
 
+/// The workflow follows the task's team. The one gap is an addition approved
+/// while roles work: the task has the new team at once, and the workflow takes
+/// it with the approval's message. Its proposal stays open until then.
+fn follows_team(task: &Task, flow: &Workflow) -> bool {
+    task.crew == Some(flow.crew) || flow.team_proposal.is_some()
+}
+
 pub(super) fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     let task = store::task(db, id)?;
     ensure!(matches!(task.state, TaskState::Ready | TaskState::Waiting),
@@ -155,6 +162,7 @@ impl Store {
             &flow,
             "Resume the stopped task from the saved conversation and reports.",
         )?;
+        flow.crew = crew.reference;
         flow.source = request.clone();
         flow.orchestration_request = Some(request.clone());
         flow.action = Action::Model { request };
@@ -365,7 +373,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = claimable(&tx, flow.task_id)?;
         ensure!(
-            task.crew == Some(flow.crew),
+            follows_team(&task, flow),
             "team changed; explicitly replan before continuing"
         );
         ensure!(
@@ -383,10 +391,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = store::task(&tx, flow.task_id)?;
-        ensure!(
-            task.crew == Some(flow.crew),
-            "Team changed during execution"
-        );
+        ensure!(follows_team(&task, flow), "Team changed during execution");
         if flow.active.is_none() && !store::leased(&tx, task.id)? {
             store::workspace_free(&tx, &task.workspace)?;
         }
