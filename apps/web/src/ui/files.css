@@ -5,6 +5,9 @@
 /* Product decision: a changed line has a 2pt edge in its color and a + or −
    between its number and text, so the change shows without telling tints
    apart. The sign is drawn by CSS, so copied text stays the file's own. */
+/* Off-screen chunks skip layout until the view nears them; until first laid
+   out, a chunk stands at one unwrapped line per row (12px at 1.45 plus 4px). */
+.diff-chunk { content-visibility: auto; contain-intrinsic-size: auto calc(var(--rows) * 21.4px); }
 .diff-line { display: flex; gap: 8px; padding: 2px 16px 2px 0; align-items: flex-start; }
 .diff-line::before { content: ""; order: 1; flex: none; width: 8px; }
 .diff-line > .diff-text { order: 2; }

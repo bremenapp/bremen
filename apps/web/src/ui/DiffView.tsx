@@ -4,7 +4,7 @@
 // replaces it show the words that differ on a stronger tint. With `review`, a
 // press on a line's number (a + while the pointer or focus is on the line)
 // starts a comment on that line, and a Shift-press extends it to a range.
-import { Fragment } from "preact";
+import { Fragment, type JSX } from "preact";
 import { memo } from "preact/compat";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { diffLines, wordRuns, type DiffLine } from "../app/diff";
@@ -50,19 +50,67 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
   const picked = range ? lines.slice(range.from, range.to + 1).filter((l) => l.kind !== "hunk") : [];
   const target = useRef<HTMLDivElement>(null);
   useEffect(() => target.current?.scrollIntoView({ block: "center" }), [line, patch]);
-  const press = (index: number, extend: boolean) => {
+  // The row a path:line link names.
+  const here = useMemo(() => (line === undefined ? -1
+    : lines.findIndex((row) => row.kind !== "hunk" && (row.new ?? row.old) === line && (row.new !== null || row.kind === "removed"))), [lines, line]);
+  // What the chunks do, the same object every render, so a chunk redraws only
+  // when its own lines, choice or comments change.
+  const act = useRef({ press: (_index: number, _extend: boolean) => {}, card: (_comment: ReviewComment) => null as JSX.Element | null, editor: () => null as JSX.Element | null });
+  act.current.press = (index, extend) => {
     setEditing(null);
     setRange(extend && range ? { from: Math.min(range.from, index), to: Math.max(range.from, index) } : { from: index, to: index });
   };
-  const chosen = (index: number) => range !== null && index >= range.from && index <= range.to;
-  const card = (comment: ReviewComment) => editing === comment.id
+  act.current.card = (comment) => editing === comment.id
     ? <CommentEditor key={comment.id} initial={comment.text} lines={comment.lines} cancel={() => setEditing(null)}
         save={(text) => { editComment(comment.id, text); setEditing(null); }} />
     : <CommentCard key={comment.id} comment={comment} edit={() => { setRange(null); setEditing(comment.id); }} />;
+  act.current.editor = () => (review ? (
+    <CommentEditor lines={picked} cancel={() => setRange(null)}
+      save={(text) => { addComment({ ...review, lines: picked, text }); setRange(null); }} />
+  ) : null);
+  // Lines go in chunks the browser lays out only near the view, so a large
+  // patch shows its first screen without laying out every line.
+  const chunks = useMemo(() => {
+    const out: { from: number; rows: DiffLine[] }[] = [];
+    for (let from = 0; from < lines.length; from += CHUNK) out.push({ from, rows: lines.slice(from, from + CHUNK) });
+    return out;
+  }, [lines]);
   return (
     <div class={`diff selectable${review ? " reviewable" : ""}`}>
-      {loose.map(card)}
-      {lines.map((row, index) => {
+      {loose.map((comment) => act.current.card(comment))}
+      {chunks.map(({ from, rows }) => {
+        const to = from + rows.length - 1;
+        const inside = (index: number) => index >= from && index <= to;
+        const comments = new Map([...placed].filter(([index]) => inside(index)));
+        const writing = editing !== null && [...comments.values()].some((list) => list.some((c) => c.id === editing));
+        return (
+          <DiffChunk key={from} rows={rows} from={from} words={words} first={first} review={review !== undefined}
+            chosen={range && range.from <= to && range.to >= from ? `${Math.max(range.from, from)}-${Math.min(range.to, to)}` : null}
+            ends={range && inside(range.to) ? range.to : null} comments={comments.size > 0 ? comments : NO_COMMENTS}
+            commentKey={comments.size > 0 ? [...comments.values()].flat().map((c) => `${c.id}:${c.text}`).join() + (writing ? editing : "") : ""}
+            here={inside(here) ? here : null} target={target} act={act.current} />
+        );
+      })}
+    </div>
+  );
+});
+
+const NO_COMMENTS: ReadonlyMap<number, ReviewComment[]> = new Map();
+type ChunkActions = { press: (index: number, extend: boolean) => void; card: (comment: ReviewComment) => JSX.Element | null; editor: () => JSX.Element | null };
+
+// One chunk of a diff's lines. `chosen` is the part of the chosen rows in this
+// chunk ("from-to"), `ends` the chosen row the comment editor follows, and
+// `commentKey` names its comments, so an unchanged chunk skips its redraw.
+const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, chosen, ends, comments, here, target, act }: {
+  rows: readonly DiffLine[]; from: number; words: ReturnType<typeof wordRuns>; first: number; review: boolean; chosen: string | null;
+  ends: number | null; comments: ReadonlyMap<number, ReviewComment[]>; commentKey: string; here: number | null;
+  target: { current: HTMLDivElement | null }; act: ChunkActions;
+}) {
+  const [low, high] = chosen ? chosen.split("-").map(Number) as [number, number] : [-1, -2];
+  return (
+    <div class="diff-chunk" style={{ "--rows": rows.length }}>
+      {rows.map((row, offset) => {
+        const index = from + offset;
         if (row.kind === "hunk") {
           if (row.id <= first + 3 && row.text === "") return null;
           return <div key={row.id} class="diff-hunk">{row.text === "" ? "⋯" : row.text}</div>;
@@ -70,30 +118,31 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
         const runs = words.get(row.id);
         const number = row.new ?? row.old;
         const removed = row.kind === "removed";
-        const here = line !== undefined && number === line && (row.new !== null || row.kind === "removed");
         return (
           <Fragment key={row.id}>
-            <div class={`diff-line ${row.kind}${chosen(index) ? " chosen" : ""}`} ref={here ? target : undefined}>
+            <div class={`diff-line ${row.kind}${index >= low && index <= high ? " chosen" : ""}`} ref={index === here ? target : undefined}>
               {review ? (
                 <button type="button" class="diff-number" aria-label={`Comment on ${removed ? "removed " : ""}line ${number}`}
-                  onClick={(event) => press(index, event.shiftKey)}>
+                  onClick={(event) => act.press(index, event.shiftKey)}>
                   <span class="diff-digits">{removed ? "" : number}</span><span class="diff-plus" aria-hidden="true">+</span>
                 </button>
               ) : <span class="diff-number">{removed ? "" : number}</span>}
               <span class="diff-text" style={hang(row.text)}>{runs ? runs.map((run, at) => run.changed
                 ? <mark key={at} class="diff-word">{run.text}</mark> : run.text) : row.text || " "}</span>
             </div>
-            {placed.get(index)?.map(card)}
-            {review && range && range.to === index ? (
-              <CommentEditor lines={picked} cancel={() => setRange(null)}
-                save={(text) => { addComment({ ...review, lines: picked, text }); setRange(null); }} />
-            ) : null}
+            {comments.get(index)?.map(act.card)}
+            {ends === index ? act.editor() : null}
           </Fragment>
         );
       })}
     </div>
   );
-});
+// The comments map is new each render; its key says whether they changed.
+}, (a, b) => a.rows === b.rows && a.from === b.from && a.words === b.words && a.first === b.first && a.review === b.review
+  && a.chosen === b.chosen && a.ends === b.ends && a.commentKey === b.commentKey && a.here === b.here);
+
+// Product decision: a chunk holds 100 lines.
+const CHUNK = 100;
 
 // A wrapped line's later rows start past the line's own indent and 2 more
 // columns, so they read as its continuation, not a line of their own.
