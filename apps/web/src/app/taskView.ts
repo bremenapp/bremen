@@ -338,7 +338,7 @@ export class TaskView {
       this.executionRefresh.needed = true;
     }
     if (!sameJSON(previous, value)) this.set({ control: value });
-    this.app.dropStaleElicitation(this.id, value);
+    this.app.dropStaleSheet(this.id, value);
   }
   private applyReport(value: TaskUsageReport | null, revision: number | null | undefined): void {
     if (value) this.set({ report: value });

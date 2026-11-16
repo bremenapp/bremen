@@ -9,13 +9,14 @@ import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
-  AccountUse, ApprovalPrompt, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
+  AccountUse, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceChanges, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
+import { SheetDraft, sheetKey } from "./sheet";
 import { basename, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
@@ -201,11 +202,11 @@ export const providers = {
   },
 };
 
-// Prompts answered in a form card whose draft the model keeps until the
-// prompt changes: MCP elicitations and Codex and Claude user-input questions.
 // Product decision: a folder's file list is read again after ten seconds.
 const MENTION_FILES_FRESH = 10_000;
 
+// Prompts answered in a form card: MCP elicitations and Codex and Claude
+// user-input questions.
 export function answersInCard(kind: string): boolean {
   return kind === "mcp_elicitation" || kind === "codex_user_input" || kind === "claude_user_input";
 }
@@ -267,8 +268,8 @@ export class AppModel {
   private usageRequested = new Map<string, number>();
   private alerts = new TaskAlerts();
   attachmentDraftID = crypto.randomUUID();
-  // Live drafts of platform questions, per task, while that request is pending.
-  private elicitationDrafts = new Map<number, ElicitationDraft>();
+  // What the user chose and wrote on each task's sheet, while its request stands.
+  private sheetDrafts = new Map<number, SheetDraft>();
 
   // ---- Derived values ------------------------------------------------------
 
@@ -1141,7 +1142,7 @@ export class AppModel {
         this.dropPane(id);
         this.drafts.delete(id);
         this.attachmentDrafts.delete(id);
-        this.elicitationDrafts.delete(id);
+        this.sheetDrafts.delete(id);
         this.messageReceipts.delete(id);
         this.updateHome(home);
         this.reloadOlderTasks();
@@ -1238,24 +1239,20 @@ export class AppModel {
     for (const path of note.paths) this.attach(path, task, () => void native.discardPasted(path));
   }
 
-  // ---- Platform question drafts ----------------------------------------------------
+  // ---- Sheet drafts ---------------------------------------------------------------
 
-  elicitationDraft(task: number, prompt: ApprovalPrompt): ElicitationDraft {
-    const existing = this.elicitationDrafts.get(task);
-    const detail = JSON.stringify(prompt.detail);
-    if (existing && existing.request === prompt.id && existing.detail === detail) return existing;
-    const draft = new ElicitationDraft(prompt.id, detail);
-    this.elicitationDrafts.set(task, draft);
+  // The draft of the sheet a task shows, by its request (app/sheet.ts sheetKey).
+  sheetDraft(task: number, key: string): SheetDraft {
+    const existing = this.sheetDrafts.get(task);
+    if (existing?.key === key) return existing;
+    const draft = new SheetDraft(key);
+    this.sheetDrafts.set(task, draft);
     return draft;
   }
-  dropStaleElicitation(task: number, control: ControlSnapshot): void {
-    const draft = this.elicitationDrafts.get(task);
-    if (!draft) return;
-    const pending = control.pending;
-    if (!pending || !answersInCard(pending.kind) || pending.id !== draft.request
-      || JSON.stringify(pending.detail) !== draft.detail) {
-      this.elicitationDrafts.delete(task);
-    }
+  // A request that is answered, withdrawn or replaced takes its draft along.
+  dropStaleSheet(task: number, control: ControlSnapshot): void {
+    const draft = this.sheetDrafts.get(task);
+    if (draft && draft.key !== sheetKey(control)) this.sheetDrafts.delete(task);
   }
 
   // ---- Quitting -----------------------------------------------------------------
@@ -1305,16 +1302,6 @@ export type TaskActionName =
   | { kind: "answerLimit"; choice: LimitChoice }
   | { kind: "approveTeam"; team: TeamApproval };
 
-// An answer being written to a platform's question: kept in memory for this
-// pending request, including across navigation, and never saved.
-export type FieldValue =
-  | { kind: "text"; text: string } | { kind: "flag"; flag: boolean } | { kind: "choice"; value: string }
-  | { kind: "choices"; values: readonly string[] };
-export class ElicitationDraft {
-  values = new Map<string, FieldValue>();
-  opened = false;
-  constructor(readonly request: number, readonly detail: string) {}
-}
 
 export function creationActive(creation: TaskCreation): boolean {
   return ["preparing", "creating", "stopping"].includes(creation.state);

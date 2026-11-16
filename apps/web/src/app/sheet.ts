@@ -1,8 +1,11 @@
 // The question and approval sheet's rules, kept apart from the sheet so tests
 // reach them.
+import type { LimitPick } from "./effort";
 import { basename } from "./format";
+import type { TaskActionName } from "./model";
 import { validate, type JSONValue } from "../native/schema";
-import { ApprovalRequest, type QuestionOption } from "../native/types";
+import type { TeamApproval } from "../native/requests";
+import { ApprovalRequest, type ControlSnapshot, type Effort, type ModelIdentity, type QuestionOption, type RoleReference, type RoleSymbol, type TeamProposal } from "../native/types";
 
 // Reading a provider's loosely typed request detail.
 type Loose = { readonly [key: string]: JSONValue } | undefined;
@@ -37,4 +40,212 @@ export function approvalView(detail: JSONValue): ApprovalView {
 export function questionDraft(options: readonly QuestionOption[], chosen: number | null): string | null {
   const draft = chosen !== null ? options[chosen]?.preview : options.find((o) => o.preview != null)?.preview;
   return draft ?? null;
+}
+
+// ---- Drafts ------------------------------------------------------------------
+
+// What the user has chosen and written on a sheet, kept by the app per task
+// while that sheet's request stands, so hiding the sheet, opening a role
+// conversation or another task keeps it. Never saved.
+export type FieldValue =
+  | { kind: "text"; text: string } | { kind: "flag"; flag: boolean } | { kind: "choice"; value: string }
+  | { kind: "choices"; values: readonly string[] };
+export class SheetDraft {
+  // A platform form's fields or questions, by name or question ID.
+  values = new Map<string, FieldValue>();
+  // An MCP link the user opened.
+  opened = false;
+  // The chosen row, and the user's own words.
+  chosen: number | null = null;
+  typed = "";
+  // A team proposal's rows once edited, and whether they are being edited.
+  team: TeamRow[] | null = null;
+  editing = false;
+  // A usage limit question's pick and the effort for another model.
+  pick: LimitPick | null = null;
+  effort: Effort | null = null;
+  // The sheet is folded under its head.
+  collapsed = false;
+  constructor(readonly key: string) {}
+  // A row and the user's own words exclude each other.
+  choose(index: number): void {
+    this.chosen = index;
+    this.typed = "";
+  }
+  type(text: string): void {
+    this.typed = text;
+    if (text) this.chosen = null;
+  }
+}
+
+// Which request a sheet answers, in the order the sheet picks what to show.
+// A new key is a new request, and its draft starts empty.
+export function sheetKey(control: ControlSnapshot): string | null {
+  if (control.pending) return `pending ${control.pending.id} ${JSON.stringify(control.pending.detail)}`;
+  if (control.recovery && control.running !== true) return `recovery ${JSON.stringify(control.recovery)}`;
+  if (control.workspace_conflict != null) return `conflict ${control.workspace_conflict}`;
+  if (control.limit_question) return `limit ${JSON.stringify(control.limit_question)}`;
+  if (control.team_proposal) return `team ${control.workflow_revision}`;
+  if (control.question != null) return `question ${control.workflow_revision} ${control.question}`;
+  return null;
+}
+
+// ---- Approvals ----------------------------------------------------------------
+
+export type ApprovalChoice = { label: string; response: JSONValue | null };
+export function approvalChoices(detail: JSONValue): ApprovalChoice[] {
+  return items(at(detail, "choices")).map((c) => ({ label: text(at(c, "label")), response: at(c, "response") ?? null }));
+}
+// The platform's plain decline, which carries the user's words to the role;
+// never a choice that stops the turn. A permission request declines by
+// granting nothing.
+export function declineChoice(choices: readonly ApprovalChoice[]): ApprovalChoice | undefined {
+  return choices.find((c) => {
+    const response = c.response ?? undefined;
+    const permissions = at(response, "permissions");
+    return text(at(response, "decision")) === "decline"
+      || (text(at(response, "behavior")) === "deny" && !flag(at(response, "interrupt")))
+      || (permissions !== undefined && typeof permissions === "object" && permissions !== null && !Array.isArray(permissions)
+        && Object.keys(permissions).length === 0);
+  });
+}
+// The action an approval sheet sends: the user's words with the decline, else
+// the chosen platform choice, else plain allow or deny when the platform gave
+// no choices. Null until there is something to send.
+export function approvalAnswer(choices: readonly ApprovalChoice[], chosen: number | null, typed: string): TaskActionName | null {
+  const own = typed.trim();
+  const decline = declineChoice(choices);
+  if (decline && own) return { kind: "respondNative", response: decline.response, instructions: own };
+  if (chosen === null) return null;
+  if (choices.length === 0) return { kind: "respond", accept: chosen === 0 };
+  const choice = choices[chosen];
+  return choice ? { kind: "respondNative", response: choice.response } : null;
+}
+
+// ---- Platform forms and questions ----------------------------------------------
+
+export interface Field {
+  readonly name: string;
+  readonly title: string;
+  readonly note: string;
+  readonly required: boolean;
+  readonly kind: "text" | "number" | "integer" | "flag" | "choice" | "choices";
+  readonly options: readonly { value: string; title: string }[];
+  readonly hint: string;
+}
+
+export function answered(value: FieldValue | undefined): boolean {
+  if (!value) return false;
+  switch (value.kind) {
+    case "text": return value.text.trim() !== "";
+    case "choices": return value.values.length > 0;
+    default: return true;
+  }
+}
+// Only what the user entered; the core checks types, ranges and choices.
+function fieldJSON(value: FieldValue | undefined, field: Field): JSONValue | undefined {
+  if (!value || !answered(value)) return undefined;
+  switch (value.kind) {
+    case "text": {
+      const trimmed = value.text.trim();
+      if (field.kind === "integer" && /^[+-]?\d+$/.test(trimmed)) return Number(trimmed);
+      if (field.kind === "number" && trimmed !== "" && Number.isFinite(Number(trimmed))) return Number(trimmed);
+      // The core names the field it rejects.
+      return field.kind === "number" || field.kind === "integer" ? trimmed : value.text;
+    }
+    case "flag": return value.flag;
+    case "choice": return value.value;
+    case "choices": return field.options.map((o) => o.value).filter((v) => value.values.includes(v));
+  }
+}
+function options(schema: JSONValue | undefined): Field["options"] {
+  const titles = items(at(schema, "enumNames")).map(text);
+  const plain = items(at(schema, "enum")).map((value, index) => ({ value: text(value), title: titles[index] ?? text(value) }));
+  const named = [...items(at(schema, "oneOf")), ...items(at(schema, "anyOf"))].map((option) => ({
+    value: text(at(option, "const")), title: text(at(option, "title")) || text(at(option, "const")),
+  }));
+  return [...plain, ...named];
+}
+// Required fields first in the server's order, then the rest by name.
+export function parseFields(schema: JSONValue | undefined): Field[] {
+  const properties = at(schema, "properties");
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return [];
+  const all = properties as { readonly [key: string]: JSONValue };
+  const required = items(at(schema, "required")).map(text);
+  const names = [...required.filter((n) => n in all), ...Object.keys(all).filter((n) => !required.includes(n)).sort()];
+  return names.map((name) => {
+    const field = all[name];
+    const choices = options(field);
+    const type = text(at(field, "type"));
+    const kind: Field["kind"] = type === "boolean" ? "flag" : type === "number" ? "number" : type === "integer" ? "integer"
+      : type === "array" ? "choices" : choices.length ? "choice" : "text";
+    const fallback = at(field, "default");
+    return {
+      name, title: text(at(field, "title")) || name, note: text(at(field, "description")), required: required.includes(name), kind,
+      options: kind === "choices" ? options(at(field, "items")) : choices,
+      hint: typeof fallback === "string" || typeof fallback === "number" ? String(fallback) : "",
+    };
+  });
+}
+
+// The content an MCP form sends: only the fields the user entered.
+export function formContent(fields: readonly Field[], values: ReadonlyMap<string, FieldValue>): Record<string, JSONValue> {
+  const content: Record<string, JSONValue> = {};
+  for (const field of fields) {
+    const value = fieldJSON(values.get(field.name), field);
+    if (value !== undefined) content[field.name] = value;
+  }
+  return content;
+}
+
+// A platform's own questions: Codex's requestUserInput or Claude's
+// AskUserQuestion. Codex keys answers by question ID, Claude by question text.
+export function userQuestions(detail: JSONValue, claude: boolean): readonly JSONValue[] {
+  const params = at(detail, "params");
+  return items(at(claude ? at(params, "input") : params, "questions"));
+}
+export function questionKey(question: JSONValue, claude: boolean): string {
+  return text(at(question, claude ? "question" : "id"));
+}
+export function userInputContent(questions: readonly JSONValue[], claude: boolean, values: ReadonlyMap<string, FieldValue>): JSONValue {
+  const answers: Record<string, JSONValue> = {};
+  for (const question of questions) {
+    const id = questionKey(question, claude);
+    const value = values.get(id);
+    const answer = value?.kind === "text" ? value.text : value?.kind === "choice" ? value.value : null;
+    if (answer !== null) answers[id] = claude ? answer : { answers: [answer] };
+  }
+  return { answers };
+}
+
+// ---- Team proposals ---------------------------------------------------------------
+
+export interface TeamRow {
+  readonly key: string;
+  // Index into the proposal, for a role the Lead proposed.
+  readonly proposed?: number;
+  // A saved role; a proposed role without one is new.
+  readonly role: RoleReference | null;
+  readonly name: string;
+  readonly symbol: RoleSymbol;
+  readonly reason: string;
+  readonly model: ModelIdentity | null;
+  readonly effort: Effort | null;
+}
+export function proposalRows(proposal: TeamProposal): TeamRow[] {
+  return proposal.roles.map((role, index) => ({
+    key: `p${index}`, proposed: index, role: role.role, name: role.name, symbol: role.symbol,
+    reason: role.reason, model: role.model, effort: role.effort,
+  }));
+}
+// The team Approve sends; the core finds a proposed role by its index alone.
+// Null while a row has no model.
+export function teamApproval(rows: readonly TeamRow[]): TeamApproval | null {
+  if (rows.length === 0 || rows.some((row) => row.model === null)) return null;
+  return {
+    roles: rows.map((row) => ({
+      proposed: row.proposed, role: row.proposed === undefined ? row.role ?? undefined : undefined,
+      model: row.model!, effort: row.effort ?? { kind: "model_defined" },
+    })),
+  };
 }

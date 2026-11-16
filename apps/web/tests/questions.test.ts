@@ -65,3 +65,79 @@ test("the approval sheet shows the core's description of the request, not the pr
   assert.deepEqual(tool.rows, [{ label: "mcp__docs__read", text: "", clamp: false }, { label: "", text: "{\n  \"id\": 7\n}", clamp: true }]);
   assert.equal(tool.copy, "mcp__docs__read\n{\n  \"id\": 7\n}");
 });
+
+test("an approval sends the user's words with the plain decline, else the chosen choice, else plain allow or deny", async () => {
+  const { approvalAnswer, approvalChoices, declineChoice } = await import("../src/app/sheet");
+  const choices = approvalChoices({ choices: [
+    { label: "Allow", response: { behavior: "allow" } },
+    { label: "Deny and stop", response: { behavior: "deny", interrupt: true } },
+    { label: "Deny", response: { behavior: "deny" } },
+  ] });
+  assert.equal(declineChoice(choices)?.label, "Deny", "never the choice that stops the turn");
+  assert.deepEqual(approvalAnswer(choices, null, "  Use the staging key  "),
+    { kind: "respondNative", response: { behavior: "deny" }, instructions: "Use the staging key" });
+  assert.deepEqual(approvalAnswer(choices, 1, ""), { kind: "respondNative", response: { behavior: "deny", interrupt: true } });
+  assert.equal(approvalAnswer(choices, null, " "), null);
+  assert.deepEqual(approvalAnswer([], 1, ""), { kind: "respond", accept: false });
+  // A permission request declines by granting nothing.
+  const permissions = approvalChoices({ choices: [
+    { label: "Grant", response: { permissions: { network: true } } }, { label: "Grant none", response: { permissions: {} } },
+  ] });
+  assert.equal(declineChoice(permissions)?.label, "Grant none");
+  assert.equal(declineChoice(approvalChoices({ choices: [{ label: "Allow", response: { decision: "accept" } }] })), undefined);
+});
+
+test("a form sends only what the user entered, typed as its schema says; platform questions key their answers", async () => {
+  const { formContent, parseFields, userInputContent, userQuestions } = await import("../src/app/sheet");
+  const fields = parseFields({ type: "object", required: ["count"], properties: {
+    count: { type: "integer" }, note: { type: "string", default: "hint only" }, tags: { type: "array", items: { enum: ["a", "b", "c"] } },
+  } });
+  assert.deepEqual(fields.map((f) => [f.name, f.kind, f.required]), [["count", "integer", true], ["note", "text", false], ["tags", "choices", false]]);
+  assert.deepEqual(formContent(fields, new Map([
+    ["count", { kind: "text", text: " 12 " }], ["tags", { kind: "choices", values: ["c", "a"] }],
+  ] as const)), { count: 12, tags: ["a", "c"] });
+  const claude = userQuestions({ params: { input: { questions: [{ question: "Which?" }] } } }, true);
+  assert.deepEqual(userInputContent(claude, true, new Map([["Which?", { kind: "choice", value: "Left" }]])), { answers: { "Which?": "Left" } });
+  const codex = userQuestions({ params: { questions: [{ id: "q1", question: "Name?" }] } }, false);
+  assert.deepEqual(userInputContent(codex, false, new Map([["q1", { kind: "text", text: "Ada" }]])), { answers: { q1: { answers: ["Ada"] } } });
+});
+
+test("an approved team names proposed roles by index and added ones by role, and waits for every model", async () => {
+  const { proposalRows, teamApproval } = await import("../src/app/sheet");
+  const model = { provider: "openai", account: "a", product: "codex", model: "m" };
+  const rows = proposalRows({ roles: [
+    { role: { id: 7, revision: 2 }, name: "Coding", instructions: "", symbol: "code", model, effort: null, reason: "" },
+  ] } as never);
+  const added = { key: "r9", role: { id: 9, revision: 1 }, name: "Docs", symbol: "pen" as const, reason: "", model, effort: { kind: "level", value: "low" } as const };
+  assert.deepEqual(teamApproval([...rows, added]), { roles: [
+    { proposed: 0, role: undefined, model, effort: { kind: "model_defined" } },
+    { proposed: undefined, role: { id: 9, revision: 1 }, model, effort: { kind: "level", value: "low" } },
+  ] });
+  assert.equal(teamApproval([{ ...added, model: null }]), null);
+  assert.equal(teamApproval([]), null);
+});
+
+test("a sheet's choice and words outlive the sheet's screen while its request stands", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const { sheetKey } = await import("../src/app/sheet");
+  const asking = taskView("one", { question: "Keep the old label?", question_options: [{ label: "Keep", description: "", recommended: false }] });
+  model.openTask(1);
+  await host.reply("open_task", asking);
+  const key = sheetKey(pane(model).store.state.control!)!;
+  const draft = model.sheetDraft(1, key);
+  draft.chosen = 0;
+  draft.typed = "half an answer";
+  // Another task and back: the same draft.
+  model.openTask(2);
+  await host.reply("open_task", taskView("two"));
+  model.openTask(1);
+  await host.reply("open_task", asking);
+  assert.equal(model.sheetDraft(1, key), draft);
+  // The next question starts empty.
+  pane(model).poll();
+  await host.reply("poll", taskView("one", { question: "And the icon?", workflow_revision: 4 }));
+  const next = model.sheetDraft(1, sheetKey(pane(model).store.state.control!)!);
+  assert.notEqual(next, draft);
+  assert.equal(next.typed, "");
+});

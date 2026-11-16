@@ -6,7 +6,6 @@
 // check again after usage falls, switch account or model, or continue to 100%
 // at a Bremen cap. The composer's stop button stops the task.
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
 import {
   effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, usageBelowLimit, usageFor,
   type LimitFacts, type LimitPick,
@@ -14,22 +13,24 @@ import {
 import { modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
 import { providers } from "../app/model";
 import type { TaskView } from "../app/taskView";
-import { useCanAct } from "./paneHooks";
+import { useCanAct, useSheetDraft } from "./paneHooks";
 import { useStore, useStoreKeys } from "../app/store";
 import type { Effort, LimitQuestion, ModelIdentity, ProviderUsage } from "../native/types";
 import { Chooser } from "../ui/Chooser";
 import { Button, Copyable, Icon, ProviderMark, UsageRefreshButton } from "../ui/common";
 import { RoleMark } from "../ui/RoleTile";
 
-// A changed question starts over with nothing picked (WaitSheet keys it).
+// A changed question starts over with nothing picked; the pick lives in the
+// sheet's draft until then.
 // `asker` is the role the sheet head already names.
 export function LimitCard({ task, question, asker }: { task: TaskView; question: LimitQuestion; asker: string }) {
   const model = task.app;
   const s = useStoreKeys(model.store, ["home"]);
   const waitingUntil = useStore(task.store, (state) => state.control?.waiting_until ?? null);
   const canAct = useCanAct(task);
-  const [pick, setPick] = useState<LimitPick | null>(null);
-  const [effort, setEffort] = useState<Effort | null>(null);
+  const [{ pick, effort }, change] = useSheetDraft(task);
+  const setPick = (value: LimitPick) => change((d) => { d.pick = value; });
+  const setEffort = (value: Effort | null) => change((d) => { d.effort = value; });
 
   const { provider, account } = question.model;
   const usage = usageFor(s.home?.usage ?? [], question.model);
