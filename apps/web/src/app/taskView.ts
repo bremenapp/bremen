@@ -20,7 +20,7 @@ import {
 } from "./model";
 import { newPanel, type Panel, type PanelState } from "./pane";
 import { Store } from "./store";
-import { ThreadStore } from "./thread";
+import { FOLLOWING, ThreadStore, type ReadingPlace } from "./thread";
 
 export interface TaskState {
   // The task view in the core is open and current.
@@ -92,6 +92,10 @@ export class TaskView {
   // While an approved Auto team's tiles fall into this pane's who chip, the
   // fall; the chip names the team only once it lands.
   teamLanding: Promise<void> | null = null;
+  // Where the reader is in the Lead conversation, as the thread reads it, and
+  // the place to go back to when a cited call replaced its items.
+  readPlace: () => ReadingPlace = () => FOLLOWING;
+  private returnTo: ReadingPlace | null = null;
 
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
     this.panel = newPanel(panel, app.terminalShown(id));
@@ -563,18 +567,39 @@ export class TaskView {
   // The thread entry of a role call the Lead cites, loading the items around
   // it first when it is not loaded. Null when the id names no role call of
   // this task, or when the task changed while the call was on its way.
+  // The reader's place is taken before the items change, so going back from
+  // the call can return to it.
   callEntry(attempt: number): Promise<string | null> {
     const loaded = citedCalls(this.thread.items).get(attempt);
     if (loaded) return Promise.resolve(loaded.entry);
     if (!this.live || !this.thread.opened) return Promise.resolve(null);
     const epoch = this.generation;
+    const place = this.readPlace();
     return call(requests.threadCall(this.id, attempt)).then(
       ({ ordinal }) => ordinal === null || this.generation !== epoch ? false : this.around(ordinal),
       (error) => {
         if (this.generation === epoch && this.live) this.failed(error);
         return false;
       },
-    ).then((shown) => (shown ? citedCalls(this.thread.items).get(attempt)?.entry ?? null : null));
+    ).then((shown) => {
+      if (!shown) return null;
+      this.returnTo ??= place;
+      return citedCalls(this.thread.items).get(attempt)?.entry ?? null;
+    });
+  }
+  // Back from a role conversation: the Lead conversation shows where the
+  // reader left it, loading those items again when a cited call replaced them.
+  returnToPlace(): void {
+    const place = this.returnTo;
+    this.returnTo = null;
+    if (!place) return;
+    if (place.following) return void this.latest();
+    const put = () => {
+      this.thread.returnTo = place;
+      this.set({ threadVersion: this.s.threadVersion + 1 });
+    };
+    if (this.thread.entries.has(place.id)) put();
+    else void this.around(place.ordinal).then((loaded) => { if (loaded) put(); });
   }
   // Back from a window away from the end: the latest items again.
   latest(count = 40): Promise<boolean> {

@@ -21,14 +21,47 @@ import { RowContext, type RowState } from "./context";
 import { AuthorRow, UserBubble } from "./rows";
 import { ThreadScroll } from "./scroll";
 
-export function RoleConversation({ task, entryID, openFile, back }: {
+// A call whose entry leaves the loaded items is found again by its attempt,
+// loading the items around it; one that no longer exists goes back to the Lead.
+export function RoleConversation({ task, entryID, openFile, back, reopen }: {
   task: TaskView; entryID: string; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
+  reopen: (entry: string) => void;
 }) {
   useStore(task.store, (s) => s.threadVersion);
   const entry = task.thread.items.find((e) => e.id === entryID);
   const branch = entry && "branch" in entry.value ? entry.value.branch._0 : null;
-  if (!entry || !branch) return null;
+  const attempt = useRef<number | null>(null);
+  if (branch) attempt.current = branch.attemptID;
+  const missing = !entry || !branch;
+  useEffect(() => {
+    if (!missing) return;
+    const known = attempt.current;
+    if (known === null) return back();
+    let current = true;
+    void task.callEntry(known).then((found) => {
+      if (!current) return;
+      if (found === null) back();
+      else if (found !== entryID) reopen(found);
+    });
+    return () => { current = false; };
+  }, [missing, entryID]);
+  if (missing) {
+    return (
+      <div class="thread">
+        <div class="thread-scroll"><div class="thread-column call-column"><BackToLead back={back} /></div></div>
+      </div>
+    );
+  }
   return <Conversation task={task} branch={branch} render={entry.render} openFile={openFile} back={back} />;
+}
+
+function BackToLead({ back }: { back: () => void }) {
+  return (
+    <Button tactile="ghost" class="call-back" onClick={back} aria-label="Back to Lead">
+      <Icon name="chevronLeft" size={9} />
+      <span>Lead</span>
+    </Button>
+  );
 }
 
 function Conversation({ task, branch, render, openFile, back }: {
@@ -71,10 +104,7 @@ function Conversation({ task, branch, render, openFile, back }: {
     <div class="thread">
       <div ref={scroller} class="thread-scroll" onScroll={(event) => view.scrolled(event.currentTarget)}>
         <div class="thread-column call-column">
-          <Button tactile="ghost" class="call-back" onClick={back} aria-label="Back to Lead">
-            <Icon name="chevronLeft" size={9} />
-            <span>Lead</span>
-          </Button>
+          <BackToLead back={back} />
           <div class="call-head">
             <RoleTile symbol={branch.symbol} size={28} working={branch.state === "now"} />
             <span class="call-name">{branch.role}</span>

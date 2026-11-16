@@ -757,3 +757,41 @@ test("the drop side is the half of the panes under the pointer", async () => {
   assert.equal(dropSide(panes, 100, 300), null, "the sidebar is no drop target");
   assert.equal(dropSide(panes, 600, 800), null);
 });
+
+// Back from a cited call that replaced the loaded items, the Lead
+// conversation shows the reader's place again.
+test("back from a cited call outside the loaded items returns to where the reader was", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (items: unknown[], more: Record<string, unknown> = {}) =>
+    ({ items, deleted: [], total: 90, head_revision: 5, has_earlier: true, queued: [], changes_revision: 0, ...more });
+  const call = { id: "branch-3", ordinal: 4, revision: 1, value: { branch: { _0: {
+    attemptID: 3, title: "", role: "Coding", symbol: "code", model: "m", provider: "p", state: "done", redo: 0, blocks: [] } } },
+  summary_text: null, render: { activity: [], work: {}, files: [], streaming: false } };
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: page([userItem("r", 60, "reading"), userItem("i", 89, "latest")]) }));
+  // The reader is partway up the latest page.
+  pane(model).readPlace = () => ({ following: false, id: "r", ordinal: 60, offset: 12 });
+  const entry = pane(model).callEntry(3);
+  await host.reply("thread_call", { ordinal: 4 });
+  await host.reply("thread_around", page([call], { has_later: true }));
+  assert.equal(await entry, "branch-3");
+  // The thread under the call has another place now; going back uses the one left.
+  pane(model).readPlace = () => ({ following: false, id: "branch-3", ordinal: 4, offset: 0 });
+  pane(model).returnToPlace();
+  assert.equal(host.request("thread_around").ordinal, 60);
+  await host.reply("thread_around", page([userItem("r", 60, "reading")], { has_later: true }));
+  assert.deepEqual(pane(model).thread.returnTo, { following: false, id: "r", ordinal: 60, offset: 12 });
+  // Going back again has nothing left to restore.
+  pane(model).returnToPlace();
+  assert.equal(host.count("thread_around"), 0);
+
+  // A reader who followed the end goes back to the latest items.
+  pane(model).readPlace = () => ({ following: true });
+  const again = pane(model).callEntry(3);
+  await host.reply("thread_call", { ordinal: 4 });
+  await host.reply("thread_around", page([call], { has_later: true }));
+  assert.equal(await again, "branch-3");
+  pane(model).returnToPlace();
+  assert.equal(host.request("thread_earlier").before_ordinal, Number.MAX_SAFE_INTEGER);
+});

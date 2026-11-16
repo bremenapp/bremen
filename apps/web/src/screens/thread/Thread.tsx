@@ -7,7 +7,7 @@ import { catches, LOOP, type Catch } from "../../app/catches";
 import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
-import { appliedRewind, byLead, rewound, replyAttempts, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
+import { appliedRewind, byLead, FOLLOWING, rewound, replyAttempts, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
 import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
@@ -31,10 +31,18 @@ const SMOOTH_MS = 1000;
 // edges, else centres it.
 const FIND_MARGIN = 40;
 
-export function Thread({ task, alone, openRole, result }: {
-  task: TaskView; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren;
+// `covered`: a role conversation lies over the thread. It stays drawn where the
+// reader left it, out of reach of the keyboard, VoiceOver, ⌘A and ⌘F.
+export function Thread({ task, alone, openRole, result, covered = false }: {
+  task: TaskView; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren; covered?: boolean;
 }) {
+  // A covered thread keeps the items it showed, so updates under a role
+  // conversation neither redraw its rows nor move the reader's place.
+  const coveredNow = useRef(covered);
+  coveredNow.current = covered;
   const version = useStore(task.store, (s) => s.threadVersion);
+  const shownVersion = useRef(version);
+  if (!covered) shownVersion.current = version;
   const historyLoading = useStore(task.store, (s) => s.historyLoading);
   // Home says when the task is done; the pane holds its changes.
   useStore(task.app.store, (s) => task.app.taskRow(task.id, s)?.status?.kind);
@@ -50,7 +58,7 @@ export function Thread({ task, alone, openRole, result }: {
   const all = useMemo(
     () => thread.items.filter((e, index) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)
       && !repeatsFailure(e, thread.items[index - 1])),
-    [version],
+    [shownVersion.current],
   );
   // The task card lists the finished task's files; a turn that changed the same leaves them to it.
   const card = useStore(task.store, (s) => (doneShown ? s.changes?.files ?? null : null));
@@ -132,8 +140,9 @@ export function Thread({ task, alone, openRole, result }: {
     const index = indexOf.get(id);
     return index === undefined ? undefined : base + tops[index]!;
   };
-  // The message an outline tick or the find match asked for, until it is drawn.
-  const target = useRef<{ id: string; by: "tick" | "find" } | null>(null);
+  // The message an outline tick or the find match asked for, or the reader's
+  // place to go back to, until it is drawn.
+  const target = useRef<{ id: string; by: "tick" | "find" } | { id: string; by: "place"; offset: number } | null>(null);
   const draw = (next: Span) => setDrawn({ from: now.current.ids[next.start]!, to: now.current.ids[next.end - 1]! });
 
   // Where each of the user's messages starts, and which one is being read.
@@ -184,6 +193,9 @@ export function Thread({ task, alone, openRole, result }: {
       } else if (goal.by === "tick") {
         target.current = null;
         glide(row);
+      } else if (goal.by === "place") {
+        target.current = null;
+        view.move(element, placeOf(row, element) - goal.offset);
       }
     }
     // While a target waits to be reached, the rows it asked for stay.
@@ -326,6 +338,17 @@ export function Thread({ task, alone, openRole, result }: {
   const toEnd = () => {
     if (scroller.current) view.toEnd(scroller.current);
   };
+  // The reader's place, read when a cited call is about to replace the items.
+  // A covered thread still lies where the reader left it.
+  useEffect(() => {
+    task.readPlace = () => {
+      const element = scroller.current;
+      if (!element || (view.following && !thread.hasLater)) return FOLLOWING;
+      const anchor = anchorOf(content.current, element);
+      const entry = anchor ? thread.entries.get(anchor.row.dataset.id!) : undefined;
+      return anchor && entry ? { following: false, id: entry.id, ordinal: entry.ordinal, offset: anchor.top - element.scrollTop } : FOLLOWING;
+    };
+  }, []);
   // The reader opened or closed part of a row: it grows or shrinks below what
   // they clicked, and the view stays where it is.
   const hold = useCallback(() => {
@@ -351,7 +374,6 @@ export function Thread({ task, alone, openRole, result }: {
 
   // A task starts at its end. The screen remounts per task.
   useEffect(() => {
-    view.following = true;
     setPlaced(false);
     // Never leave the thread hidden, even if no frame settles.
     const timer = setTimeout(() => setPlaced(true), thread.opened ? 1000 : 3000);
@@ -369,12 +391,21 @@ export function Thread({ task, alone, openRole, result }: {
   // After every render: hold the view, then measure and pick the rows to draw.
   useLayoutEffect(() => {
     const element = scroller.current;
-    if (!element) return;
+    if (!element || covered) return;
     // Keyed rows keep their element, so the row measured before is the same one now.
     const anchor = before.current;
     if (thread.toLatest) {
       thread.toLatest = false;
       view.following = true;
+    }
+    // A window away from the latest items has no end to follow: following it
+    // would load every later page in turn.
+    if (thread.hasLater) view.following = false;
+    if (thread.returnTo) {
+      const { id, offset } = thread.returnTo;
+      thread.returnTo = null;
+      view.following = false;
+      target.current = { id, by: "place", offset };
     }
     view.settle(element, anchor?.row.isConnected ? placeOf(anchor.row, element) - anchor.top : 0);
     if (thread.opened && items.length > 0 && !placed) setPlaced(true);
@@ -384,7 +415,7 @@ export function Thread({ task, alone, openRole, result }: {
   // Fill a thread shorter than the window, and keep loading while the reader
   // is still near the start. Not on the spinner's renders: only a new page
   // asks again, so a failed read waits for the reader instead of retrying.
-  useLayoutEffect(() => reach(), [version, doneShown]);
+  useLayoutEffect(() => { if (!covered) reach(); }, [shownVersion.current, doneShown, covered]);
 
   // Content or window size changes keep a following view at its end.
   useEffect(() => {
@@ -392,6 +423,7 @@ export function Thread({ task, alone, openRole, result }: {
     const inner = content.current;
     if (!element || !inner) return;
     const observer = new ResizeObserver(() => {
+      if (coveredNow.current) return;
       if (view.following) toEnd();
       frame();
     });
@@ -407,7 +439,7 @@ export function Thread({ task, alone, openRole, result }: {
     const selectAll = (event: KeyboardEvent) => {
       const inner = content.current;
       if (event.code !== "KeyA" || !event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
-      if (!inner || task.app.focused() !== task || editable(document.activeElement)) return;
+      if (!inner || task.app.focused() !== task || coveredNow.current || editable(document.activeElement)) return;
       event.preventDefault();
       getSelection()?.selectAllChildren(inner);
     };
@@ -450,8 +482,8 @@ export function Thread({ task, alone, openRole, result }: {
   // A spacer stands for the items it replaces; the column's gap follows it.
   const spacer = (height: number) => Math.max(height - now.current.gap, 0);
   return (
-    <div class="thread">
-      <FindBar task={task} matches={finds} focused={() => task.app.focused() === task} reveal={reveal} repaint={repaint} />
+    <div class={`thread${covered ? " covered" : ""}`} inert={covered}>
+      <FindBar task={task} matches={finds} focused={() => task.app.focused() === task && !coveredNow.current} reveal={reveal} repaint={repaint} />
       <div class="thread-scroll" ref={scroller} onScroll={scrolled}
         // The reader's own scroll ends a smooth move's claim on the view.
         onWheel={() => { heading.current = null; }} onPointerDown={() => { heading.current = null; }} style={{ opacity: placed ? 1 : 0 }}
