@@ -152,10 +152,42 @@ impl Checks {
                         break;
                     }
                     let recovery = Recovery::client(&client);
+                    // A launcher that moved since the last session is found
+                    // again, as Reconnect does; the check then saves its path.
+                    let mut client = client;
+                    if crate::connections::launcher(None, Some(client.executable.clone())).is_none()
+                    {
+                        if let Ok(found) =
+                            crate::connections::find_executable(client.provider, None)
+                        {
+                            client.executable = found;
+                        }
+                    }
                     let version = versions
                         .entry(client.executable.clone())
-                        .or_insert_with(|| client.installed_version(&workspace).ok())
+                        .or_insert_with(|| {
+                            client
+                                .installed_version(&workspace)
+                                .map_err(|e| e.to_string())
+                        })
                         .clone();
+                    // A CLI that does not run is a failed check, not a skipped one,
+                    // so Settings says so before a task finds out.
+                    let version = match version {
+                        Ok(version) => Some(version),
+                        Err(reason) => {
+                            let mut updated = client.clone();
+                            let connection = updated
+                                .reject_connection(reason.clone())
+                                .is_ok()
+                                .then_some(updated);
+                            let mut row = Observation::new(recovery, Some(reason));
+                            row.checked_at = checked_at;
+                            row.connection = connection;
+                            rows.push(row);
+                            continue;
+                        }
+                    };
                     if cancelled.load(Ordering::Acquire) {
                         break;
                     }
