@@ -38,6 +38,11 @@ function Conversation({ task, branch, render, openFile, back }: {
   useCanAct(task);
   const control = s.control;
   const files = useAttemptFiles(task, branch.attemptID);
+  // The call's file the panel shows, so its row reads as the one open.
+  const shown = useStore(task.panel, (p) => {
+    const file = p.open ? p.file : null;
+    return file && "call" in file && file.basis.kind === "call" && file.basis.attempt === branch.attemptID ? file.call.display_path : null;
+  });
   const [actions, setActions] = useState(true);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const words = useMemo(() => steps(branch.blocks).filter((b) => "prose" in b), [branch.blocks]);
@@ -64,19 +69,19 @@ function Conversation({ task, branch, render, openFile, back }: {
   });
   return (
     <div class="thread">
-      <div ref={scroller} class="thread-scroll role-scroll" onScroll={(event) => view.scrolled(event.currentTarget)}>
-        <div class="thread-column role-column">
-          <Button tactile="ghost" class="role-back" onClick={back} aria-label="Back to Lead">
+      <div ref={scroller} class="thread-scroll" onScroll={(event) => view.scrolled(event.currentTarget)}>
+        <div class="thread-column call-column">
+          <Button tactile="ghost" class="call-back" onClick={back} aria-label="Back to Lead">
             <Icon name="chevronLeft" size={9} />
             <span>Lead</span>
           </Button>
-          <div class="role-head">
+          <div class="call-head">
             <RoleTile symbol={branch.symbol} size={28} working={branch.state === "now"} />
-            <span class="role-name">{branch.role}</span>
-            <span class="role-model"><ProviderMark provider={branch.provider} size={6} /><span>{modelTitle(branch.model)}</span></span>
+            <span class="call-name">{branch.role}</span>
+            <span class="call-model"><ProviderMark provider={branch.provider} size={6} /><span>{modelTitle(branch.model)}</span></span>
             <span class="spacer" />
             {task.canRestoreFiles(s) && canRewind(files) && checkpoint != null ? (
-              <Button tactile="ghost" class="role-action" tip="Restore files to before this call, including later calls and your edits."
+              <Button tactile="ghost" class="call-action" tip="Restore files to before this call, including later calls and your edits."
                 onClick={() => { task.rewindFiles(branch.attemptID, branch.role, checkpoint); back(); }}>
                 Rewind files
               </Button>
@@ -86,13 +91,13 @@ function Conversation({ task, branch, render, openFile, back }: {
             ) : null}
           </div>
           <AuthorRow symbol="compass" name="Lead">
-            <Copyable class="role-ask selectable" text={branch.title} />
+            <Copyable class="call-ask selectable" text={branch.title} />
           </AuthorRow>
           {rows.answers.length > 0 || rows.steps.length > 0 || rows.commands.length > 0 ? (
-            <div class="role-actions">
-              <button type="button" class="role-actions-toggle" aria-expanded={actions} onClick={() => setActions(!actions)}>
+            <div class="call-actions">
+              <button type="button" class="call-actions-toggle" aria-expanded={actions} onClick={() => setActions(!actions)}>
                 <span>Actions</span>
-                <span class={`role-actions-chevron${actions ? " open" : ""}`}><Icon name="chevronDown" size={8} /></span>
+                <span class={`call-actions-chevron${actions ? " open" : ""}`}><Icon name="chevronDown" size={8} /></span>
               </button>
               {actions ? <ActionList rows={rows} root={s.workspace?.path ?? null}
                 running={control?.running_commands?.filter((c) => c.attempt_id === branch.attemptID) ?? []} /> : null}
@@ -108,13 +113,13 @@ function Conversation({ task, branch, render, openFile, back }: {
           {branch.state !== "now" && words.length > 0 ? (
             <div class="turn-footer"><CopyButton text={() => proseWords(words).join("\n\n")} tip="Copy as Markdown" /></div>
           ) : null}
-          <AttemptFilesView files={files} open={(file) => {
+          <AttemptFilesView files={files} shown={shown} open={(file) => {
             const diff = files.diff;
             if (diff) openFile(file, { kind: "call", attempt: diff.attempt_id, role: branch.role, start: diff.start_commit, end: diff.end_commit });
           }} />
           {(branch.replies ?? []).map((reply) => (
-            <div key={reply.id} class="role-reply">
-              <div class="role-reply-to">You → {branch.role}</div>
+            <div key={reply.id} class="call-reply">
+              <div class="call-reply-to">You → {branch.role}</div>
               <UserBubble text={reply.question} delivery={null} flight={false} />
               {reply.attempts.map((attempt) => <RoleWords key={attempt.attemptID} branch={attempt} rowState={rowState} />)}
             </div>
@@ -132,7 +137,7 @@ function RoleWords({ branch, rowState }: { branch: TrunkBranch; rowState: RowSta
   return (
     <>
       {answers.length > 0 ? (
-        <div class="role-action-list">{answers.map((answer) => <ApprovalLine key={answer.id} answer={answer} />)}</div>
+        <div class="call-action-list">{answers.map((answer) => <ApprovalLine key={answer.id} answer={answer} />)}</div>
       ) : null}
       {words.length > 0 ? (
         <AuthorRow symbol={branch.symbol} name={branch.role}>
@@ -198,20 +203,20 @@ function ActionList({ rows, root, running }: {
   const folded = foldedCommands(rows.commands);
   const earlier = rows.commands.length - folded.length;
   return (
-    <div class="role-action-list">
+    <div class="call-action-list">
       {rows.answers.map((answer) => <ApprovalLine key={answer.id} answer={answer} />)}
       {rows.steps.map((line) => (
-        <div key={line.id} class="role-action-line">
+        <div key={line.id} class="call-action-line">
           {/* A failure line takes the failed command's mark, never a check. */}
-          <span class="role-action-mark"><span class={line.failed ? "failed" : ""}><Icon name={line.failed ? "xmark" : "checkmark"} size={9} /></span></span>
-          <span class="role-action-text">
+          <span class="call-action-mark"><span class={line.failed ? "failed" : ""}><Icon name={line.failed ? "xmark" : "checkmark"} size={9} /></span></span>
+          <span class="call-action-text">
             <span class={line.failed ? "failed" : ""}>{line.verb}</span>{" "}
             <span class={line.mono ? "mono" : ""}>{clean(line)}</span>
           </span>
         </div>
       ))}
       {earlier > 0 ? (
-        <Button tactile="ghost" class="role-action-earlier" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Button tactile="ghost" class="call-action-earlier" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? "Hide earlier commands" : `Show ${counted(earlier, "earlier command")}`}
         </Button>
       ) : null}
@@ -219,13 +224,13 @@ function ActionList({ rows, root, running }: {
         const started = record.running ? running.find((c) => c.record_id === record.id)?.started_ms : undefined;
         const state = commandState(record);
         return (
-          <div key={record.id} class="role-action-line copy-host">
-            <span class="role-action-mark">
+          <div key={record.id} class="call-action-line copy-host">
+            <span class="call-action-mark">
               {state === "running" ? <Spinner size={11} />
                 : state === "unobserved" ? <Icon name="minusCircle" size={11} />
                 : <span class={state === "failed" ? "failed" : ""}><Icon name={state === "failed" ? "xmark" : "checkmark"} size={9} /></span>}
             </span>
-            <span class="role-action-text selectable">
+            <span class="call-action-text selectable">
               {state === "running" ? "Running" : "Ran"} <span class="mono">{record.command ?? "a command"}</span>
               {state === "unobserved" ? " until the call ended" : null}
             </span>
@@ -245,9 +250,9 @@ function ApprovalLine({ answer }: { answer: ApprovalBlock }) {
   const icon = answer.outcome === "allowed" || answer.outcome === "answered" ? "checkmark"
     : answer.outcome === "withdrawn" || answer.outcome === "skipped" ? "minusCircle" : "xmark";
   return (
-    <div class="role-action-line copy-host">
-      <span class="role-action-mark"><Icon name={icon} size={icon === "minusCircle" ? 11 : 9} /></span>
-      <span class="role-action-text selectable"><ApprovalText answer={answer} /></span>
+    <div class="call-action-line copy-host">
+      <span class="call-action-mark"><Icon name={icon} size={icon === "minusCircle" ? 11 : 9} /></span>
+      <span class="call-action-text selectable"><ApprovalText answer={answer} /></span>
       <CopyButton text={() => answer.asked} reveal />
     </div>
   );
@@ -279,7 +284,9 @@ function useAttemptFiles(task: TaskView, attempt: number): AttemptFiles {
   return files;
 }
 
-function AttemptFilesView({ files, open }: { files: AttemptFiles; open: (file: FileChange) => void }) {
+function AttemptFilesView({ files, shown, open }: {
+  files: AttemptFiles; shown: string | null; open: (file: FileChange) => void;
+}) {
   if (!showsChanges(files)) return null;
   const reason = missingReason(files);
   return (
@@ -289,7 +296,8 @@ function AttemptFilesView({ files, open }: { files: AttemptFiles; open: (file: F
       ) : files.diff ? (
         <>
           {files.diff.files.length === 0 ? <div class="changes-note">No changed files</div> : null}
-          {files.diff.files.map((file) => <FileRow key={file.display_path} file={file} open={() => open(file)} />)}
+          {files.diff.files.map((file) => <FileRow key={file.display_path} file={file} open={() => open(file)}
+            selected={file.display_path === shown} />)}
         </>
       ) : files.loading ? <div class="changes-note">Loading changes…</div> : null}
     </div>
