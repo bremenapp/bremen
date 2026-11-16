@@ -18,6 +18,11 @@ pub struct DirectTurn {
     pub request: ModelRequest,
     /// The task state to return to after the role answers.
     pub state: TaskState,
+    /// A start was tried. Until then the turn is still to run, and later
+    /// messages wait for it; after a failed start it runs again only when
+    /// the user retries, and a new message replaces it.
+    #[serde(default)]
+    pub attempted: bool,
 }
 
 /// One unsent conversation with a role call, for the screen.
@@ -102,6 +107,7 @@ pub(super) fn begin(
         } else {
             task.state
         },
+        attempted: false,
     });
     flow.checkpoint = store::latest_checkpoint(tx, flow.task_id)?.map(|c| c.id);
     // The turn's own input carries the text, and the Lead later receives the

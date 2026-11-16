@@ -485,7 +485,7 @@ impl TaskController {
                     .into(),
                 )
             } else if flow.workspace_conflict.is_some() {
-                Some("Files changed outside the saved work. Review them and choose Use current files.".into())
+                Some(flow::storage::WORKSPACE_CHANGED.into())
             } else {
                 state.status.clone().or_else(|| match task.state {
                     TaskState::Blocked => Some("Confirm that file writes have stopped".into()),

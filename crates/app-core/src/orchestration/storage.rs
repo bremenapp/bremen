@@ -5,6 +5,9 @@ use super::{
 use crate::{store, ProcessOwner};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
+pub(crate) const WORKSPACE_CHANGED: &str =
+    "Files changed outside the saved work. Review them and choose Use current files.";
+
 pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
     let raw: Option<(i64, String)> = db
         .query_row(
@@ -443,24 +446,11 @@ impl Store {
                     )),
             "previous execution still needs cleanup"
         );
-        let saved = store::latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
-        // A running writer owns its changes; files are compared after it ends.
-        let writing = store::writer(&tx, task.id)?.is_some();
-        if previous.workspace_conflict.is_some()
-            || (!writing
-                && store::task_workspace_revision(&tx, &task.workspace)?
-                    != saved.workspace_revision)
-        {
-            if previous.workspace_conflict.is_none() {
-                let mut next = previous;
-                next.workspace_conflict = Some(saved.id);
-                update(&tx, &mut next)?;
-                tx.commit()?;
-                *flow = next;
-            }
-            anyhow::bail!(
-                "Files changed outside the saved work. Review them and choose Use current files."
-            );
+        ensure!(previous.workspace_conflict.is_none(), WORKSPACE_CHANGED);
+        // A direct turn accepted earlier answers its own message first; the
+        // next message would replace it. Stop voids a turn that never started.
+        if task.state != TaskState::Interrupted && previous.direct_waiting() {
+            return Ok(false);
         }
         // Messages run in order. A message to a role call becomes that role's
         // direct turn; the Lead's messages before it go to the Lead first.
@@ -469,13 +459,29 @@ impl Store {
             [task.id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        // The Lead receives the messages it was given before a direct message
+        // first; its next role call then stops for the direct turn. A running
+        // call answers once it ends.
         if let Some(call) = to_attempt {
-            // The Lead receives the messages it was given before this one
-            // first; its next role call then stops for the direct turn. A
-            // running call answers once it ends.
             if crate::messages::lead_waiting(&tx, task.id)? || store::holds(&tx, call, task.id)? {
                 return Ok(false);
             }
+        }
+        // Only a message that is applied now compares the files: a waiting
+        // one is checked again every poll, inside this write transaction. A
+        // running writer owns its changes; they are compared after it ends.
+        let saved = store::latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+        if store::writer(&tx, task.id)?.is_none()
+            && store::task_workspace_revision(&tx, &task.workspace)? != saved.workspace_revision
+        {
+            let mut next = previous;
+            next.workspace_conflict = Some(saved.id);
+            update(&tx, &mut next)?;
+            tx.commit()?;
+            *flow = next;
+            anyhow::bail!(WORKSPACE_CHANGED);
+        }
+        if let Some(call) = to_attempt {
             let mut next = flow.clone();
             next.active = None;
             super::direct::begin(&tx, &mut next, first, call, &text)?;

@@ -2050,6 +2050,69 @@ fn direct_messages_continue_the_call_and_wait_for_the_lead() -> Result<()> {
 }
 
 #[test]
+fn two_direct_messages_sent_together_each_get_their_own_answer() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead finished"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead applied it"}],
+                "implementation":[
+                    {"text":"Original role report"},
+                    {"text":"First answer","record_input":true},
+                    {"text":"Second answer","record_input":true}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let original = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
+        p.store
+            .send_message_to(p.task.id, "first", "Use ink", original)?;
+        p.store
+            .send_message_to(p.task.id, "second", "Then add a border", original)?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        assert_eq!(p.store.pending_messages(p.task.id)?, 0, "{which:?}");
+        let page = p.store.thread_open(p.task.id, 100)?;
+        let replies = &role_branch(&page, original).unwrap().replies;
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| r.question.as_str())
+                .collect::<Vec<_>>(),
+            ["Use ink", "Then add a border"],
+            "{which:?}"
+        );
+        let answers = serde_json::to_string(replies)?;
+        assert!(
+            answers.contains("First answer") && answers.contains("Second answer"),
+            "Each message gets its own turn: {which:?}: {answers}"
+        );
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Use ink") && inputs.contains("Then add a border"),
+            "{which:?}: {inputs}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;

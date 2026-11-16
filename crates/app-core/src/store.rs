@@ -128,15 +128,17 @@ pub(crate) fn check_workflow_boundary(
     boundary: Option<WorkflowBoundary>,
 ) -> Result<()> {
     if let Some(boundary) = boundary {
+        let (revision, direct): (i64, bool) = db.query_row(
+            "SELECT revision,coalesce(json_type(data,'$.direct'),'null')!='null' FROM orchestrations WHERE task_id=?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        // A direct turn answers the one message it accepted; the messages
+        // behind it wait for the turn and start the next one.
         ensure!(
-            crate::messages::ahead_of_lead(db, task_id)? == 0,
+            direct || crate::messages::ahead_of_lead(db, task_id)? == 0,
             PendingUserMessages
         );
-        let revision: i64 = db.query_row(
-            "SELECT revision FROM orchestrations WHERE task_id=?1",
-            [task_id],
-            |r| r.get(0),
-        )?;
         ensure!(
             boundary.checkpoint == Some(checkpoint) && boundary.revision == revision,
             "orchestration or checkpoint changed; reload before continuing"

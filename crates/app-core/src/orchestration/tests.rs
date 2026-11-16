@@ -127,14 +127,22 @@ impl Fixture {
         )
     }
     fn child(&mut self, parent: i64) -> Result<Attempt> {
+        self.role(parent, Purpose::Work)
+    }
+    /// The implementation role's work call, as the Lead's tool makes it.
+    fn request(&self) -> Result<ModelRequest> {
         let crew = self.store.task_crew_revision(self.flow.task_id)?;
-        let request = ModelRequest::configured(
+        ModelRequest::configured(
             &crew,
             "implementation",
             None,
             "Edit files".into(),
             "Role tool".into(),
-        )?;
+        )
+    }
+    fn role(&mut self, parent: i64, purpose: Purpose) -> Result<Attempt> {
+        let mut request = self.request()?;
+        request.purpose = purpose;
         self.store.start_role_attempt(
             parent,
             request.assignment(self.flow.crew),
@@ -142,6 +150,28 @@ impl Fixture {
             &self.quota,
             "Role tool",
         )
+    }
+    /// The saved workflow after the fixture's attempts changed it.
+    fn reload(&mut self) -> Result<()> {
+        self.flow = self.store.workflow(self.flow.task_id)?.unwrap();
+        Ok(())
+    }
+    /// A Lead turn and the work call it made, both ended: (Lead, call).
+    fn finished_call(&mut self) -> Result<(i64, i64)> {
+        let parent = self.parent()?.id;
+        let call = self.child(parent)?.id;
+        self.store
+            .finish_attempt(call, Outcome::Succeeded, stopped())?;
+        self.store
+            .finish_attempt(parent, Outcome::Succeeded, stopped())?;
+        self.reload()?;
+        Ok((parent, call))
+    }
+    fn direct_text(&self) -> Option<&str> {
+        self.flow
+            .direct
+            .as_ref()
+            .map(|turn| turn.request.instructions.as_str())
     }
 }
 fn stopped() -> StopEvidence {
@@ -957,6 +987,86 @@ fn lead_input_carries_a_direct_exchange_once_then_restores_it_with_reports() -> 
     Ok(())
 }
 
+#[test]
+fn messages_behind_an_accepted_direct_turn_wait_for_it_in_order() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let (_, call) = f.finished_call()?;
+    f.store.send_message_to(task, "one", "First", call)?;
+    f.store.send_message_to(task, "two", "Second", call)?;
+    f.store.send_message(task, "lead", "Then continue")?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.direct_text(), Some("First"));
+    // The pool applies messages again before it starts the turn.
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.direct_text(), Some("First"));
+    assert_eq!(f.store.pending_messages(task)?, 2);
+    // The first turn ran and ended.
+    f.flow.direct = None;
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.direct_text(), Some("Second"));
+    assert!(
+        !f.store.apply_pending_messages(&mut f.flow)?,
+        "The Lead's message does not drop the turn before it"
+    );
+    assert_eq!(f.direct_text(), Some("Second"));
+    f.flow.direct = None;
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert!(f.flow.direct.is_none() && matches!(f.flow.action, Action::Model { .. }));
+    assert_eq!(f.store.pending_messages(task)?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_new_message_replaces_a_direct_turn_that_failed_to_start() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let (_, call) = f.finished_call()?;
+    f.store.send_message_to(task, "one", "First", call)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    f.flow.direct.as_mut().unwrap().attempted = true;
+    f.store.save_workflow(&mut f.flow)?;
+    f.store.send_message_to(task, "two", "Second", call)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.direct_text(), Some("Second"));
+    Ok(())
+}
+
+#[test]
+fn a_message_waiting_for_its_running_call_does_not_compare_the_files() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    let call = f.role(parent.id, Purpose::ReadOnly)?.id;
+    f.store
+        .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
+    f.reload()?;
+    // No execution writes, so a comparison would report this change.
+    std::fs::write(f.store.task(task)?.workspace.join("outside.txt"), "new")?;
+    f.store
+        .send_message_to(task, "wait", "While you read", call)?;
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    assert!(f
+        .store
+        .workflow(task)?
+        .unwrap()
+        .workspace_conflict
+        .is_none());
+    // A message that is applied does compare them.
+    f.store.send_message(task, "lead", "Continue")?;
+    f.store
+        .change_pending_message(task, 1, "While you read", None)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow).is_err());
+    assert!(f
+        .store
+        .workflow(task)?
+        .unwrap()
+        .workspace_conflict
+        .is_some());
+    Ok(())
+}
 #[test]
 fn stopping_one_role_keeps_the_lead_and_task_stop_wins() -> Result<()> {
     for stop_task in [false, true] {

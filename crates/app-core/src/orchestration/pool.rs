@@ -179,12 +179,12 @@ impl<'a, H: Host> Pool<'a, H> {
     }
 
     fn start_direct(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
-        let request = flow
+        let turn = flow
             .direct
-            .as_ref()
-            .context("The direct message was lost")?
-            .request
-            .clone();
+            .as_mut()
+            .context("The direct message was lost")?;
+        turn.attempted = true;
+        let request = turn.request.clone();
         store.claim_workflow(flow)?;
         let mut result = self.runner.launch(store, flow, request.clone(), None);
         if result

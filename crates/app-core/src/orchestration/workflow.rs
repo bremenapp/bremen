@@ -218,6 +218,10 @@ impl Workflow {
             super::auto_team::ADD_QUESTION
         }
     }
+    /// A direct turn was accepted and no start of it has been tried.
+    pub(super) fn direct_waiting(&self) -> bool {
+        self.direct.as_ref().is_some_and(|turn| !turn.attempted)
+    }
     /// The open question's detail for the conversation history.
     pub(super) fn question_detail(&self) -> String {
         self.team_proposal.as_ref().map_or_else(
@@ -768,6 +772,7 @@ impl<H: Host> Runner<'_, H> {
         let superseded = if store.attempt(id)?.stop_requested.is_some() {
             Some("The user stopped this run. Do not continue or finish it.")
         } else if live.attempt.parent_attempt.is_none()
+            && live.attempt.question_for.is_none()
             && store.pending_messages(live.attempt.task_id)? != 0
         {
             // The pool decides a finish; any other call waits for the message.

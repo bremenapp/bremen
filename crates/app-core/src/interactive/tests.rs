@@ -869,6 +869,7 @@ fn a_direct_turn_that_failed_to_start_can_run_again() -> Result<()> {
         call: 1,
         request: flow.source.clone(),
         state: TaskState::Waiting,
+        attempted: true,
     });
     crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
     assert!(controller.snapshot()?.can_run);
