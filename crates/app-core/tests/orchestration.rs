@@ -1369,6 +1369,68 @@ fn a_stop_while_the_lead_is_prepared_ends_as_stopped_not_as_an_error() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn a_failed_save_while_a_role_works_lets_the_role_end_with_its_stop_confirmed() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{"calls":[call(&p,"implementation","work")],"text":"Role is on it"}],
+                "implementation":[{"write":{"path":"made.txt","content":"done"},
+                    "text":"Implementation report","delay":0.5}]
+            }),
+        )?;
+        // From here every save of the worker's copy fails as changed.
+        let (db, task) = (p.db.clone(), p.task.id);
+        let mut host = Host::new();
+        host.watch = Some(Box::new(move |moment| {
+            if matches!(moment, Moment::RoleAssigned) {
+                rusqlite::Connection::open(&db)
+                    .unwrap()
+                    .execute(
+                        "UPDATE orchestrations SET revision=revision+1 WHERE task_id=?1",
+                        [task],
+                    )
+                    .unwrap();
+            }
+        }));
+        let failed = models.advance(&mut p, &mut host);
+        assert!(
+            !matches!(failed, Ok(flow::Status::Completed)),
+            "{which:?}: {failed:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let role = report
+            .attempts
+            .iter()
+            .find(|a| a.attempt.parent_attempt.is_some())
+            .unwrap();
+        assert_eq!(
+            role.attempt.outcome,
+            Some(app_core::Outcome::Succeeded),
+            "{which:?}: the role was killed with the failed step"
+        );
+        assert!(role
+            .attempt
+            .stop
+            .as_ref()
+            .is_some_and(StopEvidence::confirmed));
+        assert_eq!(fs::read_to_string(p.workspace.join("made.txt"))?, "done");
+        assert_ne!(
+            p.store.task(p.task.id)?.state,
+            TaskState::Blocked,
+            "{which:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn work_calls_queue_behind_the_running_writer_in_call_order() -> Result<()> {
     for which in PROVIDERS {
