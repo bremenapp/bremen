@@ -130,7 +130,7 @@ pub(crate) fn check_workflow_boundary(
     if let Some(boundary) = boundary {
         ensure!(
             crate::messages::ahead_of_lead(db, task_id)? == 0,
-            "new user messages require replanning before dispatch"
+            PendingUserMessages
         );
         let revision: i64 = db.query_row(
             "SELECT revision FROM orchestrations WHERE task_id=?1",
@@ -1069,8 +1069,12 @@ impl Store {
         );
         let task = task(&tx, value.task_id)?;
         crate::git_workspace::validate_managed(&tx, &task.workspace)?;
+        // An attempt's first turn carries the input it was started with; a
+        // message that arrived since waits for the next boundary instead of
+        // stopping the attempt before it could say anything.
+        let first_turn = check_artifacts && data.turns_started() == 1;
         ensure!(
-            crate::messages::blocking(&tx, &value)? == 0,
+            first_turn || crate::messages::blocking(&tx, &value)? == 0,
             PendingUserMessages
         );
         if let Some(observed) = observed {

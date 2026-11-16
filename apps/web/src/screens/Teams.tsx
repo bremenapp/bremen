@@ -117,7 +117,7 @@ function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionS
       <div class="team-head">
         <h1 class="page-title">{team.config.name}</h1>
         <span class="spacer" />
-        {several ? <Button tactile="ghost" class="settings-quiet-action" onClick={() => remove(team)}>Delete</Button> : null}
+        {several ? <Button tactile="ghost" class="settings-quiet-action page-head-action" onClick={() => remove(team)}>Delete</Button> : null}
       </div>
       {record ? (
         <div class="team-record">
@@ -303,10 +303,10 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
         )}
         <span class="spacer" />
         {builtIn ? (
-          <Button tactile="ghost" class="role-head-action reset" onClick={() => model.resetRole(role, (saved) => setDraft(saved.definition))}>Reset</Button>
+          <Button tactile="ghost" class="settings-quiet-action page-head-action" onClick={() => model.resetRole(role, (saved) => setDraft(saved.definition))}>Reset</Button>
         ) : null}
         {!lead ? (
-          <Button tactile="ghost" class="role-head-action" onClick={() => confirm(`Delete ${role.definition.name}?`,
+          <Button tactile="ghost" class="settings-quiet-action page-head-action" onClick={() => confirm(`Delete ${role.definition.name}?`,
             "Tasks that used it keep their settings.", "Delete", () => model.deleteRole(role))}>Delete</Button>
         ) : null}
       </div>

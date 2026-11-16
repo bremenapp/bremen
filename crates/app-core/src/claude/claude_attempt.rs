@@ -73,7 +73,7 @@ pub(crate) fn read_usage(
     Ok(())
 }
 
-pub(crate) const CLI_VERSION: &str = "2.1.318";
+pub(crate) const CLI_VERSION: &str = "2.1.325";
 pub(super) fn validate_version(value: &Value, expected: &str) -> Result<()> {
     ensure!(
         protocol::text(value, "version")? == expected,

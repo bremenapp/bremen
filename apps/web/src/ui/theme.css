@@ -30,9 +30,13 @@
   /* Keyboard focus. Product decision: at least 3 to 1 on the sheet in both appearances. */
   --focus-ring: color-mix(in srgb, var(--ink) 55%, transparent);
   --soft: #F0F0ED;
-  /* The chosen row on the sidebar and on a sheet: one tint on two papers. */
-  --selection: #E4E4E2;
-  --sheet-selection: #ECECEB;
+  /* The chosen row on the sidebar and on a sheet: one tint on two papers.
+     Product decision: about 1.3 to 1 on its paper in both appearances, well
+     above the hover fill, so the choice shows without a bolder name. */
+  --selection: #D8D8D5;
+  --sheet-selection: #E0E0DD;
+  /* The chosen segment, raised over the soft track. */
+  --segment-pill: var(--card);
   /* An unlit usage cell. */
   --gauge: #E6E6E5;
   --red: #C8321A;
@@ -84,7 +88,9 @@
   --check-muted: #6B7079;
   --check-failure: #C8321A;
   --check-failure-edge: #C8321A;
-  /* Brand keys come from the host. A new brand needs no UI provider-list change. */
+  /* Brand keys come from the host. A new brand needs no UI provider-list change.
+     Product decision: the Anthropic and OpenAI colors are at least 3 to 1 on
+     an unlit usage cell, so their gauges read in both appearances. */
   --provider-anthropic: #C8694A;
   --provider-openai: #6255CC;
 
@@ -140,12 +146,14 @@
     --card: #232428;
     --ink: #ECECEA;
     --soft: #2A2B2F;
-    --selection: #222325;
-    --sheet-selection: #2A2B2D;
+    --selection: #2D2E31;
+    --sheet-selection: #313236;
+    --segment-pill: #404145;
     --gauge: #1F2022;
     --red: #E8503A;
     --added: #52C985;
     --merged: #A371F7;
+    --provider-openai: #7A6FE0;
     --faint: color-mix(in srgb, var(--ink) 42%, transparent);
     --focus-ring: color-mix(in srgb, var(--ink) 40%, transparent);
     --added-fill: #1F3328;

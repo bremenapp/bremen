@@ -585,7 +585,7 @@ fn native_read_only_assignment_denies_edits_and_launches_a_task_denying_sandbox(
     // Only the task is unwritten; the run's temporary directory stays usable.
     assert_eq!(
         settings["sandbox"],
-        json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,
+        json!({"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,
                "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true,
                "filesystem":{"denyWrite":[p.task.workspace]}})
     );
@@ -618,7 +618,7 @@ fn work_assignment_asks_before_leaving_the_sandbox_or_editing_user_settings() {
         serde_json::from_slice(&fs::read(profile.join("launch-settings")).unwrap()).unwrap();
     assert_eq!(
         settings["sandbox"],
-        json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":true,
+        json!({"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":true,
                "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true})
     );
     let ask = settings["permissions"]["ask"].as_array().unwrap();
@@ -630,6 +630,7 @@ fn work_assignment_asks_before_leaving_the_sandbox_or_editing_user_settings() {
         "settings.local.json",
         "hooks/**",
         "skills/**",
+        "dev-mods/**",
     ] {
         let rule = format!("Edit(/{}/{name})", profile.display());
         assert!(ask.contains(&json!(rule)), "{rule}");
@@ -770,6 +771,39 @@ fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
                     &json!({"session_id":s.state.session_id,"tool_use_id":"untracked"})
                 )
                 .is_err());
+            // A long hook beats under its own run id, which is not a tool.
+            let hook = |id: &str, event: &str, beat: bool| {
+                json!({"session_id":s.state.session_id,"tool_use_id":id,"parent_tool_use_id":"run-1",
+                    "tool_name":event,"elapsed_time_seconds":30,"heartbeat":beat})
+            };
+            s.native_progress(&hook(
+                "hook-UserPromptSubmit-run-1-heartbeat-0",
+                "UserPromptSubmit",
+                true,
+            ))
+            .unwrap();
+            for (id, event, beat) in [
+                (
+                    "hook-UserPromptSubmit-run-1-heartbeat-0",
+                    "UserPromptSubmit",
+                    false,
+                ),
+                ("hook-SessionStart-run-1-heartbeat-0", "SessionStart", true),
+                ("hook-Stop-run-1-heartbeat-0", "PreToolUse", true),
+                ("hook-Stop-run-2-heartbeat-0", "Stop", true),
+                ("hook-Stop-run-1-heartbeat-", "Stop", true),
+            ] {
+                assert!(s.native_progress(&hook(id, event, beat)).is_err(), "{id}");
+            }
+            // A plugin's own call denied without asking ran nothing; any other
+            // unknown denial is still a protocol error.
+            let denied = |id: &str| {
+                json!({"type":"system","subtype":"permission_denied","session_id":s.state.session_id,
+                    "tool_name":"Write","tool_use_id":id,"decision_reason_type":"rule"})
+            };
+            let (plugin, unknown) = (denied("toolu_plugin_0123"), denied("toolu_unknown"));
+            s.native_denied(&plugin).unwrap();
+            assert!(s.native_denied(&unknown).is_err());
         } else if kind == "missing" || kind == "late" {
             s.state.turn_status = Some(TurnStatus::Completed);
             if kind == "late" {
