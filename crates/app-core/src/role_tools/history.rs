@@ -138,14 +138,15 @@ fn page(records: &[Value], next: Option<usize>, scope: &str) -> Result<String> {
     }))?)
 }
 
-/// The caller is the task's one attempt and nothing else has acted, so its own
-/// context already holds the record. Indexed checks run before the call list parse.
+/// The caller is the task's one attempt and no role call or saved command
+/// exists, so its own context already holds the record. Checkpoints do not
+/// count: the app saves one when the workspace is ready, before any session.
+/// Indexed checks run before the call list parse.
 fn only_caller(store: &Store, task: i64) -> Result<bool> {
     Ok(store.db.query_row(
         "SELECT EXISTS(SELECT 1 FROM attempts WHERE task_id=?1)
          AND NOT EXISTS(SELECT 1 FROM attempts WHERE task_id=?1 LIMIT 1 OFFSET 1)
          AND NOT EXISTS(SELECT 1 FROM commands WHERE task_id=?1)
-         AND NOT EXISTS(SELECT 1 FROM checkpoints WHERE task_id=?1)
          AND NOT EXISTS(SELECT 1 FROM orchestrations o,json_each(o.data,'$.calls') WHERE o.task_id=?1)",
         [task],
         |row| row.get(0),
@@ -265,6 +266,14 @@ mod tests {
                 &History::default().read(&store, task.id)?,
             )?)
         };
+        // The app saves a checkpoint when the workspace is ready.
+        store.db.execute(
+            "INSERT INTO checkpoints(task_id,data) VALUES(?1,?2)",
+            params![
+                task.id,
+                json!({"attempt_id":null,"progress":{"completed":[],"remaining":[]}}).to_string()
+            ],
+        )?;
         insert_attempt(&store, 1, task.id, "orchestrator")?;
         assert_eq!(read()?["records"], json!([]));
         insert_attempt(&store, 2, task.id, "implementation")?;
