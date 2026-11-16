@@ -1158,6 +1158,39 @@ fn a_worker_save_after_a_stop_that_found_nothing_running_takes_the_stop() -> Res
     assert!(f.store.save_workflow(&mut stale).is_err());
     Ok(())
 }
+
+#[test]
+fn a_reply_to_a_question_with_choices_keeps_the_choices_it_answered() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    f.flow.action = Action::Ask {
+        question: "Which layout?".into(),
+    };
+    f.flow.question_options = vec![
+        QuestionOption {
+            label: "Grid".into(),
+            description: "Three columns".into(),
+            recommended: true,
+            preview: None,
+        },
+        QuestionOption {
+            label: "List".into(),
+            description: "One column".into(),
+            recommended: false,
+            preview: None,
+        },
+    ];
+    f.store.save_workflow(&mut f.flow)?;
+    f.store
+        .send_message_at(task, "answer", "Grid", Some(f.flow.revision))?;
+    let question = f.store.user_messages(task, 0, 1)?[0].question.clone();
+    assert_eq!(
+        question.as_deref(),
+        Some("Which layout?\nOptions:\n- Grid: Three columns\n- List: One column")
+    );
+    Ok(())
+}
+
 #[test]
 fn stopping_one_role_keeps_the_lead_and_task_stop_wins() -> Result<()> {
     for stop_task in [false, true] {

@@ -242,7 +242,7 @@ impl Workflow {
     }
 }
 
-pub(super) fn question_choices_text(options: &[QuestionOption]) -> String {
+pub(crate) fn question_choices_text(options: &[QuestionOption]) -> String {
     options
         .iter()
         .map(|option| format!("- {}: {}", option.label, option.description))
