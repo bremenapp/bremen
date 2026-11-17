@@ -987,7 +987,7 @@ pub(super) fn role_request(
         .with_context(|| {
             let roster = config
                 .callable_roles()
-                .map(|r| format!("{} {}", r.id, r.name))
+                .map(|r| r.name.clone())
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("No single role {wanted:?} in this task's team. Call one of: {roster}")

@@ -69,6 +69,9 @@ pub(crate) struct Propose {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProposeRole {
+    /// A saved role by name, as the Lead's roster lists it.
+    role: Option<String>,
+    /// A saved role by id; Leads that saw ids before the roster named roles.
     role_id: Option<i64>,
     name: Option<String>,
     instructions: Option<String>,
@@ -96,15 +99,31 @@ impl Propose {
                 "Give each role a one-line reason"
             );
             let reason = squash(&item.reason);
-            let role = if let Some(id) = item.role_id {
+            let saved = match (item.role.as_deref().map(str::trim), item.role_id) {
+                (Some(wanted), _) => {
+                    let mut named = library.iter().filter(|r| {
+                        r.definition.name != "Lead"
+                            && r.definition.name.eq_ignore_ascii_case(wanted)
+                    });
+                    let role = named
+                        .next()
+                        .filter(|_| named.next().is_none())
+                        .with_context(|| format!("No single saved role is named {wanted:?}"))?;
+                    Some(role)
+                }
+                (None, Some(id)) => Some(
+                    library
+                        .iter()
+                        .find(|r| r.reference.id == id)
+                        .with_context(|| format!("No saved role has role_id {id}"))?,
+                ),
+                (None, None) => None,
+            };
+            let role = if let Some(role) = saved {
                 ensure!(
                     item.name.is_none() && item.instructions.is_none() && item.symbol.is_none(),
-                    "Give role_id for a saved role, or name and instructions for a new one"
+                    "Give role for a saved role, or name and instructions for a new one"
                 );
-                let role = library
-                    .iter()
-                    .find(|r| r.reference.id == id)
-                    .with_context(|| format!("No saved role has role_id {id}"))?;
                 ProposedRole {
                     role: Some(role.reference),
                     name: role.definition.name.clone(),
@@ -241,36 +260,45 @@ fn effort_name(effort: &Effort) -> &str {
 }
 
 /// The task's callable roles, given to the Lead whenever the team changes.
+/// Roles go by name, so the Lead has no id to repeat to the user; an id
+/// follows only a name two members share.
 pub(super) fn team_roster(config: &CrewConfig) -> String {
+    let shared = |name: &str| {
+        config
+            .callable_roles()
+            .filter(|r| r.name.eq_ignore_ascii_case(name))
+            .count()
+            > 1
+    };
     let lines: Vec<_> = config
         .callable_roles()
         .map(|r| {
             let required = if r.required { " (required)" } else { "" };
-            format!(
-                "- {} {}{required}: {}",
-                r.id,
-                r.name,
-                summary(&r.instructions)
-            )
+            let id = if shared(&r.name) {
+                format!(" [{}]", r.id)
+            } else {
+                String::new()
+            };
+            format!("- {}{id}{required}: {}", r.name, summary(&r.instructions))
         })
         .collect();
     if lines.is_empty() {
         return "Team roster: no roles besides you. Do the coordination yourself.".into();
     }
     format!(
-        "Team roster. Call a role with team_call by its id or name; give the result you need and the relevant paths or references.\n{}",
+        "Team roster. Call a role with team_call by its name; give the result you need and the relevant paths or references.\n{}",
         lines.join("\n")
     )
 }
 
-/// Saved roles the team lacks, by id and name only: the Lead proposes one
+/// Saved roles the team lacks, by name only: the Lead proposes one
 /// rarely, and summaries would cost every new session up to 1 KB more.
 pub(super) fn addable_roster(library: &[RoleRevision], team: &CrewConfig) -> Option<String> {
     let on_team = team.saved_role_ids();
     let names: Vec<_> = library
         .iter()
         .filter(|r| r.definition.name != "Lead" && !on_team.contains(&r.reference.id))
-        .map(|r| format!("role_id={} {}", r.reference.id, r.definition.name))
+        .map(|r| r.definition.name.clone())
         .collect();
     (!names.is_empty()).then(|| {
         format!(
@@ -289,8 +317,7 @@ pub(super) fn library_roster(library: &[RoleRevision]) -> String {
             let model = r.definition.model.as_ref()?;
             let effort = r.definition.effort.as_ref()?;
             Some(format!(
-                "- role_id={} {} ({}, {}): {}",
-                r.reference.id,
+                "- {} ({}, {}): {}",
                 r.definition.name,
                 model.model,
                 effort_name(effort),
@@ -638,7 +665,14 @@ mod tests {
             .iter()
             .all(|m| m.symbol != proposal.roles[1].symbol));
         let line = super::addable_roster(&roles, &team).expect("roles the team lacks");
-        assert!(line.contains(&format!("role_id={} ", missing.reference.id)));
-        assert!(!line.contains(&format!("role_id={member} ")));
+        assert!(line.contains(&missing.definition.name));
+        assert!(!line.contains(&on_team.name));
+        assert!(!line.contains("role_id"));
+        let by_name = propose(json!({"roles": [
+            {"role": missing.definition.name.to_lowercase(), "reason": "The team lacks it"},
+        ]}))
+        .proposal(&roles, &team)
+        .expect("a saved role by name");
+        assert_eq!(by_name.roles[0].role, Some(missing.reference));
     }
 }

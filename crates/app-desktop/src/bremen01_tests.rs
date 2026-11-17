@@ -735,6 +735,40 @@ fn lost_connection_retries_the_same_account_after_official_metadata_recovers() -
 }
 
 #[test]
+fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Codex, "thread-start-stall")?;
+    run(&mut host)?;
+    // The unanswered thread/start ends the first Lead after the RPC wait.
+    let waiting = wait(&host, |s| s.retrying_connection)?;
+    assert_eq!(
+        waiting.lead_stop_reason,
+        Some(app_core::LeadStopReason::Disconnected)
+    );
+    p.mode(FixtureProvider::Codex, "")?;
+    wait(&host, |s| !s.running)?;
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("codex/stalled-starts"))?
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("codex/account-turns"))?
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn connection_wait_is_cancelled_without_a_model_call_or_an_automatic_restart() -> Result<()> {
     let (p, mut host) = fixture()?;
     let db = rusqlite::Connection::open(&p.db)?;

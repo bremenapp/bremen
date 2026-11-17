@@ -148,3 +148,26 @@ test("cancelling Quit restores a creation retry that failed while quitting", asy
   assert.equal(host.sentCount("action"), 0);
   assert.equal(host.sentCount("shutdown"), 0);
 });
+
+test("a refresh keeps who the user picked but applies Home's default before any pick", async () => {
+  const host = quiet(setup());
+  const team = { kind: "team", id: 7 } as const;
+  const bugFix = { kind: "team", id: 3 } as const;
+  const auto = { kind: "auto" } as const;
+  const start = home({ new_task_defaults: { who: team } });
+  host.auto.home = () => start;
+  const model = await opened(host, start);
+  const choice = () => model.store.state.newChoice;
+  assert.deepEqual(choice(), team, "the default applies before any pick");
+
+  host.auto.home = () => home({ new_task_defaults: { who: auto } });
+  model.refreshHome();
+  await waitFor(() => choice().kind === "auto", "the changed default");
+
+  model.setNewChoice(bugFix);
+  const reads = host.sentCount("home");
+  model.refreshHome();
+  await waitFor(() => host.sentCount("home") > reads, "another Home read");
+  await sleep(50);
+  assert.deepEqual(choice(), bugFix, "the pick survives a refresh");
+});

@@ -367,6 +367,35 @@ impl Store {
         Ok(())
     }
 
+    /// After recovery confirms a stop, an idle workflow that nothing else
+    /// changed moves to the checkpoint that stop saved. A Lead whose launch
+    /// failed after its process started frees the workflow before that stop,
+    /// and without this every later run refuses the newer checkpoint.
+    pub(crate) fn follow_recovered_checkpoint(
+        &mut self,
+        task_id: i64,
+        revision: i64,
+        before: Option<i64>,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(mut flow) = read(&tx, task_id)? else {
+            return Ok(());
+        };
+        let latest = store::latest_checkpoint(&tx, task_id)?.map(|c| c.id);
+        if flow.revision == revision
+            && flow.active.is_none()
+            && flow.checkpoint == before
+            && latest != before
+        {
+            flow.checkpoint = latest;
+            update(&tx, &mut flow)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn claim_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
         let tx = self
             .db

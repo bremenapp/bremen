@@ -1216,8 +1216,8 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         for forbidden in ["모델 1:", "모델 번호", "답변:", " / effort "] {
             assert!(!body.contains(forbidden), "{body}");
         }
-        assert!(body.contains(&details.role));
-        assert!(body.contains(details.window.as_deref().unwrap()));
+        assert!(body.contains(&details.text()), "{body}");
+        assert!(!body.contains(details.window.as_deref().unwrap()), "{body}");
         assert!(details.resets_ms > 0);
         assert_eq!(details.model, host.settings.runtime.catalog[0].model);
         let request: Request = if structured {
