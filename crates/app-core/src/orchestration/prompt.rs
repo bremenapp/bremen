@@ -290,7 +290,7 @@ pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Resul
         parts.push(CITE_CALLS.into());
         parts.push("team_call starts a role and returns at once. Call roles whose work is independent in the same turn so they work in parallel; work calls that change files run one at a time, in call order. Then end your turn without team_finish, telling the user briefly what is under way; the reports come as data together in one later input. Do not wait, sleep or poll for reports.".into());
         parts.push("Task completion protocol: when the requested work is complete and the evidence is checked, call team_finish before your final report. A prose report alone does not complete the task; it leaves the task waiting for the user. Do not ask for another user turn just to close completed work. Use team_ask only for a decision that blocks further work. After team_finish succeeds, give the final report without starting more work.".into());
-        parts.push("Talk to the user only about their work and its results. Never mention tools, tool results, queued input, task state or any other way the app runs you. If a tool result says a call did not run, carry on without reporting it.".into());
+        parts.push("Talk to the user only about their work and its results. Never mention tools, tool results, role or call ids, queued input, task state or any other way the app runs you; name roles by their names. If a tool result says a call did not run, carry on without reporting it.".into());
     }
     Ok(parts
         .into_iter()

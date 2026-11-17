@@ -199,13 +199,17 @@ fn recover(
     let mut target = target;
     // Capture the executions that ran together before cleanup, so a newly
     // admitted, unrelated owner is never followed.
+    let store = Store::open(path)?;
     let together: Vec<ProcessOwner> = match target {
-        ProcessOwner::Attempt { .. } => crate::store::holders(&Store::open(path)?.db, task_id)?
+        ProcessOwner::Attempt { .. } => crate::store::holders(&store.db, task_id)?
             .iter()
             .map(|a| ProcessOwner::Attempt { attempt_id: a.id })
             .collect(),
         ProcessOwner::Command { .. } => vec![target],
     };
+    // The confirmed stops save newer checkpoints; the idle workflow follows them.
+    let before = crate::store::latest_checkpoint(&store.db, task_id)?.map(|c| c.id);
+    drop(store);
     loop {
         let store = Store::open(path)?;
         check(&store, task_id, revision, target)?;
@@ -214,8 +218,9 @@ fn recover(
             return Ok(false);
         }
         let state = shared.lock();
-        let store = Store::open(path)?;
+        let mut store = Store::open(path)?;
         let Some(next) = owner(&store, task_id)? else {
+            store.follow_recovered_checkpoint(task_id, revision, before)?;
             return Ok(true);
         };
         if state.closed || state.cancelling {
