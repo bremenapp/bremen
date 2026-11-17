@@ -1,6 +1,6 @@
 //! A task's display details: its title, its Archive flag, whether one role works alone and
-//! the Plan the Lead saves. Plan items and decisions name roles by id; saving checks each
-//! against the task's team and keeps the name and mark it shows.
+//! the Plan the Lead saves. Plan items and decisions name roles by id or name; saving checks
+//! each against the task's team and keeps the id, name and mark it shows.
 use crate::{store, RoleIdentity, Store};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -126,21 +126,23 @@ impl Store {
                 .role_id
                 .as_deref()
                 .map(|role| {
-                    self.task_role_identity(id, role)?
+                    self.task_role_by_id_or_name(id, role)?
                         .ok_or_else(|| anyhow::anyhow!("The plan role is not in this task's team"))
                 })
                 .transpose()?;
+            item.role_id = item.role.as_ref().map(|role| role.id.clone());
         }
         for decision in &mut plan.decisions {
             decision.source_role = decision
                 .source_role_id
                 .as_deref()
                 .map(|role| {
-                    self.task_role_identity(id, role)?.ok_or_else(|| {
+                    self.task_role_by_id_or_name(id, role)?.ok_or_else(|| {
                         anyhow::anyhow!("The decision source is not in this task's team")
                     })
                 })
                 .transpose()?;
+            decision.source_role_id = decision.source_role.as_ref().map(|role| role.id.clone());
         }
         let data = serde_json::to_string(&plan)?;
         ensure!(
