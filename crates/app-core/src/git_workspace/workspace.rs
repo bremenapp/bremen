@@ -140,6 +140,17 @@ pub(super) fn attach_patches(files: &mut [FileChange], bytes: &[u8], truncated: 
     }
 }
 
+/// Global options for comparing trees from the Git directory. No checkout
+/// supplies `.gitattributes` there, so Git reads the newer tree's and marks
+/// the same files binary as the live diff does.
+pub(super) fn outside_checkout(git_directory: &str, newer: &str) -> Vec<OsString> {
+    args(&[
+        "--git-dir",
+        git_directory,
+        &format!("--attr-source={newer}"),
+    ])
+}
+
 /// Both task previews and saved call comparisons use these exact flags and
 /// limits. The optional index/object storage belongs only to live previews.
 pub(super) fn diff_trees(
@@ -151,11 +162,6 @@ pub(super) fn diff_trees(
     overrides: &[OsString],
 ) -> Result<(Vec<FileChange>, Capture)> {
     let mut flags = overrides.to_vec();
-    // Outside a checkout Git finds no `.gitattributes`. Read the newer tree's,
-    // so a saved comparison marks the same files binary as the live diff.
-    if storage.is_none() {
-        flags.push(format!("--attr-source={}", commits.1).into());
-    }
     flags.extend(args(&[
         "diff",
         "--no-color",
@@ -1967,7 +1973,7 @@ impl Store {
                 false,
                 (&value.source_head, &current),
                 None,
-                &args(&["--git-dir", directory]),
+                &outside_checkout(directory, &current),
             )?;
             return Ok(GitDiff {
                 files,
