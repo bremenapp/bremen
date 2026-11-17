@@ -867,6 +867,38 @@ fn losing_login_while_reconnecting_stops_automatic_retries() -> Result<()> {
 }
 
 #[test]
+fn archive_and_trash_succeed_when_the_worktree_cannot_be_removed() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let task = host
+        .store
+        .create_git_task("Keep the folder", &p.workspace)?;
+    // Without its ownership record the checkout cannot be verified, so
+    // removing it is refused.
+    let worktree = host
+        .store
+        .git_workspace(task.id)?
+        .unwrap()
+        .worktree
+        .unwrap();
+    fs::remove_file(worktree.git_directory.join("app-owner"))?;
+    assert!(host.store.retire_git_workspace(task.id).is_err());
+    host.dispatch(Request::ArchiveTask {
+        task_id: task.id,
+        archived: true,
+    })?;
+    assert!(host.store.task_archived(task.id)?);
+    host.dispatch(Request::ArchiveTask {
+        task_id: task.id,
+        archived: false,
+    })?;
+    host.dispatch(Request::TrashTask { task_id: task.id })?;
+    assert_eq!(host.store.trashed_tasks(None, 50)?.len(), 1);
+    assert!(task.workspace.join(".git").exists());
+    Ok(())
+}
+
+#[test]
 fn worktree_retry_api_preserves_partial_files_and_keeps_the_task_id() -> Result<()> {
     let (p, mut host) = fixture()?;
     init_creation_project(&p)?;

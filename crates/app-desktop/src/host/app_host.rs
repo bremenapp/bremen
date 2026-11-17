@@ -1516,6 +1516,15 @@ impl AppHost {
             .context(VIEW_CLOSED)
     }
 
+    /// Remove a task's clean worktree after the task was archived or trashed.
+    /// That request has already succeeded, so a worktree that cannot be
+    /// removed stays in place and does not turn it into a failure.
+    fn retire_worktree(&mut self, task_id: i64) {
+        if let Err(error) = self.store.retire_git_workspace(task_id) {
+            eprintln!("Could not remove the worktree of task {task_id}: {error:#}");
+        }
+    }
+
     fn project_info(&self, project: &Path) -> Result<Value> {
         let git = self.store.git_source_summary(project)?;
         let setup = match git {
@@ -1948,7 +1957,7 @@ impl AppHost {
                 }
                 self.store.set_task_archived(task_id, archived)?;
                 if archived {
-                    self.store.retire_git_workspace(task_id)?;
+                    self.retire_worktree(task_id);
                 }
                 self.home(None)
             }
@@ -1958,7 +1967,7 @@ impl AppHost {
                 self.runtime.close_task(task_id)?;
                 self.close_view(task_id);
                 self.store.trash_task(task_id)?;
-                self.store.retire_git_workspace(task_id)?;
+                self.retire_worktree(task_id);
                 self.home(None)
             }
             Request::RestoreTask { task_id } => {
