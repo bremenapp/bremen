@@ -19,7 +19,7 @@ use serde_json::json;
 use std::fs;
 use std::process::Command;
 use support::team::{
-    call, evidence, git, request, results, script, setup, start, succeeded, Host, BAD, GOOD,
+    call, evidence, git, request, results, script, setup, start, succeeded, Host, Models, BAD, GOOD,
 };
 use support::{Project, Provider, PROVIDERS};
 
@@ -1035,6 +1035,70 @@ fn a_finish_after_the_user_wrote_again_is_noted_and_the_message_comes_next() -> 
     Ok(())
 }
 
+/// A message sent right after the task starts is ordinary input: the Lead
+/// reads it, and the thread shows no error, gap or stop for it.
+fn lead_reads_a_message_sent_at(
+    queue: impl Fn(&mut Host, std::path::PathBuf),
+    orchestrator: serde_json::Value,
+) -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(&p, which, json!({ "orchestrator": orchestrator }))?;
+        let mut host = Host::new();
+        queue(&mut host, p.db.clone());
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Also mention the prices"),
+            "{which:?}: {inputs}"
+        );
+        ensure_quiet(&p, which)?;
+    }
+    Ok(())
+}
+
+/// An ordinary message leaves no error, gap or stop confirmation in the thread.
+fn ensure_quiet(p: &Project, which: Provider) -> Result<()> {
+    let page = p.store.timeline(p.task.id, None, 200)?;
+    let noisy: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.kind,
+                app_core::timeline::TimelineKind::Error | app_core::timeline::TimelineKind::Gap
+            ) || e.text.starts_with("Stop confirmed")
+        })
+        .map(|e| format!("{:?} {} {}", e.kind, e.text, e.detail))
+        .collect();
+    ensure!(noisy.is_empty(), "{which:?}: {noisy:#?}");
+    Ok(())
+}
+
+fn finish_with_prices() -> serde_json::Value {
+    json!({"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true})
+}
+
+#[test]
+fn a_message_sent_while_the_lead_starts_joins_its_first_input() -> Result<()> {
+    lead_reads_a_message_sent_at(
+        |host, db| host.queue_before_lead = Some(db),
+        json!([finish_with_prices()]),
+    )
+}
+
+#[test]
+fn a_message_sent_before_the_leads_first_turn_comes_next_without_a_stop() -> Result<()> {
+    lead_reads_a_message_sent_at(
+        |host, db| host.queue_before_turn = Some(db),
+        json!([{"text":"Hello"}, finish_with_prices()]),
+    )
+}
+
 #[test]
 fn a_background_review_records_its_blocking_problem_for_the_woken_lead() -> Result<()> {
     for which in PROVIDERS {
@@ -1996,6 +2060,239 @@ fn the_lead_receives_its_message_before_a_later_direct_turn() -> Result<()> {
     Ok(())
 }
 
+/// A message sent while a direct turn is prepared is ordinary input: the
+/// direct turn the user started still runs, and the new message comes after it.
+fn a_message_sent_while_a_direct_turn_starts_comes_after_it(to_role: bool) -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead finished"},
+                    // The role may end before the Lead's first turn does, so
+                    // either later turn can be the one that reads the message.
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead read the report","record_input":true},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true}],
+                "implementation":[
+                    {"text":"Original role report"},
+                    {"text":"Ink answer","record_input":true},
+                    {"text":"Border answer","record_input":true}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let original = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
+        p.store
+            .send_message_to(p.task.id, "first", "Use ink", original)?;
+        let mut host = Host::new();
+        host.queue_before_direct = Some((p.db.clone(), to_role));
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        assert!(host.queue_before_direct.is_none(), "{which:?}");
+        ensure_quiet(&p, which)?;
+        assert_eq!(p.store.pending_messages(p.task.id)?, 0, "{which:?}");
+        let page = p.store.thread_open(p.task.id, 100)?;
+        assert!(page.queued.is_empty(), "{which:?}");
+        let branch = role_branch(&page, original).unwrap();
+        let replies: Vec<_> = branch.replies.iter().map(|r| r.question.as_str()).collect();
+        let expected: &[&str] = if to_role {
+            &["Use ink", "And the border"]
+        } else {
+            &["Use ink"]
+        };
+        assert_eq!(replies, expected, "{which:?}");
+        let answers = serde_json::to_string(&branch.replies)?;
+        assert!(answers.contains("Ink answer"), "{which:?}: {answers}");
+        let report = p.store.report(p.task.id)?;
+        let last = report.attempts.last().unwrap();
+        if to_role {
+            assert!(answers.contains("Border answer"), "{which:?}: {answers}");
+            assert_eq!(
+                last.attempt.question_for,
+                Some(original),
+                "Direct turns do not wake the Lead: {which:?}"
+            );
+        } else {
+            // The Lead's turn comes after the direct turn and carries both.
+            assert!(last.attempt.question_for.is_none(), "{which:?}");
+            let pieces = &last.inputs[0].pieces;
+            assert!(
+                pieces.contains_key("role_exchanges"),
+                "{which:?}: {pieces:?}"
+            );
+            let inputs = evidence(&p, which, "crew-inputs")?;
+            assert!(inputs.contains("Also mention the prices"), "{which:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_message_to_the_role_sent_while_a_direct_turn_starts_comes_after_it() -> Result<()> {
+    a_message_sent_while_a_direct_turn_starts_comes_after_it(true)
+}
+
+#[test]
+fn a_message_to_the_lead_sent_while_a_direct_turn_starts_comes_after_it() -> Result<()> {
+    a_message_sent_while_a_direct_turn_starts_comes_after_it(false)
+}
+
+#[test]
+fn a_lead_message_waits_for_a_direct_turn_held_by_the_running_writer() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead stopped"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true}],
+                "implementation":[
+                    {"text":"First build"},
+                    {"text":"Second build","delay":1},
+                    {"text":"Ink answer","record_input":true}]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.queue_behind_writer = Some(p.db.clone());
+        // The work call's direct turn waits for the second writer; the Lead's
+        // message, sent after it, waits for the direct turn.
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        assert!(host.queue_behind_writer.is_none(), "{which:?}");
+        ensure_quiet(&p, which)?;
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        let first = saved.calls[0].attempt_id;
+        let page = p.store.thread_open(p.task.id, 100)?;
+        let branch = role_branch(&page, first).unwrap();
+        assert_eq!(branch.replies.len(), 1, "{which:?}");
+        assert!(
+            serde_json::to_string(&branch.replies)?.contains("Ink answer"),
+            "The direct turn ran: {which:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let direct = report
+            .attempts
+            .iter()
+            .find(|a| a.attempt.question_for == Some(first))
+            .unwrap();
+        let lead = report.attempts.last().unwrap();
+        assert!(lead.attempt.question_for.is_none(), "{which:?}");
+        assert!(direct.attempt.ended_ms.unwrap() <= lead.attempt.started_ms);
+        assert!(
+            lead.inputs[0].pieces.contains_key("role_exchanges"),
+            "{which:?}"
+        );
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(inputs.contains("Also mention the prices"), "{which:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lead_message_waits_for_a_direct_turn_that_failed_to_start() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead finished"},
+                    // The role may end before the Lead's first turn does, so
+                    // either later turn can be the one that reads the message.
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead read the report","record_input":true},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true}],
+                "implementation":[
+                    {"text":"Original role report"},
+                    {"text":"Ink answer","record_input":true}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let original = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
+        p.store
+            .send_message_to(p.task.id, "first", "Use ink", original)?;
+        // The account is gone when the direct turn starts.
+        let disconnected = Models {
+            clients: Vec::new(),
+            catalog: models.catalog.clone(),
+            policy: models.policy.clone(),
+        };
+        assert!(
+            matches!(
+                disconnected.advance(&mut p, &mut Host::new())?,
+                flow::Status::Paused(_)
+            ),
+            "{which:?}"
+        );
+        assert!(
+            p.store.workflow(p.task.id)?.unwrap().direct.is_some(),
+            "{which:?}"
+        );
+        p.store
+            .send_message(p.task.id, "to-lead", "Also mention the prices")?;
+        // The saved direct turn runs first; the Lead then reads both.
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let page = p.store.thread_open(p.task.id, 100)?;
+        let branch = role_branch(&page, original).unwrap();
+        assert_eq!(branch.replies.len(), 1, "{which:?}");
+        assert!(
+            serde_json::to_string(&branch.replies)?.contains("Ink answer"),
+            "The direct turn ran: {which:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let last = report.attempts.last().unwrap();
+        assert!(last.attempt.question_for.is_none(), "{which:?}");
+        assert!(
+            last.inputs[0].pieces.contains_key("role_exchanges"),
+            "{which:?}"
+        );
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(inputs.contains("Also mention the prices"), "{which:?}");
+        assert_eq!(p.store.pending_messages(p.task.id)?, 0, "{which:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result<()> {
     for which in PROVIDERS {
@@ -2559,7 +2856,11 @@ fn auto_team_approval(which: Provider) -> Result<()> {
         "team_call waits for approval and the Lead cannot be proposed: {replies:?}"
     );
     let inputs = evidence(&p, which, "crew-inputs")?;
-    assert!(inputs.contains("Role library") && inputs.contains(&format!("role_id={}", coding.id)));
+    assert!(
+        inputs.contains("Role library")
+            && inputs.contains("- Coding (")
+            && !inputs.contains("role_id=")
+    );
     assert!(
         inputs.contains("This turn ends with team_propose")
             && !inputs.contains("call team_finish before")
@@ -2815,10 +3116,16 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
     let question = flow::Status::AwaitingInput("Add to this team".into());
     assert_eq!(models.advance(&mut p, &mut Host::new())?, question);
     let inputs = evidence(&p, which, "crew-inputs")?;
+    // The evidence is JSON, so the addable line ends at an escaped newline.
+    let addable = inputs
+        .find("Saved roles not on the team")
+        .map(|start| &inputs[start..])
+        .map(|tail| &tail[..tail.find("\\n").unwrap_or(tail.len())])
+        .unwrap_or_default();
     assert!(
         inputs.contains("Team roster")
-            && inputs.contains("Saved roles not on the team")
-            && inputs.contains(&format!("role_id={} Design", design.id))
+            && addable.contains("Design")
+            && !addable.contains("role_id")
     );
 
     // A reply rejects the addition; the Lead reads it and may propose again.

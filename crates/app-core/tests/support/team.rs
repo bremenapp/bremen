@@ -46,6 +46,16 @@ pub struct Host {
     pub queue_lead_first: bool,
     /// Sends the Lead a message once, while its first turn runs.
     pub queue_to_lead: Option<std::path::PathBuf>,
+    /// Sends the Lead a message once, after its run is prepared and before it starts.
+    pub queue_before_lead: Option<std::path::PathBuf>,
+    /// Sends the Lead a message once, after its attempt is saved and before its first turn.
+    pub queue_before_turn: Option<std::path::PathBuf>,
+    /// Sends a message once while a direct turn is prepared: to the role call
+    /// the user is talking to when true, to the Lead otherwise.
+    pub queue_before_direct: Option<(std::path::PathBuf, bool)>,
+    /// Once the second role call starts, writes to the first, which has
+    /// ended, and then to the Lead.
+    pub queue_behind_writer: Option<std::path::PathBuf>,
 }
 impl Host {
     pub fn new() -> Self {
@@ -63,8 +73,19 @@ impl Host {
             queue_to_role: None,
             queue_lead_first: false,
             queue_to_lead: None,
+            queue_before_lead: None,
+            queue_before_turn: None,
+            queue_before_direct: None,
+            queue_behind_writer: None,
         }
     }
+}
+/// Sends the Lead the message the queue tests look for in its input.
+fn queue_lead_message(path: &std::path::Path, task_id: i64, client_id: &str) {
+    let mut store = app_core::Store::open(path).unwrap();
+    assert!(store
+        .send_message(task_id, client_id, "Also mention the prices")
+        .unwrap());
 }
 impl flow::Host for Host {
     fn approval(&mut self, request: &NativeApproval) -> Result<Option<codex::ApprovalDecision>> {
@@ -89,15 +110,46 @@ impl flow::Host for Host {
     }
     fn activity(&mut self, activity: flow::Activity<'_>) {
         use flow::{Activity, ProviderEvent};
-        // After the turn was submitted, so the message waits for the next turn.
-        if let Activity::Provider { attempt, .. } = &activity {
-            if attempt.parent_attempt.is_none() && attempt.question_for.is_none() {
-                if let Some(path) = self.queue_to_lead.take() {
-                    let mut store = app_core::Store::open(&path).unwrap();
-                    assert!(store
-                        .send_message(attempt.task_id, "lead-mid-turn", "Also mention the prices")
-                        .unwrap());
+        if let Activity::Preparing { task_id, .. } = &activity {
+            if let Some(path) = self.queue_before_lead.take() {
+                queue_lead_message(&path, *task_id, "lead-before-start");
+            }
+            if let Some((path, to_role)) = self.queue_before_direct.clone() {
+                let mut store = app_core::Store::open(&path).unwrap();
+                if let Some(direct) = store.workflow(*task_id).unwrap().and_then(|f| f.direct) {
+                    self.queue_before_direct = None;
+                    if to_role {
+                        assert!(store
+                            .send_message_to(
+                                *task_id,
+                                "direct-before-start",
+                                "And the border",
+                                direct.call
+                            )
+                            .unwrap());
+                    } else {
+                        queue_lead_message(&path, *task_id, "lead-before-direct");
+                    }
                 }
+            }
+        }
+        // After the turn was submitted, so the message waits for the next turn.
+        let lead = match &activity {
+            Activity::Assigned(a) | Activity::Provider { attempt: a, .. }
+                if a.parent_attempt.is_none() && a.question_for.is_none() =>
+            {
+                Some(a.task_id)
+            }
+            _ => None,
+        };
+        if let (Some(task_id), Activity::Assigned(_)) = (lead, &activity) {
+            if let Some(path) = self.queue_before_turn.take() {
+                queue_lead_message(&path, task_id, "lead-before-turn");
+            }
+        }
+        if let (Some(task_id), Activity::Provider { .. }) = (lead, &activity) {
+            if let Some(path) = self.queue_to_lead.take() {
+                queue_lead_message(&path, task_id, "lead-mid-turn");
             }
         }
         if let (Some((path, original)), Activity::Assigned(attempt)) =
@@ -114,6 +166,23 @@ impl flow::Host for Host {
         }
         if let Activity::Assigned(attempt) = &activity {
             if attempt.parent_attempt.is_some() {
+                if let Some(path) = self.queue_behind_writer.clone() {
+                    let mut store = app_core::Store::open(&path).unwrap();
+                    let calls = store.workflow(attempt.task_id).unwrap().unwrap().calls;
+                    if let [first, second, ..] = calls.as_slice() {
+                        assert_eq!(second.attempt_id, attempt.id);
+                        self.queue_behind_writer = None;
+                        assert!(store
+                            .send_message_to(
+                                attempt.task_id,
+                                "behind-writer",
+                                "Use ink",
+                                first.attempt_id
+                            )
+                            .unwrap());
+                        queue_lead_message(&path, attempt.task_id, "lead-behind-direct");
+                    }
+                }
                 if let Some(path) = self.queue_to_role.take() {
                     let mut store = app_core::Store::open(&path).unwrap();
                     if self.queue_lead_first {

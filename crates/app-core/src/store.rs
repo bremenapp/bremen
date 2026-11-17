@@ -121,28 +121,29 @@ pub(crate) struct WorkflowBoundary {
     pub checkpoint: Option<i64>,
     pub revision: i64,
 }
+/// Returns the saved direct turn that this admission runs as, if any.
 pub(crate) fn check_workflow_boundary(
     db: &Connection,
     task_id: i64,
     checkpoint: i64,
     boundary: Option<WorkflowBoundary>,
-) -> Result<()> {
-    if let Some(boundary) = boundary {
-        ensure!(
-            crate::messages::ahead_of_lead(db, task_id)? == 0,
-            "new user messages require replanning before dispatch"
-        );
-        let revision: i64 = db.query_row(
-            "SELECT revision FROM orchestrations WHERE task_id=?1",
-            [task_id],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            boundary.checkpoint == Some(checkpoint) && boundary.revision == revision,
-            "orchestration or checkpoint changed; reload before continuing"
-        );
-    }
-    Ok(())
+) -> Result<Option<crate::orchestration::direct::DirectTurn>> {
+    let Some(boundary) = boundary else {
+        return Ok(None);
+    };
+    let flow = crate::orchestration::storage::read(db, task_id)?.context("Task has no workflow")?;
+    // A saved direct turn was accepted from the oldest pending message, so
+    // every message still pending is newer. Like any message during a
+    // direct turn (`messages::blocking`), it waits for the turn to end.
+    ensure!(
+        flow.direct.is_some() || crate::messages::ahead_of_lead(db, task_id)? == 0,
+        PendingUserMessages
+    );
+    ensure!(
+        boundary.checkpoint == Some(checkpoint) && boundary.revision == flow.revision,
+        "orchestration or checkpoint changed; reload before continuing"
+    );
+    Ok(flow.direct)
 }
 
 /// SQL for an `attempts` row that is a role call or direct turn writing the workspace.
@@ -1069,8 +1070,12 @@ impl Store {
         );
         let task = task(&tx, value.task_id)?;
         crate::git_workspace::validate_managed(&tx, &task.workspace)?;
+        // An attempt's first turn carries the input it was started with; a
+        // message that arrived since waits for the next boundary instead of
+        // stopping the attempt before it could say anything.
+        let first_turn = check_artifacts && data.turns_started() == 1;
         ensure!(
-            crate::messages::blocking(&tx, &value)? == 0,
+            first_turn || crate::messages::blocking(&tx, &value)? == 0,
             PendingUserMessages
         );
         if let Some(observed) = observed {
@@ -1439,7 +1444,7 @@ impl Store {
                 }
             }
         };
-        check_workflow_boundary(&tx, task_id, input.id, boundary)?;
+        let question = check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         if !writing {
             #[cfg(target_os = "macos")]
             let revision = observed.revision().to_owned();
@@ -1458,11 +1463,6 @@ impl Store {
             "INSERT INTO attempts(task_id,data) VALUES(?1,'{}')",
             [task_id],
         )?;
-        let question = if boundary.is_some() {
-            crate::orchestration::storage::read(&tx, task_id)?.and_then(|flow| flow.direct)
-        } else {
-            None
-        };
         let value = Attempt {
             question_for: question.as_ref().map(|q| q.call),
             question_id: question.map(|q| q.id),

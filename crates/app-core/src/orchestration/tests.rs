@@ -201,7 +201,7 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     assert!(rules.contains("end your turn without team_finish"));
     assert!(rules
         .contains("Delegate implementation, builds and tests to roles called with purpose=work"));
-    assert!(rules.contains("with team_history"));
+    assert!(rules.contains("Bremen records after its report"));
     assert!(rules.contains("(#call-<attempt_id>)"));
     assignment.role = crew
         .config
@@ -264,8 +264,13 @@ fn review_is_optional_and_required_is_only_a_roster_mark() -> Result<()> {
     for role in roles {
         let line = roster
             .lines()
-            .find(|l| l.starts_with(&format!("- {} ", role.id)))
+            .find(|l| {
+                l.strip_prefix("- ")
+                    .and_then(|rest| rest.strip_prefix(role.name.as_str()))
+                    .is_some_and(|rest| rest.starts_with([':', ' ']))
+            })
             .unwrap();
+        assert!(!line.contains(&format!("[{}]", role.id)), "{line}");
         assert_eq!(line.contains("(required)"), role.required);
     }
     assert!(!roster.contains(&format!("- {lead} ")));
@@ -1019,6 +1024,18 @@ fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read()
     assert_eq!(saved.items[0].role, saved.decisions[0].source_role);
     assert!(saved.items[0].running);
     assert_eq!(saved.decisions[1].text, "Legacy note");
+    let by_name: crate::TaskPlan = serde_json::from_value(json!({
+        "goal":"Ship", "items":[{"id":"one","text":"Implement","done":false,
+            "role_id":crew.config.roles[0].name.to_lowercase()}],
+        "decisions":[{"text":"Keep the existing storage","source_role_id":crew.config.roles[0].name}]
+    }))?;
+    f.store.save_task_plan(f.flow.task_id, &by_name)?;
+    let named = f.store.task_plan(f.flow.task_id)?;
+    assert_eq!(named.items[0].role_id.as_deref(), Some(id.as_str()));
+    assert_eq!(
+        named.decisions[0].source_role_id.as_deref(),
+        Some(id.as_str())
+    );
     let mut invalid = saved.clone();
     invalid.items[0].role_id = Some("not-in-this-team".into());
     assert!(f.store.save_task_plan(f.flow.task_id, &invalid).is_err());
@@ -1243,7 +1260,11 @@ fn team_call_resolves_one_team_role_by_id_or_name() -> Result<()> {
     );
     assert_eq!(request(call(tool, "coding"))?.role, "implementation");
     let error = request(call(tool, "Motion")).unwrap_err().to_string();
-    assert!(error.contains("implementation Coding") && !error.contains("orchestrator"));
+    assert!(
+        error.contains("Coding")
+            && !error.contains("implementation")
+            && !error.contains("orchestrator")
+    );
     assert!(request(call(tool, "orchestrator")).is_err());
     assert!(request(call(tool, "Lead")).is_err());
     let mut twice = crew.clone();
@@ -1264,7 +1285,9 @@ fn the_lead_gets_the_roster_in_full_and_again_only_when_the_team_changes() -> Re
     let request = f.flow.source.clone();
     let (fresh, _) = prompt::build(&f.store, &f.flow, &request, true, false)?;
     assert!(
-        fresh.input.pieces.contains_key("roster") && fresh.text.contains("- implementation Coding")
+        fresh.input.pieces.contains_key("roster")
+            && fresh.text.contains("- Coding")
+            && !fresh.text.contains("- implementation")
     );
     f.flow.roster = Some(f.flow.crew);
     let (resumed, _) = prompt::build(&f.store, &f.flow, &request, true, true)?;
@@ -1359,4 +1382,94 @@ fn team_block_spec_stays_small() {
         .len();
     println!("team_block spec {bytes} bytes on every Review call");
     assert!(bytes < 400, "{bytes}");
+}
+
+#[test]
+fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let child = f.child(parent.id)?;
+    let directory = f
+        .store
+        .task(f.flow.task_id)?
+        .workspace
+        .display()
+        .to_string();
+    let tools = [
+        (
+            "run",
+            AgentToolStatus::Completed,
+            "python3 -m unittest -v\nsecond line",
+            Some(0),
+            "test ok\n\nOK\n",
+        ),
+        (
+            "fail",
+            AgentToolStatus::Failed,
+            "git push",
+            Some(1),
+            "rejected\n",
+        ),
+        ("deny", AgentToolStatus::Declined, "rm -rf build", None, ""),
+        ("bash", AgentToolStatus::Completed, "ls", None, ""),
+    ];
+    // The store accepts a finish only after the tool was seen running.
+    let mut record = |item: &str, status: AgentToolStatus, tool: AgentTool| -> Result<()> {
+        let mut run = AgentToolRun {
+            started_ms: None,
+            display: None,
+            id: 0,
+            attempt_id: child.id,
+            turn_id: "fixture".into(),
+            item_id: item.into(),
+            status: AgentToolStatus::Running,
+            tool,
+        };
+        run = f.store.record_agent_tool(run)?;
+        run.status = status;
+        f.store.record_agent_tool(run)?;
+        Ok(())
+    };
+    for (item, status, command, exit_code, output) in tools {
+        let output = (!output.is_empty()).then(|| output.to_owned());
+        record(
+            item,
+            status,
+            AgentTool::Command {
+                command: command.into(),
+                directory: directory.clone(),
+                exit_code,
+                output,
+                output_truncated: false,
+            },
+        )?;
+    }
+    for item in ["edit", "edit-again"] {
+        record(
+            item,
+            AgentToolStatus::Completed,
+            AgentTool::FileChange {
+                paths: vec!["cart.py".into()],
+            },
+        )?;
+    }
+    f.flow.calls.push(RoleCall {
+        question_for: None,
+        role: "implementation".into(),
+        purpose: Purpose::Work,
+        instructions: "Fix the cart".into(),
+        attempt_id: child.id,
+        report: Some("Fixed".into()),
+        undelivered: true,
+    });
+    let (lead, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    let text = &lead.text;
+    let block = &text[text.find("</report>").unwrap()..];
+    assert!(block.contains(&format!("recorded for attempt_id={}", child.id)));
+    assert!(block.contains("- python3 -m unittest -v -> exit 0: OK\n"));
+    assert!(block.contains("- git push -> exit 1: rejected\n"));
+    assert!(block.contains("- ls -> completed, no exit code\n"));
+    assert!(!block.contains("rm -rf"));
+    assert!(block.contains("Changed files: cart.py\n</recorded>"));
+    Ok(())
 }

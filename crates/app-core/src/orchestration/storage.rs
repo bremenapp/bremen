@@ -315,6 +315,35 @@ impl Store {
         Ok(())
     }
 
+    /// After recovery confirms a stop, an idle workflow that nothing else
+    /// changed moves to the checkpoint that stop saved. A Lead whose launch
+    /// failed after its process started frees the workflow before that stop,
+    /// and without this every later run refuses the newer checkpoint.
+    pub(crate) fn follow_recovered_checkpoint(
+        &mut self,
+        task_id: i64,
+        revision: i64,
+        before: Option<i64>,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(mut flow) = read(&tx, task_id)? else {
+            return Ok(());
+        };
+        let latest = store::latest_checkpoint(&tx, task_id)?.map(|c| c.id);
+        if flow.revision == revision
+            && flow.active.is_none()
+            && flow.checkpoint == before
+            && latest != before
+        {
+            flow.checkpoint = latest;
+            update(&tx, &mut flow)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn claim_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
         let tx = self
             .db
@@ -414,6 +443,15 @@ impl Store {
         if self.pending_messages(flow.task_id)? == 0 {
             return Ok(false);
         }
+        // A saved direct turn runs before newer input, as a running one does.
+        // It may wait for the running writer or be retried after a failed
+        // start; applying a message now would replace it and leave the user's
+        // question unanswered. Stop ends that wait, so new input replaces a
+        // direct turn that never started. The transaction below rejects a
+        // stale `flow`.
+        if flow.direct.is_some() && self.task(flow.task_id)?.state != TaskState::Interrupted {
+            return Ok(false);
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -509,6 +547,7 @@ impl Store {
         next.feedback.clear();
         next.source = request.clone();
         next.orchestration_request = Some(request.clone());
+        // Only a direct turn that Stop left unstarted is still saved here.
         next.direct = None;
         next.action = Action::Model { request };
         next.active = None;

@@ -482,6 +482,9 @@ for line in sys.stdin:
         assert 'allowProviderModelFallback' not in p
         assert 'environments' not in p
         send({'id':i,'error':{'code':-32600,'message':'session '+p['threadId']+' is archived. Run `codex unarchive '+p['threadId']+'` to unarchive it first.'}})
+    elif method == 'thread/start' and mode() == 'thread-start-stall':
+        # Codex 0.169.0 sometimes never answers a Lead's thread/start.
+        with (root/'stalled-starts').open('a') as log: log.write(str(os.getpid())+'\n')
     elif method in ['thread/start', 'thread/resume']:
         if method == 'thread/resume':
             assert 'allowProviderModelFallback' not in p

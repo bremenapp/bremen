@@ -17,6 +17,10 @@ pub struct LimitQuestion {
     #[serde(default)]
     pub can_continue: bool,
     pub role: String,
+    /// The role's name in the task's team, for the sentence the user reads;
+    /// older questions without it fall back to the role id.
+    #[serde(default)]
+    pub role_name: Option<String>,
     pub model: ModelId,
     #[serde(default)]
     pub effort: Option<Effort>,
@@ -28,8 +32,14 @@ pub struct LimitQuestion {
 impl LimitQuestion {
     #[must_use]
     pub fn text(&self) -> String {
-        let window = self.window.as_deref().unwrap_or("unknown window");
-        format!("{} reached the usage limit for {window}.", self.role)
+        let role = self.role_name.as_deref().unwrap_or(&self.role);
+        match self.window.as_deref() {
+            Some(window) => format!(
+                "{role} reached the usage limit for the {} window.",
+                window_label(window)
+            ),
+            None => format!("{role} reached a usage limit."),
+        }
     }
     pub(crate) fn parse(&self, answer: &str) -> Result<LimitChoice> {
         match answer.trim() {
@@ -60,6 +70,23 @@ impl LimitQuestion {
                 Ok(LimitChoice::Switch { model, effort })
             }
         }
+    }
+}
+
+/// A provider window as people say it: `300m` and `five_hour` are the 5-hour
+/// window, `10080m` and `seven_day` the 7-day one.
+fn window_label(window: &str) -> String {
+    if let Some(minutes) = window.strip_suffix('m').and_then(|m| m.parse::<u64>().ok()) {
+        return if minutes > 0 && minutes % 1440 == 0 {
+            format!("{}-day", minutes / 1440)
+        } else {
+            format!("{}-hour", (minutes / 60).max(1))
+        };
+    }
+    match window {
+        "five_hour" => "5-hour".into(),
+        "seven_day" => "7-day".into(),
+        other => other.replace('_', " "),
     }
 }
 
@@ -346,6 +373,12 @@ impl Store {
         catalog: &[ModelCapabilities],
         limit: &crate::policy::QuotaLimitReached,
     ) -> Result<crate::orchestration::Status> {
+        let crate::orchestration::Action::Model { request } = &flow.action else {
+            anyhow::bail!("limit needs a model action")
+        };
+        let role_name = self
+            .task_role_identity(flow.task_id, &request.role)?
+            .map(|role| role.name);
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -355,13 +388,11 @@ impl Store {
             matches!(task.state, TaskState::Ready | TaskState::Waiting),
             "previous writer cleanup is not confirmed"
         );
-        let crate::orchestration::Action::Model { request } = &flow.action else {
-            anyhow::bail!("limit needs a model action")
-        };
         let question = LimitQuestion {
             window: Some(limit.window.clone()),
             can_continue: limit.can_continue,
             role: request.role.clone(),
+            role_name,
             model: request.model.clone(),
             effort: Some(request.effort.clone()),
             resets_ms: limit.resets_ms,
@@ -454,6 +485,30 @@ mod tests {
     use crate::store;
     use crate::ModelPolicy;
     use crate::QuotaLimit;
+
+    #[test]
+    fn limit_sentence_names_the_role_and_window() {
+        assert_eq!(window_label("300m"), "5-hour");
+        assert_eq!(window_label("10080m"), "7-day");
+        assert_eq!(window_label("five_hour"), "5-hour");
+        assert_eq!(window_label("seven_day_opus"), "seven day opus");
+        let mut question: LimitQuestion = serde_json::from_value(serde_json::json!({
+            "window": "300m", "role": "role-1",
+            "model": {"provider": "anthropic", "account": "a", "product": "claude-code", "model": "claude-haiku-5-5"},
+            "resets_ms": 0, "reason": "", "models": [], "waiting": true
+        }))
+        .expect("a question saved before role names parses");
+        assert_eq!(
+            question.text(),
+            "role-1 reached the usage limit for the 5-hour window."
+        );
+        question.role_name = Some("Lead".into());
+        assert_eq!(
+            question.text(),
+            "Lead reached the usage limit for the 5-hour window."
+        );
+    }
+
     #[test]
     fn grants_are_task_model_window_scoped_and_live_policy_keeps_its_caps() -> Result<()> {
         let root = tempfile::tempdir()?;
