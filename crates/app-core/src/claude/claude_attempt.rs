@@ -43,11 +43,7 @@ pub(crate) fn read_usage(
     let mut spec = command(executable, None, None)?;
     apply_profile(&mut spec, profile);
     let (guard, mut wire) = metadata_wire(spec, workspace)?;
-    let init = wire.call(
-        "initialize",
-        json!({"sdkMcpServers":[],"hooks":{}}),
-        wire::metadata,
-    )?;
+    let init = wire.initialize(json!({"sdkMcpServers":[],"hooks":{}}))?;
     let (account, _) = protocol::account(&init)?;
     ensure!(
         account == expected_account,
@@ -275,11 +271,7 @@ pub(super) fn metadata_wire(
 }
 
 pub(super) fn initialize(wire: &mut Wire) -> Result<Value> {
-    wire.call(
-        "initialize",
-        json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}),
-        wire::metadata,
-    )
+    wire.initialize(json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}))
 }
 pub(super) fn validate_hooks(v: &Value) -> Result<()> {
     ensure!(
@@ -591,11 +583,7 @@ impl ClaudeDiscovery {
         spec.args
             .extend(["--permission-prompt-tool".into(), "stdio".into()]);
         let (guard, mut wire) = metadata_wire(spec, workspace)?;
-        let init = wire.call(
-            "initialize",
-            json!({"sdkMcpServers":[],"hooks":{}}),
-            wire::metadata,
-        )?;
+        let init = wire.initialize(json!({"sdkMcpServers":[],"hooks":{}}))?;
         let actual_version = wire.call("get_binary_version", json!({}), wire::metadata)?;
         if protocol::text(&actual_version, "version")? != version {
             guard.stop()?;
@@ -801,11 +789,7 @@ impl ClaudeDiscovery {
         )?;
         let init = check.require(
             "subscription account and control initialization",
-            wire.call(
-                "initialize",
-                json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}),
-                wire::metadata,
-            ),
+            wire.initialize(json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}})),
         )?;
         let version = check.require(
             "CLI version metadata",
@@ -1339,7 +1323,15 @@ impl ClaudeAttempt {
     }
     pub(super) fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
         let params = json!({"sdkMcpServers":if self.tools.enabled() { vec![crate::role_tools::SERVER] } else { vec![] },"hooks":{}});
-        let init = self.rpc(store, "initialize", params)?;
+        // Claude sends initialize again before every turn; only the first
+        // one comes before any model request of this process.
+        let init = self.rpc(store, "initialize", params).map_err(|error| {
+            if self.state.turns_started == 0 {
+                crate::provider_io::session_start(error)
+            } else {
+                error
+            }
+        })?;
         ensure!(
             init["current_permission_mode"] == "auto",
             "Claude did not apply auto mode for this execution"

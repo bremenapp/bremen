@@ -80,6 +80,8 @@ impl std::error::Error for Refusal {}
 pub(crate) enum FailureCause {
     SignedOut,
     Disconnected,
+    /// The CLI never answered a session-start request; see `provider_io::session_start`.
+    Unresponsive,
     Refused(Refusal),
     /// The CLI did not give the expected answer. An untested version may
     /// explain this, and so may a missing file: an older CLI may not write a
@@ -97,6 +99,7 @@ impl FailureCause {
         match error.downcast_ref::<crate::LeadStopReason>() {
             Some(crate::LeadStopReason::SignedOut) => return Self::SignedOut,
             Some(crate::LeadStopReason::Disconnected) => return Self::Disconnected,
+            Some(crate::LeadStopReason::Unresponsive) => return Self::Unresponsive,
             Some(crate::LeadStopReason::Other) | None => {}
         }
         match error
@@ -166,7 +169,9 @@ impl std::fmt::Display for CompatibilityError {
                 f,
                 "{name} has no included usage left. Connect again after the usage limit resets."
             ),
-            FailureCause::Disconnected | FailureCause::Unverified => {
+            FailureCause::Disconnected
+            | FailureCause::Unresponsive
+            | FailureCause::Unverified => {
                 write!(
                     f,
                     "{name} {} cannot connect because {} could not be verified.",

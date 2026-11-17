@@ -164,12 +164,14 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
 }
 
 pub(super) fn initialize(wire: &mut Wire) -> Result<Value> {
-    let initialized = wire.call(
-        "initialize",
-        json!({"clientInfo":{"name":"desktop_app", "version":env!("CARGO_PKG_VERSION")},
+    let initialized = wire
+        .call(
+            "initialize",
+            json!({"clientInfo":{"name":"desktop_app", "version":env!("CARGO_PKG_VERSION")},
         "capabilities":{"experimentalApi":true}}),
-        metadata_event,
-    )?;
+            metadata_event,
+        )
+        .map_err(crate::provider_io::session_start)?;
     wire.send(&json!({"method":"initialized"}))?;
     Ok(initialized)
 }
@@ -949,7 +951,10 @@ impl CodexAttempt {
             Some(previous) => {
                 params["threadId"] = json!(previous.thread_id);
                 params["excludeTurns"] = json!(true);
-                match this.rpc(store, "thread/resume", params) {
+                match this
+                    .rpc(store, "thread/resume", params)
+                    .map_err(crate::provider_io::session_start)
+                {
                     // An archived conversation can't resume; the role starts a
                     // new one and receives the whole task data again.
                     Err(e) if e.is::<wire::ArchivedThread>() => {
@@ -1035,6 +1040,7 @@ impl CodexAttempt {
             params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
         }
         self.rpc(store, "thread/start", params)
+            .map_err(crate::provider_io::session_start)
     }
 
     pub(super) fn bind_thread(&mut self, id: &str) -> Result<()> {
