@@ -120,13 +120,17 @@ pub struct GitWorktree {
     /// Initially created branch. Empty for historical snapshot worktrees.
     #[serde(default)]
     pub branch: String,
+    /// The branch's commit when the checkout was removed. Restoring recreates
+    /// a deleted branch only from this. Absent while a checkout exists and in
+    /// a record an earlier version retired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_commit: Option<String>,
 }
 
 /// A linked Git worktree on a task branch starting at `source_head`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitWorkspace {
     /// Retry/restore checkout input; `source_head` remains the task's diff baseline.
-    /// A retired record keeps the task branch's commit at removal here.
     #[serde(default)]
     pub checkout_commit: Option<String>,
     /// The checkout was removed; the branch and ownership record remain for continuation.

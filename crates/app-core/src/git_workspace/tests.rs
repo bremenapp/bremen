@@ -2486,6 +2486,69 @@ fn a_restore_left_unfinished_by_an_earlier_version_recovers() -> Result<()> {
 }
 
 #[test]
+fn a_restore_git_registered_waits_for_a_retry_after_its_folder_is_deleted() -> Result<()> {
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    // The host stopped after Git registered the worktree and before the
+    // record was sealed.
+    let folder = task.workspace.to_str().unwrap();
+    p.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--no-checkout",
+        "--lock",
+        folder,
+        &branch,
+    ]);
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.phase = GitWorkspacePhase::Restoring;
+    super::workspace::save(&p.store.db, &value)?;
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    // The user deletes the folder the error named. Git still holds its
+    // locked registration, so restoring in place would fail every time.
+    fs::remove_dir_all(&task.workspace)?;
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    assert_eq!(
+        p.store.git_workspace(task.id)?.unwrap().phase,
+        GitWorkspacePhase::Restoring
+    );
+    let retry = p.store.workspace_retry_info(task.id)?.retry.unwrap();
+    let next =
+        p.store
+            .retry_git_workspace(task.id, &retry.token, &GitCreationControl::new(|| {}))?;
+    assert_eq!(
+        fs::read_to_string(next.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_deleted_branch_is_recreated_only_from_the_commit_saved_at_retirement() -> Result<()> {
+    // An earlier version retired this record. Its checkout commit is the
+    // commit of an older restore, which later task commits moved past.
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.checkout_commit = Some(value.source_head.clone());
+    value.worktree.as_mut().unwrap().retired_commit = None;
+    super::workspace::save(&p.store.db, &value)?;
+    p.git(&["branch", "-q", "-D", &branch]);
+    let error = p.store.continue_git_workspace(task.id).unwrap_err();
+    assert!(format!("{error:#}").contains("was deleted"), "{error:#}");
+    assert!(!p
+        .try_git(&[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}")
+        ])
+        .status
+        .success());
+    assert!(!task.workspace.exists());
+    Ok(())
+}
+
+#[test]
 fn checkout_retry_rejects_a_replaced_directory() -> Result<()> {
     let mut p = Project::new();
     let task = p.create();
