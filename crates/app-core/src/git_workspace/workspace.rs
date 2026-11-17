@@ -1,6 +1,7 @@
 //! A task's managed worktree: creation, retirement, recreation and the live
 //! diff. A new checkout also gets the source's ignored local files
-//! (`copy_local_files`).
+//! (`copy_local_files`), and a checkout whose copies have changed is not
+//! retired (`holds_local_files`).
 use super::creation;
 use super::creation::{GitCreationControl, GitCreationPhase};
 #[cfg(test)]
