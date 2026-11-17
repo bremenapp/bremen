@@ -39,7 +39,11 @@
   --segment-pill: var(--card);
   /* An unlit usage cell. */
   --gauge: #E6E6E5;
+  /* Product decision: red text stays at 4.5 to 1 or more on the paper, sheet,
+     card and soft fill in both appearances, and --on-red, the text on a red
+     button, at 4.5 to 1 or more on the red. */
   --red: #C8321A;
+  --on-red: #FFFFFF;
   --added: #2F8F5B;
   /* GitHub's merged purple, for a merged pull request only. */
   --merged: #7A5AC8;
@@ -152,7 +156,8 @@
     --sheet-selection: #313236;
     --segment-pill: #404145;
     --gauge: #1F2022;
-    --red: #E8503A;
+    --red: #F26A55;
+    --on-red: #18191C;
     --added: #52C985;
     --merged: #A371F7;
     --provider-openai: #7A6FE0;
