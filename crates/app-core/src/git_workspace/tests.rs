@@ -1789,12 +1789,12 @@ fn retirement_keeps_a_checkout_whose_local_files_exist_nowhere_else() -> Result<
 }
 
 #[test]
-fn retirement_keeps_a_checkout_that_left_its_task_branch() -> Result<()> {
-    for stopped_rebase in [false, true] {
+fn retirement_keeps_a_checkout_that_is_on_no_branch_with_commits() -> Result<()> {
+    for state in ["detached", "stopped rebase", "branch without a commit"] {
         let mut p = Project::new();
         let task = p.create();
         let workspace = task.workspace.to_str().unwrap();
-        let head = |p: &Project| p.git(&["-C", workspace, "rev-parse", "HEAD"]);
+        let head = |p: &Project| p.try_git(&["-C", workspace, "rev-parse", "HEAD"]).stdout;
         let commit = |p: &Project| {
             p.git(&[
                 "-C",
@@ -1806,27 +1806,74 @@ fn retirement_keeps_a_checkout_that_left_its_task_branch() -> Result<()> {
                 "work",
             ]);
         };
-        if stopped_rebase {
-            commit(&p);
-            // The command fails after the first replayed commit, which leaves
-            // the rebase stopped with a clean detached checkout.
-            let rebase = ["-C", workspace, "rebase", "-q", "--exec", "false", "HEAD~1"];
-            assert!(!p.try_git(&rebase).status.success());
-        } else {
-            p.git(&["-C", workspace, "checkout", "-q", "--detach"]);
-            commit(&p);
+        match state {
+            "detached" => {
+                p.git(&["-C", workspace, "checkout", "-q", "--detach"]);
+                commit(&p);
+            }
+            "stopped rebase" => {
+                commit(&p);
+                // The command fails after the first replayed commit, which leaves
+                // the rebase stopped with a clean detached checkout.
+                let rebase = ["-C", workspace, "rebase", "-q", "--exec", "false", "HEAD~1"];
+                assert!(!p.try_git(&rebase).status.success());
+            }
+            _ => {
+                // Git cannot name a commit for HEAD here, and the index
+                // still holds the files of the branch that was left.
+                p.git(&["-C", workspace, "checkout", "-q", "--orphan", "empty"]);
+            }
         }
         let kept = head(&p);
-        assert!(p
-            .git(&["-C", workspace, "status", "--porcelain"])
-            .is_empty());
-        assert!(!p.store.retire_git_workspace(task.id)?);
-        // Permanent deletion leaves it too.
+        assert!(!p.store.retire_git_workspace(task.id)?, "{state}");
+        // Permanent deletion leaves it too, and still finishes.
         p.store.trash_task(task.id)?;
         expire_trash(&p.store, task.id);
-        assert!(p.store.purge_expired_tasks()?.is_empty());
-        assert_eq!(head(&p), kept);
+        assert_eq!(
+            p.store.purge_expired_tasks()?,
+            Vec::<String>::new(),
+            "{state}"
+        );
+        assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+        assert_eq!(head(&p), kept, "{state}");
     }
+    Ok(())
+}
+
+#[test]
+fn retirement_follows_the_branch_a_role_switched_to() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let workspace = task.workspace.to_str().unwrap();
+    p.git(&["-C", workspace, "switch", "-q", "-c", "renamed-by-role"]);
+    fs::write(task.workspace.join("tracked.txt"), "on the new branch\n")?;
+    p.git(&["-C", workspace, "commit", "-qam", "role work"]);
+    assert!(p.store.retire_git_workspace(task.id)?);
+    assert_eq!(p.worktree(task.id).branch, "renamed-by-role");
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(
+        p.git(&["-C", workspace, "symbolic-ref", "HEAD"]),
+        b"refs/heads/renamed-by-role\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "on the new branch\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn retirement_keeps_a_checkout_whose_local_files_cannot_be_checked() -> Result<()> {
+    let mut p = project_with_local_files();
+    let task = p.create();
+    // The list of local files is a link now, which is never read through.
+    fs::remove_file(p.source.join(".worktreeinclude"))?;
+    std::os::unix::fs::symlink("elsewhere", p.source.join(".worktreeinclude"))?;
+    assert!(!p.store.retire_git_workspace(task.id)?);
+    p.store.trash_task(task.id)?;
+    expire_trash(&p.store, task.id);
+    assert_eq!(p.store.purge_expired_tasks()?, Vec::<String>::new());
+    assert!(task.workspace.join(".env").exists());
     Ok(())
 }
 

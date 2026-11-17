@@ -2129,6 +2129,16 @@ fn remove_if_empty(directory: &Path) -> Result<bool> {
     }
 }
 
+/// The local branch a checkout's HEAD is on, if it is on one.
+fn current_branch(lock: &Lock, directory: &Path) -> Option<String> {
+    let head = metadata(lock, directory, true, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    let branch = std::str::from_utf8(&head)
+        .ok()?
+        .strip_suffix('\n')?
+        .strip_prefix("refs/heads/")?;
+    Some(branch.to_owned())
+}
+
 fn branch_commit(lock: &Lock, worktree: &GitWorktree) -> Result<String> {
     let directory = worktree
         .common_directory
@@ -2262,10 +2272,11 @@ impl Store {
         self.remove_owned_git_workspace(id, true).map(|_| ())
     }
 
-    /// Remove a stopped, clean managed checkout. Branches and records survive.
-    /// A checkout that has left its task branch, has uncommitted changes or
-    /// holds local files of its own (`holds_local_files`) stays in place,
-    /// including on permanent record deletion.
+    /// Remove a stopped, clean managed checkout. Branches and records survive,
+    /// and the record follows the branch the checkout was on. A checkout that
+    /// is on no branch, has uncommitted changes or holds local files of its
+    /// own (`holds_local_files`) stays in place, including on permanent record
+    /// deletion, and so does one that cannot be checked.
     pub fn retire_git_workspace(&mut self, id: i64) -> Result<bool> {
         self.remove_owned_git_workspace(id, false)
     }
@@ -2308,7 +2319,7 @@ impl Store {
         // the Git lock also excludes creating another managed reference. Release
         // the database writer before scanning or removing a large checkout.
         tx.commit()?;
-        let worktree = value
+        let mut worktree = value
             .worktree
             .clone()
             .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
@@ -2353,15 +2364,15 @@ impl Store {
                         return keep(&worktree);
                     }
                 } else {
-                    // Only the saved branch survives removal. A detached HEAD
-                    // or a stopped rebase stands on commits it does not hold.
-                    let head = metadata(
-                        &lock,
-                        &value.directory,
-                        true,
-                        &["rev-parse", "--symbolic-full-name", "HEAD"],
-                    )?;
-                    if head != format!("refs/heads/{}\n", worktree.branch).as_bytes() {
+                    // The branch the checkout is on survives its removal, and
+                    // a restore returns to it, also when a role switched away
+                    // from the first one. A detached HEAD, a stopped rebase or
+                    // a branch without a commit stands on nothing a branch holds.
+                    let Some(branch) = current_branch(&lock, &value.directory) else {
+                        return keep(&worktree);
+                    };
+                    worktree.branch = branch;
+                    if branch_commit(&lock, &worktree).is_err() {
                         return keep(&worktree);
                     }
                     let mut status = without_filters(&lock, &value.directory, true)?;
@@ -2371,8 +2382,10 @@ impl Store {
                         "-z",
                         "--untracked-files=all",
                     ]));
+                    // A check for local files that cannot finish keeps the
+                    // folder, like anything else that cannot be verified.
                     if !refreshed_status(&lock, &self.path, &value.directory, &status)?.is_empty()
-                        || holds_local_files(&lock, &value)?
+                        || holds_local_files(&lock, &value).unwrap_or(true)
                     {
                         return keep(&worktree);
                     }
