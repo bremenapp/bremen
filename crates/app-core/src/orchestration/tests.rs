@@ -264,8 +264,13 @@ fn review_is_optional_and_required_is_only_a_roster_mark() -> Result<()> {
     for role in roles {
         let line = roster
             .lines()
-            .find(|l| l.starts_with(&format!("- {} ", role.id)))
+            .find(|l| {
+                l.strip_prefix("- ")
+                    .and_then(|rest| rest.strip_prefix(role.name.as_str()))
+                    .is_some_and(|rest| rest.starts_with([':', ' ']))
+            })
             .unwrap();
+        assert!(!line.contains(&format!("[{}]", role.id)), "{line}");
         assert_eq!(line.contains("(required)"), role.required);
     }
     assert!(!roster.contains(&format!("- {lead} ")));
@@ -1019,6 +1024,18 @@ fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read()
     assert_eq!(saved.items[0].role, saved.decisions[0].source_role);
     assert!(saved.items[0].running);
     assert_eq!(saved.decisions[1].text, "Legacy note");
+    let by_name: crate::TaskPlan = serde_json::from_value(json!({
+        "goal":"Ship", "items":[{"id":"one","text":"Implement","done":false,
+            "role_id":crew.config.roles[0].name.to_lowercase()}],
+        "decisions":[{"text":"Keep the existing storage","source_role_id":crew.config.roles[0].name}]
+    }))?;
+    f.store.save_task_plan(f.flow.task_id, &by_name)?;
+    let named = f.store.task_plan(f.flow.task_id)?;
+    assert_eq!(named.items[0].role_id.as_deref(), Some(id.as_str()));
+    assert_eq!(
+        named.decisions[0].source_role_id.as_deref(),
+        Some(id.as_str())
+    );
     let mut invalid = saved.clone();
     invalid.items[0].role_id = Some("not-in-this-team".into());
     assert!(f.store.save_task_plan(f.flow.task_id, &invalid).is_err());
@@ -1243,7 +1260,11 @@ fn team_call_resolves_one_team_role_by_id_or_name() -> Result<()> {
     );
     assert_eq!(request(call(tool, "coding"))?.role, "implementation");
     let error = request(call(tool, "Motion")).unwrap_err().to_string();
-    assert!(error.contains("implementation Coding") && !error.contains("orchestrator"));
+    assert!(
+        error.contains("Coding")
+            && !error.contains("implementation")
+            && !error.contains("orchestrator")
+    );
     assert!(request(call(tool, "orchestrator")).is_err());
     assert!(request(call(tool, "Lead")).is_err());
     let mut twice = crew.clone();
@@ -1264,7 +1285,9 @@ fn the_lead_gets_the_roster_in_full_and_again_only_when_the_team_changes() -> Re
     let request = f.flow.source.clone();
     let (fresh, _) = prompt::build(&f.store, &f.flow, &request, true, false)?;
     assert!(
-        fresh.input.pieces.contains_key("roster") && fresh.text.contains("- implementation Coding")
+        fresh.input.pieces.contains_key("roster")
+            && fresh.text.contains("- Coding")
+            && !fresh.text.contains("- implementation")
     );
     f.flow.roster = Some(f.flow.crew);
     let (resumed, _) = prompt::build(&f.store, &f.flow, &request, true, true)?;

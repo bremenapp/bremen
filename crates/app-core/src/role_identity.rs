@@ -28,6 +28,34 @@ impl Store {
                 symbol: r.symbol,
             }))
     }
+    /// A team member by id, or by a name only one member has: the Lead names
+    /// roles in its tools so it never learns an id to repeat to the user.
+    pub(crate) fn task_role_by_id_or_name(
+        &self,
+        task_id: i64,
+        role: &str,
+    ) -> Result<Option<RoleIdentity>> {
+        if let Some(identity) = self.task_role_identity(task_id, role)? {
+            return Ok(Some(identity));
+        }
+        let Some(reference) = self.task(task_id)?.crew else {
+            return Ok(None);
+        };
+        let crew = self.crew_revision(reference)?;
+        let mut named = crew
+            .config
+            .roles
+            .iter()
+            .filter(|r| r.name.eq_ignore_ascii_case(role.trim()));
+        Ok(named
+            .next()
+            .filter(|_| named.next().is_none())
+            .map(|r| RoleIdentity {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                symbol: r.symbol,
+            }))
+    }
     pub fn attempt_role_identity(&self, id: i64) -> Result<Option<RoleIdentity>> {
         let attempt = self.attempt(id)?;
         self.task_role_identity(attempt.task_id, &attempt.assignment.role)

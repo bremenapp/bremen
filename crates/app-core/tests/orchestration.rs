@@ -2856,7 +2856,11 @@ fn auto_team_approval(which: Provider) -> Result<()> {
         "team_call waits for approval and the Lead cannot be proposed: {replies:?}"
     );
     let inputs = evidence(&p, which, "crew-inputs")?;
-    assert!(inputs.contains("Role library") && inputs.contains(&format!("role_id={}", coding.id)));
+    assert!(
+        inputs.contains("Role library")
+            && inputs.contains("- Coding (")
+            && !inputs.contains("role_id=")
+    );
     assert!(
         inputs.contains("This turn ends with team_propose")
             && !inputs.contains("call team_finish before")
@@ -3112,10 +3116,16 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
     let question = flow::Status::AwaitingInput("Add to this team".into());
     assert_eq!(models.advance(&mut p, &mut Host::new())?, question);
     let inputs = evidence(&p, which, "crew-inputs")?;
+    // The evidence is JSON, so the addable line ends at an escaped newline.
+    let addable = inputs
+        .find("Saved roles not on the team")
+        .map(|start| &inputs[start..])
+        .map(|tail| &tail[..tail.find("\\n").unwrap_or(tail.len())])
+        .unwrap_or_default();
     assert!(
         inputs.contains("Team roster")
-            && inputs.contains("Saved roles not on the team")
-            && inputs.contains(&format!("role_id={} Design", design.id))
+            && addable.contains("Design")
+            && !addable.contains("role_id")
     );
 
     // A reply rejects the addition; the Lead reads it and may propose again.
