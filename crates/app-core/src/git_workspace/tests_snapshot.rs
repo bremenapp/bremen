@@ -465,6 +465,43 @@ fn a_calls_changes_follow_the_projects_attributes_like_the_task_diff() {
 }
 
 #[test]
+fn rewind_keeps_the_permissions_of_the_files_it_rewrites() {
+    let mut p = Project::new();
+    let task = p.create();
+    let mode = |name: &str| {
+        fs::metadata(task.workspace.join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let set = |name: &str, mode: u32| {
+        fs::set_permissions(task.workspace.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    fs::write(task.workspace.join("private.txt"), "before\n").unwrap();
+    fs::write(task.workspace.join("tool.sh"), "before\n").unwrap();
+    set("private.txt", 0o600);
+    set("tool.sh", 0o700);
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let call = start(&mut p, &task, true);
+    for name in ["private.txt", "tool.sh", "tracked.txt"] {
+        fs::write(task.workspace.join(name), "role edit\n").unwrap();
+    }
+    finish(&mut p, &call);
+    let latest = checkpoint(&p, &task);
+    p.store.restore_attempt(task.id, call.id, latest).unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("private.txt")).unwrap(),
+        "before\n"
+    );
+    assert_eq!(mode("private.txt"), 0o600);
+    assert_eq!(mode("tool.sh"), 0o700);
+    assert_eq!(mode("tracked.txt"), 0o644);
+}
+
+#[test]
 fn running_restore_and_undo_are_rejected_without_touching_files() {
     let mut p = Project::new();
     let task = p.create();

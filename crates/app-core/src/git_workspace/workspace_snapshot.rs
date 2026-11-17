@@ -13,6 +13,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// A pending restore checkpoint is the restore lease. It survives host death and keeps
@@ -352,6 +353,9 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
         }
     }
     let mut remove = Vec::new();
+    // A snapshot is a Git tree, which keeps only the executable bit. A file
+    // that is rewritten keeps the other permission bits it has now.
+    let mut modes = Vec::new();
     for path in current.intersection(&changed) {
         if let Some((absolute, info)) = entry(root, path)? {
             ensure!(
@@ -359,6 +363,9 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
                 "Unsupported workspace entry: {}",
                 path.display()
             );
+            if info.is_file() && target.contains(path) {
+                modes.push((absolute.clone(), info.permissions().mode()));
+            }
             remove.push(absolute);
         }
     }
@@ -403,6 +410,19 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
         let mut values = overrides.clone();
         values.extend(args(&["checkout-index", "--force", "-z", "--stdin"]));
         git(lock, root, true, &values, Some(&records), files, 1024)?;
+    }
+    for (path, before) in modes {
+        let info = fs::symlink_metadata(&path)?;
+        if !info.is_file() {
+            continue;
+        }
+        // Whoever could read the file may run it when the snapshot says it
+        // is executable.
+        let runnable = info.permissions().mode() & 0o111 != 0;
+        let mode = (before & 0o666) | if runnable { (before & 0o444) >> 2 } else { 0 };
+        if mode != info.permissions().mode() & 0o777 {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+        }
     }
     let mut values = overrides;
     values.extend(args(&["read-tree", "--reset", "HEAD"]));
