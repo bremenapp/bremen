@@ -209,12 +209,12 @@ impl<'a, H: Host> Pool<'a, H> {
     }
 
     fn start_direct(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
-        let turn = flow
+        let request = flow
             .direct
-            .as_mut()
-            .context("The direct message was lost")?;
-        turn.attempted = true;
-        let request = turn.request.clone();
+            .as_ref()
+            .context("The direct message was lost")?
+            .request
+            .clone();
         store.claim_workflow(flow)?;
         let mut result = self.runner.launch(store, flow, request.clone(), None);
         if result
@@ -258,7 +258,7 @@ impl<'a, H: Host> Pool<'a, H> {
     ) -> Result<()> {
         store.save_workflow(flow)?;
         if self.cancelled(store, flow)? {
-            flow.discard_waiting();
+            flow.discard_queued();
             return store.save_workflow(flow);
         }
         let before = flow.calls.len();
@@ -555,7 +555,7 @@ impl<'a, H: Host> Pool<'a, H> {
     fn finish(mut self, store: &mut Store, flow: &mut Workflow) -> Result<Status> {
         self.idle(flow);
         if self.cancelled(store, flow)? {
-            flow.discard_waiting();
+            flow.discard_queued();
             if store.task(flow.task_id)?.state == TaskState::Interrupted {
                 store.save_workflow(flow)?;
             } else {

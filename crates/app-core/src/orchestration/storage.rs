@@ -81,7 +81,7 @@ pub(super) fn update_running(db: &rusqlite::Connection, flow: &mut Workflow) -> 
     }
     flow.revision = saved.revision;
     flow.workspace_conflict = saved.workspace_conflict;
-    flow.discard_waiting();
+    flow.discard_queued();
     update(db, flow)
 }
 
@@ -272,15 +272,15 @@ impl Store {
             tx.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
             flow.workspace_conflict = None;
             flow.active = Some(ActiveStep::Cancelled);
-            flow.discard_waiting();
+            flow.discard_queued();
             update(&tx, &mut flow)?;
             store::state(&tx, task_id, TaskState::Interrupted)?;
             store::audit(&tx, task_id, None, "user_cancelled", &())?;
         }
-        // A live worker owns the saved workflow and discards what waited when
-        // it stops. A recovered run has no worker, so it is done here.
+        // A live worker owns the saved workflow and discards its queued calls
+        // when it stops. A recovered run has no worker, so it is done here.
         if let Some(mut flow) = recovered {
-            if flow.discard_waiting() {
+            if flow.discard_queued() {
                 update(&tx, &mut flow)?;
             }
         }
@@ -358,7 +358,7 @@ impl Store {
         crate::messages::cancel_outstanding(&tx, flow.task_id)?;
         let mut cancelled = flow.clone();
         cancelled.active = Some(ActiveStep::Cancelled);
-        cancelled.discard_waiting();
+        cancelled.discard_queued();
         update(&tx, &mut cancelled)?;
         store::state(&tx, flow.task_id, TaskState::Interrupted)?;
         store::audit(&tx, flow.task_id, None, "user_cancelled", &())?;
@@ -463,6 +463,15 @@ impl Store {
         if self.pending_messages(flow.task_id)? == 0 {
             return Ok(false);
         }
+        // A saved direct turn runs before newer input, as a running one does.
+        // It may wait for the running writer or be retried after a failed
+        // start; applying a message now would replace it and leave the user's
+        // question unanswered. Stop ends that wait, so new input replaces a
+        // direct turn that never started. The transaction below rejects a
+        // stale `flow`.
+        if flow.direct.is_some() && self.task(flow.task_id)?.state != TaskState::Interrupted {
+            return Ok(false);
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -493,11 +502,6 @@ impl Store {
             "previous execution still needs cleanup"
         );
         ensure!(previous.workspace_conflict.is_none(), WORKSPACE_CHANGED);
-        // A direct turn accepted earlier answers its own message first; the
-        // next message would replace it. Stop voids a turn that never started.
-        if task.state != TaskState::Interrupted && previous.direct_waiting() {
-            return Ok(false);
-        }
         // Messages run in order. A message to a role call becomes that role's
         // direct turn; the Lead's messages before it go to the Lead first.
         let (first, to_attempt, text): (i64, Option<i64>, String) = tx.query_row(
@@ -561,6 +565,7 @@ impl Store {
         next.feedback.clear();
         next.source = request.clone();
         next.orchestration_request = Some(request.clone());
+        // Only a direct turn that Stop left unstarted is still saved here.
         next.direct = None;
         next.action = Action::Model { request };
         next.active = None;

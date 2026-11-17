@@ -1025,21 +1025,6 @@ fn messages_behind_an_accepted_direct_turn_wait_for_it_in_order() -> Result<()> 
 }
 
 #[test]
-fn a_new_message_replaces_a_direct_turn_that_failed_to_start() -> Result<()> {
-    let mut f = Fixture::try_new()?;
-    let task = f.flow.task_id;
-    let (_, call) = f.finished_call()?;
-    f.store.send_message_to(task, "one", "First", call)?;
-    assert!(f.store.apply_pending_messages(&mut f.flow)?);
-    f.flow.direct.as_mut().unwrap().attempted = true;
-    f.store.save_workflow(&mut f.flow)?;
-    f.store.send_message_to(task, "two", "Second", call)?;
-    assert!(f.store.apply_pending_messages(&mut f.flow)?);
-    assert_eq!(f.direct_text(), Some("Second"));
-    Ok(())
-}
-
-#[test]
 fn a_message_waiting_for_its_running_call_does_not_compare_the_files() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let task = f.flow.task_id;
@@ -1074,42 +1059,16 @@ fn a_message_waiting_for_its_running_call_does_not_compare_the_files() -> Result
 }
 
 #[test]
-fn a_stop_with_nothing_running_discards_what_waited_to_start() -> Result<()> {
+fn a_stop_with_nothing_running_discards_the_queued_work_calls() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let task = f.flow.task_id;
-    let (parent, call) = f.finished_call()?;
-    // A worker that ended on an error leaves both saved.
-    f.store.send_message_to(task, "one", "First", call)?;
-    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    let (parent, _) = f.finished_call()?;
+    // A worker that ended on an error leaves its queue saved.
     f.queue_work_call(parent)?;
     f.store.send_message(task, "later", "Also this")?;
     f.store.cancel_task(task)?;
-    let saved = f.store.workflow(task)?.unwrap();
-    assert!(saved.queued.is_empty() && saved.direct.is_none());
+    assert!(f.store.workflow(task)?.unwrap().queued.is_empty());
     assert_eq!(f.store.task(task)?.state, TaskState::Interrupted);
-    Ok(())
-}
-
-#[test]
-fn a_stop_keeps_a_direct_turn_whose_start_was_tried() -> Result<()> {
-    let mut f = Fixture::try_new()?;
-    let task = f.flow.task_id;
-    let (_, call) = f.finished_call()?;
-    f.store.send_message_to(task, "one", "First", call)?;
-    assert!(f.store.apply_pending_messages(&mut f.flow)?);
-    f.flow.direct.as_mut().unwrap().attempted = true;
-    f.store.save_workflow(&mut f.flow)?;
-    f.store.send_message(task, "later", "Also this")?;
-    f.store.cancel_task(task)?;
-    assert_eq!(
-        f.store
-            .workflow(task)?
-            .unwrap()
-            .direct
-            .map(|turn| turn.request.instructions),
-        Some("First".into()),
-        "Its delivery is not known, so only the user retries or replaces it"
-    );
     Ok(())
 }
 

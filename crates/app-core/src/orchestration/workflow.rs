@@ -218,19 +218,12 @@ impl Workflow {
             super::auto_team::ADD_QUESTION
         }
     }
-    /// A direct turn was accepted and no start of it has been tried.
-    pub(super) fn direct_waiting(&self) -> bool {
-        self.direct.as_ref().is_some_and(|turn| !turn.attempted)
-    }
-    /// A full Stop discards what was accepted and has not started: the
-    /// queued work calls and a direct turn still waiting to run. Returns
-    /// whether anything was discarded.
-    pub(super) fn discard_waiting(&mut self) -> bool {
-        let waited = !self.queued.is_empty() || self.direct_waiting();
+    /// A full Stop discards the work calls that waited for the writer.
+    /// Returns whether any waited. A saved direct turn stays: the next input
+    /// replaces it, and Resume runs it.
+    pub(super) fn discard_queued(&mut self) -> bool {
+        let waited = !self.queued.is_empty();
         self.queued.clear();
-        if self.direct_waiting() {
-            self.direct = None;
-        }
         waited
     }
     /// The open question's detail for the conversation history.
