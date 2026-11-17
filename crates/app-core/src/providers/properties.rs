@@ -34,6 +34,16 @@ impl Provider {
         }
     }
 
+    /// A run found the CLI signed out. The user signs in; Bremen never does.
+    #[must_use]
+    pub fn signed_out(self) -> String {
+        format!(
+            "{} signed out. Run \"{}\" in Terminal, then reconnect.",
+            self.properties().cli_name,
+            self.login_command()
+        )
+    }
+
     /// The connection check found the CLI signed in to another account than
     /// the one Bremen registered. The user signs back in; Bremen never does.
     #[must_use]

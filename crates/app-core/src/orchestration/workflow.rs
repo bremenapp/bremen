@@ -856,13 +856,19 @@ impl<H: Host> Runner<'_, H> {
         if attempt.parent_attempt.is_none() && attempt.question_for.is_none() {
             crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
         }
-        if response.terminal == Terminal::Completed {
+        // A role that signed out reports how to sign in again.
+        let report = if response.terminal == Terminal::Completed {
+            Some(response.text.clone())
+        } else {
+            store.role_sign_out(attempt.id)?
+        };
+        if let Some(report) = report {
             if let Some(call) = flow
                 .calls
                 .iter_mut()
                 .find(|call| call.attempt_id == attempt.id)
             {
-                call.report = Some(response.text.clone());
+                call.report = Some(report);
             }
         }
         Ok(response)

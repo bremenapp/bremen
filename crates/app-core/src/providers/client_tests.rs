@@ -888,3 +888,74 @@ fn a_sign_out_holds_until_its_account_passes_a_later_check() -> Result<()> {
     assert_eq!(project.store.sign_out(task.id)?, (false, None));
     Ok(())
 }
+
+#[test]
+fn a_role_that_signs_out_reports_how_to_sign_in_and_a_lead_stops() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    let super::Discovery::Codex(codex) = &discovery else {
+        anyhow::bail!("Codex fixture");
+    };
+    let task = project.store.create_task("x", &project.workspace)?;
+    let policy = policy(&discovery, &assignment);
+    let observations = &codex.quota.observations;
+    let lead =
+        project
+            .store
+            .start_attempt(task.id, assignment.clone(), &policy, observations, "lead")?;
+    // One turn runs at a time here; the role only needs the Lead as parent.
+    project.store.finish_attempt(
+        lead.id,
+        crate::Outcome::Succeeded,
+        crate::StopEvidence {
+            scope: crate::StopScope::AllWriters,
+            provider_finished: true,
+            owned_processes_stopped: true,
+            external_writers_stopped: true,
+            detail: "Offline fixture has no child process".into(),
+            confirmed_by: None,
+        },
+    )?;
+    let role = project
+        .store
+        .start_attempt(task.id, assignment, &policy, observations, "role")?;
+    project.store.db.execute(
+        "UPDATE attempts SET data=json_set(data,'$.parent_attempt',?1) WHERE id=?2",
+        rusqlite::params![lead.id, role.id],
+    )?;
+    project
+        .store
+        .record_sign_out(role.id, super::Provider::Codex)?;
+    let remedy = super::Provider::Codex.signed_out();
+    assert_eq!(project.store.role_sign_out(role.id)?, Some(remedy.clone()));
+    // The role's sign-out does not stop the task; its Lead goes on.
+    assert_eq!(project.store.lead_stop_reason(task.id)?, None);
+    let errors: Vec<String> = project
+        .store
+        .db
+        .prepare("SELECT data FROM timeline_entries WHERE task_id=?1")?
+        .query_map([task.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert!(
+        errors.iter().any(|row| {
+            let row: serde_json::Value = serde_json::from_str(row).unwrap();
+            row["kind"] == "error"
+                && row["text"] == remedy.as_str()
+                && row["source"]["attempt_id"] == role.id
+        }),
+        "{errors:?}"
+    );
+    project
+        .store
+        .record_sign_out(lead.id, super::Provider::Codex)?;
+    assert_eq!(
+        project.store.lead_stop_reason(task.id)?,
+        Some(crate::LeadStopReason::SignedOut)
+    );
+    assert_eq!(project.store.role_sign_out(lead.id)?, None);
+    Ok(())
+}

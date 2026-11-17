@@ -123,6 +123,41 @@ impl Store {
             (true, Some(model.account.clone()))
         })
     }
+    /// A run's CLI reported its sign-in ended. A Lead stops the task on the
+    /// signed-out row. A role's card and its report to the Lead say how to
+    /// sign in again, so the Lead can tell the user instead of retrying.
+    pub(crate) fn record_sign_out(
+        &mut self,
+        attempt_id: i64,
+        provider: crate::providers::Provider,
+    ) -> Result<()> {
+        let attempt = self.attempt(attempt_id)?;
+        if attempt.parent_attempt.is_none() {
+            return self.record_lead_error(attempt.task_id, &LeadStopReason::SignedOut.into());
+        }
+        let text = provider.signed_out();
+        crate::store::audit(
+            &self.db,
+            attempt.task_id,
+            Some(attempt_id),
+            "role_signed_out",
+            &serde_json::json!({ "text": text }),
+        )?;
+        let mut entry = crate::timeline::entry(crate::timeline::TimelineKind::Error, text);
+        entry.source = Some(crate::timeline::source(&self.db, attempt_id)?);
+        self.observe_timeline(attempt.task_id, entry)
+    }
+    /// What a role's report says when its CLI signed out during the run.
+    pub(crate) fn role_sign_out(&self, attempt_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT json_extract(data,'$.text') FROM events WHERE attempt_id=?1 AND kind='role_signed_out' ORDER BY id DESC LIMIT 1",
+                [attempt_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
     pub(crate) fn clear_lead_error(&self, id: i64) -> Result<()> {
         self.db
             .execute("DELETE FROM task_stop_reasons WHERE task_id=?1", [id])?;
