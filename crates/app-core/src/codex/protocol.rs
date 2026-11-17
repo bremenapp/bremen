@@ -140,7 +140,22 @@ impl CodexQuota {
     pub(super) fn check_usage(&self) -> Result<()> {
         match self.ordinary_usage_allowed {
             Some(true) => Ok(()),
-            Some(false) => Err(crate::providers::Refusal::UsageLimit.into()),
+            // The window that ran out, so a stopped task waits for its reset.
+            Some(false) => Err(self
+                .observations
+                .iter()
+                .filter(|o| o.used_percent >= 100.0 && o.resets_ms > 0)
+                .max_by_key(|o| o.resets_ms)
+                .map_or_else(
+                    || crate::providers::Refusal::UsageLimit.into(),
+                    |o| {
+                        crate::providers::compatibility::UsageExhausted {
+                            window: o.bucket.window.clone(),
+                            resets_ms: o.resets_ms,
+                        }
+                        .into()
+                    },
+                )),
             // Null means the backend gave no answer; an older CLI omits it.
             None => anyhow::bail!("Could not verify included Codex usage"),
         }

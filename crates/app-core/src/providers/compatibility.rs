@@ -73,6 +73,20 @@ impl std::fmt::Display for Refusal {
 }
 impl std::error::Error for Refusal {}
 
+/// No included usage left, with the window that ran out and when it resets,
+/// so a stopped task can wait for the reset like any usage limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UsageExhausted {
+    pub window: String,
+    pub resets_ms: i64,
+}
+impl std::fmt::Display for UsageExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Refusal::UsageLimit.fmt(f)
+    }
+}
+impl std::error::Error for UsageExhausted {}
+
 /// Why a required check failed, decided once in `Check::require` from typed
 /// errors only. It chooses the message and whether the version may explain
 /// the failure.
@@ -96,6 +110,9 @@ impl FailureCause {
         }
         if let Some(refusal) = error.downcast_ref::<Refusal>() {
             return Self::Refused(*refusal);
+        }
+        if error.is::<UsageExhausted>() {
+            return Self::Refused(Refusal::UsageLimit);
         }
         if error.is::<crate::providers::ConnectionLost>() {
             return Self::Disconnected;
@@ -137,6 +154,8 @@ pub struct CompatibilityError {
     // Preserve classification without exposing the unsanitized source chain.
     pub(crate) cause: FailureCause,
     pub(crate) retryable: bool,
+    /// With no included usage left: the window that ran out and its reset.
+    pub(crate) exhausted: Option<UsageExhausted>,
 }
 impl CompatibilityError {
     /// Only a failure the CLI version could explain names the tested versions.
@@ -265,6 +284,7 @@ impl Check {
             feature,
             cause,
             retryable: crate::LeadStopReason::retryable_error(error),
+            exhausted: error.downcast_ref::<UsageExhausted>().cloned(),
         }
         .into()
     }

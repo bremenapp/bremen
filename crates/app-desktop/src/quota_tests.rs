@@ -766,3 +766,29 @@ fn a_launch_check_that_stalls_once_tries_again_before_it_fails() -> Result<()> {
     assert!(client.has_current_evidence());
     Ok(())
 }
+
+#[test]
+fn a_launch_refused_for_no_included_usage_waits_for_that_window_to_reset() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let root = host.settings.runtime.clients[0]
+        .executable
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    // The five-hour window is full and the account refuses ordinary usage.
+    fs::write(root.join("native-quota"), "100")?;
+    p.mode(FixtureProvider::Codex, "ordinary-block-high")?;
+    run(&mut host)?;
+    // It waits for the reset instead of stopping with the refusal.
+    let state = wait(&host, |state| state.waiting_until.is_some())?;
+    assert!(
+        state
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("Waiting for the usage reset")),
+        "{state:?}"
+    );
+    assert!(state.lead_stop_reason.is_none());
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    Ok(())
+}

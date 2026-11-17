@@ -483,7 +483,20 @@ pub(super) fn failed(
         }
         store.save_workflow(flow)?;
     }
-    if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {
+    // A CLI that reports no included usage left at launch waits for its
+    // reset like any provider limit.
+    let exhausted = error
+        .downcast_ref::<crate::providers::CompatibilityError>()
+        .and_then(|e| e.exhausted.as_ref())
+        .map(|e| crate::policy::QuotaLimitReached {
+            can_continue: false,
+            window: e.window.clone(),
+            resets_ms: e.resets_ms,
+        });
+    if let Some(limit) = error
+        .downcast_ref::<crate::policy::QuotaLimitReached>()
+        .or(exhausted.as_ref())
+    {
         flow.active = None;
         store.save_workflow(flow)?;
         store.ask_limit(flow, catalog, limit)
