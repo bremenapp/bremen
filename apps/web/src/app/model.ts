@@ -249,8 +249,10 @@ export class AppModel {
   // Tasks whose terminal the user showed in this run. A pane that moves to
   // another task keeps its terminal hidden there, so no shell starts unasked.
   private shownTerminals = new Set<number>();
-  // Set once the user picks a folder or No folder; until then Home's last choice is used.
+  // Set once the user picks a folder or No folder, or who runs the task. Until
+  // then Home's last choice is used, and each choice is kept apart from the other.
   private projectChosen = false;
+  private whoChosen = false;
   private creationDone: { request: string | null; done: () => void } | null = null;
   private creationPolling = false;
   private creationRetry: ReturnType<typeof setTimeout> | null = null;
@@ -535,9 +537,9 @@ export class AppModel {
   private updateHome(home: HomeReply): void {
     providers.connections = home.connections ?? [];
     this.set({ home, storage: home.storage });
+    const who = home.new_task_defaults?.who;
+    if (!this.whoChosen && who) this.set({ newChoice: who });
     if (!this.projectChosen) {
-      const who = home.new_task_defaults?.who;
-      if (who) this.set({ newChoice: who });
       // Read the folder again only when it changes. Every Home refresh would
       // otherwise take the Git lock while a role's snapshot may hold it.
       const project = home.new_task_defaults?.project ?? this.s.project;
@@ -626,6 +628,7 @@ export class AppModel {
     this.set({ newRequest: text });
   }
   setNewChoice(choice: Who): void {
+    this.whoChosen = true;
     this.set({ newChoice: choice });
   }
   setBase(base: string): void {
