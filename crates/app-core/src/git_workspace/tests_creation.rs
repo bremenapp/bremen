@@ -512,7 +512,8 @@ fn worktree_include_never_overwrites_and_records_failures() {
     let destination = tempfile::tempdir().unwrap();
     fs::write(destination.path().join("kept.local"), "worktree\n").unwrap();
     let lock = Lock::acquire(&p.store).unwrap();
-    let error = copy_included_files(&lock, &p.source, destination.path()).unwrap_err();
+    let error =
+        copy_included_files(&lock, &p.source, destination.path(), &mut Vec::new()).unwrap_err();
     assert!(format!("{error:#}").contains("locked.local"), "{error:#}");
     assert_eq!(
         fs::read_to_string(destination.path().join("kept.local")).unwrap(),

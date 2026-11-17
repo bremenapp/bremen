@@ -1763,6 +1763,22 @@ fn retirement_removes_a_checkout_whose_ignored_files_can_be_made_again() -> Resu
 }
 
 #[test]
+fn retirement_ignores_a_source_file_that_changed_after_it_was_copied() -> Result<()> {
+    let mut p = project_with_local_files();
+    let task = p.create();
+    // The user rotates a secret and the app writes its database in the
+    // source project. The worktree's copies were not touched.
+    fs::write(p.source.join(".env"), "TOKEN=rotated\n")?;
+    fs::write(p.source.join("local.db"), "many more source rows\n")?;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    // The same holds for the copies a restore brings in.
+    p.store.continue_git_workspace(task.id)?;
+    fs::write(p.source.join(".env"), "TOKEN=rotated again\n")?;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    Ok(())
+}
+
+#[test]
 fn retirement_keeps_a_checkout_whose_local_files_exist_nowhere_else() -> Result<()> {
     for (name, text) in [
         (".env", "TOKEN=task\n"),

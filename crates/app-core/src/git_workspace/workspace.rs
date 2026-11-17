@@ -2435,20 +2435,42 @@ impl Store {
 /// Copy ignored local files into a new worktree. A `.worktreeinclude` failure
 /// is recorded rather than failing the task; cancellation still stops it.
 fn copy_local_files(lock: &Lock, value: &mut GitWorkspace) -> Result<()> {
-    copy_environment_files(lock, &value.source, &value.directory)?;
-    value.include_error = copy_included_files(lock, &value.source, &value.directory)
+    let mut copied = Vec::new();
+    copy_environment_files(lock, &value.source, &value.directory, &mut copied)?;
+    value.include_error = copy_included_files(lock, &value.source, &value.directory, &mut copied)
         .err()
         .map(|error| format!("{error:#}"));
+    if let Some(worktree) = &value.worktree {
+        // Without this list retirement compares the files with the source's.
+        let _ = fs::write(
+            worktree.git_directory.join(COPIED_FILES),
+            serde_json::to_vec(&copied)?,
+        );
+    }
     if let Some(control) = &lock.creation {
         control.check()?;
     }
     Ok(())
 }
 
+/// A copied file's path with its size and modification time right after the
+/// copy. These tell that the file was not written again, and keep nothing of
+/// what it holds.
+type CopiedFile = (String, u64, i64, i64);
+
+/// The list of copied files, kept in the worktree's Git directory beside the
+/// ownership record. It leaves with the worktree.
+const COPIED_FILES: &str = "app-local-files";
+
 /// Copy ignored .env files only. Ordinary dirty or untracked source files never
 /// enter the task, and a link cannot turn this into an arbitrary directory copy.
 /// `holds_local_files` keeps a checkout whose copies have since changed.
-fn copy_environment_files(lock: &Lock, source: &Path, destination: &Path) -> Result<()> {
+fn copy_environment_files(
+    lock: &Lock,
+    source: &Path,
+    destination: &Path,
+    copied: &mut Vec<CopiedFile>,
+) -> Result<()> {
     let output = metadata(
         lock,
         source,
@@ -2469,7 +2491,7 @@ fn copy_environment_files(lock: &Lock, source: &Path, destination: &Path) -> Res
         if let Some(control) = &lock.creation {
             control.check()?;
         }
-        copy_ignored_file(source, destination, &relative(raw)?, Some(0o600))?;
+        copy_ignored_file(source, destination, &relative(raw)?, Some(0o600), copied)?;
     }
     Ok(())
 }
@@ -2480,15 +2502,20 @@ const WORKTREE_INCLUDE: &str = ".worktreeinclude";
 /// (gitignore syntax) and that Git also ignores. Tracked files and files Git
 /// would show as untracked never enter the task. One failed file does not stop
 /// the others; the error names every failure.
-pub(super) fn copy_included_files(lock: &Lock, source: &Path, destination: &Path) -> Result<()> {
+pub(super) fn copy_included_files(
+    lock: &Lock,
+    source: &Path,
+    destination: &Path,
+    copied: &mut Vec<CopiedFile>,
+) -> Result<()> {
     let mut failures = Vec::new();
     for raw in included_files(lock, source, false, &[&source.join(WORKTREE_INCLUDE)], None)? {
         if let Some(control) = &lock.creation {
             control.check()?;
         }
-        let copied =
-            relative(&raw).and_then(|path| copy_ignored_file(source, destination, &path, None));
-        if let Err(error) = copied {
+        let result = relative(&raw)
+            .and_then(|path| copy_ignored_file(source, destination, &path, None, copied));
+        if let Err(error) = result {
             failures.push(format!("{}: {error:#}", String::from_utf8_lossy(&raw)));
         }
     }
@@ -2570,17 +2597,25 @@ fn included_files(
         .collect())
 }
 
-/// Whether the checkout holds ignored local files whose contents exist nowhere
-/// else. Git removes ignored files with a worktree, and these are the files a
-/// new worktree is given: `.env` files and `.worktreeinclude` matches. One that
-/// equals the source project's file at the same path is copied again when the
-/// worktree is recreated; any other exists only here. A `.env` file inside a
+/// Whether the checkout holds ignored local files that would be lost with it.
+/// Git removes ignored files with a worktree, and these are the files a new
+/// worktree is given: `.env` files and `.worktreeinclude` matches. One that
+/// has not been written since it was copied in, or that equals the source
+/// project's file at the same path, is copied again when the worktree is
+/// recreated; any other was changed or made here. A `.env` file inside a
 /// wholly ignored folder, such as an installed dependency, counts only when
 /// `.worktreeinclude` names it.
 fn holds_local_files(lock: &Lock, value: &GitWorkspace) -> Result<bool> {
     let root = &value.directory;
-    let only_here =
-        |raw: &[u8]| -> Result<bool> { Ok(!same_file(root, &value.source, &relative(raw)?)?) };
+    let copied = copied_files(value);
+    let only_here = |raw: &[u8]| -> Result<bool> {
+        let path = relative(raw)?;
+        let as_copied = entry(root, &path)?.is_some_and(|(_, info)| {
+            info.is_file()
+                && copied.get(&path) == Some(&(info.len(), info.mtime(), info.mtime_nsec()))
+        });
+        Ok(!as_copied && !same_file(root, &value.source, &path)?)
+    };
     let ignored = ignored_entries(lock, root, true)?;
     for raw in ignored.split(|b| *b == 0) {
         let name = raw.rsplit(|b| *b == b'/').next().unwrap_or(raw);
@@ -2597,6 +2632,22 @@ fn holds_local_files(lock: &Lock, value: &GitWorkspace) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// What `copy_local_files` recorded for this checkout. A worktree made by an
+/// earlier version has no list, and an unreadable one counts as empty.
+fn copied_files(value: &GitWorkspace) -> std::collections::BTreeMap<PathBuf, (u64, i64, i64)> {
+    value
+        .worktree
+        .as_ref()
+        .and_then(|worktree| {
+            admin_file(&worktree.git_directory.join(COPIED_FILES), METADATA_LIMIT).ok()
+        })
+        .and_then(|bytes| serde_json::from_slice::<Vec<CopiedFile>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(path, size, seconds, nanoseconds)| (path.into(), (size, seconds, nanoseconds)))
+        .collect()
 }
 
 /// Whether `path` is the same regular file or the same link under both roots.
@@ -2635,11 +2686,13 @@ fn same_file(root: &Path, source: &Path, path: &Path) -> Result<bool> {
 
 /// Copy one ignored regular file without following links or replacing a file
 /// the worktree already has. `mode` defaults to the source file's permissions.
+/// A file that was copied is added to `copied`.
 fn copy_ignored_file(
     source: &Path,
     destination: &Path,
     relative: &Path,
     mode: Option<u32>,
+    copied: &mut Vec<CopiedFile>,
 ) -> Result<()> {
     let Some((path, info)) = entry(source, relative)? else {
         return Ok(());
@@ -2672,6 +2725,15 @@ fn copy_ignored_file(
         .open(target)?;
     std::io::copy(&mut input, &mut output)?;
     output.sync_all()?;
+    let written = output.metadata()?;
+    if let Some(path) = relative.to_str() {
+        copied.push((
+            path.to_owned(),
+            written.len(),
+            written.mtime(),
+            written.mtime_nsec(),
+        ));
+    }
     Ok(())
 }
 
