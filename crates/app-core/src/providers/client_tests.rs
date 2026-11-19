@@ -117,7 +117,7 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
                 Some(value))
             .unwrap_err()
             .to_string()
-            .contains("account changed"));
+            .contains("signed in to a different account"));
         assert!(email.is_none());
     }
     Ok(())

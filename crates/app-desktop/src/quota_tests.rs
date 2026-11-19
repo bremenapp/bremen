@@ -311,7 +311,7 @@ fn failed_lightweight_read_preserves_usage_and_reports_reason_and_time() -> Resu
     assert_eq!(failure["provider"], "openai");
     assert_eq!(
         failure["reason"],
-        "The CLI is signed in to a different account."
+        app_core::providers::Provider::Codex.changed_account()
     );
     assert!(failure["failed_ms"].as_i64().unwrap() > 0);
     p.mode(FixtureProvider::Codex, "version-99.0.0")?;

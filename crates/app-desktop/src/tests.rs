@@ -3967,7 +3967,7 @@ fn claude_email_survives_usage_failure_and_timeout_without_delaying_shutdown() -
             assert!(failures[0]["reason"]
                 .as_str()
                 .unwrap()
-                .contains("timed out"));
+                .contains("stopped responding while reading usage"));
         }
         assert_eq!(
             fs::read(&settings)?,
