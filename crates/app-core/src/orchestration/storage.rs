@@ -25,8 +25,19 @@ pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
 }
 
 /// A new Lead or direct turn may start beside running role calls.
+/// The user stopped the task before this turn could be claimed.
+#[derive(Debug)]
+pub(super) struct Stopped;
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The task was stopped before the turn started")
+    }
+}
+impl std::error::Error for Stopped {}
+
 fn claimable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     let task = store::task(db, id)?;
+    ensure!(task.state != TaskState::Interrupted, Stopped);
     ensure!(
         store::top_level_free(db, &task)?
             && matches!(

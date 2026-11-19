@@ -90,7 +90,17 @@ impl<'a, H: Host> Pool<'a, H> {
     /// reported once nothing runs. Returning it from the loop would drop those
     /// executions, which kills their processes without the evidence that
     /// releases the workspace.
+    ///
+    /// A Stop can land after `start_top` saw none and before the turn was
+    /// claimed. The claim then refuses the stopped task, which is the Stop's
+    /// doing and not a failure to report.
     fn keep_running(&mut self, store: &Store, flow: &Workflow, step: Result<()>) -> Result<()> {
+        if step
+            .as_ref()
+            .is_err_and(|error| error.is::<storage::Stopped>())
+        {
+            return Ok(());
+        }
         if self.top.is_none() && self.roles.is_empty() {
             return step;
         }
