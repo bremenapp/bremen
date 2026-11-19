@@ -769,6 +769,56 @@ fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<(
 }
 
 #[test]
+fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let client = p.fixture(FixtureProvider::Claude)?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::Connect {
+        client: Client::new(Provider::Claude, client.executable),
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.0,
+        limits: BTreeMap::new(),
+    })?;
+    for member in host.store.default_crew()?.config.roles {
+        let role = host.store.role_revision(member.definition.unwrap())?;
+        let mut definition = role.definition;
+        definition.model = Some(host.settings.runtime.catalog[0].model.clone());
+        definition.effort = Some("high".into());
+        host.dispatch(Request::UpdateRole {
+            expected: role.reference,
+            definition,
+        })?;
+    }
+    p.pin_fixture_team(host.store.default_crew()?.reference)?;
+    host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
+    rusqlite::Connection::open(&p.db)?.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Claude, "turn-start-stall")?;
+    run(&mut host)?;
+    // The Lead took its input but never reported system/init.
+    let waiting = wait(&host, |s| s.retrying_connection)?;
+    assert_eq!(
+        waiting.lead_stop_reason,
+        Some(app_core::LeadStopReason::Disconnected)
+    );
+    p.mode(FixtureProvider::Claude, "")?;
+    let turns = p.root.path().join("claude/account-turns");
+    wait(&host, |_| turns.exists())?;
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("claude/stalled-starts"))?
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&turns)?.lines().count(), 1);
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 2);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
 fn connection_wait_is_cancelled_without_a_model_call_or_an_automatic_restart() -> Result<()> {
     let (p, mut host) = fixture()?;
     let db = rusqlite::Connection::open(&p.db)?;

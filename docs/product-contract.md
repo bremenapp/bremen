@@ -12,12 +12,13 @@
 
 - 역할은 이름·지침·모델·effort를 공유하는 프리셋이고, 팀은 역할 목록이다. Lead는 삭제하거나 팀에서 뺄 수 없으며 작업은 시작할 때의 설정을 고정하고, 사용자가 승인한 역할 추가만 그 작업의 팀을 바꾼다.
 - 팀은 역할의 지침·모델·effort를 그 팀에서만 바꿀 수 있다. 바꾼 값은 공유 역할이 나중에 바뀌어도 그대로 두고, Reset으로 공유 값에 돌린다.
-- 기본 역할은 Lead·Quick·Research·Product·Design·Architecture·Coding·Review·Deploy다. Lead·Product·Design은 Opus 5.5, Architecture는 Fable 5.1, Quick은 GPT-6.1 Terra, Research·Review는 GPT-6 Astra, Coding은 GPT-6.1 Sol, Deploy는 Sonnet 5.5를 사용한다.
+- 기본 역할은 Lead·Quick·Research·Product·Design·Architecture·Coding·Review·Deploy다. Lead·Product·Design은 Opus 5.5, Architecture는 Fable 5.2, Quick은 GPT-6.1 Terra, Research·Review는 GPT-6 Astra, Coding은 GPT-6.1 Sol, Deploy는 Sonnet 5.5를 사용한다.
 - Deploy는 기본 팀에 넣지 않는다. 이전 저장소에는 같은 이름의 역할이 없을 때 시작하면서 더한다.
 - Review의 effort는 high이며 Lead가 부를 때마다 새 세션으로 시작하고, 사용자의 직접 대화는 그 Review 호출의 세션을 이어 간다.
 - 카탈로그의 기본 effort는 CLI가 보고한 값만 담고, Claude의 미보고 기본값은 비워 두되 역할 추천은 해당 모델의 문서화된 기본값을 지원 목록과 대조한다.
 - 한 제공사만 연결되면 연결된 카탈로그에서 같은 급의 후보를 사용한다. 지원하지 않는 설정을 임의의 낮은 값으로 바꾸지 않는다.
 - 나중에 제공사를 연결하면 자동 배정 뒤 수정하지 않은 역할만 새 추천으로 갱신한다. 사용자가 역할을 수정했거나 배정 출처를 확인할 수 없는 기존 값은 보존하며, 기본 역할 복원은 자동 추천으로 돌린다.
+- 기본 역할의 Claude 모델은 버전이 아니라 계열(Opus·Fable·Sonnet)로 정해 연결된 계정 카탈로그에서 그 계열의 가장 새 버전을 추천한다. 계열 모델이 계정에 하나도 없을 때만 다음 후보로 넘어가며, CLI가 기본 effort를 보고하지 않으면 계열의 문서화된 기본값을 새 버전에도 쓴다.
 - 기본 역할 복원은 기본 지침·이름·표식과 연결된 카탈로그의 추천 모델을 되돌린다. 연결된 후보가 없으면 모델을 비워 두고, 기존 작업의 설정 사본은 바꾸지 않는다.
 - 기본 팀은 Product build, Bug fix, Design pass, Research다. 각각 Lead에 Product·Design·Architecture·Coding·Review, Coding·Review, Design·Coding·Review, Research·Review를 더한다.
 - Auto는 Lead가 작업에 맞는 팀을 제안하고 사용자가 승인·수정·반려한다. Lead는 저장된 역할에서 고르며, 작업에 필요하면 새 역할도 제안한다.
@@ -91,6 +92,7 @@
 
 - Codex에는 셸 말고 파일을 읽는 도구가 없어서, Codex Task Lead는 원문 확인도 역할에 맡긴다.
 - Codex 0.169.0은 새 Codex Task Lead의 `thread/start`에 답하지 않을 때가 있으며 원인은 확인하지 못했다. Bremen은 20초 뒤 그 시작을 멈추고 같은 계정으로 다시 시작한다.
+- Claude Code 2.1.325는 새 프로세스의 첫 턴을 받고도 시작하지 않을 때가 있으며 원인은 확인하지 못했다. Bremen은 90초 안에 `system/init`이 오지 않으면 그 프로세스를 멈추고, Task Lead는 같은 계정으로 다시 시작한다.
 - 파일을 쓰는 역할은 한 번에 하나만 일하므로, 서로 다른 파일을 고치는 구현도 차례로 진행한다.
 - Plan 코멘트와 이유를 붙인 되돌리기는 구현하지 않았다.
 - 시작에 실패한 직접 대화 뒤의 메시지는 그 대화가 다시 시작해 끝나거나 사용자가 Stop할 때까지 Queued로 남고, Stop 뒤에는 다음 입력이 시작하지 않은 그 대화를 대신한다.

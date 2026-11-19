@@ -1,4 +1,10 @@
 //! Bundled starting choices only. Never used to switch a running assignment.
+//!
+//! A Claude entry names a family (`claude-fable-`), not one release, and takes
+//! the newest release of it in the account's catalog. A new release then needs
+//! no table change, and a CLI that has dropped an old one still offers its
+//! newest. A candidate falls through to the next one only when the account has
+//! no release of the family, never because a release was renamed or retired.
 use crate::providers::{Client, ModelExclusionReason, Provider};
 use crate::{Effort, EffortSupport, ModelCapabilities, ModelId, Speed};
 use serde::{Deserialize, Serialize};
@@ -14,11 +20,44 @@ struct Table {
 #[derive(Deserialize)]
 struct Model {
     provider: Provider,
-    model: String,
     name: String,
+    /// One exact model ID, or...
+    model: Option<String>,
+    /// ...an ID prefix whose remainder is the release number, such as
+    /// `claude-fable-` for `claude-fable-5-2`.
+    family: Option<String>,
+    /// Effort the vendor documents for the family when the CLI reports none.
     documented_default: Option<String>,
-    #[serde(default)]
-    default_ids: Vec<String>,
+}
+impl Model {
+    /// Where `id` ranks among this entry's releases, or `None` when it is not
+    /// one. A release number is dash-separated one- or two-digit parts, which
+    /// keeps dated snapshots (`...-20251001`) out of a family.
+    fn release(&self, id: &str) -> Option<Vec<u32>> {
+        if let Some(model) = &self.model {
+            return (model == id).then(Vec::new);
+        }
+        id.strip_prefix(self.family.as_deref()?)?
+            .split('-')
+            .map(|part| {
+                if (1..=2).contains(&part.len()) {
+                    part.parse().ok()
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+    /// The family name plus the release, such as "Fable 5.2".
+    fn release_name(&self, id: &str) -> String {
+        match self.release(id) {
+            Some(release) if !release.is_empty() => {
+                let parts: Vec<_> = release.iter().map(u32::to_string).collect();
+                format!("{} {}", self.name, parts.join("."))
+            }
+            _ => self.name.clone(),
+        }
+    }
 }
 #[derive(Deserialize)]
 struct Role {
@@ -92,16 +131,17 @@ fn supported(cap: &ModelCapabilities, effort: &Effort) -> bool {
 /// the connected CLI's effort catalog also supports.
 #[must_use]
 pub fn default_effort(cap: &ModelCapabilities) -> Option<Effort> {
+    let entry = table().models.values().find(|m| {
+        m.provider.identity().0 == cap.model.provider && m.release(&cap.model.model).is_some()
+    });
+    default_effort_in(cap, entry)
+}
+fn default_effort_in(cap: &ModelCapabilities, entry: Option<&Model>) -> Option<Effort> {
     cap.default_effort
         .clone()
         .or_else(|| match &cap.effort {
             EffortSupport::ModelDefined => Some(Effort::ModelDefined),
-            _ => table()
-                .models
-                .values()
-                .find(|m| {
-                    m.provider.identity().0 == cap.model.provider && m.model == cap.model.model
-                })
+            _ => entry
                 .and_then(|m| m.documented_default.as_ref())
                 .map(|v| Effort::Level(v.clone())),
         })
@@ -189,27 +229,20 @@ fn candidate(
             "Connect this provider to use this model.".into(),
         );
     };
-    let ids = if !data.default_ids.is_empty() {
-        data.default_ids.clone()
-    } else {
-        vec![data.model.clone()]
-    };
     let matching = |cap: &&ModelCapabilities| {
-        data.provider.matches(&cap.model) && ids.contains(&cap.model.model)
+        data.provider.matches(&cap.model) && data.release(&cap.model.model).is_some()
     };
-    let cap = ids.iter().find_map(|id| {
-        catalog.iter().find(|cap| {
-            data.provider.matches(&cap.model)
-                && cap.model.model == *id
-                && Some(&cap.model.account) == client.account.as_ref()
-        })
-    });
+    let cap = catalog
+        .iter()
+        .filter(matching)
+        .filter(|cap| Some(&cap.model.account) == client.account.as_ref())
+        .max_by_key(|cap| data.release(&cap.model.model));
     let Some(cap) = cap else {
         if let Some(entry) = client.model_catalog.as_ref().and_then(|report| {
             report.excluded.iter().find(|e| {
                 e.model
                     .as_ref()
-                    .is_some_and(|id| ids.contains(id) || id == &data.model)
+                    .is_some_and(|id| data.release(id).is_some())
             })
         }) {
             let (code, message) = exclusion(entry.reason);
@@ -232,10 +265,11 @@ fn candidate(
         );
     };
     result.model = Some(cap.model.clone());
+    result.name = data.release_name(&cap.model.model);
     let effort = if supported(cap, &requested) {
         Some(requested)
     } else if spec.effort == "default" {
-        default_effort(cap)
+        default_effort_in(cap, Some(data))
     } else {
         None
     };
@@ -378,6 +412,73 @@ mod tests {
             .roles
             .iter()
             .all(|r| r.selected.is_none()));
+    }
+
+    fn claude_catalog(models: &[&str]) -> Vec<ModelCapabilities> {
+        models
+            .iter()
+            .map(|m| cap(Provider::Claude, "b", m, &["medium", "high", "max"], None))
+            .chain([cap(
+                Provider::Codex,
+                "a",
+                "gpt-6-astra",
+                &["medium", "high"],
+                Some("medium"),
+            )])
+            .collect()
+    }
+    fn architecture(clients: &[Client], catalog: &[ModelCapabilities]) -> (String, String, Effort) {
+        let r = calculate(clients, catalog);
+        let choice = r.for_role("Architecture").unwrap();
+        (
+            choice.model.as_ref().unwrap().model.clone(),
+            choice.name.clone(),
+            choice.effort.clone().unwrap(),
+        )
+    }
+
+    #[test]
+    fn architecture_follows_the_newest_fable_the_account_has() {
+        let clients = [client(Provider::Codex, "a"), client(Provider::Claude, "b")];
+        let high = Effort::from("high");
+        // Fable 5.2 beats 5.1 and the unnumbered 5, in any catalog order.
+        assert_eq!(
+            architecture(
+                &clients,
+                &claude_catalog(&["claude-fable-5-1", "claude-fable-5-2", "claude-fable-5"])
+            ),
+            ("claude-fable-5-2".into(), "Fable 5.2".into(), high.clone())
+        );
+        // A CLI that only offers 5.1 gets 5.1.
+        assert_eq!(
+            architecture(&clients, &claude_catalog(&["claude-fable-5-1"])),
+            ("claude-fable-5-1".into(), "Fable 5.1".into(), high.clone())
+        );
+        // A release the table has never heard of needs no table change.
+        assert_eq!(
+            architecture(
+                &clients,
+                &claude_catalog(&["claude-fable-5-2", "claude-fable-5-3"])
+            ),
+            ("claude-fable-5-3".into(), "Fable 5.3".into(), high)
+        );
+        // Another family or a dated snapshot is not a Fable release.
+        assert_eq!(
+            architecture(
+                &clients,
+                &claude_catalog(&["claude-opus-5-5", "claude-fable-5-20260101"])
+            )
+            .0,
+            "gpt-6-astra"
+        );
+    }
+
+    #[test]
+    fn documented_defaults_apply_to_every_listed_release() {
+        for model in ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-6"] {
+            let fable = cap(Provider::Claude, "b", model, &["high", "max"], None);
+            assert_eq!(default_effort(&fable), Some("high".into()));
+        }
     }
 
     #[test]
