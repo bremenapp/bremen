@@ -6,8 +6,8 @@
 // starts a comment on that line, and a Shift-press extends it to a range.
 import { Fragment, type JSX } from "preact";
 import { memo } from "preact/compat";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { diffLines, wordRuns, type DiffLine } from "../app/diff";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { chunkHeight, diffLines, hangColumns, wordRuns, type DiffLine, type DiffMetrics } from "../app/diff";
 import { addComment, editComment, lineRange, removeComments, reviews, type ReviewBasis, type ReviewComment } from "../app/review";
 import { useStore } from "../app/store";
 import { sendsOnReturn } from "./sendsOnReturn";
@@ -75,8 +75,34 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
     for (let from = 0; from < lines.length; from += CHUNK) out.push({ from, rows: lines.slice(from, from + CHUNK) });
     return out;
   }, [lines]);
+  // Each chunk stands at the height its lines take when they wrap at this
+  // width until it is laid out: WebKit keeps no scroll anchor, so a chunk
+  // that grows on layout would push the line being read. Set on the chunks
+  // directly, so a new width redraws no line.
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    let width = -1;
+    const estimate = () => {
+      if (element.clientWidth === width) return;
+      width = element.clientWidth;
+      const metrics = metricsOf(element);
+      element.querySelectorAll<HTMLElement>(":scope > .diff-chunk").forEach((chunk, index) => {
+        const rows = chunks[index]?.rows;
+        // The property itself, not a variable: a variable is inherited, so
+        // setting it restyles every line in the chunk.
+        if (rows) chunk.style.containIntrinsicBlockSize = `auto ${chunkHeight(rows, metrics)}px`;
+      });
+    };
+    estimate();
+    // Only a new width changes the estimates; chunks laying out change the height.
+    const observer = new ResizeObserver(estimate);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [chunks]);
   return (
-    <div class={`diff selectable${review ? " reviewable" : ""}`}>
+    <div ref={root} class={`diff selectable${review ? " reviewable" : ""}`}>
       {loose.map((comment) => act.current.card(comment))}
       {chunks.map(({ from, rows }) => {
         const to = from + rows.length - 1;
@@ -108,7 +134,7 @@ const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, ch
 }) {
   const [low, high] = chosen ? chosen.split("-").map(Number) as [number, number] : [-1, -2];
   return (
-    <div class="diff-chunk" style={{ "--rows": rows.length }}>
+    <div class="diff-chunk">
       {rows.map((row, offset) => {
         const index = from + offset;
         if (row.kind === "hunk") {
@@ -141,16 +167,33 @@ const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, ch
 }, (a, b) => a.rows === b.rows && a.from === b.from && a.words === b.words && a.first === b.first && a.review === b.review
   && a.chosen === b.chosen && a.ends === b.ends && a.commentKey === b.commentKey && a.here === b.here);
 
+// The diff's measures at its width, read from unseen sample lines drawn with
+// its own styles. The line numbers, sign and gaps take 56px, the line's end 16px.
+function metricsOf(diff: HTMLElement): DiffMetrics {
+  const sample = document.createElement("div");
+  sample.style.cssText = "position:absolute;visibility:hidden;width:100%";
+  sample.innerHTML = '<div class="diff-line added"><span class="diff-text">0</span></div><div class="diff-hunk">0</div><span>0000000000</span>';
+  diff.append(sample);
+  const [line, hunk, characters] = sample.children as unknown as [HTMLElement, HTMLElement, HTMLElement];
+  const text = line.firstElementChild as HTMLElement;
+  const style = getComputedStyle(text);
+  const row = parseFloat(style.lineHeight) || text.getBoundingClientRect().height;
+  const width = characters.getBoundingClientRect().width / 10;
+  const wraps = !diff.closest(".preview-patch") && style.whiteSpace !== "pre";
+  const metrics = {
+    columns: wraps && width > 0 ? Math.max(8, Math.floor((diff.clientWidth - 72) / width)) : Infinity,
+    row, padding: line.getBoundingClientRect().height - row, hunk: hunk.getBoundingClientRect().height,
+  };
+  sample.remove();
+  return metrics;
+}
+
 // Product decision: a chunk holds 100 lines.
 const CHUNK = 100;
 
-// A wrapped line's later rows start past the line's own indent and 2 more
-// columns, so they read as its continuation, not a line of their own.
-// Product decision: the indent counts up to 24 columns, a tab as 8.
+// A wrapped line's later rows start past its indent (app/diff.ts hangColumns).
 function hang(text: string) {
-  const lead = /^[ \t]*/.exec(text)![0];
-  const columns = Math.min(24, lead.length + 7 * (lead.split("\t").length - 1));
-  return { "--hang": `${columns + 2}ch` };
+  return { "--hang": `${hangColumns(text)}ch` };
 }
 
 function CommentCard({ comment, edit }: { comment: ReviewComment; edit: () => void }) {
