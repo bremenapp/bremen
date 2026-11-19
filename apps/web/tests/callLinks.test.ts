@@ -77,3 +77,23 @@ test("a streaming reply's finished code blocks keep their highlighting from one 
   // A finished reply shows exactly what its last chunk did.
   assert.equal(renderMarkdown(`${block}Then more`, true, false), next);
 });
+
+test("only the code block still being written is highlighted again as a reply streams", async () => {
+  const { renderMarkdown } = await import("../src/ui/Markdown");
+  const hljs = (await import("highlight.js/lib/core")).default;
+  const original = hljs.highlight;
+  let calls = 0;
+  hljs.highlight = ((...args: Parameters<typeof original>) => {
+    calls += 1;
+    return original.apply(hljs, args);
+  }) as typeof original;
+  try {
+    const finished = "```ts\nconst kept = streamTest(1);\n```\n\n";
+    renderMarkdown(`${finished}\`\`\`ts\nconst open = `, true, true);
+    assert.equal(calls, 2);
+    renderMarkdown(`${finished}\`\`\`ts\nconst open = streamTest(2`, true, true);
+    assert.equal(calls, 3, "the finished block came from the cache; the open one was not kept");
+  } finally {
+    hljs.highlight = original;
+  }
+});

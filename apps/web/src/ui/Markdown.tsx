@@ -74,7 +74,8 @@ class Recent {
 // A streaming reply is parsed again with every chunk, but its finished code
 // blocks stay the same, so their highlighting is kept: it is most of the work.
 // The block still being written runs to the end of the text and changes with
-// every chunk, so it is not kept. Characters kept, about 1 to 2 MB.
+// every chunk, so it is not kept.
+// Product decision: 500,000 characters of code and HTML, about 1 to 2 MB.
 const highlighted = new Recent(500_000);
 let streamingText: string | null = null;
 const highlight = (code: string, language: string): string => {
@@ -108,7 +109,7 @@ for (const parser of [replies, documents]) {
 // renders once. Streaming text changes with every chunk and is never kept.
 // The cache stays alive after its task closes, so it is bounded by size:
 // highlighted code makes a reply's HTML several times its text.
-// Characters of text and HTML kept, about 2 to 4 MB.
+// Product decision: 2,000,000 characters of text and HTML, about 2 to 4 MB.
 const rendered = new Recent(2_000_000);
 export function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): string {
   const parser = keepLines ? replies : documents;
