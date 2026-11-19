@@ -37,6 +37,21 @@ fn timeout_error(message: &'static str) -> anyhow::Error {
     anyhow::Error::new(io::Error::new(io::ErrorKind::TimedOut, message))
         .context(crate::providers::ConnectionLost(message))
 }
+/// Marks `error` as an unresponsive CLI when the CLI did not answer a request
+/// that starts its session. Callers pass only requests sent before any model
+/// request of the process, so the network is not involved. Other failures
+/// pass through unchanged.
+pub(crate) fn session_start(error: anyhow::Error) -> anyhow::Error {
+    let no_answer = error.is::<crate::providers::ConnectionLost>()
+        && error
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut);
+    if no_answer {
+        error.context(crate::LeadStopReason::Unresponsive)
+    } else {
+        error
+    }
+}
 /// The last non-empty stderr line for a diagnostics line. Escape sequences
 /// are dropped, the home folder becomes `~`, and a word that could be an
 /// account or a secret is masked.

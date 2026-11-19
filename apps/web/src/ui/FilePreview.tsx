@@ -8,6 +8,7 @@ import { native } from "../native/host";
 import { DiffView } from "./DiffView";
 import { Copyable, Icon } from "./common";
 import { Markdown } from "./Markdown";
+import { tipped } from "./tips";
 
 // The workspace, and the file as the role named it, relative to the workspace.
 export function FilePreview({ root, path }: { root: string; path: string }) {
@@ -120,7 +121,7 @@ export function DraftPreview({ root, path }: { root: string; path: string }) {
     <div class="draft-preview">
       <FilePreview key={path} root={root} path={path} />
       {/* On its own card, so it reads over whatever the page puts in that corner. */}
-      <button type="button" class="tactile row draft-open" aria-label={`Open ${name}`} data-tip={`Open ${name} in its app`}
+      <button type="button" class="tactile row draft-open" aria-label={`Open ${name}`} {...tipped(`Open ${name} in its app`)}
         onClick={() => void native.openPath(`${root.replace(/\/$/, "")}/${path}`)}>
         <Icon name="external" size={12} />
       </button>

@@ -95,3 +95,14 @@ test("a patch compares at most 200 pairs", () => {
 test("Korean words and unchanged lines are handled", () => {
   assert.deepEqual(runsOf(["사용자 이름은 철수 입니다"], ["사용자 이름은 영희 입니다"])[0], [["사용자 이름은 ", false], ["철수", true], [" 입니다", false]]);
 });
+
+test("a chunk's estimated height counts the rows its lines wrap to, past their indent", async () => {
+  const { chunkHeight } = await import("../src/app/diff");
+  const line = (text: string) => ({ id: 0, kind: "added" as const, old: null, new: 1, text });
+  const at = (columns: number) => ({ columns, row: 17.4, padding: 4, hunk: 22 });
+  assert.equal(chunkHeight([line("short")], at(40)), 4 + 17.4);
+  // 100 characters at 40 columns: 40 on the first row, then 38 a row past a 2-column hang.
+  assert.equal(chunkHeight([line("x".repeat(100))], at(40)), 4 + 17.4 * 3);
+  assert.equal(chunkHeight([line("x".repeat(100))], at(Infinity)), 4 + 17.4, "a preview that does not wrap");
+  assert.equal(chunkHeight([{ id: 1, kind: "hunk", old: null, new: null, text: "" }], at(40)), 22);
+});

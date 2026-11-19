@@ -272,7 +272,9 @@ export type TeamProposal = Infer<typeof TeamProposal>;
 export const RoleIdentity = obj({ id: str, name: str, symbol: RoleSymbol });
 export type RoleIdentity = Infer<typeof RoleIdentity>;
 
-export const LeadStopReason = lit("signed_out", "disconnected", "other");
+// unresponsive: the local CLI never answered a session-start request, before
+// any model request, so the network is not involved. It is retried like disconnected.
+export const LeadStopReason = lit("signed_out", "disconnected", "unresponsive", "other");
 export type LeadStopReason = Infer<typeof LeadStopReason>;
 
 export const RunningCommandData = obj({
@@ -325,6 +327,7 @@ export const ControlSnapshot = obj({
   running_roles: optional(arr(RunningRoleData)),
   queued_roles: optional(arr(QueuedRoleData)),
   // Machine account/transport evidence; nil while running or after a normal stop.
+  // Set while retrying_connection, naming what the retry waits out.
   lead_stop_reason: optional(LeadStopReason),
   // With signed_out, the account the Lead ran on; Reconnect checks it. Once
   // that account passes a check after the stop, both read null and the task

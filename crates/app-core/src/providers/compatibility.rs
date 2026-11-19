@@ -94,6 +94,8 @@ impl std::error::Error for UsageExhausted {}
 pub(crate) enum FailureCause {
     SignedOut,
     Disconnected,
+    /// The CLI never answered a session-start request; see `provider_io::session_start`.
+    Unresponsive,
     Refused(Refusal),
     /// The CLI did not run at all: its launcher is missing, broken or exits
     /// before answering `--version`.
@@ -114,13 +116,16 @@ impl FailureCause {
         if error.is::<UsageExhausted>() {
             return Self::Refused(Refusal::UsageLimit);
         }
-        if error.is::<crate::providers::ConnectionLost>() {
-            return Self::Disconnected;
-        }
+        // An unresponsive CLI's timeout also carries ConnectionLost, so the
+        // typed stop reason is read first.
         match error.downcast_ref::<crate::LeadStopReason>() {
             Some(crate::LeadStopReason::SignedOut) => return Self::SignedOut,
             Some(crate::LeadStopReason::Disconnected) => return Self::Disconnected,
+            Some(crate::LeadStopReason::Unresponsive) => return Self::Unresponsive,
             Some(crate::LeadStopReason::Other) | None => {}
+        }
+        if error.is::<crate::providers::ConnectionLost>() {
+            return Self::Disconnected;
         }
         match error
             .downcast_ref::<std::io::Error>()
@@ -197,7 +202,7 @@ impl std::fmt::Display for CompatibilityError {
             ),
             // What happened and what to do come first; the check the CLI
             // stopped on comes last, for a copied report.
-            FailureCause::Disconnected => write!(
+            FailureCause::Disconnected | FailureCause::Unresponsive => write!(
                 f,
                 "{name} stopped responding. Connect again. Stopped at: {}.",
                 self.feature
@@ -266,7 +271,7 @@ pub fn usage_read_failure(provider: Provider, error: &anyhow::Error) -> String {
         FailureCause::NotStarted => {
             format!("{name} could not be started. Reinstall it, then connect again.")
         }
-        FailureCause::Disconnected => {
+        FailureCause::Disconnected | FailureCause::Unresponsive => {
             format!("{name} stopped responding while reading usage. Refresh to try again.")
         }
         FailureCause::Unverified => {
@@ -279,7 +284,10 @@ pub fn usage_read_failure(provider: Provider, error: &anyhow::Error) -> String {
 /// one more try usually clears, rather than for a reason the user must fix.
 #[must_use]
 pub fn connection_stalled(error: &anyhow::Error) -> bool {
-    FailureCause::of(error) == FailureCause::Disconnected
+    matches!(
+        FailureCause::of(error),
+        FailureCause::Disconnected | FailureCause::Unresponsive
+    )
 }
 
 /// Whether `version` is newer than every tested version, compared by dotted
@@ -368,7 +376,7 @@ impl Check {
         // version; only a stall keeps its own cause.
         let output = output(spec, workspace).map_err(|error| {
             let cause = match FailureCause::of(&error) {
-                FailureCause::Disconnected => FailureCause::Disconnected,
+                cause @ (FailureCause::Disconnected | FailureCause::Unresponsive) => cause,
                 _ => FailureCause::NotStarted,
             };
             unknown.failure("CLI version metadata", &error, cause)

@@ -44,13 +44,53 @@ hljs.registerAliases(["py"], { languageName: "python" });
 hljs.registerAliases(["rs"], { languageName: "rust" });
 hljs.registerAliases(["yml"], { languageName: "yaml" });
 
+// Text kept by key, the least recently used leaving first once the characters
+// kept (keys and values) pass the bound.
+class Recent {
+  private entries = new Map<string, string>();
+  private size = 0;
+  constructor(private readonly limit: number) {}
+  get(key: string): string | undefined {
+    const hit = this.entries.get(key);
+    if (hit !== undefined) {
+      this.entries.delete(key);
+      this.entries.set(key, hit);
+    }
+    return hit;
+  }
+  set(key: string, value: string): void {
+    const size = key.length + value.length;
+    if (size > this.limit) return;
+    for (const [oldKey, oldValue] of this.entries) {
+      if (this.size + size <= this.limit) break;
+      this.entries.delete(oldKey);
+      this.size -= oldKey.length + oldValue.length;
+    }
+    this.entries.set(key, value);
+    this.size += size;
+  }
+}
+
+// A streaming reply is parsed again with every chunk, but its finished code
+// blocks stay the same, so their highlighting is kept: it is most of the work.
+// The block still being written runs to the end of the text and changes with
+// every chunk, so it is not kept.
+// Product decision: 500,000 characters of code and HTML, about 1 to 2 MB.
+const highlighted = new Recent(500_000);
+let streamingText: string | null = null;
 const highlight = (code: string, language: string): string => {
   if (!language || !hljs.getLanguage(language)) return "";
+  const key = `${language}\n${code}`;
+  const hit = highlighted.get(key);
+  if (hit !== undefined) return hit;
+  let html = "";
   try {
-    return hljs.highlight(code, { language, ignoreIllegals: true }).value;
+    html = hljs.highlight(code, { language, ignoreIllegals: true }).value;
   } catch {
-    return "";
+    // Plain text, as markdown-it shows it.
   }
+  if (streamingText === null || !streamingText.trimEnd().endsWith(code.trimEnd())) highlighted.set(key, html);
+  return html;
 };
 const replies = new MarkdownIt({ html: false, linkify: true, breaks: true, highlight });
 const documents = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight });
@@ -69,30 +109,23 @@ for (const parser of [replies, documents]) {
 // renders once. Streaming text changes with every chunk and is never kept.
 // The cache stays alive after its task closes, so it is bounded by size:
 // highlighted code makes a reply's HTML several times its text.
-const cache = new Map<string, string>();
-// Characters of text and HTML kept, about 2 to 4 MB.
-const CACHE_CHARACTERS = 2_000_000;
-let cached = 0;
-function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): string {
+// Product decision: 2,000,000 characters of text and HTML, about 2 to 4 MB.
+const rendered = new Recent(2_000_000);
+export function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): string {
   const parser = keepLines ? replies : documents;
-  if (streaming) return parser.render(text);
+  if (streaming) {
+    streamingText = text;
+    try {
+      return parser.render(text);
+    } finally {
+      streamingText = null;
+    }
+  }
   const key = (keepLines ? "r" : "d") + text;
-  const hit = cache.get(key);
-  if (hit !== undefined) {
-    cache.delete(key);
-    cache.set(key, hit);
-    return hit;
-  }
+  const hit = rendered.get(key);
+  if (hit !== undefined) return hit;
   const html = parser.render(text);
-  const size = key.length + html.length;
-  if (size > CACHE_CHARACTERS) return html;
-  for (const [oldKey, oldHTML] of cache) {
-    if (cached + size <= CACHE_CHARACTERS) break;
-    cache.delete(oldKey);
-    cached -= oldKey.length + oldHTML.length;
-  }
-  cache.set(key, html);
-  cached += size;
+  rendered.set(key, html);
   return html;
 }
 
@@ -125,8 +158,14 @@ function markCalls(element: HTMLElement, links: CallLinks | null): void {
     const attempt = links ? citedAttempt(link.getAttribute("href")) : null;
     const call = attempt === null ? undefined : links?.calls.get(attempt);
     link.classList.toggle("call-missing", attempt === null);
-    if (attempt === null) link.removeAttribute("data-tip");
-    else link.setAttribute("data-tip", call ? `Open ${call.role}'s conversation` : "Open the role's conversation");
+    if (attempt === null) {
+      link.removeAttribute("data-tip");
+      link.removeAttribute("aria-description");
+    } else {
+      const tip = call ? `Open ${call.role}'s conversation` : "Open the role's conversation";
+      link.setAttribute("data-tip", tip);
+      link.setAttribute("aria-description", tip);
+    }
   }
 }
 

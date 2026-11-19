@@ -2,7 +2,7 @@
 // list by folder with No folder last, and the usage gauges at the bottom.
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { capitalized, countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
+import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { shownTasks, sidebarGroups, TASK_KEYS } from "../app/taskOrder";
@@ -16,6 +16,7 @@ import { confirm, dismiss, present } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { TeamTile } from "../ui/Who";
 import { composingKey } from "../ui/sendsOnReturn";
+import { tipped } from "../ui/tips";
 
 // The sidebar's remembered choices, kept in user defaults under the native
 // app's keys: when each finished task was last opened, and folded groups.
@@ -323,7 +324,7 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
           return (
             // An old read fades instead of passing for the current value.
             <div key={`${reading.provider}/${reading.account}`} class="usage-provider"
-              style={{ opacity: usageStale(observed(reading)) ? 0.45 : 1 }}
+              style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}
               aria-label={model.usageName(reading)}>
               <div class="usage-line">
                 <ProviderMark provider={reading.provider} size={7} />
@@ -353,9 +354,6 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
   );
 }
 
-function observed(usage: ProviderUsage): number | null {
-  return usage.windows.length ? Math.max(...usage.windows.map((w) => w.observed_ms)) : null;
-}
 // At its saved cap, or used up.
 function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
   if (window.used_percent == null) return false;
@@ -426,7 +424,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
   return (
     <div class="usage-popover">
       {usage.map((reading) => {
-        const seenAt = observed(reading);
+        const seenAt = observedAt(reading);
         const failure = model.usageReadHelp(reading);
         return (
           <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
@@ -459,7 +457,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
                   <span class={`usage-popover-percent${isOver ? " over" : ""}`}>
                     {window.used_percent == null ? "–" : `${Math.round(window.used_percent)}%`}
                   </span>
-                  <span class="usage-popover-reset" data-tip={window.resets_ms != null ? `Resets ${stamp(window.resets_ms)}` : undefined}>
+                  <span class="usage-popover-reset" {...tipped(window.resets_ms != null ? `Resets ${stamp(window.resets_ms)}` : null)}>
                     {window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : ""}
                   </span>
                 </div>

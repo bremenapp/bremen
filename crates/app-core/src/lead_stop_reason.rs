@@ -1,5 +1,5 @@
-//! Why a task's Lead stopped: signed out, disconnected or other. It decides
-//! whether a connection retry may follow.
+//! Why a task's Lead stopped: signed out, disconnected, an unresponsive CLI or
+//! other. It decides whether a connection retry may follow.
 use crate::Store;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 pub enum LeadStopReason {
     SignedOut,
     Disconnected,
+    /// The local CLI never answered a session-start request, before any model
+    /// request. The network is not involved.
+    Unresponsive,
     Other,
 }
 impl std::fmt::Display for LeadStopReason {
@@ -18,15 +21,30 @@ impl std::fmt::Display for LeadStopReason {
         f.write_str(match self {
             Self::SignedOut => "The subscription login has ended",
             Self::Disconnected => "The provider connection was lost",
+            Self::Unresponsive => "The provider CLI stopped responding",
             Self::Other => "Execution stopped",
         })
     }
 }
 impl std::error::Error for LeadStopReason {}
 impl LeadStopReason {
+    /// A stop that a fresh process may get past, so the connection retry
+    /// waits it out.
+    pub(crate) fn waits_for_retry(self) -> bool {
+        matches!(self, Self::Disconnected | Self::Unresponsive)
+    }
+    /// The worker status while the connection retry waits this stop out.
+    pub(crate) fn retry_status(self) -> &'static str {
+        match self {
+            Self::Unresponsive => "The CLI stopped responding. Waiting to start it again.",
+            _ => "Connection lost. Waiting for the same account to reconnect.",
+        }
+    }
     pub(crate) fn retryable_error(error: &anyhow::Error) -> bool {
         error.is::<crate::providers::ConnectionLost>()
-            || error.downcast_ref::<Self>() == Some(&Self::Disconnected)
+            || error
+                .downcast_ref::<Self>()
+                .is_some_and(|r| r.waits_for_retry())
             || error
                 .downcast_ref::<crate::providers::CompatibilityError>()
                 .is_some_and(|e| e.retryable)
@@ -36,6 +54,7 @@ impl LeadStopReason {
         match FailureCause::of(error) {
             FailureCause::SignedOut => Self::SignedOut,
             FailureCause::Disconnected => Self::Disconnected,
+            FailureCause::Unresponsive => Self::Unresponsive,
             FailureCause::Refused(_) | FailureCause::NotStarted | FailureCause::Unverified => {
                 Self::Other
             }
@@ -78,7 +97,9 @@ impl Store {
             )
             .optional()?
             .unwrap_or(false)
-            && self.lead_stop_reason(id)? == Some(LeadStopReason::Disconnected))
+            && self
+                .lead_stop_reason(id)?
+                .is_some_and(LeadStopReason::waits_for_retry))
     }
     /// The model the task's latest Lead ran on, and when it ended.
     fn last_lead(&self, task: i64) -> Result<Option<crate::Attempt>> {
@@ -187,11 +208,43 @@ mod tests {
                 anyhow::anyhow!("signed out; connection reset"),
                 LeadStopReason::Other,
             ),
+            (
+                crate::provider_io::session_start(crate::provider_io::timeout("no answer")),
+                LeadStopReason::Unresponsive,
+            ),
         ] {
             let sanitized = check
                 .require::<()>("account identity", Err(error))
                 .unwrap_err();
             assert_eq!(LeadStopReason::from_error(&sanitized), expected);
         }
+    }
+
+    #[test]
+    fn only_an_unanswered_session_start_is_an_unresponsive_cli() {
+        let stalled = crate::provider_io::session_start(crate::provider_io::timeout("no answer"));
+        assert_eq!(
+            LeadStopReason::from_error(&stalled),
+            LeadStopReason::Unresponsive
+        );
+        assert!(LeadStopReason::retryable_error(&stalled));
+        // A timeout outside a session start, or a closed pipe during one, stays a lost connection.
+        let closed = crate::provider_io::session_start(
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::UnexpectedEof))
+                .context(crate::providers::ConnectionLost("closed")),
+        );
+        for error in [crate::provider_io::timeout("no answer"), closed] {
+            assert_eq!(
+                LeadStopReason::from_error(&error),
+                LeadStopReason::Disconnected
+            );
+        }
+        // Other failures of a session-start request keep their own cause.
+        assert_eq!(
+            LeadStopReason::from_error(&crate::provider_io::session_start(anyhow::anyhow!(
+                "invalid response"
+            ))),
+            LeadStopReason::Other
+        );
     }
 }

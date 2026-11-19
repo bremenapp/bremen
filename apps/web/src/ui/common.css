@@ -104,6 +104,8 @@
   box-shadow: var(--elevation-floating);
   pointer-events: none;
 }
+/* Read by VoiceOver, never seen (ui/announce.ts). */
+.announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Text folded to a number of lines. */
 .folded { position: relative; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }

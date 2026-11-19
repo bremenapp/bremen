@@ -15,9 +15,10 @@ import { useMentions } from "../ui/Mentions";
 import { askName } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
-import type { RoleIdentity } from "../native/types";
+import type { LeadStopReason, RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useFocusedKey } from "./paneHooks";
+import { tipped } from "../ui/tips";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
 // With a role conversation open, the box writes to that role call directly.
@@ -71,7 +72,7 @@ function ExchangeChips({ task, openCall }: { task: TaskView; openCall: (entry: s
     <div class="exchange-chips">
       {calls.map(({ call, messages }) => (
         <button key={call.attempt} type="button" class="exchange-chip" onClick={() => openCall(call.entry)}
-          data-tip={`Your conversation with ${call.role} goes with your next message to the Lead.`}>
+          {...tipped(`Your conversation with ${call.role} goes with your next message to the Lead.`)}>
           <RoleTile symbol={call.symbol} size={16} />
           <span>{call.role} · {counted(messages, "message")}</span>
         </button>
@@ -202,7 +203,7 @@ function MessageField({ task, to, openCall }: {
       <div class="message-row bottom">
         {/* Product decision: the recipient sits inside the card, not only in the hint. */}
         {to ? (
-          <span key={to.attempt} class="recipient" data-tip={`Writes to ${to.role} directly`}>
+          <span key={to.attempt} class="recipient" {...tipped(`Writes to ${to.role} directly`)}>
             <RoleTile symbol={to.symbol} size={20} />
             <span class="recipient-name">{to.role}</span>
           </span>
@@ -429,9 +430,10 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
         action={<IconAction icon="refresh" title="Try again" disabled={s.busy} onClick={() => model.retryWorkspace()} />} />
     );
   }
+  const stall = transportStop(control?.lead_stop_reason, providerName);
+  const stallLine = stall && <>{stall.network ? <Icon name="wifiSlash" size={11} /> : <ProblemMark />}<span>{stall.text}</span></>;
   if (control?.retrying_connection) {
-    return <StopRow line={<><Icon name="wifiSlash" size={11} /><span>Connection lost</span></>}
-      action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
+    return <StopRow line={stallLine} action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
   }
   if (waitingUntil != null) {
     return (
@@ -454,9 +456,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
           onClick={() => { if (info) model.beginConnection(info.provider, control.lead_account ?? undefined); }}>Reconnect</Button>} />
     );
   }
-  if (control?.lead_stop_reason === "disconnected") {
-    return <StopRow line={<><Icon name="wifiSlash" size={11} /><span>Connection lost</span></>} action={resume("Try again")} />;
-  }
+  if (stallLine) return <StopRow line={stallLine} action={resume("Try again")} />;
   // Every Lead failure records a stop reason; none left means a sign-out that a
   // later check lifted, which an ordinary Resume answers.
   if (task?.status?.kind === "stopped" && task.status.reason === "error" && control?.lead_stop_reason !== null) {
@@ -466,6 +466,14 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.can_resume || control?.can_run) {
     return <StopRow line={<><Icon name="pause" size={9} /><span>Stopped</span></>} action={resume("Resume")} />;
   }
+  return null;
+}
+// A stop the connection retry waits out: a lost network connection, or a CLI
+// that never answered while starting its session, with the network fine.
+export function transportStop(reason: LeadStopReason | null | undefined, providerName: string):
+  { network: boolean; text: string } | null {
+  if (reason === "disconnected") return { network: true, text: "Connection lost" };
+  if (reason === "unresponsive") return { network: false, text: `${providerName} not responding` };
   return null;
 }
 function StopRow({ line, action }: { line: preact.ComponentChildren; action: preact.ComponentChildren }) {

@@ -513,7 +513,7 @@ fn sequential_turns_share_process_and_persist_owned_files_and_cumulative_usage()
         .any(|run| matches!(run.tool, AgentTool::FileChange { .. })));
 }
 #[test]
-fn a_first_turn_without_init_ends_as_a_lost_connection() {
+fn a_first_turn_without_init_ends_as_an_unresponsive_cli() {
     let mut p = Project::new();
     let mut s = p.connect();
     p.mode("turn-start-stall");
@@ -529,7 +529,7 @@ fn a_first_turn_without_init_ends_as_a_lost_connection() {
     assert!(crate::LeadStopReason::retryable_error(&error), "{error:#}");
     assert_eq!(
         crate::LeadStopReason::from_error(&error),
-        crate::LeadStopReason::Disconnected
+        crate::LeadStopReason::Unresponsive
     );
     assert_eq!(
         fs::read_to_string(p.root.path().join("stalled-starts"))

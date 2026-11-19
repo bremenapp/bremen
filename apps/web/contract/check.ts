@@ -109,7 +109,7 @@ for (const key of ["requires_computer_use", "fresh_session", "functions"]) {
 const report = validate(TaskUsageReport, fixtures.report);
 check(report.totals?.running === true, "report totals run");
 const reasons = validate(arr(LeadStopReason), fixtures.reasons);
-check(JSON.stringify(reasons) === JSON.stringify(["signed_out", "disconnected", "other"]), "stop reasons");
+check(JSON.stringify(reasons) === JSON.stringify(["signed_out", "disconnected", "unresponsive", "other"]), "stop reasons");
 
 const checkpoint = snapshots.checkpoint_id;
 const latest = snapshots.latest_restore;

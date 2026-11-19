@@ -22,6 +22,11 @@ export class Store<T extends object> {
   }
 }
 
+// Snapshots from the core are plain JSON, so an equal one serializes the same.
+export function sameJSON(a: unknown, b: unknown): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
 export function useStore<T extends object, S>(
   store: Store<T>, select: (state: T) => S, equal: (a: S, b: S) => boolean = Object.is,
 ): S {
