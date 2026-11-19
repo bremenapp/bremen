@@ -118,7 +118,6 @@ pub struct Workflow {
     pub revision: i64,
     #[serde(rename = "team")]
     pub crew: CrewRef,
-    pub checkpoint: Option<i64>,
     /// The saved checkpoint whose files no longer match; cleared only by a user decision.
     #[serde(default)]
     pub workspace_conflict: Option<i64>,
@@ -632,7 +631,6 @@ impl<H: Host> Runner<'_, H> {
                 discovery.observations(),
                 &request.reason,
                 Some(WorkflowBoundary {
-                    checkpoint: flow.checkpoint,
                     revision: flow.revision,
                 }),
             )?

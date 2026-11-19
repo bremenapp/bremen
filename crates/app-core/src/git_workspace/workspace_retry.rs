@@ -223,10 +223,6 @@ impl Store {
         tx.commit()?;
         let _ = directory.keep();
         self.prepare_git(&lock, &mut next, &selected)?;
-        if let Some(mut flow) = self.workflow(task_id)? {
-            flow.checkpoint = store::latest_checkpoint(&self.db, task_id)?.map(|c| c.id);
-            self.save_workflow(&mut flow)?;
-        }
         self.task(task_id)
     }
 }

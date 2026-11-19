@@ -740,7 +740,6 @@ fn changed_workspace_requires_explicit_acceptance_and_preserves_queued_input() -
     };
     let checkpoint = controller.store.reconcile_workspace(id, progress.clone())?;
     let mut flow = controller.store.workflow(id)?.unwrap();
-    flow.checkpoint = Some(checkpoint.id);
     flow.action = flow::Action::Complete;
     crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
     crate::store::state(&controller.store.db, id, TaskState::Completed)?;
@@ -806,8 +805,7 @@ fn changed_workspace_requires_explicit_acceptance_and_preserves_queued_input() -
             .reason,
         Some(TaskStatusReason::Queued)
     );
-    let flow = controller.store.workflow(id)?.unwrap();
-    let current = controller.store.checkpoint(flow.checkpoint.unwrap())?;
+    let current = crate::store::latest_checkpoint(&controller.store.db, id)?.unwrap();
     assert_eq!(
         serde_json::to_value(&current.progress)?,
         serde_json::to_value(progress)?
