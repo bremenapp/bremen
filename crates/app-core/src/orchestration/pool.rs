@@ -34,6 +34,9 @@ pub(super) struct Pool<'a, H> {
     /// A failure that stops new turns; handled once nothing runs. A role's
     /// usage limit carries that call, so the limit question names the role.
     error: Option<(anyhow::Error, Option<super::ModelRequest>)>,
+    /// A step of the pool's own bookkeeping failed while executions ran. No
+    /// queued call starts after that: its save would fail the same way.
+    stalled: bool,
 }
 
 /// Role reports the Lead has not read, failures to start included.
@@ -58,6 +61,7 @@ impl<'a, H: Host> Pool<'a, H> {
             approval: None,
             status: None,
             error: None,
+            stalled: false,
         }
     }
 
@@ -74,7 +78,7 @@ impl<'a, H: Host> Pool<'a, H> {
                 let started = self.start_top(store, flow);
                 self.keep_running(store, flow, started)?;
             }
-            if self.error.is_none() {
+            if !self.stalled {
                 let started = self.start_queued(store, flow);
                 self.keep_running(store, flow, started)?;
             }
@@ -110,7 +114,11 @@ impl<'a, H: Host> Pool<'a, H> {
 
     /// Keep the first failure of the pool's own bookkeeping for `finish`.
     fn note(&mut self, store: &Store, flow: &Workflow, step: Result<()>) {
-        if let (Err(error), None) = (step, &self.error) {
+        let Err(error) = step else {
+            return;
+        };
+        self.stalled = true;
+        if self.error.is_none() {
             // Shown as the reason the task stopped, as a failed run is.
             let _ = store.record_lead_error(flow.task_id, &error);
             self.error = Some((error, None));
