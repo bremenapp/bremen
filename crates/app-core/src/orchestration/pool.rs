@@ -525,12 +525,13 @@ impl<'a, H: Host> Pool<'a, H> {
         };
         self.idle(flow);
         let turn = flow.direct.take().context("The direct message was lost")?;
-        let interrupted = store.task(flow.task_id)?.state == TaskState::Interrupted;
         let tx = store
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         flow.checkpoint = store::latest_checkpoint(&tx, flow.task_id)?.map(|c| c.id);
         storage::update_running(&tx, flow)?;
+        // Read inside the transaction, so a Stop saved before it is kept.
+        let interrupted = store::task(&tx, flow.task_id)?.state == TaskState::Interrupted;
         if !interrupted && !store::leased(&tx, flow.task_id)? {
             store::state(&tx, flow.task_id, turn.state)?;
         }
