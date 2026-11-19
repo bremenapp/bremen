@@ -2,8 +2,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, execution, field, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
+import { sheetKey } from "../src/app/sheet";
 import { AppModel, Scope, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport, pane } from "./support/app";
 
+// The sheet key of a pending platform prompt.
+const formKey = (prompt: unknown) => sheetKey(control({ pending: prompt }) as never)!;
 const actionOf = (request: unknown) => field(request, "action") as Record<string, unknown>;
 const withQuestion = (session: string, question: string | null, revision: number) =>
   taskView(session, { question, workflow_revision: revision });
@@ -16,7 +19,7 @@ test("a close and reopen during opening reattaches fresh; stale replies never ap
   shown(model);
   await host.reply("open_task", taskView("old"));
   assert.equal(pane(model).store.state.connected, false);
-  assert.equal(pane(model).store.state.busy, true);
+  await waitFor(() => host.count("open_task") === 1, "the reattach");
   await host.reply("open_task", taskView("fresh"));
   assert.equal(pane(model).store.state.connected, true);
   assert.equal(pane(model).store.state.control?.session, "fresh");
@@ -310,18 +313,18 @@ test("an MCP form keeps its draft per task; declining never sends what was typed
   const asking = taskView("elicit", { pending: prompt });
   model.openTask(1);
   await host.reply("open_task", asking);
-  const draft = model.elicitationDraft(1, prompt);
+  const draft = model.sheetDraft(1, formKey(prompt));
   draft.values.set("name", { kind: "text", text: "보존할 입력 QA" });
   draft.opened = true;
   model.openTask(2);
   await host.reply("open_task", taskView("other"));
-  const other = model.elicitationDraft(2, prompt);
+  const other = model.sheetDraft(2, formKey(prompt));
   assert.notEqual(other, draft);
   assert.equal(other.values.size, 0);
   assert.equal(other.opened, false);
   model.openTask(1);
   await host.reply("open_task", asking);
-  assert.equal(model.elicitationDraft(1, prompt), draft);
+  assert.equal(model.sheetDraft(1, formKey(prompt)), draft);
   assert.deepEqual(draft.values.get("name"), { kind: "text", text: "보존할 입력 QA" });
   const typed = { name: "Bremen" };
   pane(model).action({ kind: "respondElicitation", decision: "decline", content: typed });
@@ -334,11 +337,11 @@ test("an MCP form keeps its draft per task; declining never sends what was typed
   assert.equal(accepted.decision, "accept");
   assert.deepEqual(accepted.content, typed);
   await host.fail("action", "retryable transport failure");
-  assert.equal(model.elicitationDraft(1, prompt), draft);
+  assert.equal(model.sheetDraft(1, formKey(prompt)), draft);
   // Once the prompt is gone, its draft goes too.
   pane(model).poll();
   await host.reply("poll", taskView("finished"));
-  assert.notEqual(model.elicitationDraft(1, prompt), draft);
+  assert.notEqual(model.sheetDraft(1, formKey(prompt)), draft);
 });
 
 test("trashing the open task while hidden clears it, its draft and its form; restore opens nothing", async () => {
@@ -350,7 +353,7 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   await host.reply("open_task", taskView("one"));
   pane(model).setDraft("unsent");
   const prompt = { id: 9, kind: "mcp_elicitation", detail: {} };
-  const form = model.elicitationDraft(1, prompt);
+  const form = model.sheetDraft(1, formKey(prompt));
   form.values.set("name", { kind: "text", text: "discard on trash" });
   model.trashTask(1);
   hidden(model);
@@ -358,7 +361,7 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   assert.equal(model.store.state.selected, null);
   assert.equal(model.store.state.panes.length, 0);
   assert.equal(model.savedDraft(1), "");
-  assert.notEqual(model.elicitationDraft(1, prompt), form);
+  assert.notEqual(model.sheetDraft(1, formKey(prompt)), form);
   shown(model);
   assert.equal(host.count("open_task"), 0);
   model.restoreTask(1);
@@ -756,4 +759,59 @@ test("the drop side is the half of the panes under the pointer", async () => {
   assert.equal(dropSide(panes, 1100, 300), 1);
   assert.equal(dropSide(panes, 100, 300), null, "the sidebar is no drop target");
   assert.equal(dropSide(panes, 600, 800), null);
+});
+
+// Back from a cited call that replaced the loaded items, the Lead
+// conversation shows the reader's place again.
+test("back from a cited call outside the loaded items returns to where the reader was", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (items: unknown[], more: Record<string, unknown> = {}) =>
+    ({ items, deleted: [], total: 90, head_revision: 5, has_earlier: true, queued: [], changes_revision: 0, ...more });
+  const call = { id: "branch-3", ordinal: 4, revision: 1, value: { branch: { _0: {
+    attemptID: 3, title: "", role: "Coding", symbol: "code", model: "m", provider: "p", state: "done", redo: 0, blocks: [] } } },
+  summary_text: null, render: { activity: [], work: {}, files: [], streaming: false } };
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: page([userItem("r", 60, "reading"), userItem("i", 89, "latest")]) }));
+  // The reader is partway up the latest page.
+  pane(model).readPlace = () => ({ following: false, id: "r", ordinal: 60, offset: 12 });
+  const entry = pane(model).callEntry(3);
+  await host.reply("thread_call", { ordinal: 4 });
+  await host.reply("thread_around", page([call], { has_later: true }));
+  assert.equal(await entry, "branch-3");
+  // The thread under the call has another place now; going back uses the one left.
+  pane(model).readPlace = () => ({ following: false, id: "branch-3", ordinal: 4, offset: 0 });
+  pane(model).returnToPlace();
+  assert.equal(host.request("thread_around").ordinal, 60);
+  await host.reply("thread_around", page([userItem("r", 60, "reading")], { has_later: true }));
+  assert.deepEqual(pane(model).thread.returnTo, { following: false, id: "r", ordinal: 60, offset: 12 });
+  // Going back again has nothing left to restore.
+  pane(model).returnToPlace();
+  assert.equal(host.count("thread_around"), 0);
+
+  // A reader who followed the end goes back to the latest items.
+  pane(model).readPlace = () => ({ following: true });
+  const again = pane(model).callEntry(3);
+  await host.reply("thread_call", { ordinal: 4 });
+  await host.reply("thread_around", page([call], { has_later: true }));
+  assert.equal(await again, "branch-3");
+  pane(model).returnToPlace();
+  assert.equal(host.request("thread_earlier").before_ordinal, Number.MAX_SAFE_INTEGER);
+});
+
+test("a cited call the loaded window does not hold puts the reader back at once", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (items: unknown[], more: Record<string, unknown> = {}) =>
+    ({ items, deleted: [], total: 90, head_revision: 5, has_earlier: true, queued: [], changes_revision: 0, ...more });
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: page([userItem("r", 60, "reading")]) }));
+  pane(model).readPlace = () => ({ following: false, id: "r", ordinal: 60, offset: 4 });
+  const entry = pane(model).callEntry(3);
+  await host.reply("thread_call", { ordinal: 4 });
+  await host.reply("thread_around", page([userItem("x", 4, "not the call")], { has_later: true }));
+  assert.equal(await entry, null);
+  assert.equal(host.request("thread_around").ordinal, 60);
+  await host.reply("thread_around", page([userItem("r", 60, "reading")], { has_later: true }));
+  assert.deepEqual(pane(model).thread.returnTo, { following: false, id: "r", ordinal: 60, offset: 4 });
 });

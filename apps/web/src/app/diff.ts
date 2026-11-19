@@ -155,3 +155,39 @@ function runs(words: readonly string[], kept: readonly boolean[]): WordRun[] {
   });
   return out;
 }
+
+// The columns a wrapped line's later rows start past: its indent, up to 24
+// columns with a tab as 8, and 2 more, so they read as its continuation.
+// Product decision: those 24 columns and 2 more.
+export function hangColumns(text: string): number {
+  const lead = /^[ \t]*/.exec(text)![0];
+  return Math.min(24, lead.length + 7 * (lead.split("\t").length - 1)) + 2;
+}
+
+// How a diff is drawn at its width, as DiffView measures it: characters that
+// fit beside the line numbers (Infinity where lines do not wrap), a text row's
+// height, a line's padding and a hunk line's height, in CSS pixels.
+export interface DiffMetrics {
+  readonly columns: number;
+  readonly row: number;
+  readonly padding: number;
+  readonly hunk: number;
+}
+
+// How tall a chunk of diff lines stands before the browser lays it out: each
+// line its padding and a row for each row it wraps to, its later rows
+// starting past its hang.
+export function chunkHeight(rows: readonly DiffLine[], metrics: DiffMetrics): number {
+  let height = 0;
+  for (const line of rows) {
+    if (line.kind === "hunk") {
+      height += metrics.hunk;
+      continue;
+    }
+    const length = line.text.length + 7 * (line.text.split("\t").length - 1);
+    const wrapped = length <= metrics.columns ? 1
+      : 1 + Math.ceil((length - metrics.columns) / Math.max(8, metrics.columns - hangColumns(line.text)));
+    height += metrics.padding + metrics.row * wrapped;
+  }
+  return height;
+}

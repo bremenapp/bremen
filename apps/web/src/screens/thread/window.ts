@@ -72,3 +72,19 @@ export function union(a: Span, b: Span): Span {
 export function sameSpan(a: Span, b: Span): boolean {
   return a.start === b.start && a.end === b.end;
 }
+
+// Tab past the last drawn row, or Shift-Tab past the first, draws this many
+// more rows on that side, so the keyboard reaches every loaded item.
+// Product decision: four rows at a time.
+export const TAB_ROWS = 4;
+export function tabSpan(span: Span, total: number, back: boolean): Span | null {
+  if (back) return span.start > 0 ? { start: Math.max(span.start - TAB_ROWS, 0), end: span.end } : null;
+  return span.end < total ? { start: span.start, end: Math.min(span.end + TAB_ROWS, total) } : null;
+}
+
+// After Tab drew more rows: move to the control found in them, draw further
+// when they hold none, or leave the thread once the loaded items end.
+export function tabNext(span: Span, total: number, back: boolean, found: boolean): "focus" | "leave" | Span {
+  if (found) return "focus";
+  return tabSpan(span, total, back) ?? "leave";
+}

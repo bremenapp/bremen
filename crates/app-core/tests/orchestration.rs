@@ -1062,6 +1062,73 @@ fn lead_reads_a_message_sent_at(
     Ok(())
 }
 
+/// A Lead that fails leaves a process in the folder, so its stop is confirmed
+/// after the failed run freed the task, and that stop saves a newer
+/// checkpoint. The next run starts the Lead instead of refusing it.
+#[test]
+fn a_lead_runs_again_after_its_failed_run_is_confirmed_stopped() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[
+                {"text":"Lost","leave_process":p.workspace},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead ran again","record_input":true}]}),
+        )?;
+        let failed = models.advance(&mut p, &mut Host::new())?;
+        ensure!(
+            matches!(&failed, flow::Status::Paused(error) if error.contains("cleanup remains unconfirmed")),
+            "{which:?}: {failed:?}"
+        );
+        let lead = p.store.report(p.task.id)?.attempts[0].attempt.id;
+        let before = p.store.handoff(p.task.id)?.checkpoint.map(|c| c.id);
+        let left: i32 = evidence(&p, which, "left-process")?.parse()?;
+        // SAFETY: signals the fixture's detached process by its recorded PID.
+        unsafe { libc::kill(left, libc::SIGKILL) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // SAFETY: signal 0 only checks whether the process still exists.
+        while unsafe { libc::kill(left, 0) } == 0 {
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "{which:?}: {left} is still running"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // What recovery records once the user confirms that the work stopped.
+        let stop = app_core::supervisor::recover(
+            &mut p.store,
+            lead,
+            app_core::supervisor::ProviderStop {
+                scope: app_core::StopScope::AllWriters,
+                attempt_id: Some(lead),
+                provider_finished: true,
+                external_writers_stopped: true,
+                detail: "The user confirmed the stop".into(),
+                confirmed_by: Some(app_core::StopConfirmer::User),
+            },
+        )?;
+        ensure!(stop.confirmed(), "{which:?}");
+        ensure!(
+            p.store.handoff(p.task.id)?.checkpoint.map(|c| c.id) != before,
+            "{which:?}: the confirmed stop saves a newer checkpoint"
+        );
+        let status = models.advance(&mut p, &mut Host::new())?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        ensure!(
+            evidence(&p, which, "crew-inputs")?.lines().count() == 1,
+            "{which:?}"
+        );
+    }
+    Ok(())
+}
+
 /// An ordinary message leaves no error, gap or stop confirmation in the thread.
 fn ensure_quiet(p: &Project, which: Provider) -> Result<()> {
     let page = p.store.timeline(p.task.id, None, 200)?;
@@ -1828,7 +1895,7 @@ fn external_edits_before_an_initial_run_offer_explicit_reconciliation() -> Resul
     let models = setup(&mut p, &[which])?;
     let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
     start(&mut p, first, &[])?;
-    let original = p.store.workflow(p.task.id)?.unwrap().checkpoint;
+    let original = p.store.handoff(p.task.id)?.checkpoint.map(|c| c.id);
     fs::write(p.workspace.join("external.txt"), "Keep this edit")?;
     script(
         &p,
@@ -2688,7 +2755,8 @@ fn direct_role_question_keeps_external_changes_pending_until_reconciled() -> Res
     );
     let paused = p.store.workflow(p.task.id)?.unwrap();
     assert_eq!(
-        paused.workspace_conflict, paused.checkpoint,
+        paused.workspace_conflict,
+        p.store.handoff(p.task.id)?.checkpoint.map(|c| c.id),
         "The role question must expose the existing workspace recovery action"
     );
     assert!(paused.workspace_conflict.is_some());

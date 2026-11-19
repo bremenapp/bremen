@@ -123,3 +123,9 @@ test("comments go as an ordinary message, never as a sheet's answer, and answer 
   assert.equal(reply.reply_to, 1, "the comments answer the Lead's reply");
   assert.equal(replied, 1);
 });
+
+test("a file with no mark is not viewed without fingerprinting its patch", () => {
+  const file = { display_path: "big.ts", status: "modified", additions: 1, deletions: 0, patch_omitted: false,
+    get patch(): string { throw new Error("the patch was read"); } } as never;
+  assert.equal(isViewed({}, file), false);
+});

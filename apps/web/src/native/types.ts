@@ -272,7 +272,9 @@ export type TeamProposal = Infer<typeof TeamProposal>;
 export const RoleIdentity = obj({ id: str, name: str, symbol: RoleSymbol });
 export type RoleIdentity = Infer<typeof RoleIdentity>;
 
-export const LeadStopReason = lit("signed_out", "disconnected", "other");
+// unresponsive: the local CLI never answered a session-start request, before
+// any model request, so the network is not involved. It is retried like disconnected.
+export const LeadStopReason = lit("signed_out", "disconnected", "unresponsive", "other");
 export type LeadStopReason = Infer<typeof LeadStopReason>;
 
 export const RunningCommandData = obj({
@@ -325,6 +327,7 @@ export const ControlSnapshot = obj({
   running_roles: optional(arr(RunningRoleData)),
   queued_roles: optional(arr(QueuedRoleData)),
   // Machine account/transport evidence; nil while running or after a normal stop.
+  // Set while retrying_connection, naming what the retry waits out.
   lead_stop_reason: optional(LeadStopReason),
   can_run: bool,
   // Enable the resume action for a user-stopped task; Run does not reset cancellation.
@@ -740,6 +743,9 @@ export const ClientConfiguration = obj({
   // A profile without an account is a durable registration awaiting login.
   // It is never an executable model choice. No credential is included here.
   label: optional(str),
+  // Why the latest required connection check failed, including the checks the
+  // app runs on its own at launch and before a task. nil after a passing check.
+  connection_error: optional(str),
 });
 export type ClientConfiguration = Infer<typeof ClientConfiguration>;
 
@@ -772,6 +778,10 @@ export const ProviderConnectionInfo = obj({
   provider: str,
   usage_provider: str,
   display_name: str,
+  // The CLI's own name ("Claude Code") and the command that signs it in,
+  // for messages that send the user to a terminal.
+  cli_name: str,
+  login_command: str,
   brand_key: str,
   model_menu_order: int,
   multiple_accounts: bool,

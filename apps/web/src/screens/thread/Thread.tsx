@@ -3,12 +3,13 @@
 // scroll back or ask for the end. New rows and a resized window never decide that.
 import { Fragment, type ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
-import { catches, LOOP, type Catch } from "../../app/catches";
+import { catches, drawsItem, LOOP, matchRows, type Catch, type MatchRow } from "../../app/catches";
 import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
-import { appliedRewind, byLead, rewound, replyAttempts, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
+import { appliedRewind, byLead, FOLLOWING, rewound, replyAttempts, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
 import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
+import { controlsIn } from "../../ui/focus";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
 import { call, native } from "../../native/host";
@@ -18,7 +19,7 @@ import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
 import { QueuedView, Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
-import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, union, type Span } from "./window";
+import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, tabNext, tabSpan, union, type Span } from "./window";
 
 // Product decision: a task opens on its latest 40 items, each page adds 40,
 // and returning to the end keeps the latest 40 again.
@@ -31,10 +32,18 @@ const SMOOTH_MS = 1000;
 // edges, else centres it.
 const FIND_MARGIN = 40;
 
-export function Thread({ task, alone, openRole, result }: {
-  task: TaskView; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren;
+// `covered`: a role conversation lies over the thread. It stays drawn where the
+// reader left it, out of reach of the keyboard, VoiceOver, ⌘A and ⌘F.
+export function Thread({ task, alone, openRole, result, covered = false }: {
+  task: TaskView; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren; covered?: boolean;
 }) {
+  // A covered thread keeps the items it showed, so updates under a role
+  // conversation neither redraw its rows nor move the reader's place.
+  const coveredNow = useRef(covered);
+  coveredNow.current = covered;
   const version = useStore(task.store, (s) => s.threadVersion);
+  const shownVersion = useRef(version);
+  if (!covered) shownVersion.current = version;
   const historyLoading = useStore(task.store, (s) => s.historyLoading);
   // Home says when the task is done; the pane holds its changes.
   useStore(task.app.store, (s) => task.app.taskRow(task.id, s)?.status?.kind);
@@ -48,9 +57,8 @@ export function Thread({ task, alone, openRole, result }: {
   // A Lead run that ended before it wrote anything has only its name to show,
   // and a failure right after a failed call repeats that call's red line.
   const all = useMemo(
-    () => thread.items.filter((e, index) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)
-      && !repeatsFailure(e, thread.items[index - 1])),
-    [version],
+    () => thread.items.filter((e, index) => drawsItem(e, thread.items[index - 1])),
+    [shownVersion.current],
   );
   // The task card lists the finished task's files; a turn that changed the same leaves them to it.
   const card = useStore(task.store, (s) => (doneShown ? s.changes?.files ?? null : null));
@@ -62,6 +70,11 @@ export function Thread({ task, alone, openRole, result }: {
   // Bumped when a Review's fold opens or closes; the row keeps which.
   const [loops, bump] = useReducer((n: number) => n + 1, 0);
   const refold = useCallback(() => bump(0), []);
+  // Where find lights a match in a loaded item the thread leaves out or folds.
+  const rowsOfMatches = useMemo(() => matchRows(thread.items, caught), [shownVersion.current, caught]);
+  const shownIn = useRef<ReadonlyMap<string, MatchRow>>(rowsOfMatches);
+  shownIn.current = rowsOfMatches;
+  const matchRow = (id: string) => shownIn.current.get(id)?.row ?? id;
   const items = useMemo(() => {
     const hidden = new Set<string>();
     for (const [id, c] of caught) {
@@ -132,8 +145,9 @@ export function Thread({ task, alone, openRole, result }: {
     const index = indexOf.get(id);
     return index === undefined ? undefined : base + tops[index]!;
   };
-  // The message an outline tick or the find match asked for, until it is drawn.
-  const target = useRef<{ id: string; by: "tick" | "find" } | null>(null);
+  // The message an outline tick or the find match asked for, or the reader's
+  // place to go back to, until it is drawn.
+  const target = useRef<{ id: string; by: "tick" | "find" } | { id: string; by: "place"; offset: number } | null>(null);
   const draw = (next: Span) => setDrawn({ from: now.current.ids[next.start]!, to: now.current.ids[next.end - 1]! });
 
   // Where each of the user's messages starts, and which one is being read.
@@ -184,10 +198,13 @@ export function Thread({ task, alone, openRole, result }: {
       } else if (goal.by === "tick") {
         target.current = null;
         glide(row);
+      } else if (goal.by === "place") {
+        target.current = null;
+        view.move(element, placeOf(row, element) - goal.offset);
       }
     }
     // While a target waits to be reached, the rows it asked for stay.
-    if (target.current || current.ids.length === 0) return;
+    if (target.current || tabbing.current || current.ids.length === 0) return;
     const over = current.wide ? OVERSCAN : 0;
     const top = element.scrollTop - current.base;
     let next = view.following
@@ -265,19 +282,29 @@ export function Thread({ task, alone, openRole, result }: {
   }, []);
   // Find's current match: loaded around it first when it is outside the
   // loaded items, then drawn, then moved into view.
+  // A match in a folded item opens its Review's fold first; one in a left-out
+  // problem line goes to the failed call's row that says the same.
   const reveal = useCallback((match: { id: string; ordinal: number }) => {
-    const go = () => {
-      target.current = { id: match.id, by: "find" };
-      painted.current = "";
-      frame();
-      lightFinds();
-    };
-    if (now.current.indexOf.has(match.id)) return go();
+    if (task.thread.entries.has(match.id)) return goToMatch(match.id);
     view.following = false;
+    // Its rows and folds are known once the loaded items render.
     void task.around(match.ordinal, PAGE).then((loaded) => {
-      if (loaded && finds.current?.id === match.id) go();
+      if (loaded && finds.current?.id === match.id) revealing.current = match.id;
     });
   }, []);
+  const revealing = useRef<string | null>(null);
+  const goToMatch = (id: string) => {
+    const shown = shownIn.current.get(id);
+    target.current = { id: shown?.row ?? id, by: "find" };
+    painted.current = "";
+    if (shown?.fold != null && task.thread.open(shown.fold, LOOP)) {
+      // The fold's rows join on the next render, which reaches the target.
+      refold();
+      return;
+    }
+    frame();
+    lightFinds();
+  };
   // WebKit keeps painting a highlight after it is replaced; redrawing the
   // thread's layer clears what no longer matches. The layer must reach one
   // drawn frame: a single frame callback runs before that frame's paint.
@@ -288,7 +315,7 @@ export function Thread({ task, alone, openRole, result }: {
     requestAnimationFrame(() => requestAnimationFrame(() => { inner.style.transform = ""; }));
   };
   const repaint = useCallback(() => {
-    if (content.current) finds.paint(content.current);
+    if (content.current) finds.paint(content.current, matchRow);
     nudge();
   }, []);
   // What the last paint lit, so renders that change none of it paint nothing.
@@ -303,7 +330,7 @@ export function Thread({ task, alone, openRole, result }: {
     const key = `${finds.serial} ${finds.at} ${span.start} ${span.end} ${task.thread.version}`;
     if (key === painted.current && target.current?.by !== "find") return;
     painted.current = key;
-    const current = finds.paint(inner);
+    const current = finds.paint(inner, matchRow);
     if (target.current?.by !== "find" || !current) return;
     target.current = null;
     nudge();
@@ -326,6 +353,17 @@ export function Thread({ task, alone, openRole, result }: {
   const toEnd = () => {
     if (scroller.current) view.toEnd(scroller.current);
   };
+  // The reader's place, read when a cited call is about to replace the items.
+  // A covered thread still lies where the reader left it.
+  useEffect(() => {
+    task.readPlace = () => {
+      const element = scroller.current;
+      if (!element || (view.following && !thread.hasLater)) return FOLLOWING;
+      const anchor = anchorOf(content.current, element);
+      const entry = anchor ? thread.entries.get(anchor.row.dataset.id!) : undefined;
+      return anchor && entry ? { following: false, id: entry.id, ordinal: entry.ordinal, offset: anchor.top - element.scrollTop } : FOLLOWING;
+    };
+  }, []);
   // The reader opened or closed part of a row: it grows or shrinks below what
   // they clicked, and the view stays where it is.
   const hold = useCallback(() => {
@@ -351,7 +389,6 @@ export function Thread({ task, alone, openRole, result }: {
 
   // A task starts at its end. The screen remounts per task.
   useEffect(() => {
-    view.following = true;
     setPlaced(false);
     // Never leave the thread hidden, even if no frame settles.
     const timer = setTimeout(() => setPlaced(true), thread.opened ? 1000 : 3000);
@@ -369,14 +406,29 @@ export function Thread({ task, alone, openRole, result }: {
   // After every render: hold the view, then measure and pick the rows to draw.
   useLayoutEffect(() => {
     const element = scroller.current;
-    if (!element) return;
+    if (!element || covered) return;
     // Keyed rows keep their element, so the row measured before is the same one now.
     const anchor = before.current;
     if (thread.toLatest) {
       thread.toLatest = false;
       view.following = true;
     }
+    // A window away from the latest items has no end to follow: following it
+    // would load every later page in turn.
+    if (thread.hasLater) view.following = false;
+    if (revealing.current !== null) {
+      const id = revealing.current;
+      revealing.current = null;
+      goToMatch(id);
+    }
+    if (thread.returnTo) {
+      const { id, offset } = thread.returnTo;
+      thread.returnTo = null;
+      view.following = false;
+      target.current = { id, by: "place", offset };
+    }
     view.settle(element, anchor?.row.isConnected ? placeOf(anchor.row, element) - anchor.top : 0);
+    moveTab();
     if (thread.opened && items.length > 0 && !placed) setPlaced(true);
     frame();
     lightFinds();
@@ -384,7 +436,7 @@ export function Thread({ task, alone, openRole, result }: {
   // Fill a thread shorter than the window, and keep loading while the reader
   // is still near the start. Not on the spinner's renders: only a new page
   // asks again, so a failed read waits for the reader instead of retrying.
-  useLayoutEffect(() => reach(), [version, doneShown]);
+  useLayoutEffect(() => { if (!covered) reach(); }, [shownVersion.current, doneShown, covered]);
 
   // Content or window size changes keep a following view at its end.
   useEffect(() => {
@@ -392,6 +444,7 @@ export function Thread({ task, alone, openRole, result }: {
     const inner = content.current;
     if (!element || !inner) return;
     const observer = new ResizeObserver(() => {
+      if (coveredNow.current) return;
       if (view.following) toEnd();
       frame();
     });
@@ -407,7 +460,7 @@ export function Thread({ task, alone, openRole, result }: {
     const selectAll = (event: KeyboardEvent) => {
       const inner = content.current;
       if (event.code !== "KeyA" || !event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
-      if (!inner || task.app.focused() !== task || editable(document.activeElement)) return;
+      if (!inner || task.app.focused() !== task || coveredNow.current || editable(document.activeElement)) return;
       event.preventDefault();
       getSelection()?.selectAllChildren(inner);
     };
@@ -431,6 +484,41 @@ export function Thread({ task, alone, openRole, result }: {
     };
   }, []);
 
+  // Tab from the last control in the drawn rows draws the next rows and moves
+  // into them; Shift-Tab from the first does the same above.
+  const tabbing = useRef<{ from: number; back: boolean } | null>(null);
+  const tab = (event: KeyboardEvent) => {
+    const inner = content.current;
+    if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey || !inner) return;
+    const back = event.shiftKey;
+    const stops = controls(inner);
+    if (stops.length === 0 || document.activeElement !== (back ? stops[0] : stops.at(-1))) return;
+    const { span, ids } = now.current;
+    const next = tabSpan(span, ids.length, back);
+    if (!next) return;
+    event.preventDefault();
+    tabbing.current = { from: back ? span.start : span.end - 1, back };
+    draw(next);
+  };
+  // After the rows are drawn: the first control past where Tab left off.
+  const moveTab = () => {
+    const going = tabbing.current;
+    const inner = content.current;
+    if (!going || !inner) return;
+    const { indexOf, span, ids } = now.current;
+    const stop = controls(inner).filter((element) => {
+      const index = rowSpan(element, inner, indexOf)?.start;
+      return index !== undefined && (going.back ? index < going.from : index > going.from);
+    });
+    const found = going.back ? stop.at(-1) : stop[0];
+    // Rows without a control: draw further, and past the loaded items the
+    // keyboard moves on beyond the thread, as Tab would have.
+    const next = tabNext(span, ids.length, going.back, found !== undefined);
+    if (typeof next === "object") return draw(next);
+    tabbing.current = null;
+    (next === "focus" ? found : controlBeside(inner, going.back))?.focus();
+  };
+
   const scrolled = () => {
     const element = scroller.current;
     if (!element) return;
@@ -450,9 +538,9 @@ export function Thread({ task, alone, openRole, result }: {
   // A spacer stands for the items it replaces; the column's gap follows it.
   const spacer = (height: number) => Math.max(height - now.current.gap, 0);
   return (
-    <div class="thread">
-      <FindBar task={task} matches={finds} focused={() => task.app.focused() === task} reveal={reveal} repaint={repaint} />
-      <div class="thread-scroll" ref={scroller} onScroll={scrolled}
+    <div class={`thread${covered ? " covered" : ""}`} inert={covered}>
+      <FindBar task={task} matches={finds} focused={() => task.app.focused() === task && !coveredNow.current} reveal={reveal} repaint={repaint} />
+      <div class="thread-scroll" ref={scroller} onScroll={scrolled} onKeyDown={tab}
         // The reader's own scroll ends a smooth move's claim on the view.
         onWheel={() => { heading.current = null; }} onPointerDown={() => { heading.current = null; }} style={{ opacity: placed ? 1 : 0 }}
         aria-label="Conversation"
@@ -588,6 +676,16 @@ function editable(element: Element | null): boolean {
     || (element instanceof HTMLElement && element.isContentEditable);
 }
 
+// The controls the keyboard reaches in the drawn rows, in order.
+const controls = (column: HTMLElement) => controlsIn(column, ":scope > .entry");
+// The page's first control after the thread's rows, or its last before them.
+function controlBeside(column: HTMLElement, back: boolean): HTMLElement | undefined {
+  const outside = controlsIn(document.body).filter((element) => !column.contains(element));
+  const side = back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  const beside = outside.filter((element) => column.compareDocumentPosition(element) & side);
+  return back ? beside.at(-1) : beside[0];
+}
+
 // The item holding a node of the column, as a span of one.
 function rowSpan(node: Node | null, column: HTMLElement, indexOf: ReadonlyMap<string, number>): Span | null {
   const element = node instanceof Element ? node : node?.parentElement;
@@ -609,9 +707,3 @@ function selectedSpan(column: HTMLElement, indexOf: ReadonlyMap<string, number>)
 }
 
 const sameRewind = (a: Rewind | null, b: Rewind | null) => a?.attempt === b?.attempt && a?.at === b?.at;
-
-// A problem line right after a call that ended in an error says again why the
-// work stopped; the call's own line and the stop row under the thread say it.
-function repeatsFailure(entry: TrunkEntry, previous: TrunkEntry | undefined): boolean {
-  return "problem" in entry.value && !!previous && "branch" in previous.value && previous.value.branch._0.endReason === "error";
-}

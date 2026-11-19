@@ -210,7 +210,7 @@ impl Store {
             Some(value) => value,
             None => store::checkpoint(&tx, &task, None, Progress::default())?,
         };
-        store::check_workflow_boundary(&tx, task_id, input.id, boundary)?;
+        store::check_workflow_boundary(&tx, task_id, boundary)?;
         ensure!(
             store::task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"

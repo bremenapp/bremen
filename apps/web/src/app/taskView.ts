@@ -15,12 +15,12 @@ import type {
 import { effortForModel } from "./effort";
 import { sameModel } from "./format";
 import {
-  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed,
+  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, showFailure,
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
 import { newPanel, type Panel, type PanelState } from "./pane";
-import { Store } from "./store";
-import { ThreadStore } from "./thread";
+import { sameJSON, Store } from "./store";
+import { FOLLOWING, ThreadStore, type ReadingPlace } from "./thread";
 
 export interface TaskState {
   // The task view in the core is open and current.
@@ -57,6 +57,9 @@ export interface TaskState {
 }
 
 let views = 0;
+// Product decision: Changes still being written while no run is going are
+// read again after a second.
+const CHANGES_UPDATING_MS = 1000;
 
 export class TaskView {
   // Each view is a new screen, even of the same task opened again.
@@ -78,6 +81,8 @@ export class TaskView {
   private needsReattach = false;
   private reportRevision: number | null = null;
   private changesKey: string | null = null;
+  // Set while a reattach after the window showed again is on its way.
+  private reshown = false;
   // The team copy the execution snapshot was read for; a team change reads it again.
   private executionLoaded: string | null = null;
   private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
@@ -92,6 +97,10 @@ export class TaskView {
   // While an approved Auto team's tiles fall into this pane's who chip, the
   // fall; the chip names the team only once it lands.
   teamLanding: Promise<void> | null = null;
+  // Where the reader is in the Lead conversation, as the thread reads it, and
+  // the place to go back to when a cited call replaced its items.
+  readPlace: () => ReadingPlace = () => FOLLOWING;
+  private returnTo: ReadingPlace | null = null;
 
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
     this.panel = newPanel(panel, app.terminalShown(id));
@@ -203,40 +212,22 @@ export class TaskView {
 
   // ---- Opening, closing and the refresh schedule -----------------------------
 
-  // Opens the task's view in the core, beside the other pane's.
+  // Opens the task's view in the core, beside the other pane's. Only a new
+  // view opens; one shown again reattaches instead (reattach).
   open(prepare = false): void {
-    if (this.closed) return;
-    // A request of this pane is on its way: the view opens once it answers.
-    if (this.s.busy) {
-      this.reopen = { prepare };
-      return;
-    }
+    if (this.closed || this.s.busy) return;
     const epoch = ++this.generation;
-    this.needsReattach = false;
-    this.taskRefresh.resetRetry();
-    this.changesRefresh.resetRetry();
-    this.executionRefresh.resetRetry();
-    this.reportRevision = null;
-    this.thread = new ThreadStore();
-    this.restoringFiles = false;
-    this.rewindFailure = null;
-    this.rewindFailureCheckpoint = null;
-    this.changesKey = null;
-    this.executionMembers = new Map();
-    this.executionLoaded = null;
-    this.set({
-      historyLoading: false, connected: false, busy: true, control: null, report: null,
-      threadVersion: this.s.threadVersion + 1, workspace: null, workspaceRestore: null, blockingProblems: [], changes: null, changesError: null,
-      taskCrew: null, queued: [], taskPlan: null, chatSettings: null, servers: [],
-    });
+    this.set({ busy: true });
     const request = prepare ? requests.prepareTask(this.id) : requests.openTask(this.id);
     call(request).then(
       (value) => {
-        if (this.finished() || this.generation !== epoch || !this.live) return;
+        this.finished();
+        if (this.generation !== epoch || !this.live) return;
         this.applyView(value);
       },
       (error) => {
-        if (this.finished() || this.generation !== epoch || !this.live) return;
+        this.finished();
+        if (this.generation !== epoch || !this.live) return;
         this.failed(error);
         this.needsReattach = true;
         this.taskRefresh.finish(false);
@@ -246,16 +237,9 @@ export class TaskView {
     // The plan is read once the task's state arrives (applyState).
     if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
-  private reopen: { prepare: boolean } | null = null;
-  // A request ended. True when an open waited for it and now starts instead,
-  // so the request's reply no longer applies.
-  private finished(): boolean {
+  // A request of this pane ended.
+  private finished(): void {
     this.set({ busy: false });
-    const reopen = this.reopen;
-    if (!reopen) return false;
-    this.reopen = null;
-    this.open(reopen.prepare);
-    return true;
   }
   // A task the core opened while creating it, or after a chat was handed to a team.
   adopt(view: TaskViewReply): void {
@@ -266,11 +250,27 @@ export class TaskView {
     if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
   // The window hid: the core drops every view, so this one reattaches when shown.
+  // A page on its way no longer applies, so the history spinner goes with it.
   detach(): void {
     this.generation++;
     this.needsReattach = true;
     this.taskRefresh.needed = false;
-    this.set({ connected: false });
+    this.set({ connected: false, historyLoading: false });
+  }
+  // The window shows again: the view reattaches and the thread catches up from
+  // its last revision instead of opening anew. Reads that backed off before
+  // the window hid start over, and the files are compared again, since they
+  // may have changed outside the app meanwhile.
+  reattach(): void {
+    this.reshown = true;
+    this.resetReads();
+    this.changesKey = null;
+    this.changesRefresh.needed = true;
+    this.requestRefresh();
+    this.poll();
+  }
+  private resetReads(): void {
+    for (const read of [this.taskRefresh, this.changesRefresh, this.executionRefresh]) read.resetRetry();
   }
   // The pane closed or shows another task. Its draft stays with the task.
   close(): void {
@@ -301,27 +301,36 @@ export class TaskView {
   }
 
   private applyState(value: ControlSnapshot, storage: StorageStatus): void {
+    this.applyControl(value);
+    this.set({ connected: true });
+    this.app.applyStorage(storage);
+  }
+  // Every control snapshot the core returns, from a read or an action, passes
+  // here, so a run that ends is seen whichever reply says so first. An
+  // unchanged snapshot keeps the shown one and wakes no screen.
+  private applyControl(value: ControlSnapshot): void {
+    const previous = this.s.control;
     // The Lead's own last edits may not open a new chapter, so a run that ends
-    // reads its changes once more for the finished-task card.
-    if (this.s.control?.running === true && !value.running) {
+    // reads its changes once more for the finished-task card, at once.
+    if (previous?.running === true && !value.running) {
       this.changesKey = null;
       this.changesRefresh.needed = true;
+      this.changesRefresh.resetRetry();
     }
-    const previous = this.s.control;
     if (previous?.workflow_revision !== value.workflow_revision) this.refreshPlan();
     // A new team copy (approved, handed over, or changed elsewhere) means the who chip reads it again.
     if (previous && (previous.crew.id !== value.crew.id || previous.crew.revision !== value.crew.revision)) {
       this.executionRefresh.needed = true;
     }
-    this.set({ control: value, connected: true });
-    this.app.applyStorage(storage);
-    this.app.dropStaleElicitation(this.id, value);
+    if (!sameJSON(previous, value)) this.set({ control: value });
+    this.app.dropStaleSheet(this.id, value);
   }
   private applyReport(value: TaskUsageReport | null, revision: number | null | undefined): void {
     if (value) this.set({ report: value });
     this.reportRevision = revision ?? null;
   }
-  private applyThread(batch: ThreadBatch): void {
+  // `fresh`: the batch replaces the loaded items, as for an opened task.
+  private applyThread(batch: ThreadBatch, fresh = false): void {
     const next = batch.queued.map((q) => ({
       id: q.message_id, text: q.text ?? "", editable: q.editable === true, to: q.to_attempt ?? null,
     }));
@@ -333,7 +342,7 @@ export class TaskView {
     const delivered = this.thread.items.length > 0 && this.s.queued.length > 0
       && !next.some((q) => q.id === this.s.queued[0]!.id);
     const before = this.thread.version;
-    this.thread.apply(batch, this.thread.opened ? "changes" : "open");
+    this.thread.apply(batch, fresh || !this.thread.opened ? "open" : "changes");
     // An unchanged poll wakes no screen.
     const publish = () => this.set({
       queued: same ? this.s.queued : next,
@@ -366,10 +375,23 @@ export class TaskView {
           this.changesRefresh.needed = true;
           return;
         }
-        // While a role writes, the comparison is not ready: keep the last files and ask again.
-        const updating = value.updating === true;
-        this.changesRefresh.finish(!updating);
-        if (key !== this.currentChangesKey() || updating) {
+        // While a role writes, the comparison is not ready. That is no
+        // failure, and the last files stay. Each such read compares the whole
+        // work folder and throws the result away, so under a run the key
+        // counts as read until the next call or command ends or the run ends
+        // (both clear it); with no run the core sends no notice, so it runs
+        // again after a fixed wait.
+        if (value.updating === true) {
+          if (this.s.control?.running === true) {
+            this.changesKey = key;
+            this.changesRefresh.finish(true);
+          } else {
+            this.changesRefresh.again(CHANGES_UPDATING_MS);
+          }
+          return;
+        }
+        this.changesRefresh.finish(true);
+        if (key !== this.currentChangesKey()) {
           this.changesRefresh.needed = true;
           return;
         }
@@ -436,17 +458,20 @@ export class TaskView {
       },
     ).finally(() => this.scheduleRefresh());
   }
-  private applyView(value: TaskViewReply): void {
+  private applyView(value: TaskViewReply, fresh = false): void {
     this.applyState(value.control, value.storage);
     this.applyReport(value.report, value.report_revision);
-    this.applyThread(value.thread);
+    this.applyThread(value.thread, fresh);
     this.loadExecution(value.control.session);
-    this.set({ workspace: value.workspace, workspaceRestore: value.workspace_restore ?? null });
+    // Unchanged snapshots keep the shown ones, so an idle poll wakes no screen.
     // A saved problem changes only by being fixed, so its ID and fix tell.
+    const restore = value.workspace_restore ?? null;
     const key = (list: readonly BlockingProblem[]) => list.map((p) => `${p.id}:${p.fixed_in ?? ""}`).join();
-    if (key(value.blocking_problems) !== key(this.s.blockingProblems)) {
-      this.set({ blockingProblems: value.blocking_problems });
-    }
+    this.set({
+      workspace: sameJSON(this.s.workspace, value.workspace) ? this.s.workspace : value.workspace,
+      workspaceRestore: sameJSON(this.s.workspaceRestore, restore) ? this.s.workspaceRestore : restore,
+      blockingProblems: key(value.blocking_problems) === key(this.s.blockingProblems) ? this.s.blockingProblems : value.blocking_problems,
+    });
     // Keep recovery actions unavailable until the post-action read has told us
     // whether a backup was saved, including after a failed native action.
     if (!this.s.busy) this.restoringFiles = false;
@@ -455,14 +480,13 @@ export class TaskView {
     this.loadChanges(value.control.session);
   }
   failed(error: unknown, formError?: (message: string) => void): void {
-    const failure = error instanceof NativeFailure ? error : new NativeFailure(message(error));
+    const failure = showFailure(error, (patch) => this.set(patch), formError);
+    // A reply that is not the view's own: the view reattaches.
     if (failure.detail.invalidResponse) {
       this.needsReattach = true;
       this.set({ connected: false });
       this.requestRefresh();
     }
-    if (formError) formError(failure.message);
-    else this.set({ error: failure.message, errorOpensSettings: failure.detail.folderAccess !== undefined });
   }
   dismissError(): void {
     this.set({ error: null, errorOpensSettings: false });
@@ -487,13 +511,19 @@ export class TaskView {
         if (this.generation !== epoch || !this.live) return;
         this.taskRefresh.finish(true);
         this.needsReattach = false;
-        if (this.thread.opened) {
+        // A reader away from the end keeps their items and catches up from
+        // the last applied revision. After the window was hidden, one
+        // following the end takes the latest items as an opened task does, so
+        // a long absence does not pour every change in; folds stay with their items.
+        const reshown = this.reshown;
+        this.reshown = false;
+        const place = this.readPlace();
+        if (this.thread.opened && !(reshown && place.following && !this.thread.hasLater)) {
           this.applyState(value.control, value.storage);
           this.applyReport(value.report, value.report_revision);
-          // Catch up from the last applied thread revision.
           this.taskRefresh.needed = true;
         } else {
-          this.applyView(value);
+          this.applyView(value, true);
         }
       },
       (error) => {
@@ -554,18 +584,42 @@ export class TaskView {
   // The thread entry of a role call the Lead cites, loading the items around
   // it first when it is not loaded. Null when the id names no role call of
   // this task, or when the task changed while the call was on its way.
+  // The reader's place is taken before the items change, so going back from
+  // the call can return to it.
   callEntry(attempt: number): Promise<string | null> {
     const loaded = citedCalls(this.thread.items).get(attempt);
     if (loaded) return Promise.resolve(loaded.entry);
     if (!this.live || !this.thread.opened) return Promise.resolve(null);
     const epoch = this.generation;
+    const place = this.readPlace();
     return call(requests.threadCall(this.id, attempt)).then(
       ({ ordinal }) => ordinal === null || this.generation !== epoch ? false : this.around(ordinal),
       (error) => {
         if (this.generation === epoch && this.live) this.failed(error);
         return false;
       },
-    ).then((shown) => (shown ? citedCalls(this.thread.items).get(attempt)?.entry ?? null : null));
+    ).then((shown) => {
+      if (!shown) return null;
+      this.returnTo ??= place;
+      const entry = citedCalls(this.thread.items).get(attempt)?.entry ?? null;
+      // The items changed but hold no such call: the reader goes back at once.
+      if (entry === null) this.returnToPlace();
+      return entry;
+    });
+  }
+  // Back from a role conversation: the Lead conversation shows where the
+  // reader left it, loading those items again when a cited call replaced them.
+  returnToPlace(): void {
+    const place = this.returnTo;
+    this.returnTo = null;
+    if (!place) return;
+    if (place.following) return void this.latest();
+    const put = () => {
+      this.thread.returnTo = place;
+      this.set({ threadVersion: this.s.threadVersion + 1 });
+    };
+    if (this.thread.entries.has(place.id)) put();
+    else void this.around(place.ordinal).then((loaded) => { if (loaded) put(); });
   }
   // Back from a window away from the end: the latest items again.
   latest(count = 40): Promise<boolean> {
@@ -626,10 +680,12 @@ export class TaskView {
     const epoch = this.generation;
     call(request).then(
       (value) => {
-        if (!this.finished() && this.generation === epoch && this.live) success(value);
+        this.finished();
+        if (this.generation === epoch && this.live) success(value);
       },
       (error) => {
-        if (this.finished() || this.generation !== epoch || !this.live) return;
+        this.finished();
+        if (this.generation !== epoch || !this.live) return;
         this.failed(error, options.formError);
         options.onFailure?.();
       },
@@ -682,7 +738,7 @@ export class TaskView {
         break;
     }
     this.submit(requests.action(this.id, action), {}, (value) => {
-      this.set({ control: value.control });
+      this.applyControl(value.control);
       this.poll();
       this.app.refreshHome();
     });
@@ -694,7 +750,7 @@ export class TaskView {
     this.submit(requests.action(this.id, actions.editPendingMessage({
       session: control.session, id: item.id, expectedText: item.text, text,
     })), {}, (value) => {
-      this.set({ control: value.control });
+      this.applyControl(value.control);
       this.poll();
     });
   }
@@ -704,7 +760,7 @@ export class TaskView {
     this.submit(requests.action(this.id, actions.deletePendingMessage({
       session: control.session, id: item.id, expectedText: item.text,
     })), {}, (value) => {
-      this.set({ control: value.control });
+      this.applyControl(value.control);
       this.poll();
     });
   }
@@ -757,7 +813,7 @@ export class TaskView {
       session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined, to,
     }))).then(
       (value) => {
-        const reopened = this.finished();
+        this.finished();
         this.app.messageDelivered(this.id);
         sent?.();
         const draftText = composedDraft ?? text;
@@ -766,8 +822,8 @@ export class TaskView {
           this.set({ draft: "" });
           if (composedDraft !== undefined) this.set({ attachments: [] });
         }
-        if (!reopened && this.generation === epoch && this.live) {
-          this.set({ control: value.control });
+        if (this.generation === epoch && this.live) {
+          this.applyControl(value.control);
           // A window away from the end would leave the message out of it. A
           // message to a role shows under its call, which the window holds.
           if (to === undefined) void this.latest();
@@ -829,7 +885,7 @@ export class TaskView {
       onFailure: () => this.poll(),
       formError: (message) => { this.rewindFailure = { attempt, role, message, undo }; },
     }, (value) => {
-      this.set({ control: value.control });
+      this.applyControl(value.control);
       this.changesKey = null;
       this.changesRefresh.needed = true;
       this.poll();
@@ -903,20 +959,7 @@ export class TaskView {
     const control = this.s.control;
     if (!this.canAct() || !control) return;
     this.submit(requests.reference(this.id, control.session, reference), {},
-      (text) => this.app.showDetail({ title: "Saved run evidence", text, changes: null }));
-  }
-  // The panel already holds the task's changes; asking again could be dropped
-  // while another request runs, leaving the button without an answer.
-  diff(): void {
-    const { changes, control } = this.s;
-    if (changes) {
-      this.app.showDetail({ title: "Task changes", text: "", changes });
-      return;
-    }
-    if (!this.canAct() || !control) return;
-    this.submit(requests.diff(this.id, control.session), {}, (value) => {
-      this.app.showDetail({ title: "Task changes", text: "", changes: value.updating === true ? (this.s.changes ?? value) : value });
-    });
+      (text) => this.app.showDetail({ title: "Saved run evidence", text }));
   }
   refreshPlan(): void {
     call(requests.taskPlan(this.id)).then((plan) => { if (!this.closed) this.set({ taskPlan: plan }); }, () => {});

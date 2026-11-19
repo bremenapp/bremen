@@ -26,10 +26,19 @@ impl Provider {
 
     /// What the user runs in a terminal to sign the CLI in. Bremen never
     /// signs in on the user's behalf.
-    pub(crate) fn login_command(self) -> &'static str {
+    #[must_use]
+    pub fn login_command(self) -> &'static str {
         match self {
             Self::Codex => "codex login",
             Self::Claude => "claude auth login",
+        }
+    }
+
+    /// What the user runs in a terminal to update the CLI to its latest release.
+    pub(crate) fn update_command(self) -> &'static str {
+        match self {
+            Self::Codex => "codex update",
+            Self::Claude => "claude update",
         }
     }
 

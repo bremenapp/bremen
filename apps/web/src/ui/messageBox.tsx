@@ -84,7 +84,7 @@ export function ErrorLine({ model }: {
   const settings = useStore(model.store, (s) => s.errorOpensSettings);
   if (!error) return null;
   return (
-    <div class="error-banner">
+    <div class="error-banner" role="alert">
       <span class="selectable">{error}</span>
       <CopyButton text={() => error} tip="Copy error" />
       {/* Privacy & Security › Files & Folders, where macOS grants folder access. */}

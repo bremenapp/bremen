@@ -151,7 +151,7 @@ pub(super) fn lead_request(
 
 impl Store {
     /// Explicitly resume a stopped task without manufacturing a user message.
-    /// The saved checkpoint still has to match at execution admission.
+    /// Admission still compares the files with the latest checkpoint.
     pub fn resume_workflow(&mut self, task_id: i64, expected: i64) -> Result<()> {
         let tx = self
             .db
@@ -313,15 +313,13 @@ impl Store {
             "Bootstrap must use the configured lead"
         );
         bootstrap.validate(&crew)?;
-        let saved = match store::latest_checkpoint(&tx, task_id)? {
-            Some(saved) => saved,
-            None => store::checkpoint(&tx, &task, None, Progress::default())?,
-        };
+        if store::latest_checkpoint(&tx, task_id)?.is_none() {
+            store::checkpoint(&tx, &task, None, Progress::default())?;
+        }
         let value = Workflow {
             task_id,
             revision: 1,
             crew: crew.reference,
-            checkpoint: Some(saved.id),
             workspace_conflict: None,
             action: Action::Model {
                 request: bootstrap.clone(),
@@ -376,35 +374,6 @@ impl Store {
         Ok(())
     }
 
-    /// After recovery confirms a stop, an idle workflow that nothing else
-    /// changed moves to the checkpoint that stop saved. A Lead whose launch
-    /// failed after its process started frees the workflow before that stop,
-    /// and without this every later run refuses the newer checkpoint.
-    pub(crate) fn follow_recovered_checkpoint(
-        &mut self,
-        task_id: i64,
-        revision: i64,
-        before: Option<i64>,
-    ) -> Result<()> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(mut flow) = read(&tx, task_id)? else {
-            return Ok(());
-        };
-        let latest = store::latest_checkpoint(&tx, task_id)?.map(|c| c.id);
-        if flow.revision == revision
-            && flow.active.is_none()
-            && flow.checkpoint == before
-            && latest != before
-        {
-            flow.checkpoint = latest;
-            update(&tx, &mut flow)?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     pub(crate) fn claim_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
         let tx = self
             .db
@@ -412,11 +381,7 @@ impl Store {
         let task = claimable(&tx, flow.task_id)?;
         ensure!(
             follows_team(&task, flow),
-            "team changed; explicitly replan before continuing"
-        );
-        ensure!(
-            store::latest_checkpoint(&tx, task.id)?.map(|c| c.id) == flow.checkpoint,
-            "checkpoint changed; explicitly replan before continuing"
+            "team changed; reload before continuing"
         );
         flow.active = Some(ActiveStep::Dispatching);
         update(&tx, flow)?;
@@ -433,7 +398,6 @@ impl Store {
         if flow.active.is_none() && !store::leased(&tx, task.id)? {
             store::workspace_free(&tx, &task.workspace)?;
         }
-        flow.checkpoint = store::latest_checkpoint(&tx, task.id)?.map(|c| c.id);
         update_running(&tx, flow)?;
         tx.commit()?;
         Ok(())
@@ -451,7 +415,6 @@ impl Store {
         let mut finished = flow.clone();
         finished.action = Action::Complete;
         finished.active = None;
-        finished.checkpoint = store::latest_checkpoint(&tx, task.id)?.map(|c| c.id);
         update(&tx, &mut finished)?;
         store::state(&tx, task.id, TaskState::Completed)?;
         let parent: Option<i64> = tx.query_row("SELECT max(id) FROM attempts WHERE task_id=?1 AND json_extract(data,'$.parent_attempt') IS NULL", [task.id], |r| r.get(0))?;
@@ -461,39 +424,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn replan_workflow(
-        &mut self,
-        task_id: i64,
-        request: ModelRequest,
-        reason: &str,
-    ) -> Result<()> {
-        ensure!(!reason.trim().is_empty(), "Resume reason is required");
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure!(
-            crate::limits::read(&tx, task_id)?.is_none(),
-            "Answer the limit question before resuming"
-        );
-        let task = writable(&tx, task_id)?;
-        let crew = crate::limits::effective_execution(&tx, task_id)?;
-        request.validate(&crew)?;
-        ensure!(
-            crew.config.orchestrator.as_deref() == Some(request.role.as_str()),
-            "Resume through the lead"
-        );
-        let mut flow = read(&tx, task_id)?.context("Task has no workflow")?;
-        flow.crew = crew.reference;
-        flow.source = request.clone();
-        flow.orchestration_request = Some(request.clone());
-        flow.action = Action::Model { request };
-        flow.active = None;
-        flow.feedback = reason.into();
-        flow.checkpoint = store::latest_checkpoint(&tx, task.id)?.map(|c| c.id);
-        update(&tx, &mut flow)?;
-        tx.commit()?;
-        Ok(())
-    }
     /// Incorporate new user intent only after every prior writer is reconciled.
     /// A message is an explicit request to work again, including after a completed
     /// or user-cancelled turn. It never accepts unexplained external file changes.
@@ -596,7 +526,6 @@ impl Store {
         )?;
         let mut next = flow.clone();
         next.crew = crew.reference;
-        next.checkpoint = Some(saved.id);
         // A resumed CLI already holds the Lead response. A new CLI receives it
         // through prompt::build's lead_response piece. New user messages have
         // their own delivery receipts; do not copy either back into instructions.
