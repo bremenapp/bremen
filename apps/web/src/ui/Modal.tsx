@@ -1,24 +1,32 @@
 // One modal card at a time, drawn over the whole window. Clicking the backdrop
-// or pressing Escape dismisses it.
+// or pressing Escape dismisses it. While it shows, the window under it is
+// inert, so Tab and VoiceOver stay in the card; the card's default button (or
+// its first control) takes the focus, which goes back where it was after.
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Store, useStore } from "../app/store";
+import { controlsIn } from "./focus";
 import { ProductBadge } from "./ProductMark";
 import { composingKey } from "./sendsOnReturn";
 
 interface ModalState {
   readonly card: ComponentChildren | null;
   readonly onDismiss: (() => void) | null;
+  // Where the keyboard was before the first card, read as it is presented:
+  // a card may take the focus as soon as it is drawn.
+  readonly opener: HTMLElement | null;
 }
-export const modal = new Store<ModalState>({ card: null, onDismiss: null });
+export const modal = new Store<ModalState>({ card: null, onDismiss: null, opener: null });
 
 export function present(card: ComponentChildren, onDismiss?: () => void): void {
   modal.state.onDismiss?.();
-  modal.set({ card, onDismiss: onDismiss ?? null });
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  const opener = modal.state.card ? modal.state.opener : active instanceof HTMLElement ? active : null;
+  modal.set({ card, onDismiss: onDismiss ?? null, opener });
 }
 export function dismiss(): void {
   const done = modal.state.onDismiss;
-  modal.set({ card: null, onDismiss: null });
+  modal.set({ card: null, onDismiss: null, opener: null });
   done?.();
 }
 
@@ -104,6 +112,25 @@ export function askName(title: string, action: string, create: (name: string) =>
 
 export function ModalHost() {
   const card = useStore(modal, (s) => s.card);
+  const layer = useRef<HTMLDivElement>(null);
+  const shown = card !== null;
+  useLayoutEffect(() => {
+    const host = layer.current;
+    if (!shown || !host) return;
+    const opener = modal.state.opener;
+    const under = [...(host.parentElement?.children ?? [])].filter((e): e is HTMLElement => e !== host && e instanceof HTMLElement);
+    for (const element of under) element.inert = true;
+    return () => {
+      for (const element of under) element.inert = false;
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [shown]);
+  // Each card, a replacing one too, takes the focus unless it took it itself.
+  useLayoutEffect(() => {
+    const host = layer.current;
+    if (!card || !host || host.contains(document.activeElement)) return;
+    (host.querySelector<HTMLElement>("[data-default]") ?? controlsIn(host)[0])?.focus();
+  }, [card]);
   useEffect(() => {
     if (!card) return;
     const key = (event: KeyboardEvent) => {
@@ -124,7 +151,7 @@ export function ModalHost() {
   }, [card]);
   if (!card) return null;
   return (
-    <div class="modal-layer">
+    <div class="modal-layer" ref={layer}>
       <div class="modal-backdrop" onClick={dismiss} />
       <div class="modal-card" aria-modal="true">{card}</div>
     </div>

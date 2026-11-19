@@ -12,6 +12,7 @@ import { Button, Copyable, CopyButton, Icon, ProviderMark, Spinner } from "../ui
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { Segments } from "../ui/Segments";
+import { tipped } from "../ui/tips";
 
 const REMOVED = "Bremen's history, worktrees and linked Codex conversations are permanently removed. Claude Code transcripts remain.";
 const KEPT = "Your project folders and branches stay. This can't be undone.";
@@ -202,7 +203,7 @@ function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks
   const title = row.title ?? row.task.request;
   return (
     <div class="settings-row trash-grid">
-      <span class="settings-row-title" data-tip={title}>{rowTitle({ title: row.title, request: row.task.request })}</span>
+      <span class="settings-row-title" {...tipped(title)}>{rowTitle({ title: row.title, request: row.task.request })}</span>
       <span class="trash-deleted">{day(row.deleted_ms)}</span>
       <span class="trash-remaining">{remaining}</span>
       <span class="trash-actions">

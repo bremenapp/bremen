@@ -86,6 +86,11 @@ export function day(ms: number): string {
 // Older readings are shown faded with their age; a run always reads fresh.
 // Product decision: 5 minutes.
 export const usageFresh = 5 * 60 * 1000;
+// When a provider's usage was last read: its newest window's reading.
+export function observedAt(usage: { readonly windows: readonly { readonly observed_ms: number }[] } | undefined): number | null {
+  if (!usage || usage.windows.length === 0) return null;
+  return Math.max(...usage.windows.map((w) => w.observed_ms));
+}
 export function usageStale(observed: number | null | undefined): boolean {
   return observed == null || Date.now() - observed > usageFresh;
 }

@@ -9,16 +9,17 @@ import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
-  AccountUse, ApprovalPrompt, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
+  AccountUse, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskRow, TaskViewReply,
-  TrashReply, UsageAccount, WorkspaceChanges, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
+  TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
-import { basename, usageFresh } from "./format";
+import { SheetDraft, sheetKeys } from "./sheet";
+import { basename, observedAt, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
-import { Store } from "./store";
+import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
 
 export type Screen = "work" | "newTask" | "settings" | "teams";
@@ -61,8 +62,6 @@ export interface OlderTasks {
 export interface Detail {
   readonly title: string;
   readonly text: string;
-  // Set for the full diff, shown as colored patches instead of raw text.
-  readonly changes: WorkspaceChanges | null;
 }
 
 export interface AppState {
@@ -104,7 +103,7 @@ export interface AppState {
   readonly startNotices: Readonly<Record<number, string>>;
   readonly trash: TrashReply | null;
   readonly archive: ArchiveReply | null;
-  // A saved record or a task's changes, in a modal card over the window.
+  // A saved record, in a modal card over the window.
   readonly detail: Detail | null;
   // Accounts whose usage the core is reading, or that were just asked for.
   readonly usageAsked: readonly string[];
@@ -133,6 +132,13 @@ export class RefreshRead {
   resetRetry(): void {
     this.delay = 500;
     this.readyAt = performance.now();
+  }
+  // The answer is not ready yet, which is no failure: the read runs again
+  // after `wait`, and a later failure backs off from the start.
+  again(wait: number): void {
+    this.finish(true);
+    this.needed = true;
+    this.readyAt += wait;
   }
   finish(success: boolean): void {
     this.inFlight = false;
@@ -194,11 +200,11 @@ export const providers = {
   },
 };
 
-// Prompts answered in a form card whose draft the model keeps until the
-// prompt changes: MCP elicitations and Codex and Claude user-input questions.
 // Product decision: a folder's file list is read again after ten seconds.
 const MENTION_FILES_FRESH = 10_000;
 
+// Prompts answered in a form card: MCP elicitations and Codex and Claude
+// user-input questions.
 export function answersInCard(kind: string): boolean {
   return kind === "mcp_elicitation" || kind === "codex_user_input" || kind === "claude_user_input";
 }
@@ -262,8 +268,8 @@ export class AppModel {
   private usageRequested = new Map<string, number>();
   private alerts = new TaskAlerts();
   attachmentDraftID = crypto.randomUUID();
-  // Live drafts of platform questions, per task, while that request is pending.
-  private elicitationDrafts = new Map<number, ElicitationDraft>();
+  // What the user chose and wrote on each task's sheet, while its request stands.
+  private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
 
   // ---- Derived values ------------------------------------------------------
 
@@ -364,7 +370,7 @@ export class AppModel {
     const refreshing = this.refreshingUsage();
     const dues = this.usageAccounts()
       .filter((a) => !refreshing.has(usageKey(a.provider, a.account)))
-      .map((a) => this.usageDue(usageKey(a.provider, a.account), observedMS(this.savedUsage(a)), now));
+      .map((a) => this.usageDue(usageKey(a.provider, a.account), observedAt(this.savedUsage(a)), now));
     if (dues.length === 0) return null;
     return performance.now() + (Math.min(...dues) - now);
   }
@@ -387,7 +393,7 @@ export class AppModel {
     const refreshing = this.refreshingUsage();
     for (const [key, account] of keys) {
       if (refreshing.has(key)) continue;
-      const observed = observedMS(usages.find((u) => usageKey(u.provider, u.account) === key));
+      const observed = observedAt(usages.find((u) => usageKey(u.provider, u.account) === key));
       if (!force && this.usageDue(key, observed, now) > now) continue;
       this.usageRequested.set(key, now);
       this.set({ usageAsked: [...this.s.usageAsked, key] });
@@ -447,7 +453,8 @@ export class AppModel {
       this.set({ opened: true, startupFailure: null });
       this.updateHome(home);
       this.refreshUsage(this.scheduledUsage(), true);
-      this.requestRefresh(Scope.all);
+      // The reply is Home, storage included; only a task being created reads on.
+      this.requestRefresh(Scope.task);
       this.openPendingNotificationTask();
     } catch (error) {
       this.finishedRequest();
@@ -466,11 +473,14 @@ export class AppModel {
   private shown(): void {
     if (!this.s.opened) return;
     this.refreshHome();
+    // Each pane reattaches its view and catches its thread up, so the reader
+    // keeps their place, folds, find and terminal.
     if (!this.openPendingNotificationTask()) {
       if (this.s.busy) this.reattachRequested = true;
-      else for (const pane of this.s.panes) pane.open();
+      else for (const pane of this.s.panes) pane.reattach();
     }
-    this.requestRefresh(Scope.all);
+    // Home carries storage too, and is already on its way.
+    this.requestRefresh(Scope.task);
   }
   private detached(): void {
     for (const pane of this.s.panes) pane.detach();
@@ -484,7 +494,7 @@ export class AppModel {
     } else if (this.reattachRequested && this.s.visible && !this.s.closing) {
       this.reattachRequested = false;
       this.refreshHome();
-      for (const pane of this.s.panes) pane.open();
+      for (const pane of this.s.panes) pane.reattach();
     }
     this.scheduleRefresh();
   }
@@ -771,16 +781,14 @@ export class AppModel {
   }
   // A pane's error shows under the focused pane; one line serves the window.
   failed(error: unknown, formError?: (message: string) => void): void {
-    const failure = error instanceof NativeFailure ? error : new NativeFailure(message(error));
-    if (formError) formError(failure.message);
-    else this.set({ error: failure.message, errorOpensSettings: failure.detail.folderAccess !== undefined });
+    showFailure(error, (patch) => this.set(patch), formError);
   }
   dismissError(): void {
     this.set({ error: null, errorOpensSettings: false });
   }
   // Every task poll carries the storage status; an unchanged one wakes no screen.
   applyStorage(storage: StorageStatus): void {
-    if (JSON.stringify(storage) !== JSON.stringify(this.s.storage)) this.set({ storage });
+    if (!sameJSON(storage, this.s.storage)) this.set({ storage });
   }
   showDetail(detail: Detail): void {
     this.set({ detail });
@@ -1135,7 +1143,7 @@ export class AppModel {
         this.dropPane(id);
         this.drafts.delete(id);
         this.attachmentDrafts.delete(id);
-        this.elicitationDrafts.delete(id);
+        this.sheetDrafts.delete(id);
         this.messageReceipts.delete(id);
         this.updateHome(home);
         this.reloadOlderTasks();
@@ -1165,13 +1173,16 @@ export class AppModel {
 
   // The host copies the file into app data, so the source can go away.
   // A work folder's files for @ mentions, read again once a list opens after
-  // a short while so new files show up. Failures leave the list empty.
+  // a short while so new files show up. Failures leave the list empty. Lists
+  // past that while leave as a new one is read, so only recent folders' stay.
   private folderFiles = new Map<string, { at: number; list: Promise<readonly WorkspaceEntry[]> }>();
   mentionFiles(folder: string): Promise<readonly WorkspaceEntry[]> {
+    const now = Date.now();
     const cached = this.folderFiles.get(folder);
-    if (cached && Date.now() - cached.at < MENTION_FILES_FRESH) return cached.list;
+    if (cached && now - cached.at < MENTION_FILES_FRESH) return cached.list;
+    dropStale(this.folderFiles, now - MENTION_FILES_FRESH);
     const list = call(requests.workspaceFiles(folder)).then((reply) => reply.entries, () => []);
-    this.folderFiles.set(folder, { at: Date.now(), list });
+    this.folderFiles.set(folder, { at: now, list });
     return list;
   }
   // An attachment joins the new task's draft, or a task's draft in the pane that shows it.
@@ -1232,24 +1243,23 @@ export class AppModel {
     for (const path of note.paths) this.attach(path, task, () => void native.discardPasted(path));
   }
 
-  // ---- Platform question drafts ----------------------------------------------------
+  // ---- Sheet drafts ---------------------------------------------------------------
 
-  elicitationDraft(task: number, prompt: ApprovalPrompt): ElicitationDraft {
-    const existing = this.elicitationDrafts.get(task);
-    const detail = JSON.stringify(prompt.detail);
-    if (existing && existing.request === prompt.id && existing.detail === detail) return existing;
-    const draft = new ElicitationDraft(prompt.id, detail);
-    this.elicitationDrafts.set(task, draft);
+  // The draft of a task's sheet for one request (app/sheet.ts sheetKey).
+  sheetDraft(task: number, key: string): SheetDraft {
+    let drafts = this.sheetDrafts.get(task);
+    if (!drafts) this.sheetDrafts.set(task, (drafts = new Map()));
+    let draft = drafts.get(key);
+    if (!draft) drafts.set(key, (draft = new SheetDraft(key)));
     return draft;
   }
-  dropStaleElicitation(task: number, control: ControlSnapshot): void {
-    const draft = this.elicitationDrafts.get(task);
-    if (!draft) return;
-    const pending = control.pending;
-    if (!pending || !answersInCard(pending.kind) || pending.id !== draft.request
-      || JSON.stringify(pending.detail) !== draft.detail) {
-      this.elicitationDrafts.delete(task);
-    }
+  // A request that is answered, withdrawn or replaced takes its draft along;
+  // one waiting behind another keeps it.
+  dropStaleSheet(task: number, control: ControlSnapshot): void {
+    const drafts = this.sheetDrafts.get(task);
+    if (!drafts) return;
+    const standing = new Set(sheetKeys(control));
+    for (const key of drafts.keys()) if (!standing.has(key)) drafts.delete(key);
   }
 
   // ---- Quitting -----------------------------------------------------------------
@@ -1299,16 +1309,6 @@ export type TaskActionName =
   | { kind: "answerLimit"; choice: LimitChoice }
   | { kind: "approveTeam"; team: TeamApproval };
 
-// An answer being written to a platform's question: kept in memory for this
-// pending request, including across navigation, and never saved.
-export type FieldValue =
-  | { kind: "text"; text: string } | { kind: "flag"; flag: boolean } | { kind: "choice"; value: string }
-  | { kind: "choices"; values: readonly string[] };
-export class ElicitationDraft {
-  values = new Map<string, FieldValue>();
-  opened = false;
-  constructor(readonly request: number, readonly detail: string) {}
-}
 
 export function creationActive(creation: TaskCreation): boolean {
   return ["preparing", "creating", "stopping"].includes(creation.state);
@@ -1349,10 +1349,6 @@ export function restoreText(status: WorkspaceRestoreStatus): string {
   if (status.checkpoint.workspace_snapshot?.phase === "undo") return `Rewind ${point} undone`;
   return `Files rewound ${point}${calls}`;
 }
-function observedMS(usage: ProviderUsage | undefined): number | null {
-  if (!usage || usage.windows.length === 0) return null;
-  return Math.max(...usage.windows.map((w) => w.observed_ms));
-}
 // A window past its reset time has started over: until the next read, the
 // figure saved before the reset would overstate it, so it reads as empty.
 function restarted(usage: ProviderUsage, now: number): ProviderUsage {
@@ -1364,6 +1360,21 @@ function restarted(usage: ProviderUsage, now: number): ProviderUsage {
 }
 export function bindingsOf(team: ExecutionSnapshot): RoleBinding[] {
   return team.config.roles.flatMap((member) => (member.definition ? [{ role: member.definition, required: member.required }] : []));
+}
+
+// Removes the entries read before `since`.
+export function dropStale(entries: Map<string, { at: number }>, since: number): void {
+  for (const [key, entry] of entries) if (entry.at < since) entries.delete(key);
+}
+
+// A failed request's message, on the form that sent it or on the screen's
+// error line, which offers System Settings when folder access is missing.
+export function showFailure(error: unknown, show: (patch: { error: string; errorOpensSettings: boolean }) => void,
+  formError?: (message: string) => void): NativeFailure {
+  const failure = error instanceof NativeFailure ? error : new NativeFailure(message(error));
+  if (formError) formError(failure.message);
+  else show({ error: failure.message, errorOpensSettings: failure.detail.folderAccess !== undefined });
+  return failure;
 }
 
 export function message(error: unknown): string {

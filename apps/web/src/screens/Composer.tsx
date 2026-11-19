@@ -18,6 +18,7 @@ import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
 import type { LeadStopReason, RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useFocusedKey } from "./paneHooks";
+import { tipped } from "../ui/tips";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
 // With a role conversation open, the box writes to that role call directly.
@@ -71,7 +72,7 @@ function ExchangeChips({ task, openCall }: { task: TaskView; openCall: (entry: s
     <div class="exchange-chips">
       {calls.map(({ call, messages }) => (
         <button key={call.attempt} type="button" class="exchange-chip" onClick={() => openCall(call.entry)}
-          data-tip={`Your conversation with ${call.role} goes with your next message to the Lead.`}>
+          {...tipped(`Your conversation with ${call.role} goes with your next message to the Lead.`)}>
           <RoleTile symbol={call.symbol} size={16} />
           <span>{call.role} · {counted(messages, "message")}</span>
         </button>
@@ -202,7 +203,7 @@ function MessageField({ task, to, openCall }: {
       <div class="message-row bottom">
         {/* Product decision: the recipient sits inside the card, not only in the hint. */}
         {to ? (
-          <span key={to.attempt} class="recipient" data-tip={`Writes to ${to.role} directly`}>
+          <span key={to.attempt} class="recipient" {...tipped(`Writes to ${to.role} directly`)}>
             <RoleTile symbol={to.symbol} size={20} />
             <span class="recipient-name">{to.role}</span>
           </span>

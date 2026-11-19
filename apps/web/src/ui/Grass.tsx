@@ -2,6 +2,7 @@
 // busier days. Days are the viewer's local days.
 import { useMemo } from "preact/hooks";
 import { counted, day } from "../app/format";
+import { tipped } from "./tips";
 
 const DAY_MS = 86_400_000;
 const MONTH = new Intl.DateTimeFormat("en-US", { month: "short" });
@@ -57,7 +58,7 @@ export function RoleGrass({ starts, weeks, now = Date.now() }: { starts: readonl
           const date = addDays(week, row);
           if (date > today) return <i key={date} class="grass-later" />;
           const n = days.get(date) ?? 0;
-          return <i key={date} class={`grass-step-${step(n, DAY_STEPS)}`} data-tip={`${counted(n, "call")} on ${day(date)}`} />;
+          return <i key={date} class={`grass-step-${step(n, DAY_STEPS)}`} {...tipped(`${counted(n, "call")} on ${day(date)}`)} />;
         }))}
       </div>
     </div>
@@ -75,7 +76,7 @@ export function WeekGrass({ starts, weeks, now = Date.now() }: { starts: readonl
       {columns.map((week) => {
         if (week < first) return <i key={week} class="grass-later" />;
         const n = perWeek.get(week) ?? 0;
-        return <i key={week} class={`grass-step-${step(n, WEEK_STEPS)}`} data-tip={`${counted(n, "call")} in the week of ${day(week)}`} />;
+        return <i key={week} class={`grass-step-${step(n, WEEK_STEPS)}`} {...tipped(`${counted(n, "call")} in the week of ${day(week)}`)} />;
       })}
     </span>
   );
