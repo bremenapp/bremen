@@ -1684,7 +1684,7 @@ fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() ->
         (
             "run",
             AgentToolStatus::Completed,
-            "python3 -m unittest -v\nsecond line",
+            "cd app\npython3 -m unittest -v",
             Some(0),
             "test ok\n\nOK\n",
         ),
@@ -1724,7 +1724,8 @@ fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() ->
     let text = &lead.text;
     let block = &text[text.find("</report>").unwrap()..];
     assert!(block.contains(&format!("recorded for attempt_id={}", child.id)));
-    assert!(block.contains("- python3 -m unittest -v -> exit 0: OK\n"));
+    // Every line of a multi-line command is named, not only the first.
+    assert!(block.contains("- cd app; python3 -m unittest -v -> exit 0: OK\n"));
     assert!(block.contains("- git push -> exit 1: rejected\n"));
     assert!(block.contains("- ls -> completed, no exit code\n"));
     assert!(!block.contains("rm -rf"));
