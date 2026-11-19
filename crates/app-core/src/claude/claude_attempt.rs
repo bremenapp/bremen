@@ -1,7 +1,9 @@
 //! One Claude Code CLI execution, from discovery and spawn to confirmed stop.
 //! Before the first input it checks the CLI's own report of its sandbox,
 //! active permission deny rules and MCP servers against what it set. On a new
-//! or resumed run, an excluded tool in the init tool list ends the run.
+//! or resumed run, an excluded tool in the init tool list ends the run. A
+//! process whose first turn never reports `system/init` ends as an
+//! unresponsive CLI, so the Lead retries on a new process.
 use super::display;
 use super::native;
 use super::protocol;
@@ -29,6 +31,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // Product decision: give screen usage reads a 45s budget. Recovery and execution
 // RPCs keep their existing budget; shutdown never joins screen reads.
 const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
+// Product decision: a process's first turn must report system/init within 90s.
+// Claude Code 2.1.325 sometimes accepted the turn and then sat idle for minutes
+// without starting it. The CLI reports init only after the user's
+// UserPromptSubmit hooks finish, so the limit outlasts their documented 60s
+// default timeout.
+pub(super) const FIRST_TURN_START: Duration =
+    crate::provider_io::test_scaled(Duration::from_secs(90));
 
 /// The initial control handshake identifies the account without a model turn.
 pub(crate) fn read_usage(
@@ -43,11 +52,7 @@ pub(crate) fn read_usage(
     let mut spec = command(executable, None, None)?;
     apply_profile(&mut spec, profile);
     let (guard, mut wire) = metadata_wire(spec, workspace)?;
-    let init = wire.call(
-        "initialize",
-        json!({"sdkMcpServers":[],"hooks":{}}),
-        wire::metadata,
-    )?;
+    let init = wire.initialize(json!({"sdkMcpServers":[],"hooks":{}}))?;
     let (account, _) = protocol::account(&init)?;
     ensure!(
         account == expected_account,
@@ -275,11 +280,7 @@ pub(super) fn metadata_wire(
 }
 
 pub(super) fn initialize(wire: &mut Wire) -> Result<Value> {
-    wire.call(
-        "initialize",
-        json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}),
-        wire::metadata,
-    )
+    wire.initialize(json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}))
 }
 pub(super) fn validate_hooks(v: &Value) -> Result<()> {
     ensure!(
@@ -591,11 +592,7 @@ impl ClaudeDiscovery {
         spec.args
             .extend(["--permission-prompt-tool".into(), "stdio".into()]);
         let (guard, mut wire) = metadata_wire(spec, workspace)?;
-        let init = wire.call(
-            "initialize",
-            json!({"sdkMcpServers":[],"hooks":{}}),
-            wire::metadata,
-        )?;
+        let init = wire.initialize(json!({"sdkMcpServers":[],"hooks":{}}))?;
         let actual_version = wire.call("get_binary_version", json!({}), wire::metadata)?;
         if protocol::text(&actual_version, "version")? != version {
             guard.stop()?;
@@ -801,11 +798,7 @@ impl ClaudeDiscovery {
         )?;
         let init = check.require(
             "subscription account and control initialization",
-            wire.call(
-                "initialize",
-                json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}),
-                wire::metadata,
-            ),
+            wire.initialize(json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}})),
         )?;
         let version = check.require(
             "CLI version metadata",
@@ -1027,6 +1020,8 @@ pub struct ClaudeAttempt {
     pub(super) session_instruction_bytes: u64,
     pub(crate) tools: crate::role_tools::Tools,
     inherit_extensions: bool,
+    /// Until this process's first turn reports `system/init`: when it must.
+    pub(super) first_turn_start: Option<Instant>,
     pub(super) _runtime: tempfile::TempDir,
 }
 impl ClaudeAttempt {
@@ -1222,6 +1217,7 @@ impl ClaudeAttempt {
             last_prompt: None,
             session_instruction_bytes: addition.len() as u64,
             inherit_extensions,
+            first_turn_start: None,
             tools,
         };
         store.save_provider_state(id, &this.state)?;
@@ -1339,7 +1335,15 @@ impl ClaudeAttempt {
     }
     pub(super) fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
         let params = json!({"sdkMcpServers":if self.tools.enabled() { vec![crate::role_tools::SERVER] } else { vec![] },"hooks":{}});
-        let init = self.rpc(store, "initialize", params)?;
+        // Claude sends initialize again before every turn; only the first
+        // one comes before any model request of this process.
+        let init = self.rpc(store, "initialize", params).map_err(|error| {
+            if self.state.turns_started == 0 {
+                crate::provider_io::session_start(error)
+            } else {
+                error
+            }
+        })?;
         ensure!(
             init["current_permission_mode"] == "auto",
             "Claude did not apply auto mode for this execution"
@@ -1465,6 +1469,9 @@ impl ClaudeAttempt {
             store.save_provider_state(self.state.attempt_id, &self.state)?;
         }
         result?;
+        if self.state.turns_started == 1 {
+            self.first_turn_start = Some(Instant::now() + FIRST_TURN_START);
+        }
         Ok(id)
     }
     /// Queues an event for the next `poll_event`. A lead waiting on a role is not
@@ -1508,11 +1515,36 @@ impl ClaudeAttempt {
                 // those events before an accepted host response may be sent.
                 continue;
             }
+            if self
+                .first_turn_start
+                .is_some_and(|start| Instant::now() >= start)
+            {
+                // No model request has started, so a new process may take the
+                // same input again.
+                let error = crate::provider_io::session_start(self.wire.no_answer(
+                    "first turn start",
+                    FIRST_TURN_START,
+                    "Claude did not start the turn",
+                ));
+                self.state.protocol_failed = true;
+                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                return Err(error);
+            }
+            let until = self
+                .first_turn_start
+                .map_or(deadline, |start| deadline.min(start));
             let value = match self
                 .wire
-                .next(deadline.saturating_duration_since(Instant::now()))
+                .next(until.saturating_duration_since(Instant::now()))
             {
                 Ok(Some(value)) => value,
+                // The first-turn limit fails on the next pass.
+                Ok(None)
+                    if !self.wire.output_closed()
+                        && self.first_turn_start.is_some_and(|start| until >= start) =>
+                {
+                    continue
+                }
                 Ok(None) => {
                     return Ok((
                         None,
@@ -1674,6 +1706,7 @@ impl ClaudeAttempt {
         self.check_session(v)?;
         match protocol::text(v, "subtype")? {
             "init" => {
+                self.first_turn_start = None;
                 ensure!(
                     protocol::text(v, "model")? == self.assignment.model.model
                         && protocol::text(v, "apiKeySource")? == "none",
@@ -1949,6 +1982,7 @@ impl ClaudeAttempt {
             "The Claude result belongs to another turn"
         );
         self.last_result = Some(result_id.into());
+        self.first_turn_start = None;
         self.retire_permissions()?;
         let failed = v
             .get("is_error")

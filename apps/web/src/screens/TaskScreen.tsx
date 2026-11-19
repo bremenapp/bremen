@@ -1,7 +1,7 @@
 // A task: its header, the conversation or a role's, what sits under it, and
 // the right column beside it with the panel, the terminal or both. Split view
 // shows two, side by side, each with its own.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { citedCalls, sameCalls } from "../app/callLinks";
 import { callByEntry, sameCall } from "../app/directChat";
 import type { AppModel } from "../app/model";
@@ -56,8 +56,13 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
   const file = useStore(task.panel, (s) => s.file);
   // The role conversation in the center column, by its thread entry. It belongs
   // to this task: the screen remounts per task, and opening the task again
-  // goes back to the Lead conversation.
-  const [role, setRole] = useState<string | null>(null);
+  // goes back to the Lead conversation. It lies over the Lead conversation,
+  // which keeps the reader's place underneath.
+  const [role, setRoleEntry] = useState<string | null>(null);
+  const setRole = useCallback((entry: string | null) => {
+    setRoleEntry(entry);
+    if (entry === null) task.returnToPlace();
+  }, [task]);
   const show = (next: PanelFile) => showPaneFile(task.panel, next);
   const terminal = useStore(task.panel, (s) => s.terminal);
   const panel = open && !bare;
@@ -90,12 +95,14 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
                   </Button>
                 ) : null}
               </header>
-              {role !== null ? (
-                <RoleConversation task={task} entryID={role} openFile={(call, basis) => show({ call, basis })} back={() => setRole(null)} />
-              ) : (
-                <Thread task={task} alone={alone} openRole={setRole}
+              <div class="thread-stack">
+                <Thread task={task} alone={alone} openRole={setRole} covered={role !== null}
                   result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
-              )}
+                {role !== null ? (
+                  <RoleConversation task={task} entryID={role} openFile={(call, basis) => show({ call, basis })}
+                    back={() => setRole(null)} reopen={setRole} />
+                ) : null}
+              </div>
               <TaskBottom task={task} role={role} openRole={setRole} />
             </div>
             {shows ? (

@@ -174,7 +174,6 @@ impl Fixture {
             &self.quota,
             "Lead",
             Some(WorkflowBoundary {
-                checkpoint: self.flow.checkpoint,
                 revision: self.flow.revision,
             }),
         )
@@ -1183,10 +1182,10 @@ fn restored_files_continue_with_a_notice_once_per_lead_and_writer_conversation()
     f.store.save_workflow(&mut f.flow)?;
     let restored = f
         .store
-        .restore_attempt(task.id, writer.id, f.flow.checkpoint.unwrap())?;
+        .restore_attempt(task.id, writer.id, latest(&f.store, task.id))?;
     assert_eq!(fs::read(task.workspace.join("file"))?, b"before\n");
     f.flow = f.store.workflow(task.id)?.unwrap();
-    assert_eq!(f.flow.checkpoint, Some(restored.id));
+    assert_eq!(latest(&f.store, task.id), restored.id);
     assert!(f.flow.workspace_conflict.is_none());
 
     // Save provider-shaped fixture state at the boundary where connection has
@@ -1267,7 +1266,7 @@ fn restored_files_continue_with_a_notice_once_per_lead_and_writer_conversation()
     f.store.save_workflow(&mut f.flow)?;
     let undo = f
         .store
-        .undo_workspace_restore(task.id, restored.id, f.flow.checkpoint.unwrap())?;
+        .undo_workspace_restore(task.id, restored.id, latest(&f.store, task.id))?;
     f.flow = f.store.workflow(task.id)?.unwrap();
     let after_undo = f.parent()?;
     f.flow.active = Some(ActiveStep::Model(after_undo.id));
@@ -1557,4 +1556,11 @@ fn a_new_session_and_a_direct_turn_carry_recorded_work_newest_first() -> Result<
     assert!(exchange.contains("The role could change files in this turn.\n"));
     assert!(exchange[exchange.find("Renamed").unwrap()..].contains(&label));
     Ok(())
+}
+
+fn latest(store: &Store, task: i64) -> i64 {
+    crate::store::latest_checkpoint(&store.db, task)
+        .unwrap()
+        .expect("the task has a checkpoint")
+        .id
 }

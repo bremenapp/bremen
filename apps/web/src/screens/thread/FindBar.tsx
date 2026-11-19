@@ -13,12 +13,13 @@ import type { ThreadMatch } from "../../native/types";
 import { composingKey } from "../../ui/sendsOnReturn";
 
 type Action = "show" | "next" | "previous" | "selection";
-// One find bar per thread on screen; in split view the focused pane's answers.
+// One find bar per thread on screen; the focused pane's answers. A pane that
+// shows a role conversation has none to answer, since find searches the Lead
+// conversation only, so the keys do nothing there rather than reach the other pane.
 const handlers = new Set<{ focused: () => boolean; act: (action: Action) => void }>();
 // The shell's Find items arrive here.
 export function find(action: Action): void {
-  const all = [...handlers];
-  (all.find((h) => h.focused()) ?? all[0])?.act(action);
+  [...handlers].find((h) => h.focused())?.act(action);
 }
 
 // Product decision: while find is open, a thread whose saved items change is
@@ -39,7 +40,6 @@ export class FindMatches {
   open = false;
   words = "";
   matches: readonly ThreadMatch[] = [];
-  ids = new Set<string>();
   total = 0;
   // Changes with every new set of matches or words, so the thread knows to light them again.
   serial = 0;
@@ -48,7 +48,6 @@ export class FindMatches {
 
   set(matches: readonly ThreadMatch[]): void {
     this.matches = matches;
-    this.ids = new Set(matches.map((m) => m.id));
     this.total = matches.reduce((sum, m) => sum + m.count, 0);
     this.serial++;
   }
@@ -74,17 +73,20 @@ export class FindMatches {
   // Lights the matches in the drawn rows. Returns the current match's text,
   // its row when the row shows fewer matches than its saved words hold (a
   // Markdown mark splits the words), or null when its row is not drawn.
-  paint(column: HTMLElement): Range | HTMLElement | null {
+  // `rowOf` names the row that shows an item's words.
+  paint(column: HTMLElement, rowOf: (id: string) => string = (id) => id): Range | HTMLElement | null {
     const found: Range[] = [];
     let now: Range | HTMLElement | null = null;
     const current = this.current;
     if (this.open && this.words) {
+      const currentRow = current ? rowOf(current.id) : null;
+      const rows = new Set(this.matches.map((m) => rowOf(m.id)));
       for (const row of column.querySelectorAll<HTMLElement>(":scope > .entry")) {
         const id = row.dataset.id!;
-        if (!this.ids.has(id)) continue;
+        if (!rows.has(id)) continue;
         const ranges = textRanges(row, this.words);
         found.push(...ranges);
-        if (current?.id === id) now = ranges[Math.min(current.nth, ranges.length - 1)] ?? row;
+        if (current && currentRow === id) now = ranges[Math.min(current.nth, ranges.length - 1)] ?? row;
       }
     }
     this.light(found, now instanceof Range ? now : null);
@@ -99,6 +101,15 @@ export class FindMatches {
   clear(): void {
     if (lit.delete(this)) shine();
   }
+}
+
+// A search asked for while one runs waits, and a later ask takes its place;
+// the running one's reply then no longer applies. A search again of the same
+// words (the saved items changed) keeps the current match, but it never turns
+// a new query, waiting or running, into one: that query would stay short of
+// moving to its latest match.
+export function queueSearch(waiting: { text: string; again: boolean } | null, runningAgain: boolean, text: string, again: boolean): { text: string; again: boolean } {
+  return { text, again: again && (waiting?.again ?? runningAgain) };
 }
 
 function textRanges(row: HTMLElement, words: string): Range[] {
@@ -134,6 +145,8 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   // returns, and replies to older searches no longer apply.
   const searches = useRef(0);
   const running = useRef(false);
+  // Whether the running search is a search again of the same words.
+  const runningAgain = useRef(false);
   const waiting = useRef<{ text: string; again: boolean } | null>(null);
   // Pages loading change what is shown, not what is saved; only the saved
   // items' revision asks for a new count.
@@ -160,10 +173,11 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
       return show(false);
     }
     if (running.current) {
-      waiting.current = { text, again };
+      waiting.current = queueSearch(waiting.current, runningAgain.current, text, again);
       return;
     }
     running.current = true;
+    runningAgain.current = again;
     const next = () => {
       running.current = false;
       const queued = waiting.current;
@@ -264,7 +278,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
           }
         }}
       />
-      <span class="find-count">
+      <span class="find-count" role="status">
         {query.trim() ? (count.total ? `${count.current + 1} of ${count.total}` : "No results") : ""}
       </span>
     </div>

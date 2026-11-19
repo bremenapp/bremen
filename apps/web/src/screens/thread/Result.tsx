@@ -11,6 +11,7 @@ import { native } from "../../native/host";
 import type { FileChange, TaskPullRequest } from "../../native/types";
 import { Button, Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
 import { FileCounts, FileRow } from "../../ui/FileRow";
+import { tipped } from "../../ui/tips";
 
 export function Result({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
   return (
@@ -108,7 +109,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   } else if (failure) {
     body = (
       <>
-        <span data-tip={failure.message}>Couldn't rewind files before {failure.role}'s call</span>
+        <span {...tipped(failure.message, true)}>Couldn't rewind files before {failure.role}'s call</span>
         <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>
           {failure.undo === null ? "Try again" : "Undo"}
         </Button>
@@ -120,7 +121,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
       ?? (restoreFailed(status) ? "File restoration did not finish. Recover before continuing." : "Model conversations are unchanged.");
     body = (
       <>
-        <span data-tip={tip}>{restoreText(status)}</span>
+        <span {...tipped(tip, true)}>{restoreText(status)}</span>
         {action && s.control?.running !== true ? (
           <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</Button>
         ) : null}

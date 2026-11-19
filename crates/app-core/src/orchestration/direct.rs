@@ -103,7 +103,6 @@ pub(super) fn begin(
             task.state
         },
     });
-    flow.checkpoint = store::latest_checkpoint(tx, flow.task_id)?.map(|c| c.id);
     // The turn's own input carries the text, and the Lead later receives the
     // exchange, so the receipt is handled now and never enters Lead context.
     tx.execute(

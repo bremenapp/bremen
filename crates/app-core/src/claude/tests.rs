@@ -476,6 +476,7 @@ fn sequential_turns_share_process_and_persist_owned_files_and_cumulative_usage()
     for _ in 0..2 {
         s.start_turn(&mut p.store, "/text stays a prompt").unwrap();
         finished(&mut s, &mut p.store);
+        assert!(s.first_turn_start.is_none());
         s.events.clear();
     }
     assert_eq!(s.running.as_ref().unwrap().record().leader, pid);
@@ -510,6 +511,34 @@ fn sequential_turns_share_process_and_persist_owned_files_and_cumulative_usage()
         .unwrap()
         .iter()
         .any(|run| matches!(run.tool, AgentTool::FileChange { .. })));
+}
+#[test]
+fn a_first_turn_without_init_ends_as_an_unresponsive_cli() {
+    let mut p = Project::new();
+    let mut s = p.connect();
+    p.mode("turn-start-stall");
+    s.start_turn(&mut p.store, "start").unwrap();
+    let sent = Instant::now();
+    let error = loop {
+        match s.next_event(&mut p.store, Duration::from_millis(200)) {
+            Ok(_) => assert!(sent.elapsed() < super::claude_attempt::FIRST_TURN_START * 2),
+            Err(error) => break error,
+        }
+    };
+    assert!(sent.elapsed() >= super::claude_attempt::FIRST_TURN_START);
+    assert!(crate::LeadStopReason::retryable_error(&error), "{error:#}");
+    assert_eq!(
+        crate::LeadStopReason::from_error(&error),
+        crate::LeadStopReason::Unresponsive
+    );
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("stalled-starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(s.abort(&mut p.store, Outcome::Failed).is_ok());
 }
 #[test]
 fn cancellation_is_saved_before_interrupt_and_denies_late_writes() {

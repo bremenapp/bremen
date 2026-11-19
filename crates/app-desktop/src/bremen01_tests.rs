@@ -464,7 +464,7 @@ fn native_contract_matches_the_page() -> Result<()> {
             "terminal": app_core::TerminalState { id: "offline-terminal".into(), running: true, foreground_job: false, exit_code: None, signal: None, error: None },
             "terminal_read": app_core::TerminalRead { state: app_core::TerminalState { id: "offline-terminal".into(), running: true, foreground_job: false, exit_code: None, signal: None, error: None }, offset: 0, next_offset: 8, bytes: vec![240,159,154,128,27,91,48,109], truncated: false },
             "terminal_write": { "written": 3 }, "terminal_close": { "closed": true },
-            "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Other]
+            "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Unresponsive,app_core::LeadStopReason::Other]
         }))?,
     )?;
     let output = std::process::Command::new(checker).arg(path).output()?;
@@ -744,11 +744,12 @@ fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<(
     )?;
     p.mode(FixtureProvider::Codex, "thread-start-stall")?;
     run(&mut host)?;
-    // The unanswered thread/start ends the first Lead after the RPC wait.
+    // The unanswered thread/start ends the first Lead after the RPC wait. The
+    // CLI stalled before any model request, so the stop names it, not the network.
     let waiting = wait(&host, |s| s.retrying_connection)?;
     assert_eq!(
         waiting.lead_stop_reason,
-        Some(app_core::LeadStopReason::Disconnected)
+        Some(app_core::LeadStopReason::Unresponsive)
     );
     p.mode(FixtureProvider::Codex, "")?;
     wait(&host, |s| !s.running)?;
@@ -765,6 +766,57 @@ fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<(
         1
     );
     assert_eq!(host.store.report(p.task.id)?.attempts.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let client = p.fixture(FixtureProvider::Claude)?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::Connect {
+        client: Client::new(Provider::Claude, client.executable),
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.0,
+        limits: BTreeMap::new(),
+    })?;
+    for member in host.store.default_crew()?.config.roles {
+        let role = host.store.role_revision(member.definition.unwrap())?;
+        let mut definition = role.definition;
+        definition.model = Some(host.settings.runtime.catalog[0].model.clone());
+        definition.effort = Some("high".into());
+        host.dispatch(Request::UpdateRole {
+            expected: role.reference,
+            definition,
+        })?;
+    }
+    p.pin_fixture_team(host.store.default_crew()?.reference)?;
+    host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
+    rusqlite::Connection::open(&p.db)?.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Claude, "turn-start-stall")?;
+    run(&mut host)?;
+    // The Lead took its input but never reported system/init, before any
+    // model request, so the stop names the CLI, not the network.
+    let waiting = wait(&host, |s| s.retrying_connection)?;
+    assert_eq!(
+        waiting.lead_stop_reason,
+        Some(app_core::LeadStopReason::Unresponsive)
+    );
+    p.mode(FixtureProvider::Claude, "")?;
+    let turns = p.root.path().join("claude/account-turns");
+    wait(&host, |_| turns.exists())?;
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("claude/stalled-starts"))?
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&turns)?.lines().count(), 1);
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 2);
+    host.dispatch(Request::Shutdown {})?;
     Ok(())
 }
 
