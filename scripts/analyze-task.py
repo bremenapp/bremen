@@ -32,11 +32,18 @@
 # - failed_call: a failed call and the call after it in the same attempt.
 # - serial_single_calls: three or more consecutive model requests that each
 #   made one read-only call; every request re-sends the context.
-# - report_growth: the lead request after a role report grew by at least a
-#   quarter of its input. replayed_reports: replayed role reports were at least
-#   half of an attempt's app-built input.
+# - report_growth: a woken Lead attempt's first request, which carries the
+#   finished role reports, grew by at least a quarter of its input over the
+#   last request of the Lead attempt it resumed. replayed_reports: replayed
+#   role reports were at least half of an attempt's app-built input.
+# - cache_break: a request read at least 1024 tokens and a tenth less from
+#   the cache than the previous request of the same session or thread sent,
+#   across resumed attempts too. gap_ms is the time between the two requests,
+#   to compare with the cache lifetime.
 # - large_output: one call returned at least 16 KB.
 # - failed_attempt: an attempt that did not succeed, with what it consumed.
+# Claude requests split cache writes into 5-minute and 1-hour lifetimes,
+# which cost differently and expire after different idle gaps.
 # Byte counts are measured from saved text and tokens from provider usage;
 # the tool never converts bytes to tokens. Recorded output may be truncated,
 # so output bytes are lower bounds.
@@ -255,6 +262,10 @@ def claude_requests(rows):
         if counts and all(type(n) is int and n >= 0 for n in counts) and type(usage.get("output_tokens")) is int:
             entry.update(input_tokens=sum(counts), uncached_tokens=counts[0] + counts[2],
                          cached_tokens=counts[1], output_tokens=usage["output_tokens"])
+            written = usage.get("cache_creation")
+            if isinstance(written, dict):
+                entry.update(cache_write_5m_tokens=written.get("ephemeral_5m_input_tokens") or 0,
+                             cache_write_1h_tokens=written.get("ephemeral_1h_input_tokens") or 0)
     return list(messages.values())
 
 
@@ -450,8 +461,9 @@ def latency(calls):
 
 
 def lead_sources(attempts, calls):
-    # Bytes that reach lead input, by channel. Delivered reports arrive once as
-    # a tool result; replayed reports re-enter every new lead session's prompt.
+    # Bytes that reach lead input, by channel. Delivered reports arrive once in
+    # the woken Lead's input; replayed reports re-enter every new lead
+    # session's prompt.
     leads = [a for a in attempts if a["parent_attempt"] is None]
     pieces = Counter()
     tools = Counter()
@@ -511,6 +523,7 @@ def load(database, task_id, claude_configs):
                 "outcome": attempt.get("outcome"),
                 "role": attempt["assignment"].get("role"),
                 "provider": provider,
+                "session": saved.get("session_id") or saved.get("thread_id"),
                 "model": attempt["assignment"]["model"]["model"],
                 "transcript": "found" if path else ("missing" if provider else "none"),
                 "input_pieces": piece_sizes(inputs),
@@ -599,24 +612,48 @@ def per_attempt(attempt):
     return found
 
 
-def report_growth(attempts, calls):
-    by_id = {a["attempt_id"]: a for a in attempts}
-    found = []
-    for call in calls:
-        child = by_id.get(call["attempt_id"])
-        lead = child and by_id.get(child["parent_attempt"])
-        if not call["reported"] or not lead or type(child.get("ended_ms")) is not int:
+def counted(attempt):
+    return [r for r in attempt["requests"] if "input_tokens" in r]
+
+
+def report_growth(attempts):
+    # Role reports reach a woken Lead attempt as its role_reports piece; that
+    # attempt resumes the session the previous Lead attempt ended.
+    last, found = {}, []
+    for attempt in attempts:
+        requests, session = counted(attempt), attempt.get("session")
+        if attempt["parent_attempt"] is not None or not requests or not session:
             continue
-        timed = [r for r in lead["requests"] if r.get("at_ms") and "input_tokens" in r]
-        after = next((i for i, r in enumerate(timed) if r["at_ms"] > child["ended_ms"]), None)
-        if not after:
-            continue
-        before, next_request = timed[after - 1], timed[after]
-        growth = next_request["input_tokens"] - before["input_tokens"]
-        if growth * 4 >= next_request["input_tokens"]:
-            found.append({"kind": "report_growth", "attempt": lead["attempt_id"], "role_attempt": child["attempt_id"],
-                          "report_bytes": call["report_bytes"], "input_growth_tokens": growth,
-                          "next_input_tokens": next_request["input_tokens"]})
+        before = last.get(session)
+        reports = attempt["input_pieces"].get("role_reports")
+        if before and reports:
+            growth = requests[0]["input_tokens"] - before[1]["input_tokens"]
+            if growth * 4 >= requests[0]["input_tokens"]:
+                found.append({"kind": "report_growth", "attempt": attempt["attempt_id"], "previous_attempt": before[0],
+                              "report_bytes": reports, "input_growth_tokens": growth,
+                              "next_input_tokens": requests[0]["input_tokens"]})
+        last[session] = (attempt["attempt_id"], requests[-1])
+    return found
+
+
+def cache_breaks(attempts):
+    # Each request of a session resends the previous request's input, so it
+    # should read nearly all of it from the cache. gap_ms shows whether the
+    # cache lifetime ran out.
+    last, found = {}, []
+    for attempt in attempts:
+        key = attempt.get("session") or ("attempt", attempt["attempt_id"])
+        for i, request in enumerate(counted(attempt), 1):
+            before = last.get(key)
+            last[key] = (attempt["attempt_id"], i, request)
+            if not before:
+                continue
+            lost = before[2]["input_tokens"] - request["cached_tokens"]
+            if lost >= 1024 and lost * 10 >= before[2]["input_tokens"]:
+                at, then = request.get("at_ms"), before[2].get("at_ms")
+                found.append({"kind": "cache_break", "attempt": attempt["attempt_id"], "request": i,
+                              "previous": [before[0], before[1]], "gap_ms": None if at is None or then is None
+                              else at - then, "cached_tokens": request["cached_tokens"], "lost_tokens": lost})
     return found
 
 
@@ -626,13 +663,13 @@ def findings(task):
     found = repeats(calls)
     for attempt in task["attempts"]:
         found += per_attempt(attempt)
-    return found + report_growth(task["attempts"], task["role_calls"])
+    return found + report_growth(task["attempts"]) + cache_breaks(task["attempts"])
 
 
 # Output.
 
 def summary(attempt):
-    requests = [r for r in attempt["requests"] if "input_tokens" in r]
+    requests = counted(attempt)
     out = {k: attempt[k] for k in ("attempt_id", "parent_attempt", "role", "provider", "model", "outcome",
                                    "transcript", "input_pieces", "tools", "usage")}
     if requests:
@@ -644,6 +681,9 @@ def summary(attempt):
             "output_tokens": sum(r["output_tokens"] for r in requests),
             "max_input_tokens": max(r["input_tokens"] for r in requests),
         }
+        for key in ("cache_write_5m_tokens", "cache_write_1h_tokens"):
+            if any(key in r for r in requests):
+                out["requests"][key] = sum(r.get(key, 0) for r in requests)
     out["calls"] = [f"{c['seq']} r{c.get('request') or '?'} {c['tool']}{' FAILED' if c['failed'] else ''} {c['bytes']}B: "
                     f"{first_line(c['target'])}" for c in attempt["calls"]]
     return out
@@ -791,16 +831,47 @@ def self_test():
     assert (kinds["serial_single_calls"]["requests"], kinds["serial_single_calls"]["resent_input_tokens"]) == (3, 18)
     assert kinds["replayed_reports"]["report_bytes"] == 30 and "failed_attempt" in kinds
 
-    # Report growth: the first lead request after the role ended, compared
-    # with the request before it.
+    # Report growth: a woken Lead attempt's first request, compared with the
+    # last request of the Lead attempt it resumed. A new session is not
+    # compared.
     attempts = [
-        {"attempt_id": 1, "parent_attempt": None, "requests": [
-            {"at_ms": 10, "input_tokens": 100}, {"at_ms": 30, "input_tokens": 150}]},
-        {"attempt_id": 2, "parent_attempt": 1, "ended_ms": 20},
+        {"attempt_id": 1, "parent_attempt": None, "session": "s", "input_pieces": {},
+         "requests": [{"at_ms": 10, "input_tokens": 100}, {"at_ms": 30, "input_tokens": 120}]},
+        {"attempt_id": 2, "parent_attempt": 1, "session": "r", "input_pieces": {},
+         "requests": [{"at_ms": 40, "input_tokens": 900}]},
+        {"attempt_id": 3, "parent_attempt": None, "session": "s", "input_pieces": {"role_reports": 200},
+         "requests": [{"at_ms": 50, "input_tokens": 170}]},
+        {"attempt_id": 4, "parent_attempt": None, "session": "t", "input_pieces": {"role_reports": 50},
+         "requests": [{"at_ms": 60, "input_tokens": 1000}]},
     ]
-    grown = report_growth(attempts, [{"attempt_id": 2, "reported": True, "report_bytes": 200}])
-    assert grown == [{"kind": "report_growth", "attempt": 1, "role_attempt": 2, "report_bytes": 200,
-                      "input_growth_tokens": 50, "next_input_tokens": 150}]
+    assert report_growth(attempts) == [{"kind": "report_growth", "attempt": 3, "previous_attempt": 1,
+                                        "report_bytes": 200, "input_growth_tokens": 50,
+                                        "next_input_tokens": 170}]
+
+    # Cache breaks: a request that read far less from the cache than the
+    # previous request of the same session sent, across attempts too.
+    def request(at, total, cached):
+        return {"at_ms": at, "input_tokens": total, "cached_tokens": cached}
+    attempts = [
+        {"attempt_id": 1, "session": "s", "requests": [request(0, 20000, 0), request(1000, 21000, 19990)]},
+        {"attempt_id": 2, "session": "r", "requests": [request(1500, 30000, 0)]},
+        {"attempt_id": 3, "session": "s", "requests": [request(400000, 22000, 8000)]},
+        {"attempt_id": 4, "session": None, "requests": [request(0, 5000, 0), request(9, 5100, 100)]},
+    ]
+    assert cache_breaks(attempts) == [
+        {"kind": "cache_break", "attempt": 3, "request": 1, "previous": [1, 2], "gap_ms": 399000,
+         "cached_tokens": 8000, "lost_tokens": 13000},
+        {"kind": "cache_break", "attempt": 4, "request": 2, "previous": [4, 1], "gap_ms": 9,
+         "cached_tokens": 100, "lost_tokens": 4900}]
+
+    # Claude cache writes keep their lifetime: 5-minute and 1-hour writes
+    # cost differently and expire after different idle gaps.
+    timed = {"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"id": "w", "content": [],
+             "usage": {"input_tokens": 2, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 7,
+                       "cache_creation": {"ephemeral_5m_input_tokens": 3, "ephemeral_1h_input_tokens": 4},
+                       "output_tokens": 1}}}
+    [written] = claude_requests([timed])
+    assert (written["cache_write_5m_tokens"], written["cache_write_1h_tokens"]) == (3, 4)
 
     # Provider usage: Claude meters add up, Codex is one record.
     assert provider_usage({"usage": [{"input_tokens": 5, "output_tokens": 1}, {"input_tokens": 2}]}) == {
