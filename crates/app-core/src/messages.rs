@@ -197,6 +197,10 @@ impl Store {
             old == expected_text,
             "The message changed. Reload it before editing or deleting."
         );
+        ensure!(
+            !crate::orchestration::is_approval_receipt(&client_id),
+            "A team approval cannot be edited or deleted"
+        );
         if status == "applied" {
             let current = store::task(&tx, task_id)?;
             ensure!(

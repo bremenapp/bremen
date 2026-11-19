@@ -21,6 +21,13 @@ pub const QUESTION: &str = "Team for this task";
 /// Receipt prefix of the message an approval leaves for the Lead; any other
 /// reply to an open proposal rejects it.
 pub(super) const APPROVAL_RECEIPT: &str = "team-approval-";
+
+/// Whether a message is the receipt an approval saved. The approval already
+/// changed the task's team; the receipt only tells the Lead, so the user
+/// cannot edit it or take it back.
+pub(crate) fn is_approval_receipt(client_id: &str) -> bool {
+    client_id.starts_with(APPROVAL_RECEIPT)
+}
 /// The question a proposal to add roles answers once the team is set.
 pub const ADD_QUESTION: &str = "Add to this team";
 // Product decision: a proposal names at most nine roles, the size of the

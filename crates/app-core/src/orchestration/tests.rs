@@ -1116,6 +1116,28 @@ fn a_team_approval_during_a_running_turn_says_to_wait_for_it() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_team_approval_receipt_cannot_be_edited_or_deleted() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let receipt = format!("{}7", auto_team::APPROVAL_RECEIPT);
+    f.store
+        .send_message(task, &receipt, "Added to the team: Design")?;
+    for text in [None, Some("Added to the team: Review")] {
+        let error = f
+            .store
+            .change_pending_message(task, 1, "Added to the team: Design", text)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "A team approval cannot be edited or deleted"
+        );
+    }
+    assert_eq!(f.store.pending_messages(task)?, 1);
+    Ok(())
+}
+
 #[test]
 fn stopping_a_run_left_by_a_closed_app_discards_its_queued_work_calls() -> Result<()> {
     let mut f = Fixture::try_new()?;
