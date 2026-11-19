@@ -3,38 +3,38 @@
   "models": {
     "opus": {
       "provider": "claude",
-      "model": "claude-opus-5-5",
-      "name": "Opus 5.5",
+      "name": "Opus",
+      "family": "claude-opus-",
       "documented_default": "medium"
     },
     "fable": {
       "provider": "claude",
-      "model": "claude-fable-5-1",
-      "name": "Fable 5.1",
+      "name": "Fable",
+      "family": "claude-fable-",
       "documented_default": "high"
     },
     "sonnet": {
       "provider": "claude",
-      "model": "claude-sonnet-5-5",
-      "name": "Sonnet 5.5",
+      "name": "Sonnet",
+      "family": "claude-sonnet-",
       "documented_default": "medium"
     },
     "sol": {
       "provider": "codex",
-      "model": "gpt-6.1-sol",
       "name": "GPT-6.1 Sol",
+      "model": "gpt-6.1-sol",
       "documented_default": null
     },
     "astra": {
       "provider": "codex",
-      "model": "gpt-6-astra",
       "name": "GPT-6 Astra",
+      "model": "gpt-6-astra",
       "documented_default": null
     },
     "terra": {
       "provider": "codex",
-      "model": "gpt-6.1-terra",
       "name": "GPT-6.1 Terra",
+      "model": "gpt-6.1-terra",
       "documented_default": null
     }
   },
