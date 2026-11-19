@@ -81,13 +81,21 @@ export class SheetDraft {
 // Which request a sheet answers, in the order the sheet picks what to show.
 // A new key is a new request, and its draft starts empty.
 export function sheetKey(control: ControlSnapshot): string | null {
-  if (control.pending) return `pending ${control.pending.id} ${JSON.stringify(control.pending.detail)}`;
-  if (control.recovery && control.running !== true) return `recovery ${JSON.stringify(control.recovery)}`;
-  if (control.workspace_conflict != null) return `conflict ${control.workspace_conflict}`;
-  if (control.limit_question) return `limit ${JSON.stringify(control.limit_question)}`;
-  if (control.team_proposal) return `team ${control.workflow_revision}`;
-  if (control.question != null) return `question ${control.workflow_revision} ${control.question}`;
-  return null;
+  return sheetKeys(control)[0] ?? null;
+}
+// Every request that stands, shown first; one that waits behind another
+// keeps its draft. A limit question is the same question while its role,
+// model and window are, whatever its usage figures say.
+export function sheetKeys(control: ControlSnapshot): string[] {
+  const keys: string[] = [];
+  if (control.pending) keys.push(`pending ${control.pending.id} ${JSON.stringify(control.pending.detail)}`);
+  if (control.recovery && control.running !== true) keys.push(`recovery ${JSON.stringify(control.recovery)}`);
+  if (control.workspace_conflict != null) keys.push(`conflict ${control.workspace_conflict}`);
+  const limit = control.limit_question;
+  if (limit) keys.push(`limit ${limit.role} ${JSON.stringify(limit.model)} ${limit.window ?? ""}`);
+  if (control.team_proposal) keys.push(`team ${control.workflow_revision}`);
+  if (control.question != null) keys.push(`question ${control.workflow_revision} ${control.question}`);
+  return keys;
 }
 
 // ---- Approvals ----------------------------------------------------------------

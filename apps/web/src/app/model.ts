@@ -16,7 +16,7 @@ import type {
   TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
-import { SheetDraft, sheetKey } from "./sheet";
+import { SheetDraft, sheetKeys } from "./sheet";
 import { basename, observedAt, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
@@ -269,7 +269,7 @@ export class AppModel {
   private alerts = new TaskAlerts();
   attachmentDraftID = crypto.randomUUID();
   // What the user chose and wrote on each task's sheet, while its request stands.
-  private sheetDrafts = new Map<number, SheetDraft>();
+  private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
 
   // ---- Derived values ------------------------------------------------------
 
@@ -1245,18 +1245,21 @@ export class AppModel {
 
   // ---- Sheet drafts ---------------------------------------------------------------
 
-  // The draft of the sheet a task shows, by its request (app/sheet.ts sheetKey).
+  // The draft of a task's sheet for one request (app/sheet.ts sheetKey).
   sheetDraft(task: number, key: string): SheetDraft {
-    const existing = this.sheetDrafts.get(task);
-    if (existing?.key === key) return existing;
-    const draft = new SheetDraft(key);
-    this.sheetDrafts.set(task, draft);
+    let drafts = this.sheetDrafts.get(task);
+    if (!drafts) this.sheetDrafts.set(task, (drafts = new Map()));
+    let draft = drafts.get(key);
+    if (!draft) drafts.set(key, (draft = new SheetDraft(key)));
     return draft;
   }
-  // A request that is answered, withdrawn or replaced takes its draft along.
+  // A request that is answered, withdrawn or replaced takes its draft along;
+  // one waiting behind another keeps it.
   dropStaleSheet(task: number, control: ControlSnapshot): void {
-    const draft = this.sheetDrafts.get(task);
-    if (draft && draft.key !== sheetKey(control)) this.sheetDrafts.delete(task);
+    const drafts = this.sheetDrafts.get(task);
+    if (!drafts) return;
+    const standing = new Set(sheetKeys(control));
+    for (const key of drafts.keys()) if (!standing.has(key)) drafts.delete(key);
   }
 
   // ---- Quitting -----------------------------------------------------------------

@@ -12,16 +12,21 @@ import { composingKey } from "./sendsOnReturn";
 interface ModalState {
   readonly card: ComponentChildren | null;
   readonly onDismiss: (() => void) | null;
+  // Where the keyboard was before the first card, read as it is presented:
+  // a card may take the focus as soon as it is drawn.
+  readonly opener: HTMLElement | null;
 }
-export const modal = new Store<ModalState>({ card: null, onDismiss: null });
+export const modal = new Store<ModalState>({ card: null, onDismiss: null, opener: null });
 
 export function present(card: ComponentChildren, onDismiss?: () => void): void {
   modal.state.onDismiss?.();
-  modal.set({ card, onDismiss: onDismiss ?? null });
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  const opener = modal.state.card ? modal.state.opener : active instanceof HTMLElement ? active : null;
+  modal.set({ card, onDismiss: onDismiss ?? null, opener });
 }
 export function dismiss(): void {
   const done = modal.state.onDismiss;
-  modal.set({ card: null, onDismiss: null });
+  modal.set({ card: null, onDismiss: null, opener: null });
   done?.();
 }
 
@@ -112,17 +117,20 @@ export function ModalHost() {
   useLayoutEffect(() => {
     const host = layer.current;
     if (!shown || !host) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener = modal.state.opener;
     const under = [...(host.parentElement?.children ?? [])].filter((e): e is HTMLElement => e !== host && e instanceof HTMLElement);
     for (const element of under) element.inert = true;
-    if (!host.contains(document.activeElement)) {
-      (host.querySelector<HTMLElement>("[data-default]") ?? controlsIn(host)[0])?.focus();
-    }
     return () => {
       for (const element of under) element.inert = false;
       if (opener?.isConnected) opener.focus();
     };
   }, [shown]);
+  // Each card, a replacing one too, takes the focus unless it took it itself.
+  useLayoutEffect(() => {
+    const host = layer.current;
+    if (!card || !host || host.contains(document.activeElement)) return;
+    (host.querySelector<HTMLElement>("[data-default]") ?? controlsIn(host)[0])?.focus();
+  }, [card]);
   useEffect(() => {
     if (!card) return;
     const key = (event: KeyboardEvent) => {

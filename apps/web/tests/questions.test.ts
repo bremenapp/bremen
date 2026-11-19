@@ -141,3 +141,32 @@ test("a sheet's choice and words outlive the sheet's screen while its request st
   assert.notEqual(next, draft);
   assert.equal(next.typed, "");
 });
+
+test("a request that arrives over a question keeps the question's draft until the question itself is answered", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const { sheetKey } = await import("../src/app/sheet");
+  const question = { question: "Keep the old label?", question_options: [{ label: "Keep", description: "", recommended: false }] };
+  model.openTask(1);
+  await host.reply("open_task", taskView("one", question));
+  const key = sheetKey(pane(model).store.state.control!)!;
+  model.sheetDraft(1, key).typed = "half an answer";
+  // A role asks for approval while the question waits.
+  const approval = { id: 9, kind: "command_approval", detail: {} };
+  pane(model).poll();
+  await host.reply("poll", taskView("one", { ...question, pending: approval }));
+  assert.notEqual(sheetKey(pane(model).store.state.control!), key, "the approval shows first");
+  pane(model).poll();
+  await host.reply("poll", taskView("one", question));
+  assert.equal(model.sheetDraft(1, key).typed, "half an answer");
+});
+
+test("a limit question keeps its draft while only its usage figures change", async () => {
+  const { sheetKey } = await import("../src/app/sheet");
+  const limit = (used: number) => ({
+    limit_question: { window: "5h", can_continue: true, role: "coding", model: { provider: "anthropic", account: "a", product: "claude", model: "m" },
+      resets_ms: used, reason: "limit", models: [], waiting: used > 1 },
+  });
+  const keyOf = (extra: Record<string, unknown>) => sheetKey({ pending: null, recovery: null, workspace_conflict: null, team_proposal: null, question: null, ...extra } as never);
+  assert.equal(keyOf(limit(1)), keyOf(limit(2)));
+});

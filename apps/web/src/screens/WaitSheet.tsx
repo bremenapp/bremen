@@ -13,7 +13,7 @@ import {
   type Field, type FieldValue, type SheetDraft, type TeamRow,
 } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
-import { useStore, useStoreKeys } from "../app/store";
+import { sameJSON, useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
 import { Chooser } from "../ui/Chooser";
@@ -32,9 +32,9 @@ import { tipped } from "../ui/tips";
 
 
 export function WaitSheet({ task }: { task: TaskView }) {
-  // Who asks may be read from the thread's items.
-  const s = useStoreKeys(task.store, ["control", "threadVersion"]);
-  const who = task.askingRole(s);
+  const s = useStoreKeys(task.store, ["control"]);
+  // Who asks may be read from the thread's items; only a new asker redraws.
+  const who = useStore(task.store, (state) => task.askingRole(state), sameJSON);
   const [{ key, collapsed }, change] = useSheetDraft(task);
   const setCollapsed = (on: boolean) => change((d) => { d.collapsed = on; });
   // A new request is news to VoiceOver; the sheet itself appears silently.
@@ -72,7 +72,7 @@ function SheetContent({ task, asker }: { task: TaskView; asker: string }) {
   if (!prompt && control?.recovery && control.running !== true) {
     return <StopChoices task={task} detail={control.recovery_detail ?? null} recovery />;
   }
-  if (prompt) return <ApprovalChoices task={task} prompt={prompt} />;
+  if (prompt) return <ApprovalChoices task={task} prompt={prompt} asker={asker} />;
   if (control?.workspace_conflict != null) return <OutsideChangesChoices task={task} />;
   if (control?.limit_question) return <LimitCard task={task} question={control.limit_question} asker={asker} />;
   if (control?.team_proposal) return <TeamProposalCard task={task} proposal={control.team_proposal} />;
@@ -211,8 +211,8 @@ function QuestionChoices({ task, question, options }: { task: TaskView; question
   );
 }
 
-function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPrompt }) {
-  const s = useStoreKeys(task.store, ["control", "threadVersion"]);
+// `asker` names the role the words go to, as the sheet head does.
+function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: ApprovalPrompt; asker: string }) {
   const canAct = useCanAct(task);
   const [draft, change] = useSheetDraft(task);
   const { chosen, typed } = draft;
@@ -241,10 +241,12 @@ function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPro
         </div>
       </Copyable>
       {titles.map((label, index) => (
-        <ChoiceRow key={index} index={index + 1} title={label} selected={chosen === index} action={() => choose(index)} />
+        // A click keeps the words written for the role; a number key starts over.
+        <ChoiceRow key={index} index={index + 1} title={label} selected={chosen === index}
+          action={() => change((d) => { d.chosen = index; })} />
       ))}
       {decline ? (
-        <OwnAnswerRow index={titles.length + 1} prompt={`Tell ${task.askingRole(s).name} what to do instead`} value={typed}
+        <OwnAnswerRow index={titles.length + 1} prompt={`Tell ${asker} what to do instead`} value={typed}
           set={(value) => change((d) => d.type(value))} submit={answer} />
       ) : null}
       <SheetFooter enabled={canAct && reply !== null} answer={answer} />
