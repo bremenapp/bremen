@@ -220,6 +220,59 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
 }
 
 #[test]
+fn a_role_in_a_direct_turn_browses_while_a_later_message_waits() -> Result<()> {
+    let _turn = SERIAL.lock().unwrap();
+    let driver = recorder();
+    for which in PROVIDERS {
+        driver.seen.lock().unwrap().clear();
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead finished"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead read the report"}],
+                "implementation":[
+                    {"text":"Original role report"},
+                    {"calls":[browse(json!({"action":"open"})), browse(json!({"action":"read"}))],
+                        "text":"Looked at the page"},
+                    {"text":"Second answer"}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let before = results(&p, which)?.len();
+        let original = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
+        // The second message waits for the first turn the whole time.
+        p.store
+            .send_message_to(p.task.id, "first", "Look at the page", original)?;
+        p.store
+            .send_message_to(p.task.id, "second", "And the border", original)?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let replies = results(&p, which)?;
+        let browsed = &replies[before..];
+        assert_eq!(browsed.len(), 2, "{which:?}: {browsed:#?}");
+        assert!(
+            browsed.iter().all(|r| succeeded(which, r)),
+            "A waiting message does not turn the role's browser calls away: {which:?}: {browsed:#?}"
+        );
+        assert_eq!(driver.seen.lock().unwrap().len(), 2, "{which:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn stop_ends_a_browser_step_in_progress() -> Result<()> {
     let _turn = SERIAL.lock().unwrap();
     let driver = recorder();
