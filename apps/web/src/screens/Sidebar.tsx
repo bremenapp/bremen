@@ -2,7 +2,7 @@
 // list by folder with No folder last, and the usage gauges at the bottom.
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
+import { capitalized, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { shownTasks, sidebarGroups, TASK_KEYS } from "../app/taskOrder";
@@ -310,8 +310,8 @@ const FIGURE_FROM = 80;
 type Window = ProviderUsage["windows"][number];
 
 // Each provider's shared windows as strands of one gauge, 5h over 7d, and a
-// model's own window, such as Fable's weekly allowance, on a line below. The
-// gauges carry the reading; the popover names each window.
+// model's own window, such as Fable's weekly allowance, on a line below. Each
+// strand and figure names its window; the popover adds resets and caps.
 function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[] }) {
   const [open, setOpen] = useState(false);
   return (
@@ -334,7 +334,7 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
                 <span class="spacer" />
                 <Figure model={model} usage={reading} windows={shared} />
               </div>
-              {shared.length > 0 ? <Gauge model={model} usage={reading} windows={shared} /> : null}
+              {shared.length > 0 ? <Gauge model={model} usage={reading} windows={shared} labeled /> : null}
               {own.map((window) => (
                 <Fragment key={window.window}>
                   <div class="usage-line own">
@@ -342,7 +342,7 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
                     <span class="spacer" />
                     <Figure model={model} usage={reading} windows={[window]} />
                   </div>
-                  <Gauge model={model} usage={reading} windows={[window]} />
+                  <Gauge model={model} usage={reading} windows={[window]} labeled />
                 </Fragment>
               ))}
             </div>
@@ -360,21 +360,27 @@ function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
   return window.used_percent >= Math.min(100, model.cap(usage.provider, usage.account, window.window) ?? 100);
 }
 
-// The fullest window that is near its end, as "86%"; red over the cap. Below
+// A window's length alone, as "5h"; the line above names a model's own window.
+function windowSpan(window: Window): string {
+  return spanLabel(window.duration_minutes ?? null, window.window);
+}
+
+// The fullest window that is near its end, as "5h 86%"; red over the cap. Below
 // that, nothing: the gauges already say how much is left.
 function Figure({ model, usage, windows }: { model: AppModel; usage: ProviderUsage; windows: Window[] }) {
   const near = windows.filter((w) => (w.used_percent ?? 0) >= FIGURE_FROM || over(model, usage, w));
   const window = near.sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))[0];
   if (!window || window.used_percent == null) return null;
-  return <span class={`usage-figure${over(model, usage, window) ? " over" : ""}`}>{Math.round(window.used_percent)}%</span>;
+  return <span class={`usage-figure${over(model, usage, window) ? " over" : ""}`}>{windowSpan(window)} {Math.round(window.used_percent)}%</span>;
 }
 
 // One gauge per provider: a row of cells per window, shortest first and
 // thinner. Product decision: every row lights at full strength, so the short
 // window, usually the first to run out, reads as well as the long one. A lit
-// cell touching the saved cap, or of a used-up window, is red.
-function Gauge({ model, usage, windows, cells = 20, height = 5 }: {
-  model: AppModel; usage: ProviderUsage; windows: Window[]; cells?: number; height?: number;
+// cell touching the saved cap, or of a used-up window, is red. labeled puts
+// each row's window length before it, where no other text names it.
+function Gauge({ model, usage, windows, cells = 20, height = 5, labeled = false }: {
+  model: AppModel; usage: ProviderUsage; windows: Window[]; cells?: number; height?: number; labeled?: boolean;
 }) {
   const tint = providerColors(usage.provider)[0];
   return (
@@ -384,7 +390,7 @@ function Gauge({ model, usage, windows, cells = 20, height = 5 }: {
         const lit = cells * Math.min(1, Math.max(0, (window.used_percent ?? 0) / 100));
         const cap = model.cap(usage.provider, usage.account, window.window);
         const isOver = over(model, usage, window);
-        return (
+        const row = (
           <div key={window.window} class="gauge-row" style={{ height: thin ? Math.max(3.5, height - 1.5) : height }}>
             {Array.from({ length: cells }, (_, i) => {
               // A cell partly reached lights dimly.
@@ -396,6 +402,13 @@ function Gauge({ model, usage, windows, cells = 20, height = 5 }: {
               const opacity = amount > 0 ? 0.35 + 0.65 * amount : 1;
               return <span key={i} class="gauge-cell" style={{ background: fill, opacity }} />;
             })}
+          </div>
+        );
+        if (!labeled) return row;
+        return (
+          <div key={window.window} class="gauge-line">
+            <span class="gauge-label">{windowSpan(window)}</span>
+            {row}
           </div>
         );
       })}

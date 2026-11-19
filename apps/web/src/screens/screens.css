@@ -122,6 +122,11 @@
 .usage-figure.over, .usage-popover-percent.over { color: var(--red); }
 .gauge { display: flex; flex-direction: column; gap: 2px; flex: 1; }
 .gauge-row { display: flex; gap: 2px; }
+.gauge:has(.gauge-line) { gap: 0; }
+/* Product decision: each strand names its window at the gauge's left, sized to sit in the strand's own line. */
+.gauge-line { display: flex; align-items: center; gap: 6px; min-height: 11px; }
+.gauge-line .gauge-row { flex: 1; }
+.gauge-label { width: 16px; flex: none; font-size: 10px; line-height: 11px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .gauge-cell { flex: 1; border-radius: 1.5px; }
 .usage-popover {
   position: absolute;
