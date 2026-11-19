@@ -251,6 +251,10 @@ for line in sys.stdin:
    complete(mode()=='cancel-file')
   continue
  if m['type']=='user':
+  if mode()=='turn-start-stall':
+   # Claude Code 2.1.325 sometimes takes a first turn and never starts it.
+   with (state/'stalled-starts').open('a') as log:log.write(str(os.getpid())+'\n')
+   continue
   with (state/'account-turns').open('a') as log:log.write(account_identity()+'\n')
   turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(state/'submitted').write_text(json.dumps(m));init()
   if mode() in ['early-eof','truncated-eof']:
