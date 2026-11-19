@@ -103,6 +103,11 @@ test("the restore line says what was rewound and how many later writing calls we
   const failed = receipt("restore", { applied: false, error: "Restore failed" }) as unknown as WorkspaceRestoreStatus;
   assert.equal(restoreFailed(failed), true);
   assert.equal(restoreText(failed), "Rewind before Coding's call unfinished");
+  // One role working alone has turns, not calls, and no later calls to count.
+  assert.equal(restoreText(status(0), true), "Files rewound before Coding's turn");
+  assert.equal(restoreText(status(2, "undo"), true), "Rewind before Coding's turn undone");
+  assert.equal(rewindReasonMessage(status(0), "Keep the old API.", true),
+    "Why I rewound the files to before one of your turns:\n\nKeep the old API.");
 });
 
 async function rewindModel(): Promise<{ host: ReturnType<typeof setup>; model: Model }> {
@@ -176,6 +181,25 @@ test("a reason for the rewind goes to the Lead as one message naming the rewound
   await host.reply("action", { control: control({ session: "rewind" }) });
   await waitFor(() => done === 1, "the reason's delivery");
   assert.equal(pane(model).canExplainRewind(), false, "One rewind takes one reason");
+});
+
+test("a turn of one role working alone rewinds from its first run, reading the checkpoint when asked", async () => {
+  const { host, model } = await rewindModel();
+  pane(model).rewindTurn(2, "Coding");
+  await waitFor(() => host.count("attempt_snapshots") === 1, "attempt_snapshots");
+  assert.equal(host.sentCount("action"), 0, "The restore waits for the task's current checkpoint");
+  await host.reply("attempt_snapshots", snapshots());
+  const sent = actionOf(host.request("action"));
+  assert.deepEqual([sent.action, sent.attempt_id, sent.checkpoint], ["restore_attempt", 2, 10]);
+  await host.reply("action", { control: control({ session: "rewind" }) });
+  await host.reply("poll", restoreView(receipt()));
+  assert.equal(action(model), "Undo");
+  // A running task rewinds nothing and reads nothing.
+  pane(model).poll();
+  await host.reply("poll", restoreView(null, { running: true }));
+  const reads = host.sentCount("attempt_snapshots");
+  pane(model).rewindTurn(2, "Coding");
+  assert.equal(host.sentCount("attempt_snapshots"), reads);
 });
 
 test("a successful line hides once execution starts, and stays hidden after reopening", async () => {

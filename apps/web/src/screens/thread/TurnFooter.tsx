@@ -2,17 +2,23 @@
 // Markdown, and the files it changed with their line counts, then how many a
 // rewind took back. Quiet text on one line, so the next message still reads as
 // the next thing. Files the finished task's card lists the same way stay in the card.
+// Under a turn of one role working alone, the line ends with Rewind files:
+// that role has no call to open, where a team's role keeps the button.
 import { lineCounts } from "../../app/diff";
 import { basename, counted, seconds } from "../../app/format";
+import type { ComponentChildren } from "preact";
+import { useStoreKeys } from "../../app/store";
+import type { TaskView } from "../../app/taskView";
 import type { TurnFacts } from "../../app/thread";
 import type { FileChange } from "../../native/types";
-import { CopyButton } from "../../ui/common";
+import { Button, CopyButton } from "../../ui/common";
+import { useCanAct } from "../paneHooks";
 import { FileCounts } from "../../ui/FileRow";
 
 // Product decision: three file names, then a count of the rest.
 const NAMED_FILES = 3;
 
-export function TurnFooter({ facts, card }: { facts: TurnFacts; card: readonly FileChange[] | null }) {
+export function TurnFooter({ facts, card, children }: { facts: TurnFacts; card: readonly FileChange[] | null; children?: ComponentChildren }) {
   const changed = repeats(facts.files, card) ? [] : facts.files;
   const taken = facts.rewound;
   if (facts.ms === null && facts.markdown === "" && changed.length === 0 && taken === 0) return null;
@@ -31,7 +37,23 @@ export function TurnFooter({ facts, card }: { facts: TurnFacts; card: readonly F
         </span>
       ) : null}
       {taken > 0 ? <span class="turn-rewound">{`${counted(taken, "file")} rewound`}</span> : null}
+      {children}
     </div>
+  );
+}
+
+// Restores the work folder to before a turn of one role working alone. Shown
+// while the task is idle in its own worktree, as a role call's button is; it
+// reads the task's state itself, so the thread is not redrawn when that changes.
+export function RewindTurn({ task, attempt, role }: { task: TaskView; attempt: number; role: string }) {
+  const s = useStoreKeys(task.store, ["control", "connected", "busy", "workspace"]);
+  useCanAct(task);
+  if (!task.canRestoreFiles(s)) return null;
+  return (
+    <Button tactile="ghost" class="turn-rewind" tip="Restore files to before this turn, including later turns and your edits."
+      onClick={() => task.rewindTurn(attempt, role)}>
+      Rewind files
+    </Button>
   );
 }
 

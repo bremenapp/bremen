@@ -1148,7 +1148,7 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
             .lines()
             .any(|turn| turn.contains("Use another file.")
                 && turn.contains(
-                    "[Bremen workspace restore] Restored files to the state before the Lead call"
+                    "[Bremen workspace restore] Restored files to the state before one of your earlier turns."
                 ))
     );
     let snapshots = host.dispatch(Request::AttemptSnapshots {

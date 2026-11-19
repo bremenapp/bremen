@@ -68,6 +68,10 @@ test("each finished turn gets its time, words and files; a running turn gets not
   assert.equal(first.ms, 8_500);
   assert.equal(first.markdown, "Looking.\n\nFixed.");
   assert.deepEqual(first.files.map((f) => f.path), ["src/b.ts", "src/a.ts"]);
+  // The turn's first run is where its files can be rewound to.
+  assert.equal(first.attempt, 2);
+  // A page that starts inside a turn may miss the turn's earlier runs.
+  assert.equal(turnFacts(store.items.slice(2), true).get("l2")?.attempt, null);
   // Once stopped the last turn closes, but a run without an end has no time.
   const stopped = turnFacts(store.items, false);
   assert.equal(stopped.get("l3")?.ms, null);

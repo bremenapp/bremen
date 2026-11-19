@@ -855,6 +855,11 @@ export class TaskView {
   rewindFiles(attempt: number, role: string, checkpoint: number): void {
     this.restoreFiles(attempt, role, checkpoint, null);
   }
+  // One role working alone has no call to open, so its turn rewinds from the
+  // turn's first run.
+  rewindTurn(attempt: number, role: string): void {
+    this.restoreFrom(attempt, role, null);
+  }
   // Why the user rewound: an ordinary message, like diff comments, that the
   // core hands the Lead together with its notice of the rewind. A rewind that
   // took and no run has followed takes one reason.
@@ -866,28 +871,29 @@ export class TaskView {
   explainRewind(reason: string, sent: () => void): void {
     const status = this.s.workspaceRestore;
     if (!status || !this.canExplainRewind()) return;
-    this.sendReview(rewindReasonMessage(status, reason), () => {
+    this.sendReview(rewindReasonMessage(status, reason, this.app.isAlone(this.id)), () => {
       this.explainedRewind = status.checkpoint.id;
       sent();
     });
   }
   recoverFiles(): void {
     const failure = this.rewindFailure;
-    const control = this.s.control;
-    if (failure) {
-      // A rejection before a durable receipt needs fresh optimistic-lock tokens.
-      if (!this.canRestoreFiles() || !control) return;
-      this.submit(requests.attemptSnapshots(this.id, control.session, failure.attempt), {}, (value) => {
-        if (value.checkpoint_id != null) this.restoreFiles(failure.attempt, failure.role, value.checkpoint_id, failure.undo);
-      });
-      return;
-    }
+    // A rejection before a durable receipt needs fresh optimistic-lock tokens.
+    if (failure) return this.restoreFrom(failure.attempt, failure.role, failure.undo);
     const status = this.s.workspaceRestore;
     const restore = status?.checkpoint.workspace_snapshot?.restore;
     if (status && restore && restoreAction(status) !== null) {
       const undo = status.checkpoint.workspace_snapshot?.commit != null ? status.checkpoint.id : (restore.undo_of ?? null);
       this.restoreFiles(restore.attempt_id, status.role, status.checkpoint_id, undo);
     }
+  }
+  // Reads the task's current checkpoint, which the restore must name, then restores.
+  private restoreFrom(attempt: number, role: string, undo: number | null): void {
+    const control = this.s.control;
+    if (!this.canRestoreFiles() || !control) return;
+    this.submit(requests.attemptSnapshots(this.id, control.session, attempt), {}, (value) => {
+      if (value.checkpoint_id != null) this.restoreFiles(attempt, role, value.checkpoint_id, undo);
+    });
   }
   private restoreFiles(attempt: number, role: string, checkpoint: number, undo: number | null): void {
     const control = this.s.control;

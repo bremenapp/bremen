@@ -249,12 +249,16 @@ function runOf(value: TrunkItem): { attemptID: number; startedMs?: number | null
   return "lead" in value ? value.lead._0 : "branch" in value ? value.branch._0 : null;
 }
 
-// What sits under a finished Lead turn: how long it took, its words as
-// Markdown, the files it changed, and how many of its changed files a rewind
-// took back. A turn runs from a user message to the next. Only facts the core
+// What sits under a finished Lead turn: its first run, how long it took, its
+// words as Markdown, the files it changed, and how many of its changed files a
+// rewind took back. A turn runs from a user message to the next. Only facts the core
 // recorded are used: the time is null unless every Lead and role run in the
 // turn has both its start and its end.
 export interface TurnFacts {
+  // The turn's first Lead or role run: where one role working alone rewinds
+  // its files to. Null when the loaded items do not hold the turn's message,
+  // since an earlier run of the turn may be on a page not loaded.
+  readonly attempt: number | null;
   readonly ms: number | null;
   readonly markdown: string;
   readonly files: readonly FileTouch[];
@@ -263,6 +267,7 @@ export interface TurnFacts {
 export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind: Rewind | null = null): Map<string, TurnFacts> {
   const facts = new Map<string, TurnFacts>();
   let turn: TrunkEntry[] = [];
+  let whole = false;
   const close = (finished: boolean) => {
     const last = turn[turn.length - 1];
     const words: string[] = [];
@@ -270,6 +275,7 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
     let end = -Infinity;
     let timed = true;
     let spoke = false;
+    let first: number | null = null;
     const files = new Map<string, FileTouch>();
     const taken = new Set<string>();
     for (const entry of turn) {
@@ -280,6 +286,7 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
         words.push(...leadWords(value));
       }
       if (run) {
+        if (whole) first ??= run.attemptID;
         if (run.startedMs == null || run.endedMs == null) timed = false;
         else {
           start = Math.min(start, run.startedMs);
@@ -298,6 +305,7 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
     }
     if (finished && spoke && last) {
       facts.set(last.id, {
+        attempt: first,
         ms: timed && end >= start ? end - start : null, markdown: words.join("\n\n"), files: [...files.values()],
         // A file an earlier run of the turn changed is still changed.
         rewound: [...taken].filter((path) => !files.has(path)).length,
@@ -308,6 +316,7 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
   for (const entry of items) {
     if ("user" in entry.value) {
       close(true);
+      whole = true;
       continue;
     }
     turn.push(entry);

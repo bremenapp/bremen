@@ -104,6 +104,10 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   useCanAct(task);
   const failure = task.rewindFailure;
   const status = task.workspaceRestoreNotice(s);
+  // One role working alone rewinds its own turn, and reads the reason itself.
+  const alone = useStore(task.app.store, (a) => task.app.isAlone(task.id, a));
+  const point = alone ? "turn" : "call";
+  const reader = alone && status ? status.role : "the Lead";
   // The rewind a reason is being written for, by its checkpoint.
   const [explaining, setExplaining] = useState<number | null>(null);
   if (!task.restoringFiles && !failure && !status) return null;
@@ -115,7 +119,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   } else if (failure) {
     body = (
       <>
-        <span {...tipped(failure.message, true)}>Couldn't rewind files before {failure.role}'s call</span>
+        <span {...tipped(failure.message, true)}>Couldn't rewind files before {failure.role}'s {point}</span>
         <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>
           {failure.undo === null ? "Try again" : "Undo"}
         </Button>
@@ -127,12 +131,12 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
       ?? (restoreFailed(status) ? "File restoration did not finish. Recover before continuing." : "Model conversations are unchanged.");
     body = (
       <>
-        <span {...tipped(tip, true)}>{restoreText(status)}</span>
+        <span {...tipped(tip, true)}>{restoreText(status, alone)}</span>
         {action && s.control?.running !== true ? (
           <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</Button>
         ) : null}
         {explains && explaining !== status.checkpoint.id ? (
-          <Button tactile="ghost" class="restore-action" tip="Tell the Lead why you rewound"
+          <Button tactile="ghost" class="restore-action" tip={`Tell ${reader} why you rewound`}
             onClick={() => setExplaining(status.checkpoint.id)}>Add reason</Button>
         ) : null}
       </>
@@ -142,7 +146,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
     <>
       <div class="restore-line">{body}</div>
       {explains && explaining === status.checkpoint.id ? (
-        <CommentEditor label="Why you rewound" placeholder="Reason for the Lead" action="Send to Lead"
+        <CommentEditor label="Why you rewound" placeholder={`Reason for ${reader}`} action={alone ? "Send" : "Send to Lead"}
           cancel={() => setExplaining(null)} save={(text) => task.explainRewind(text, () => setExplaining(null))} />
       ) : null}
     </>

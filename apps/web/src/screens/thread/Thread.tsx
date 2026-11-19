@@ -16,7 +16,7 @@ import { call, native } from "../../native/host";
 import { requests } from "../../native/requests";
 import { FindBar, FindMatches } from "./FindBar";
 import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
-import { TurnFooter } from "./TurnFooter";
+import { RewindTurn, TurnFooter } from "./TurnFooter";
 import { QueuedView, Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
 import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, tabNext, tabSpan, union, type Span } from "./window";
@@ -571,7 +571,9 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
               <Fragment key={entry.id}>
                 {row}
                 {/* The finished task's own card lists its changed files; the last turn leaves them to it. */}
-                <TurnFooter facts={doneShown && entry.id === lastTurn ? { ...facts, files: [] } : facts} card={card} />
+                <TurnFooter facts={doneShown && entry.id === lastTurn ? { ...facts, files: [] } : facts} card={card}>
+                  {alone && facts.attempt !== null ? <RewindTurn task={task} attempt={facts.attempt} role={alone.name} /> : null}
+                </TurnFooter>
               </Fragment>
             );
           })}

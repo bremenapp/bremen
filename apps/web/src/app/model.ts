@@ -1341,19 +1341,22 @@ export function restoreAction(status: WorkspaceRestoreStatus): string | null {
   if (status.execution_started) return null;
   return snapshot?.phase === "restore" ? "Undo" : null;
 }
-export function restoreText(status: WorkspaceRestoreStatus): string {
-  const point = `before ${status.role}'s call`;
-  const calls = status.later_calls === 0 ? ""
+// `alone`: one role works alone, so the rewind went to before one of its
+// turns. Its later runs are not turns to count; their footers say what went.
+export function restoreText(status: WorkspaceRestoreStatus, alone = false): string {
+  const point = `before ${status.role}'s ${alone ? "turn" : "call"}`;
+  const calls = alone || status.later_calls === 0 ? ""
     : ` · ${status.later_calls} later ${status.later_calls === 1 ? "call" : "calls"} also rewound`;
   if (restoreFailed(status)) return `Rewind ${point} unfinished`;
   if (status.checkpoint.workspace_snapshot?.phase === "undo") return `Rewind ${point} undone`;
   return `Files rewound ${point}${calls}`;
 }
-// The user's reason for a rewind, as the message the Lead reads in the same
-// input as Bremen's own notice of that rewind.
-export function rewindReasonMessage(status: WorkspaceRestoreStatus, reason: string): string {
+// The user's reason for a rewind, as the message the Lead, or the one role
+// working alone, reads in the same input as Bremen's own notice of that rewind.
+export function rewindReasonMessage(status: WorkspaceRestoreStatus, reason: string, alone = false): string {
   const attempt = status.checkpoint.workspace_snapshot?.restore?.attempt_id;
-  return `Why I rewound the files to before ${status.role}'s call ${attempt}:\n\n${reason.trim()}`;
+  const point = alone ? "one of your turns" : `${status.role}'s call ${attempt}`;
+  return `Why I rewound the files to before ${point}:\n\n${reason.trim()}`;
 }
 // A window past its reset time has started over: until the next read, the
 // figure saved before the reset would overstate it, so it reads as empty.
