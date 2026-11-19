@@ -718,7 +718,6 @@ impl Store {
                 restore.applied = true;
                 restore.pending = false;
                 if let Some(mut flow) = crate::orchestration::storage::read(&tx, task_id)? {
-                    flow.checkpoint = Some(saved.id);
                     flow.workspace_conflict = None;
                     crate::orchestration::storage::update(&tx, &mut flow)?;
                 }

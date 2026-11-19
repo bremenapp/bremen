@@ -3,8 +3,9 @@
 //! a user's direct turn gets a note that the user is talking instead. A new Lead session gets
 //! the task, the team roster, the previous Lead response and the newest role reports within a
 //! byte budget, marking what was cut and how to read it in full. A resumed session gets only
-//! new input, each finished report followed by the commands and file changes Bremen recorded
-//! for that call, and the roster again only when the task's team revision changed.
+//! new input and the roster again only when the task's team revision changed. Each report,
+//! direct exchange and interrupted call is followed by the commands and file changes Bremen
+//! recorded for it: always for new input, and for the newest restored calls in a new session.
 use super::{
     Assignment, CrewConfig, ModelRequest, Prompt, PromptInput, PromptShape, Purpose, Result,
     RoleCall, Store, Workflow,
@@ -83,8 +84,17 @@ fn restored_call(call: &RoleCall, budget: usize) -> String {
     format!("{header}{open}{report}{close}{notice}")
 }
 
-fn restored_reports(flow: &Workflow) -> String {
+// Product decision: in a new Lead session the newest restored calls also carry
+// their recorded work, so the Lead can verify the latest results without a
+// team_history request. The blocks share 8 KiB of the reports budget, newest
+// first; once one does not fit, older calls rely on team_history.
+const RESTORED_RECORDS_BYTES: usize = 8 * 1024;
+const OLDER_RECORDS: &str =
+    "[Recorded work for this and older calls omitted; use team_history with their attempt_id.]";
+
+fn restored_reports(store: &Store, flow: &Workflow) -> Result<String> {
     let mut reports = String::new();
+    let mut records = RESTORED_RECORDS_BYTES;
     // Direct turns the Lead already received come back with the reports;
     // unsent ones travel in their own piece.
     let delivered = flow.delivered_exchange.unwrap_or(0);
@@ -101,29 +111,57 @@ fn restored_reports(flow: &Workflow) -> String {
         };
         // Reserve space for the omission notice even when all calls fit.
         let remaining =
-            (REPORTS_BYTES - reports.len() - OLDER_REPORTS.len()).saturating_sub(lead.len());
+            REPORTS_BYTES.saturating_sub(reports.len() + OLDER_REPORTS.len() + lead.len());
         if remaining < 2 * 1024 {
             reports.push_str(OLDER_REPORTS);
             break;
         }
-        reports.push_str(lead);
-        reports.push_str(&if call.question_for.is_some() {
+        let entry = if call.question_for.is_some() {
             super::direct::exchange_text(call, remaining.min(CALL_BYTES))
         } else {
             restored_call(call, remaining.min(CALL_BYTES))
-        });
+        };
+        reports.push_str(lead);
+        reports.push_str(&entry);
+        if records > 0 {
+            let before = reports.len();
+            let rest = remaining.saturating_sub(entry.len());
+            if append_record(store, &mut reports, call.attempt_id, records.min(rest))? {
+                records -= reports.len() - before;
+            } else {
+                records = 0;
+                // Tell the Lead a missing block is not an empty record.
+                if OLDER_RECORDS.len() < rest {
+                    reports.push('\n');
+                    reports.push_str(OLDER_RECORDS);
+                }
+            }
+        }
     }
-    reports
+    Ok(reports)
+}
+
+/// Appends the call's recorded work to `out` on its own line when it fits
+/// `room` bytes. Returns false only when a record exists and does not fit.
+fn append_record(store: &Store, out: &mut String, attempt: i64, room: usize) -> Result<bool> {
+    let Some(block) = recorded_work(store, attempt)? else {
+        return Ok(true);
+    };
+    let fits = block.len() < room;
+    if fits {
+        out.push('\n');
+        out.push_str(&block);
+    }
+    Ok(fits)
 }
 
 /// A finished call for a resumed Lead, which still holds the instructions it gave.
 fn finished_call(store: &Store, call: &RoleCall, budget: usize) -> Result<String> {
     let (role, _) = crate::timeline::clip(&call.role, 256);
-    let recorded = recorded_work(store, call.attempt_id)?
-        .map(|block| format!("\n{block}"))
-        .unwrap_or_default();
     let Some(report) = call.report.as_deref() else {
-        return Ok(format!("{role} (attempt_id={}) stopped before it finished and left no report. Inspect its actual work before relying on it.{recorded}", call.attempt_id));
+        let mut text = format!("{role} (attempt_id={}) stopped before it finished and left no report. Inspect its actual work before relying on it.", call.attempt_id);
+        append_record(store, &mut text, call.attempt_id, usize::MAX)?;
+        return Ok(text);
     };
     let header = format!("{role} (attempt_id={}) finished.\n", call.attempt_id);
     let (report, cut) =
@@ -136,14 +174,14 @@ fn finished_call(store: &Store, call: &RoleCall, budget: usize) -> Result<String
     } else {
         String::new()
     };
-    Ok(format!(
-        "{header}{}{notice}{recorded}",
-        cited_report(call.attempt_id, &report)
-    ))
+    let mut text = format!("{header}{}{notice}", cited_report(call.attempt_id, &report));
+    append_record(store, &mut text, call.attempt_id, usize::MAX)?;
+    Ok(text)
 }
 
-// Product decision: a finished call's report is followed by what Bremen
-// recorded for it, so the Lead can verify without a team_history request.
+// Product decision: a finished call's report or a direct exchange is followed by
+// what Bremen recorded for it, so the Lead can verify without a team_history
+// request.
 // Keep the newest commands, one short line each, outside the report's budget;
 // team_history keeps the full records.
 const RECORDED_COMMANDS: usize = 12;
@@ -345,8 +383,8 @@ pub(super) fn build(
                 }
                 .read(store, flow.task_id)?,
             );
-            if let Some(id) = flow.checkpoint {
-                let notes = serde_json::to_string(&store.checkpoint(id)?.progress)?;
+            if let Some(saved) = crate::store::latest_checkpoint(&store.db, flow.task_id)? {
+                let notes = serde_json::to_string(&saved.progress)?;
                 push("notes", crate::timeline::clip(&notes, 8192).0);
             }
         }
@@ -405,7 +443,7 @@ pub(super) fn build(
     }
     if lead {
         if !resumed {
-            push("reports", restored_reports(flow));
+            push("reports", restored_reports(store, flow)?);
             if let Some(problems) = store.open_problems(flow.task_id)? {
                 push("blocking_problems", problems);
             }
@@ -430,10 +468,15 @@ pub(super) fn build(
             if !exchanges.is_empty() {
                 exchanges.push_str("\n\n");
             }
-            exchanges.push_str(&super::direct::exchange_text(
-                call,
-                remaining.min(CALL_BYTES),
-            ));
+            let entry = super::direct::exchange_text(call, remaining.min(CALL_BYTES));
+            exchanges.push_str(&entry);
+            // The Lead has not seen this turn, so its record always travels when it fits.
+            append_record(
+                store,
+                &mut exchanges,
+                call.attempt_id,
+                remaining.saturating_sub(entry.len()),
+            )?;
             exchanges_through = Some(call.attempt_id);
         }
         push("role_exchanges", exchanges);
