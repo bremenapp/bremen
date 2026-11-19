@@ -395,6 +395,36 @@ fn cancel_hanging_fetch_stops_the_transfer_and_does_not_start_locally() {
 }
 
 #[test]
+fn a_fetch_past_its_limit_stops_and_starts_from_the_local_commit() {
+    use std::net::TcpListener;
+    let p = Project::new();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    // A local SSH peer accepts a connection but never completes the handshake.
+    p.git(&[
+        "remote",
+        "add",
+        "origin",
+        &format!(
+            "ssh://git@127.0.0.1:{}/repo",
+            server.local_addr().unwrap().port()
+        ),
+    ]);
+    let local = String::from_utf8(p.git(&["rev-parse", "main"])).unwrap();
+    let start = p
+        .store
+        .refresh_git_start(
+            &p.source,
+            "refs/heads/main".into(),
+            &control(),
+            Some(Duration::from_millis(500)),
+        )
+        .unwrap();
+    assert_eq!(start.source, "local_fallback");
+    assert_eq!(start.commit, local.trim());
+    assert!(start.fetch_error.unwrap().contains("did not finish"));
+}
+
+#[test]
 fn ignored_environment_files_are_copied_without_importing_dirty_source_files() {
     let mut p = Project::new();
     fs::write(p.source.join(".gitignore"), ".env\n.env.*\nignored-cache\n").unwrap();

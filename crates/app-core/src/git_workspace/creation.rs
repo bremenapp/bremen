@@ -80,15 +80,18 @@ impl GitCreationControl {
     }
 }
 
-/// Wait for a fetch, or stop its process group on cancellation. A fetch only
+/// Wait for a fetch, or stop its process group on cancellation or when the
+/// lock's deadline passes. A fetch only
 /// adds objects and moves one remote-tracking ref, and Git writes both
 /// atomically, so a stopped or straggling transfer cannot damage a worktree
 /// created afterwards; waiting for every member to exit adds nothing.
 pub(super) fn wait_git(child: &mut Child, lock: &Lock) -> std::io::Result<ExitStatus> {
     let cancelled = || {
-        lock.creation
-            .as_ref()
-            .is_some_and(|c| c.cancelled.load(Ordering::SeqCst))
+        lock.expired()
+            || lock
+                .creation
+                .as_ref()
+                .is_some_and(|c| c.cancelled.load(Ordering::SeqCst))
     };
     // WNOWAIT keeps the leader unreaped, so its PID still names this group
     // when stragglers are signalled. A failed peek also stops the group, so
@@ -144,18 +147,20 @@ impl Store {
         } else {
             base.to_owned()
         };
-        let mut start = self.refresh_git_start(source, selected, control)?;
+        let mut start = self.refresh_git_start(source, selected, control, None)?;
         start.uncommitted = summary.uncommitted;
         Ok(Some(start))
     }
 
     /// Resolve a named starting branch and refresh it from its remote, without
     /// reading the rest of the source project. `uncommitted` is left at zero.
+    /// A fetch that outlasts `limit` is stopped and counts as failed.
     pub(super) fn refresh_git_start(
         &self,
         source: &Path,
         mut selected: String,
         control: &GitCreationControl,
+        limit: Option<Duration>,
     ) -> Result<GitStart> {
         let mut lock = Lock::acquire_waiting(self)?;
         lock.creation = Some(control.clone());
@@ -263,6 +268,8 @@ impl Store {
                     )?;
                     let mut lock = Lock::at(held.path())?;
                     lock.creation = Some(control.clone());
+                    lock.deadline
+                        .set(limit.map(|limit| std::time::Instant::now() + limit));
                     super::git_in(
                         &lock,
                         source,
@@ -283,6 +290,13 @@ impl Store {
                         None,
                         1024,
                     )
+                    .map_err(|error| match limit {
+                        Some(limit) if lock.expired() => anyhow::anyhow!(
+                            "The fetch did not finish in {} seconds",
+                            limit.as_secs()
+                        ),
+                        _ => error,
+                    })
                     .and_then(|_| {
                         lock.creation = None;
                         super::oid(&super::metadata(

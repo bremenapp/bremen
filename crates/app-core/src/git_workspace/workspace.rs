@@ -204,6 +204,9 @@ pub(crate) struct Lock {
     /// The user's ignore file for the last managed directory, read once per
     /// operation so every command in it applies the same rules.
     excludes: RefCell<Option<(PathBuf, Option<OsString>)>>,
+    /// When a fetch under this lock is stopped, for a caller with no way to
+    /// cancel it.
+    pub(super) deadline: Cell<Option<Instant>>,
 }
 
 /// Lock files that a thread of this host holds, by device and inode. An
@@ -247,6 +250,11 @@ impl Drop for Lock {
     }
 }
 impl Lock {
+    pub(super) fn expired(&self) -> bool {
+        self.deadline
+            .get()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
     /// For reads that report a busy workspace instead of waiting.
     pub(super) fn acquire(store: &Store) -> Result<Self> {
         Self::at(&store.path.with_extension("git-lock"))
@@ -294,6 +302,7 @@ impl Lock {
             creation: None,
             claim,
             excludes: RefCell::new(None),
+            deadline: Cell::new(None),
         };
         // SAFETY: the File owns a live descriptor for this call. flock has no
         // pointer arguments; std does not expose the required nonblocking advisory lock.
@@ -1118,6 +1127,11 @@ pub(super) fn tree(
 
 pub(super) const BRANCH_LIMIT: usize = 200;
 
+/// Product decision: continuing after a merge has no screen to cancel from,
+/// so its fetch gets this long. After it the new branch starts from the local
+/// commit, as when a fetch fails.
+const CONTINUATION_FETCH_LIMIT: Duration = Duration::from_secs(60);
+
 impl Store {
     /// Read the branches and uncommitted paths of a Git project root. Returns
     /// None for a folder that is not a repository root, which can only be used
@@ -1767,6 +1781,7 @@ impl Store {
                 &value.source,
                 base.to_owned(),
                 &GitCreationControl::new(|| {}),
+                Some(CONTINUATION_FETCH_LIMIT),
             )?;
             let lock = Lock::acquire_waiting(self)?;
             let commit = start.commit;
