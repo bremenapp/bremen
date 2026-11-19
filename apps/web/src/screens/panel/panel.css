@@ -68,7 +68,7 @@
 .plan-text.running { font-weight: 500; }
 /* Product decision: a row's comment button sits left of its copy button, and
    a comment starts under the row's text, past the 16pt mark and its gap. */
-.plan-comment-button { right: 30px; }
+.copy-button.corner.plan-comment-button { right: 30px; }
 .plan .comment-card { margin: 8px 0 8px 26px; }
 
 .panel-changes { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 2px 22px 0; }
