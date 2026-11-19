@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,14 +80,18 @@ impl GitCreationControl {
     }
 }
 
-/// Wait for a fetch, or stop its process group on cancellation or when the
-/// lock's deadline passes. A fetch only
+/// Wait for a fetch, or stop its process group on cancellation or at its
+/// deadline. A fetch only
 /// adds objects and moves one remote-tracking ref, and Git writes both
 /// atomically, so a stopped or straggling transfer cannot damage a worktree
 /// created afterwards; waiting for every member to exit adds nothing.
-pub(super) fn wait_git(child: &mut Child, lock: &Lock) -> std::io::Result<ExitStatus> {
+pub(super) fn wait_git(
+    child: &mut Child,
+    lock: &Lock,
+    deadline: Option<Instant>,
+) -> std::io::Result<ExitStatus> {
     let cancelled = || {
-        lock.expired()
+        deadline.is_some_and(|deadline| Instant::now() >= deadline)
             || lock
                 .creation
                 .as_ref()
@@ -268,12 +272,11 @@ impl Store {
                     )?;
                     let mut lock = Lock::at(held.path())?;
                     lock.creation = Some(control.clone());
-                    lock.deadline
-                        .set(limit.map(|limit| std::time::Instant::now() + limit));
+                    let deadline = limit.map(|limit| Instant::now() + limit);
                     super::git_in(
                         &lock,
                         source,
-                        GitContext::Fetch,
+                        GitContext::Fetch { deadline },
                         &super::args(&[
                             "fetch",
                             "--no-tags",
@@ -290,11 +293,13 @@ impl Store {
                         None,
                         1024,
                     )
-                    .map_err(|error| match limit {
-                        Some(limit) if lock.expired() => anyhow::anyhow!(
-                            "The fetch did not finish in {} seconds",
-                            limit.as_secs()
-                        ),
+                    .map_err(|error| match (limit, deadline) {
+                        (Some(limit), Some(deadline)) if Instant::now() >= deadline => {
+                            anyhow::anyhow!(
+                                "The fetch did not finish in {} seconds",
+                                limit.as_secs()
+                            )
+                        }
                         _ => error,
                     })
                     .and_then(|_| {

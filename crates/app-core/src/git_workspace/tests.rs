@@ -1778,8 +1778,13 @@ fn retirement_keeps_a_checkout_whose_local_files_exist_nowhere_else() -> Result<
 }
 
 #[test]
-fn retirement_keeps_a_checkout_that_is_on_no_branch_with_commits() -> Result<()> {
-    for state in ["detached", "stopped rebase", "branch without a commit"] {
+fn retirement_keeps_a_checkout_that_left_its_task_branch() -> Result<()> {
+    for state in [
+        "detached",
+        "stopped rebase",
+        "branch without a commit",
+        "another branch",
+    ] {
         let mut p = Project::new();
         let task = p.create();
         let workspace = task.workspace.to_str().unwrap();
@@ -1807,6 +1812,12 @@ fn retirement_keeps_a_checkout_that_is_on_no_branch_with_commits() -> Result<()>
                 let rebase = ["-C", workspace, "rebase", "-q", "--exec", "false", "HEAD~1"];
                 assert!(!p.try_git(&rebase).status.success());
             }
+            "another branch" => {
+                // The record keeps naming the task branch, which is the one
+                // the task may push, so a restore could not return here.
+                p.git(&["-C", workspace, "switch", "-q", "-c", "made-by-a-role"]);
+                commit(&p);
+            }
             _ => {
                 // Git cannot name a commit for HEAD here, and the index
                 // still holds the files of the branch that was left.
@@ -1814,41 +1825,22 @@ fn retirement_keeps_a_checkout_that_is_on_no_branch_with_commits() -> Result<()>
             }
         }
         let kept = head(&p);
+        let branch = p.worktree(task.id).branch;
         assert!(!p.store.retire_git_workspace(task.id)?, "{state}");
-        // Permanent deletion leaves it too, and still finishes.
-        p.store.trash_task(task.id)?;
-        expire_trash(&p.store, task.id);
-        assert_eq!(
-            p.store.purge_expired_tasks()?,
-            Vec::<String>::new(),
-            "{state}"
-        );
-        assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+        assert_eq!(p.worktree(task.id).branch, branch);
+        purge_keeps_the_folder(&mut p, &task);
         assert_eq!(head(&p), kept, "{state}");
     }
     Ok(())
 }
 
-#[test]
-fn retirement_follows_the_branch_a_role_switched_to() -> Result<()> {
-    let mut p = Project::new();
-    let task = p.create();
-    let workspace = task.workspace.to_str().unwrap();
-    p.git(&["-C", workspace, "switch", "-q", "-c", "renamed-by-role"]);
-    fs::write(task.workspace.join("tracked.txt"), "on the new branch\n")?;
-    p.git(&["-C", workspace, "commit", "-qam", "role work"]);
-    assert!(p.store.retire_git_workspace(task.id)?);
-    assert_eq!(p.worktree(task.id).branch, "renamed-by-role");
-    p.store.continue_git_workspace(task.id)?;
-    assert_eq!(
-        p.git(&["-C", workspace, "symbolic-ref", "HEAD"]),
-        b"refs/heads/renamed-by-role\n"
-    );
-    assert_eq!(
-        fs::read_to_string(task.workspace.join("tracked.txt"))?,
-        "on the new branch\n"
-    );
-    Ok(())
+/// Permanent deletion leaves the checkout and still removes the records.
+fn purge_keeps_the_folder(p: &mut Project, task: &Task) {
+    p.store.trash_task(task.id).unwrap();
+    expire_trash(&p.store, task.id);
+    assert_eq!(p.store.purge_expired_tasks().unwrap(), Vec::<String>::new());
+    assert!(p.store.trashed_tasks(None, 50).unwrap().is_empty());
+    assert!(task.workspace.join(".git").exists());
 }
 
 #[test]
@@ -1859,9 +1851,14 @@ fn retirement_keeps_a_checkout_whose_local_files_cannot_be_checked() -> Result<(
     fs::remove_file(p.source.join(".worktreeinclude"))?;
     std::os::unix::fs::symlink("elsewhere", p.source.join(".worktreeinclude"))?;
     assert!(!p.store.retire_git_workspace(task.id)?);
-    p.store.trash_task(task.id)?;
-    expire_trash(&p.store, task.id);
-    assert_eq!(p.store.purge_expired_tasks()?, Vec::<String>::new());
+    // The reason stays in the task's record.
+    let reasons: i64 = p.store.db.query_row(
+        "SELECT count(*) FROM events WHERE task_id=?1 AND kind='git_workspace_kept'",
+        [task.id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(reasons, 1);
+    purge_keeps_the_folder(&mut p, &task);
     assert!(task.workspace.join(".env").exists());
     Ok(())
 }

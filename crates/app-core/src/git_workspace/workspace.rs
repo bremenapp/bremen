@@ -204,9 +204,6 @@ pub(crate) struct Lock {
     /// The user's ignore file for the last managed directory, read once per
     /// operation so every command in it applies the same rules.
     excludes: RefCell<Option<(PathBuf, Option<OsString>)>>,
-    /// When a fetch under this lock is stopped, for a caller with no way to
-    /// cancel it.
-    pub(super) deadline: Cell<Option<Instant>>,
 }
 
 /// Lock files that a thread of this host holds, by device and inode. An
@@ -250,11 +247,6 @@ impl Drop for Lock {
     }
 }
 impl Lock {
-    pub(super) fn expired(&self) -> bool {
-        self.deadline
-            .get()
-            .is_some_and(|deadline| Instant::now() >= deadline)
-    }
     /// For reads that report a busy workspace instead of waiting.
     pub(super) fn acquire(store: &Store) -> Result<Self> {
         Self::at(&store.path.with_extension("git-lock"))
@@ -302,7 +294,6 @@ impl Lock {
             creation: None,
             claim,
             excludes: RefCell::new(None),
-            deadline: Cell::new(None),
         };
         // SAFETY: the File owns a live descriptor for this call. flock has no
         // pointer arguments; std does not expose the required nonblocking advisory lock.
@@ -401,7 +392,10 @@ pub(super) enum GitContext {
     Managed,
     Source,
     CurrentFolder,
-    Fetch,
+    /// A fetch is stopped at `deadline`, for a caller that cannot cancel it.
+    Fetch {
+        deadline: Option<Instant>,
+    },
 }
 pub(super) fn git_in(
     lock: &Lock,
@@ -464,7 +458,7 @@ pub(super) fn git_in(
         .current_dir(directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if matches!(context, GitContext::Fetch) {
+    if matches!(context, GitContext::Fetch { .. }) {
         command
             .env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file")
             // No total time limit: a slow but moving transfer continues until
@@ -516,7 +510,7 @@ pub(super) fn git_in(
             command.arg("-c").arg(excludes);
         }
     }
-    if !matches!(context, GitContext::Source | GitContext::Fetch) {
+    if !matches!(context, GitContext::Source | GitContext::Fetch { .. }) {
         command
             .arg("--git-dir")
             .arg(directory.join(".git"))
@@ -570,18 +564,18 @@ pub(super) fn git_in(
             Ok(())
         });
     }
-    let capture_files = if matches!(context, GitContext::Fetch) {
+    let fetch = if let GitContext::Fetch { deadline } = context {
         let out = NamedTempFile::new()?;
         let err = NamedTempFile::new()?;
         command.stdout(out.reopen()?).stderr(err.reopen()?);
-        Some((out, err))
+        Some((out, err, deadline))
     } else {
         None
     };
     let mut child = command.spawn().context("cannot launch system Git")?;
     lock.child_running.set(true);
-    let (out, err, status) = if let Some((out, err)) = capture_files {
-        let status = creation::wait_git(&mut child, lock);
+    let (out, err, status) = if let Some((out, err, deadline)) = fetch {
+        let status = creation::wait_git(&mut child, lock, deadline);
         (
             capture(out.reopen()?, limit),
             capture(err.reopen()?, 64 * 1024),
@@ -2089,23 +2083,24 @@ fn current_branch(lock: &Lock, directory: &Path) -> Option<String> {
     Some(branch.to_owned())
 }
 
-fn branch_commit(lock: &Lock, worktree: &GitWorktree) -> Result<String> {
+/// Run a query in the repository the worktree belongs to, which needs no
+/// checkout to exist.
+fn repository_metadata(lock: &Lock, worktree: &GitWorktree, values: &[&str]) -> Result<Vec<u8>> {
     let directory = worktree
         .common_directory
         .to_str()
         .context("The Git directory path is invalid")?;
-    oid(&metadata(
+    let mut arguments = vec!["--git-dir", directory];
+    arguments.extend(values);
+    metadata(lock, &worktree.common_directory, false, &arguments)
+}
+
+fn branch_commit(lock: &Lock, worktree: &GitWorktree) -> Result<String> {
+    let branch = format!("refs/heads/{}^{{commit}}", worktree.branch);
+    oid(&repository_metadata(
         lock,
-        &worktree.common_directory,
-        false,
-        &[
-            "--git-dir",
-            directory,
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("refs/heads/{}^{{commit}}", worktree.branch),
-        ],
+        worktree,
+        &["rev-parse", "--verify", "--end-of-options", &branch],
     )?)
 }
 
@@ -2116,16 +2111,7 @@ fn registered(lock: &Lock, value: &GitWorkspace) -> Result<bool> {
         .worktree
         .as_ref()
         .context("The saved task branch is missing")?;
-    let directory = worktree
-        .common_directory
-        .to_str()
-        .context("The Git directory path is invalid")?;
-    let listed = metadata(
-        lock,
-        &worktree.common_directory,
-        false,
-        &["--git-dir", directory, "worktree", "list", "--porcelain"],
-    )?;
+    let listed = repository_metadata(lock, worktree, &["worktree", "list", "--porcelain"])?;
     Ok(listed.split(|b| *b == b'\n').any(|line| {
         line.strip_prefix(b"worktree ")
             .is_some_and(|path| path == value.directory.as_os_str().as_encoded_bytes())
@@ -2222,11 +2208,11 @@ impl Store {
         self.remove_owned_git_workspace(id, true).map(|_| ())
     }
 
-    /// Remove a stopped, clean managed checkout. Branches and records survive,
-    /// and the record follows the branch the checkout was on. A checkout that
-    /// is on no branch, has uncommitted changes or holds local files of its
-    /// own (`holds_local_files`) stays in place, including on permanent record
-    /// deletion, and so does one that cannot be checked.
+    /// Remove a stopped, clean managed checkout. Branches and records survive.
+    /// A checkout that is not on its task branch, has uncommitted changes or
+    /// holds local files of its own (`holds_local_files`) stays in place,
+    /// including on permanent record deletion, and so does one whose local
+    /// files cannot be checked.
     pub fn retire_git_workspace(&mut self, id: i64) -> Result<bool> {
         self.remove_owned_git_workspace(id, false)
     }
@@ -2269,21 +2255,24 @@ impl Store {
         // the Git lock also excludes creating another managed reference. Release
         // the database writer before scanning or removing a large checkout.
         tx.commit()?;
-        let mut worktree = value
+        let worktree = value
             .worktree
             .clone()
             .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
         // A checkout that stays after permanent deletion becomes the user's,
         // so its registration is unlocked for plain `git worktree` commands.
-        let keep = |worktree: &GitWorktree| {
+        let keep = || {
             if purging {
-                unlock_worktree(&lock, &value.directory, worktree);
+                unlock_worktree(&lock, &value.directory, &worktree);
             }
             Ok(false)
         };
+        // Restoring recreates the branch at this commit if the user deletes
+        // it meanwhile. An unreadable commit is not replaced by an older one.
+        let tip = branch_commit(&lock, &worktree).ok();
         if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
             // Git removal succeeded before a database/crash failure.
-            return self.save_retired(&lock, value, worktree);
+            return self.save_retired(value, worktree, tip);
         }
         // Without its repository the checkout can be neither verified nor
         // checked for changes, and its registration is out of reach.
@@ -2311,19 +2300,15 @@ impl Store {
                 if partial {
                     // A nonempty checkout without its pointer is retained.
                     if !remove_if_empty(&value.directory)? {
-                        return keep(&worktree);
+                        return keep();
                     }
                 } else {
-                    // The branch the checkout is on survives its removal, and
-                    // a restore returns to it, also when a role switched away
-                    // from the first one. A detached HEAD, a stopped rebase or
-                    // a branch without a commit stands on nothing a branch holds.
-                    let Some(branch) = current_branch(&lock, &value.directory) else {
-                        return keep(&worktree);
-                    };
-                    worktree.branch = branch;
-                    if branch_commit(&lock, &worktree).is_err() {
-                        return keep(&worktree);
+                    // Only the saved branch survives removal, and a restore
+                    // returns to it. A detached HEAD, a stopped rebase, another
+                    // branch or a branch without a commit stands elsewhere.
+                    let head = current_branch(&lock, &value.directory);
+                    if head.as_ref() != Some(&worktree.branch) || tip.is_none() {
+                        return keep();
                     }
                     let mut status = without_filters(&lock, &value.directory, true)?;
                     status.extend(args(&[
@@ -2332,12 +2317,20 @@ impl Store {
                         "-z",
                         "--untracked-files=all",
                     ]));
+                    if !refreshed_status(&lock, &self.path, &value.directory, &status)?.is_empty() {
+                        return keep();
+                    }
                     // A check for local files that cannot finish keeps the
-                    // folder, like anything else that cannot be verified.
-                    if !refreshed_status(&lock, &self.path, &value.directory, &status)?.is_empty()
-                        || holds_local_files(&lock, &value).unwrap_or(true)
-                    {
-                        return keep(&worktree);
+                    // folder, like anything else that cannot be verified, and
+                    // leaves its reason in the task's record.
+                    match holds_local_files(&lock, &value) {
+                        Ok(false) => {}
+                        Ok(true) => return keep(),
+                        Err(error) => {
+                            let reason = format!("{error:#}");
+                            store::audit(&self.db, id, None, "git_workspace_kept", &reason)?;
+                            return keep();
+                        }
                     }
                 }
             }
@@ -2362,19 +2355,17 @@ impl Store {
             None,
             1024,
         )?;
-        self.save_retired(&lock, value, worktree)
+        self.save_retired(value, worktree, tip)
     }
 
-    /// Record that the checkout is gone, with the commit its branch holds now.
-    /// Restoring recreates the branch there if the user deletes it meanwhile;
-    /// a commit that cannot be read is not replaced by an older one.
+    /// Record that the checkout is gone, with the commit its branch held.
     fn save_retired(
         &self,
-        lock: &Lock,
         mut value: GitWorkspace,
         mut worktree: GitWorktree,
+        tip: Option<String>,
     ) -> Result<bool> {
-        worktree.retired_commit = branch_commit(lock, &worktree).ok();
+        worktree.retired_commit = tip;
         value.worktree = Some(worktree);
         value.retired = true;
         save(&self.db, &value)?;
@@ -2394,7 +2385,7 @@ fn copy_local_files(lock: &Lock, value: &mut GitWorkspace) -> Result<()> {
         // Without this list retirement compares the files with the source's.
         let _ = fs::write(
             worktree.git_directory.join(COPIED_FILES),
-            serde_json::to_vec(&copied)?,
+            serde_json::to_vec(&copied).unwrap_or_default(),
         );
     }
     if let Some(control) = &lock.creation {
@@ -2403,10 +2394,24 @@ fn copy_local_files(lock: &Lock, value: &mut GitWorkspace) -> Result<()> {
     Ok(())
 }
 
-/// A copied file's path with its size and modification time right after the
-/// copy. These tell that the file was not written again, and keep nothing of
-/// what it holds.
-type CopiedFile = (String, u64, i64, i64);
+/// A copied file as it was right after the copy: its size and its inode with
+/// the change time, which a later write moves and no tool can set back. These
+/// tell that the file was not written again and keep nothing of what it holds.
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CopiedFile {
+    path: String,
+    size: u64,
+    identity: crate::workspace::FileIdentity,
+}
+impl CopiedFile {
+    fn try_new(path: &Path, info: &fs::Metadata) -> Option<Self> {
+        Some(Self {
+            path: path.to_str()?.to_owned(),
+            size: info.len(),
+            identity: crate::workspace::FileIdentity::from_metadata(info),
+        })
+    }
+}
 
 /// The list of copied files, kept in the worktree's Git directory beside the
 /// ownership record. It leaves with the worktree.
@@ -2562,7 +2567,7 @@ fn holds_local_files(lock: &Lock, value: &GitWorkspace) -> Result<bool> {
         let path = relative(raw)?;
         let as_copied = entry(root, &path)?.is_some_and(|(_, info)| {
             info.is_file()
-                && copied.get(&path) == Some(&(info.len(), info.mtime(), info.mtime_nsec()))
+                && CopiedFile::try_new(&path, &info).is_some_and(|now| copied.contains(&now))
         });
         Ok(!as_copied && !same_file(root, &value.source, &path)?)
     };
@@ -2586,18 +2591,15 @@ fn holds_local_files(lock: &Lock, value: &GitWorkspace) -> Result<bool> {
 
 /// What `copy_local_files` recorded for this checkout. A worktree made by an
 /// earlier version has no list, and an unreadable one counts as empty.
-fn copied_files(value: &GitWorkspace) -> std::collections::BTreeMap<PathBuf, (u64, i64, i64)> {
+fn copied_files(value: &GitWorkspace) -> Vec<CopiedFile> {
     value
         .worktree
         .as_ref()
         .and_then(|worktree| {
             admin_file(&worktree.git_directory.join(COPIED_FILES), METADATA_LIMIT).ok()
         })
-        .and_then(|bytes| serde_json::from_slice::<Vec<CopiedFile>>(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
-        .into_iter()
-        .map(|(path, size, seconds, nanoseconds)| (path.into(), (size, seconds, nanoseconds)))
-        .collect()
 }
 
 /// Whether `path` is the same regular file or the same link under both roots.
@@ -2675,15 +2677,7 @@ fn copy_ignored_file(
         .open(target)?;
     std::io::copy(&mut input, &mut output)?;
     output.sync_all()?;
-    let written = output.metadata()?;
-    if let Some(path) = relative.to_str() {
-        copied.push((
-            path.to_owned(),
-            written.len(),
-            written.mtime(),
-            written.mtime_nsec(),
-        ));
-    }
+    copied.extend(CopiedFile::try_new(relative, &output.metadata()?));
     Ok(())
 }
 
