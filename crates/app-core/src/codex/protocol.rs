@@ -466,7 +466,7 @@ pub(super) fn stop_reason(error: &Value) -> crate::LeadStopReason {
 pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota> {
     ensure!(
         text(value, "accountId")? == account,
-        "Codex usage belongs to another account"
+        crate::providers::compatibility::AccountChanged(crate::providers::Provider::Codex)
     );
     let mut result = CodexQuota {
         plan: value

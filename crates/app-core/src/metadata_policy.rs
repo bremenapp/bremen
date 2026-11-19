@@ -92,7 +92,16 @@ impl MetadataPolicy {
         let update = update
             .as_ref()
             .context("The app is closing; usage limits were not saved")?;
-        (update.quota)(&mut policy, observations).context("Could not save usage limits")
+        (update.quota)(&mut policy, observations).context(LimitsNotSaved)
+    }
+}
+
+/// Bremen read usage but could not save the limits that came with it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LimitsNotSaved;
+impl std::fmt::Display for LimitsNotSaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not save usage limits")
     }
 }
 

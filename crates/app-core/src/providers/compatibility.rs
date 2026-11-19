@@ -232,6 +232,49 @@ impl std::fmt::Display for CompatibilityError {
 }
 impl std::error::Error for CompatibilityError {}
 
+/// The CLI answered for another account than the one Bremen connected.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AccountChanged(pub Provider);
+impl std::fmt::Display for AccountChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.changed_account())
+    }
+}
+impl std::error::Error for AccountChanged {}
+
+/// What a failed usage read tells the user, decided from typed errors only:
+/// neither CLI output nor a credential reaches the screen.
+#[must_use]
+pub fn usage_read_failure(provider: Provider, error: &anyhow::Error) -> String {
+    if let Some(connection) = error.downcast_ref::<CompatibilityError>() {
+        return connection.to_string();
+    }
+    if let Some(changed) = error.downcast_ref::<AccountChanged>() {
+        return changed.to_string();
+    }
+    if error.is::<crate::metadata_policy::LimitsNotSaved>() {
+        return "Bremen could not save the new usage limits. Refresh to try again.".into();
+    }
+    let name = provider.properties().cli_name;
+    match FailureCause::of(error) {
+        FailureCause::SignedOut => provider.signed_out(),
+        FailureCause::Refused(Refusal::UsageLimit) => format!("{name} has no included usage left."),
+        // The sign-in method and plan say how to sign in, as a connection does.
+        cause @ FailureCause::Refused(_) => Check::new(provider, "unknown")
+            .failure("usage", error, cause)
+            .to_string(),
+        FailureCause::NotStarted => {
+            format!("{name} could not be started. Reinstall it, then connect again.")
+        }
+        FailureCause::Disconnected => {
+            format!("{name} stopped responding while reading usage. Refresh to try again.")
+        }
+        FailureCause::Unverified => {
+            format!("{name} did not return usage Bremen could read. Refresh to try again.")
+        }
+    }
+}
+
 /// Whether a connection check failed because the CLI stopped answering, which
 /// one more try usually clears, rather than for a reason the user must fix.
 #[must_use]
@@ -545,6 +588,37 @@ mod tests {
                 "Claude Code stopped responding. Connect again. Stopped at: account identity."
             );
         }
+    }
+
+    #[test]
+    fn a_usage_read_failure_names_its_cause_from_typed_errors_only() {
+        let p = Provider::Claude;
+        let reason = |error: anyhow::Error| usage_read_failure(p, &error);
+        assert_eq!(
+            reason(crate::LeadStopReason::SignedOut.into()),
+            p.signed_out()
+        );
+        assert_eq!(reason(AccountChanged(p).into()), p.changed_account());
+        assert_eq!(
+            reason(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
+            "Claude Code stopped responding while reading usage. Refresh to try again."
+        );
+        assert_eq!(
+            reason(anyhow::anyhow!("disk").context(crate::metadata_policy::LimitsNotSaved)),
+            "Bremen could not save the new usage limits. Refresh to try again."
+        );
+        // Prose is never classified: text that mentions a sign-out is not one.
+        assert_eq!(
+            reason(anyhow::anyhow!("signed out; timed out; another account")),
+            "Claude Code did not return usage Bremen could read. Refresh to try again."
+        );
+        assert_eq!(
+            reason(Refusal::Plan.into()),
+            Check::new(p, "unknown")
+                .require::<()>("usage", Err(Refusal::Plan.into()))
+                .unwrap_err()
+                .to_string()
+        );
     }
 
     #[test]

@@ -139,6 +139,7 @@
 .usage-popover-name { font-size: 12px; font-weight: 500; }
 .usage-plan { font-size: 12px; font-weight: 500; padding: 1px 5px; border-radius: 4px; background: var(--soft); }
 .usage-age { font-size: 12px; color: var(--fog); }
+.usage-failure { margin: 2px 0 4px 14px; }
 .usage-refresh { width: 22px; height: 22px; display: grid; place-items: center; color: var(--fog); }
 .usage-popover-window { display: flex; align-items: center; gap: 10px; padding-left: 14px; font-size: 12px; }
 .usage-popover-label { width: 52px; flex: none; white-space: nowrap; overflow: hidden; }

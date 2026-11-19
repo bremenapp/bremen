@@ -51,7 +51,7 @@ pub(crate) fn read_usage(
     let (account, _) = protocol::account(&init)?;
     ensure!(
         account == expected_account,
-        "The Claude account changed while reading usage."
+        crate::providers::compatibility::AccountChanged(Provider::Claude)
     );
     if let Some(email) = crate::providers::account_email(&init) {
         on_account(email);

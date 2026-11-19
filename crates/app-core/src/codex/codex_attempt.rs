@@ -66,7 +66,7 @@ pub(crate) fn read_usage(
     let (account, plan) = protocol::account(&value)?;
     ensure!(
         account == expected_account,
-        "The Codex account changed while reading usage."
+        crate::providers::compatibility::AccountChanged(Provider::Codex)
     );
     let usage = wire.call("account/rateLimits/read", json!({}), metadata_event)?;
     // Screen read failures preserve the entire last snapshot, including display-only windows.
