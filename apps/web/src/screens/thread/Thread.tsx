@@ -19,7 +19,7 @@ import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
 import { QueuedView, Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
-import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, tabSpan, union, type Span } from "./window";
+import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, tabNext, tabSpan, union, type Span } from "./window";
 
 // Product decision: a task opens on its latest 40 items, each page adds 40,
 // and returning to the end keeps the latest 40 again.
@@ -204,7 +204,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
       }
     }
     // While a target waits to be reached, the rows it asked for stay.
-    if (target.current || current.ids.length === 0) return;
+    if (target.current || tabbing.current || current.ids.length === 0) return;
     const over = current.wide ? OVERSCAN : 0;
     const top = element.scrollTop - current.base;
     let next = view.following
@@ -505,13 +505,18 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
     const going = tabbing.current;
     const inner = content.current;
     if (!going || !inner) return;
-    tabbing.current = null;
-    const { indexOf } = now.current;
+    const { indexOf, span, ids } = now.current;
     const stop = controls(inner).filter((element) => {
       const index = rowSpan(element, inner, indexOf)?.start;
       return index !== undefined && (going.back ? index < going.from : index > going.from);
     });
-    (going.back ? stop.at(-1) : stop[0])?.focus();
+    const found = going.back ? stop.at(-1) : stop[0];
+    // Rows without a control: draw further, and past the loaded items the
+    // keyboard moves on beyond the thread, as Tab would have.
+    const next = tabNext(span, ids.length, going.back, found !== undefined);
+    if (typeof next === "object") return draw(next);
+    tabbing.current = null;
+    (next === "focus" ? found : controlBeside(inner, going.back))?.focus();
   };
 
   const scrolled = () => {
@@ -673,6 +678,13 @@ function editable(element: Element | null): boolean {
 
 // The controls the keyboard reaches in the drawn rows, in order.
 const controls = (column: HTMLElement) => controlsIn(column, ":scope > .entry");
+// The page's first control after the thread's rows, or its last before them.
+function controlBeside(column: HTMLElement, back: boolean): HTMLElement | undefined {
+  const outside = controlsIn(document.body).filter((element) => !column.contains(element));
+  const side = back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  const beside = outside.filter((element) => column.compareDocumentPosition(element) & side);
+  return back ? beside.at(-1) : beside[0];
+}
 
 // The item holding a node of the column, as a span of one.
 function rowSpan(node: Node | null, column: HTMLElement, indexOf: ReadonlyMap<string, number>): Span | null {

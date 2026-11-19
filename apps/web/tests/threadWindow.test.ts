@@ -58,3 +58,11 @@ test("a tip is also the element's description, and focusable when it holds the o
   assert.deepEqual(tipped("Why it failed", true), { "data-tip": "Why it failed", "aria-description": "Why it failed", tabIndex: 0 });
   assert.equal(tipped("Hint").tabIndex, undefined);
 });
+
+test("Tab keeps drawing rows without a control until one has one, and leaves the thread past the loaded items", async () => {
+  const { tabNext, TAB_ROWS } = await import("../src/screens/thread/window");
+  assert.equal(tabNext({ start: 0, end: 10 }, 40, false, true), "focus");
+  assert.deepEqual(tabNext({ start: 0, end: 10 }, 40, false, false), { start: 0, end: 10 + TAB_ROWS });
+  assert.equal(tabNext({ start: 0, end: 40 }, 40, false, false), "leave");
+  assert.equal(tabNext({ start: 0, end: 40 }, 40, true, false), "leave");
+});
