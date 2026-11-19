@@ -471,13 +471,18 @@ pub(super) fn build(
             }
             let entry = super::direct::exchange_text(call, remaining.min(CALL_BYTES));
             exchanges.push_str(&entry);
-            // The Lead has not seen this turn, so its record always travels when it fits.
-            append_record(
-                store,
-                &mut exchanges,
-                call.attempt_id,
-                remaining.saturating_sub(entry.len()),
-            )?;
+            // The Lead has not seen this turn, so its record always travels when it fits;
+            // otherwise a note says where to read it.
+            let room = remaining.saturating_sub(entry.len());
+            if !append_record(store, &mut exchanges, call.attempt_id, room)? {
+                let note = format!(
+                    "\n[Recorded work omitted; use team_history with attempt_id={}.]",
+                    call.attempt_id
+                );
+                if note.len() < room {
+                    exchanges.push_str(&note);
+                }
+            }
             exchanges_through = Some(call.attempt_id);
         }
         push("role_exchanges", exchanges);
