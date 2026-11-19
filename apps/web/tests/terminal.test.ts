@@ -168,14 +168,21 @@ test("a detached view pauses reads, and a reattached one goes on with the same s
     return { state: state("a"), offset, next_offset: offset + bytes.length, bytes, truncated: false };
   });
   const view = screen();
-  const link = new TerminalLink(1, "old", view.value, { columns: 80, rows: 24 }, send, () => false, () => attached);
+  // The view's session; the link reads only while it matches its own.
+  let viewSession = "old";
+  const link = new TerminalLink(1, "old", view.value, { columns: 80, rows: 24 }, send, () => false,
+    (session) => attached && session === viewSession);
   await link.start();
   await settle();
   attached = false;
   const before = sent.length;
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(sent.length, before, "no read while the view is detached");
+  // Reattached under a new session before the screen rejoins: no read goes out under the old one.
   attached = true;
+  viewSession = "new";
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(sent.length, before, "no read under the old session");
   output = [[106]];
   link.rejoin("new");
   await settle();

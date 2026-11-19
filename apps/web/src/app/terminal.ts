@@ -47,7 +47,8 @@ export class TerminalLink {
     private size: TerminalSize,
     private readonly send: Call = call,
     private readonly hidden: () => boolean = () => typeof document !== "undefined" && document.hidden,
-    private readonly attached: () => boolean = () => true,
+    // Whether the task's view is attached under this session; reads wait otherwise.
+    private readonly attached: (session: string) => boolean = () => true,
   ) {}
 
   async start(): Promise<void> {
@@ -133,7 +134,7 @@ export class TerminalLink {
   private async read(): Promise<void> {
     const id = this.id;
     if (this.stopped || this.reading || id === null) return;
-    if (!this.attached()) return this.later(HIDDEN_MS);
+    if (!this.attached(this.session)) return this.later(HIDDEN_MS);
     const session = this.session;
     this.reading = true;
     // Bytes being drawn hand reading back from the draw's callback.

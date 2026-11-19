@@ -798,3 +798,20 @@ test("back from a cited call outside the loaded items returns to where the reade
   pane(model).returnToPlace();
   assert.equal(host.request("thread_earlier").before_ordinal, Number.MAX_SAFE_INTEGER);
 });
+
+test("a cited call the loaded window does not hold puts the reader back at once", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (items: unknown[], more: Record<string, unknown> = {}) =>
+    ({ items, deleted: [], total: 90, head_revision: 5, has_earlier: true, queued: [], changes_revision: 0, ...more });
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: page([userItem("r", 60, "reading")]) }));
+  pane(model).readPlace = () => ({ following: false, id: "r", ordinal: 60, offset: 4 });
+  const entry = pane(model).callEntry(3);
+  await host.reply("thread_call", { ordinal: 4 });
+  await host.reply("thread_around", page([userItem("x", 4, "not the call")], { has_later: true }));
+  assert.equal(await entry, null);
+  assert.equal(host.request("thread_around").ordinal, 60);
+  await host.reply("thread_around", page([userItem("r", 60, "reading")], { has_later: true }));
+  assert.deepEqual(pane(model).thread.returnTo, { following: false, id: "r", ordinal: 60, offset: 4 });
+});

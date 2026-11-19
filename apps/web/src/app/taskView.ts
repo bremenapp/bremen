@@ -57,7 +57,8 @@ export interface TaskState {
 }
 
 let views = 0;
-// Product decision: Changes that are still being written are read again after a second.
+// Product decision: Changes still being written while no run is going are
+// read again after a second.
 const CHANGES_UPDATING_MS = 1000;
 
 export class TaskView {
@@ -80,6 +81,8 @@ export class TaskView {
   private needsReattach = false;
   private reportRevision: number | null = null;
   private changesKey: string | null = null;
+  // Set while a reattach after the window showed again is on its way.
+  private reshown = false;
   // The team copy the execution snapshot was read for; a team change reads it again.
   private executionLoaded: string | null = null;
   private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
@@ -209,38 +212,22 @@ export class TaskView {
 
   // ---- Opening, closing and the refresh schedule -----------------------------
 
-  // Opens the task's view in the core, beside the other pane's.
+  // Opens the task's view in the core, beside the other pane's. Only a new
+  // view opens; one shown again reattaches instead (reattach).
   open(prepare = false): void {
-    if (this.closed) return;
-    // A request of this pane is on its way: the view opens once it answers.
-    if (this.s.busy) {
-      this.reopen = { prepare };
-      return;
-    }
+    if (this.closed || this.s.busy) return;
     const epoch = ++this.generation;
-    this.needsReattach = false;
-    this.resetReads();
-    this.reportRevision = null;
-    this.thread = new ThreadStore();
-    this.restoringFiles = false;
-    this.rewindFailure = null;
-    this.rewindFailureCheckpoint = null;
-    this.changesKey = null;
-    this.executionMembers = new Map();
-    this.executionLoaded = null;
-    this.set({
-      historyLoading: false, connected: false, busy: true, control: null, report: null,
-      threadVersion: this.s.threadVersion + 1, workspace: null, workspaceRestore: null, blockingProblems: [], changes: null, changesError: null,
-      taskCrew: null, queued: [], taskPlan: null, chatSettings: null, servers: [],
-    });
+    this.set({ busy: true });
     const request = prepare ? requests.prepareTask(this.id) : requests.openTask(this.id);
     call(request).then(
       (value) => {
-        if (this.finished() || this.generation !== epoch || !this.live) return;
+        this.finished();
+        if (this.generation !== epoch || !this.live) return;
         this.applyView(value);
       },
       (error) => {
-        if (this.finished() || this.generation !== epoch || !this.live) return;
+        this.finished();
+        if (this.generation !== epoch || !this.live) return;
         this.failed(error);
         this.needsReattach = true;
         this.taskRefresh.finish(false);
@@ -250,16 +237,9 @@ export class TaskView {
     // The plan is read once the task's state arrives (applyState).
     if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
-  private reopen: { prepare: boolean } | null = null;
-  // A request ended. True when an open waited for it and now starts instead,
-  // so the request's reply no longer applies.
-  private finished(): boolean {
+  // A request of this pane ended.
+  private finished(): void {
     this.set({ busy: false });
-    const reopen = this.reopen;
-    if (!reopen) return false;
-    this.reopen = null;
-    this.open(reopen.prepare);
-    return true;
   }
   // A task the core opened while creating it, or after a chat was handed to a team.
   adopt(view: TaskViewReply): void {
@@ -270,17 +250,22 @@ export class TaskView {
     if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
   // The window hid: the core drops every view, so this one reattaches when shown.
+  // A page on its way no longer applies, so the history spinner goes with it.
   detach(): void {
     this.generation++;
     this.needsReattach = true;
     this.taskRefresh.needed = false;
-    this.set({ connected: false });
+    this.set({ connected: false, historyLoading: false });
   }
   // The window shows again: the view reattaches and the thread catches up from
   // its last revision instead of opening anew. Reads that backed off before
-  // the window hid start over.
+  // the window hid start over, and the files are compared again, since they
+  // may have changed outside the app meanwhile.
   reattach(): void {
+    this.reshown = true;
     this.resetReads();
+    this.changesKey = null;
+    this.changesRefresh.needed = true;
     this.requestRefresh();
     this.poll();
   }
@@ -344,7 +329,8 @@ export class TaskView {
     if (value) this.set({ report: value });
     this.reportRevision = revision ?? null;
   }
-  private applyThread(batch: ThreadBatch): void {
+  // `fresh`: the batch replaces the loaded items, as for an opened task.
+  private applyThread(batch: ThreadBatch, fresh = false): void {
     const next = batch.queued.map((q) => ({
       id: q.message_id, text: q.text ?? "", editable: q.editable === true, to: q.to_attempt ?? null,
     }));
@@ -356,7 +342,7 @@ export class TaskView {
     const delivered = this.thread.items.length > 0 && this.s.queued.length > 0
       && !next.some((q) => q.id === this.s.queued[0]!.id);
     const before = this.thread.version;
-    this.thread.apply(batch, this.thread.opened ? "changes" : "open");
+    this.thread.apply(batch, fresh || !this.thread.opened ? "open" : "changes");
     // An unchanged poll wakes no screen.
     const publish = () => this.set({
       queued: same ? this.s.queued : next,
@@ -390,10 +376,18 @@ export class TaskView {
           return;
         }
         // While a role writes, the comparison is not ready. That is no
-        // failure, and the core sends no notice once it is, so the last
-        // files stay and the read runs again after a fixed wait.
+        // failure, and the last files stay. Each such read compares the whole
+        // work folder and throws the result away, so under a run the key
+        // counts as read until the next call or command ends or the run ends
+        // (both clear it); with no run the core sends no notice, so it runs
+        // again after a fixed wait.
         if (value.updating === true) {
-          this.changesRefresh.again(CHANGES_UPDATING_MS);
+          if (this.s.control?.running === true) {
+            this.changesKey = key;
+            this.changesRefresh.finish(true);
+          } else {
+            this.changesRefresh.again(CHANGES_UPDATING_MS);
+          }
           return;
         }
         this.changesRefresh.finish(true);
@@ -464,10 +458,10 @@ export class TaskView {
       },
     ).finally(() => this.scheduleRefresh());
   }
-  private applyView(value: TaskViewReply): void {
+  private applyView(value: TaskViewReply, fresh = false): void {
     this.applyState(value.control, value.storage);
     this.applyReport(value.report, value.report_revision);
-    this.applyThread(value.thread);
+    this.applyThread(value.thread, fresh);
     this.loadExecution(value.control.session);
     // Unchanged snapshots keep the shown ones, so an idle poll wakes no screen.
     // A saved problem changes only by being fixed, so its ID and fix tell.
@@ -517,13 +511,19 @@ export class TaskView {
         if (this.generation !== epoch || !this.live) return;
         this.taskRefresh.finish(true);
         this.needsReattach = false;
-        if (this.thread.opened) {
+        // A reader away from the end keeps their items and catches up from
+        // the last applied revision. After the window was hidden, one
+        // following the end takes the latest items as an opened task does, so
+        // a long absence does not pour every change in; folds stay with their items.
+        const reshown = this.reshown;
+        this.reshown = false;
+        const place = this.readPlace();
+        if (this.thread.opened && !(reshown && place.following && !this.thread.hasLater)) {
           this.applyState(value.control, value.storage);
           this.applyReport(value.report, value.report_revision);
-          // Catch up from the last applied thread revision.
           this.taskRefresh.needed = true;
         } else {
-          this.applyView(value);
+          this.applyView(value, true);
         }
       },
       (error) => {
@@ -601,7 +601,10 @@ export class TaskView {
     ).then((shown) => {
       if (!shown) return null;
       this.returnTo ??= place;
-      return citedCalls(this.thread.items).get(attempt)?.entry ?? null;
+      const entry = citedCalls(this.thread.items).get(attempt)?.entry ?? null;
+      // The items changed but hold no such call: the reader goes back at once.
+      if (entry === null) this.returnToPlace();
+      return entry;
     });
   }
   // Back from a role conversation: the Lead conversation shows where the
@@ -677,10 +680,12 @@ export class TaskView {
     const epoch = this.generation;
     call(request).then(
       (value) => {
-        if (!this.finished() && this.generation === epoch && this.live) success(value);
+        this.finished();
+        if (this.generation === epoch && this.live) success(value);
       },
       (error) => {
-        if (this.finished() || this.generation !== epoch || !this.live) return;
+        this.finished();
+        if (this.generation !== epoch || !this.live) return;
         this.failed(error, options.formError);
         options.onFailure?.();
       },
@@ -808,7 +813,7 @@ export class TaskView {
       session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined, to,
     }))).then(
       (value) => {
-        const reopened = this.finished();
+        this.finished();
         this.app.messageDelivered(this.id);
         sent?.();
         const draftText = composedDraft ?? text;
@@ -817,7 +822,7 @@ export class TaskView {
           this.set({ draft: "" });
           if (composedDraft !== undefined) this.set({ attachments: [] });
         }
-        if (!reopened && this.generation === epoch && this.live) {
+        if (this.generation === epoch && this.live) {
           this.applyControl(value.control);
           // A window away from the end would leave the message out of it. A
           // message to a role shows under its call, which the window holds.

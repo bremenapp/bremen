@@ -91,7 +91,8 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
         write: (bytes, done) => shown.write(bytes, done),
         reset: () => shown.reset(),
         show: (value, message) => { setState(value); setError(message); },
-      }, { columns: shown.cols, rows: shown.rows }, undefined, undefined, () => view.store.state.connected);
+      }, { columns: shown.cols, rows: shown.rows }, undefined, undefined,
+        (linked) => view.store.state.connected && view.store.state.control?.session === linked);
       link.current = next;
       shown.onData((text) => next.input([...encoder.encode(text)]));
       shown.onBinary((text) => next.input(Array.from(text, (c) => c.charCodeAt(0) & 0xff)));

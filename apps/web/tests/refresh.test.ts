@@ -300,6 +300,8 @@ test("showing the window again reattaches the view and catches the thread up ins
   await host.reply("open_task", view([userItem("u1", 1, "Hello"), userItem("u2", 2, "Again")], { control: control({ session: "one" }) }));
   const thread = pane(model).thread;
   thread.opened_("u1").add("fold");
+  // The reader is partway up, away from the end.
+  pane(model).readPlace = () => ({ following: false, id: "u1", ordinal: 1, offset: 0 });
   hidden(model);
   shown(model);
   // The reattach carries a fresh full view; the thread keeps its items and folds.
@@ -316,33 +318,51 @@ test("showing the window again reattaches the view and catches the thread up ins
   assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["u1", "u2", "u3"]);
 });
 
-test("Changes still being written are asked again at a steady pace, and a run's end reads them at once", async () => {
+test("Changes a running role is writing wait for its call to end or the run to end, not a timer", async () => {
   const host = quiet(setup());
   let updating = true;
-  const at: number[] = [];
-  host.auto.diff = () => {
-    at.push(performance.now());
-    return { ...changes(), updating };
-  };
+  host.auto.diff = () => ({ ...changes(), updating });
   const model = await opened(host);
   model.openTask(1);
-  await host.reply("open_task", taskView("one", { running: true }));
-  const reads = () => host.sentCount("diff");
-  await waitFor(() => reads() === 1, "the first Changes read");
-  // Not a failure: the next asks come a second apart, not twice as far each time.
-  await waitFor(() => reads() === 3, "two more Changes reads", 3000);
-  const gaps = [at[1]! - at[0]!, at[2]! - at[1]!];
-  assert.ok(gaps.every((gap) => gap > 900 && gap < 1400), `steady asks, not a back-off: ${gaps.map(Math.round).join(", ")} ms`);
+  const running = (changesRevision: number, head: number) => view([], {
+    control: control({ session: "one", running: true }),
+    thread: { items: [], deleted: [], total: 0, head_revision: head, has_earlier: false, queued: [], changes_revision: changesRevision },
+  });
+  await host.reply("open_task", running(0, 0));
+  await waitFor(() => host.sentCount("diff") === 1, "the first Changes read");
+  // Each read compares the whole work folder; polls under the same call ask nothing.
+  for (let i = 1; i <= 3; i++) {
+    pane(model).poll();
+    await host.reply("poll", running(0, i));
+  }
+  await sleep(1200);
+  assert.equal(host.sentCount("diff"), 1);
   assert.equal(pane(model).store.state.changes, null);
+  // A call that ended moves the key on, and the read runs again.
+  pane(model).poll();
+  await host.reply("poll", running(1, 4));
+  await waitFor(() => host.sentCount("diff") === 2, "the read after a call ended");
+  // Stop's own reply ends the run: the finished card's changes are read at once.
   updating = false;
-  await waitFor(() => pane(model).store.state.changes !== null, "the written Changes");
-
-  // Stop's own reply ends the run: the finished card's changes are read again
-  // without waiting for a poll to see it.
-  const before = reads();
   pane(model).action({ kind: "cancel" });
-  await host.reply("action", { control: taskView("one").control });
-  await waitFor(() => reads() === before + 1, "the Changes read after Stop", 600);
+  await host.reply("action", { control: control({ session: "one", running: false }) });
+  await waitFor(() => host.sentCount("diff") === 3, "the Changes read after Stop");
+  await waitFor(() => pane(model).store.state.changes !== null, "the written Changes");
+});
+
+test("a read that is not ready yet runs again after its wait, and a later failure backs off from the start", async () => {
+  const { RefreshRead } = await import("../src/app/model");
+  const read = new RefreshRead();
+  read.begin();
+  const before = performance.now();
+  read.again(1000);
+  assert.equal(read.needed, true);
+  assert.equal(read.inFlight, false);
+  assert.ok(read.readyAt >= before + 1000 && read.readyAt < before + 1100);
+  read.begin();
+  const failed = performance.now();
+  read.finish(false);
+  assert.ok(read.readyAt >= failed + 500 && read.readyAt < failed + 600, "the back-off starts at half a second");
 });
 
 test("an unchanged poll keeps the shown snapshots and wakes no screen", async () => {
@@ -377,4 +397,42 @@ test("a folder's @ file list leaves once it is stale and another folder is read"
   const lists = new Map([["/old", { at: 1 }], ["/recent", { at: 20 }]]);
   dropStale(lists, 10);
   assert.deepEqual([...lists.keys()], ["/recent"]);
+});
+
+test("a reader following the end takes the latest items on showing again, keeping folds, and Changes are read anew", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([userItem("u1", 1, "Hello"), userItem("u2", 2, "Again")], { control: control({ session: "one" }) }));
+  await waitFor(() => host.sentCount("diff") === 1, "the first Changes read");
+  pane(model).thread.opened_("u2").add("fold");
+  hidden(model);
+  shown(model);
+  // The latest items replace the loaded ones in one reply; no catch-up poll pours every change in.
+  await host.reply("open_task", view([userItem("u2", 2, "Again"), userItem("u3", 3, "New", 3)], {
+    control: control({ session: "two" }),
+    thread: { items: [userItem("u2", 2, "Again"), userItem("u3", 3, "New", 3)], deleted: [], total: 3, head_revision: 3, has_earlier: true, queued: [], changes_revision: 0 },
+  }));
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["u2", "u3"]);
+  assert.ok(pane(model).thread.opened_("u2").has("fold"));
+  // The files may have changed outside the app while the window was hidden.
+  await waitFor(() => host.sentCount("diff") === 2, "the Changes read after showing again");
+});
+
+test("a page on its way when the window hides leaves no spinner, and earlier pages load again once shown", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([userItem("u5", 5, "Five")], { control: control({ session: "one" }),
+    thread: { items: [userItem("u5", 5, "Five")], deleted: [], total: 5, head_revision: 1, has_earlier: true, queued: [], changes_revision: 0 } }));
+  pane(model).earlier(40);
+  assert.equal(pane(model).store.state.historyLoading, true);
+  pane(model).readPlace = () => ({ following: false, id: "u5", ordinal: 5, offset: 0 });
+  hidden(model);
+  assert.equal(pane(model).store.state.historyLoading, false);
+  await host.reply("thread_earlier", { items: [], deleted: [], total: 5, head_revision: 1, has_earlier: true, queued: [], changes_revision: 0 });
+  shown(model);
+  await host.reply("open_task", view([], { control: control({ session: "two" }) }));
+  pane(model).earlier(40);
+  assert.equal(host.count("thread_earlier"), 1);
 });
