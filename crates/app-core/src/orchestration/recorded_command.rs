@@ -305,9 +305,7 @@ mod tests {
 
     #[test]
     fn a_long_heredoc_keeps_the_commands_after_it() {
-        let body = (0..8)
-            .map(|i| format!("text = text.replace(\"old_{i}\", \"new_{i}\")\n"))
-            .collect::<String>();
+        let body = "text = text.replace(\"old\", \"new\")\n".repeat(8);
         let line = summary(&format!(
             "python - <<PY\n{body}PY\npython -m unittest -v && git status --short"
         ));
