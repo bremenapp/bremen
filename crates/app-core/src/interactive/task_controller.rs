@@ -883,7 +883,7 @@ impl TaskController {
                     workflow_revision,
                     team,
                     ..
-                } => {
+                } if !state.recovering => {
                     let catalog = self.config.snapshot().catalog;
                     store.approve_team(self.task_id, *workflow_revision, team, &catalog)?;
                     true

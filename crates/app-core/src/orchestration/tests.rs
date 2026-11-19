@@ -1097,6 +1097,25 @@ fn stopping_at_a_limit_question_discards_the_queued_work_calls() -> Result<()> {
     assert_eq!(f.store.task(task)?.state, TaskState::Interrupted);
     Ok(())
 }
+
+#[test]
+fn a_team_approval_during_a_running_turn_says_to_wait_for_it() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    // The Lead's own turn holds the task, so no proposal is waiting.
+    f.parent()?;
+    let revision = f.store.workflow(task)?.unwrap().revision;
+    let approval = TeamApproval { roles: vec![] };
+    let error = f
+        .store
+        .approve_team(task, revision, &approval, &[])
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Approve the team once the running turn ends"
+    );
+    Ok(())
+}
 #[test]
 fn stopping_a_run_left_by_a_closed_app_discards_its_queued_work_calls() -> Result<()> {
     let mut f = Fixture::try_new()?;

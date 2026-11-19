@@ -8,7 +8,7 @@ use crate::roles::{add_member, create_role_in, current, model_execution};
 use crate::store::{self, Store};
 use crate::{
     CrewConfig, Effort, ExecutionPreferences, ModelCapabilities, ModelId, Preference,
-    RoleDefinition, RoleOverride, RoleRef, RoleRevision, RoleRun, RoleSymbol,
+    RoleDefinition, RoleOverride, RoleRef, RoleRevision, RoleRun, RoleSymbol, TaskState,
 };
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::TransactionBehavior;
@@ -387,6 +387,11 @@ impl Store {
         let task = store::task(&tx, task_id)?;
         let roles_working = store::roles_only(&tx, &task)?;
         if !roles_working {
+            // A Lead or direct turn runs, or a role is being stopped.
+            ensure!(
+                !matches!(task.state, TaskState::Running | TaskState::Stopping),
+                "Approve the team once the running turn ends"
+            );
             writable(&tx, task_id)?;
         }
         let mut flow = read(&tx, task_id)?.context("Task has no workflow")?;
