@@ -1180,6 +1180,26 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
     )?;
     assert!(task.workspace.join("result.txt").exists());
     host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    retain_fixture(
+        "BREMEN_ALONE_REWIND_FIXTURE",
+        p,
+        &format!("one role alone, task {}", task.id),
+    )
+}
+
+/// Keeps a test's isolated mock-CLI app data for exercising the built macOS
+/// app, when `variable` names a file to write the data's path to. Normal test
+/// runs remove the data on completion.
+fn retain_fixture(variable: &str, p: Project, note: &str) -> Result<()> {
+    if let Some(pointer) = std::env::var_os(variable) {
+        fs::write(pointer, p.root.path().to_string_lossy().as_bytes())?;
+        println!(
+            "Retained offline app data: {} ({note})",
+            p.root.path().display()
+        );
+        let _ = p.root.keep();
+    }
     Ok(())
 }
 
@@ -1230,8 +1250,9 @@ fn snapshot_native_replies() -> Result<(Value, Value, Value)> {
     ))
 }
 
-// BREMEN_REWIND_FIXTURE writes a pointer to retained, isolated mock-CLI app data
-// for exercising the built macOS app. Normal test runs remove it on completion.
+// BREMEN_REWIND_FIXTURE retains this team task, with a plan to comment on
+// (see retain_fixture). BREMEN_ALONE_REWIND_FIXTURE retains the task of one
+// role working alone above.
 #[test]
 fn native_rewind_role_footer_survives_reopen() -> Result<()> {
     let (p, mut host) = fixture()?;
@@ -1327,19 +1348,20 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
         fs::read_to_string(task.workspace.join("result.html"))?,
         "<!doctype html><title>Offline draft</title><h1>Offline rewind check</h1>\n"
     );
+    let plan: app_core::TaskPlan = serde_json::from_value(json!({
+        "goal":"Check the rewind offline",
+        "items":[{"id":"write","text":"Write result.html","done":true,"role_id":"Coding"},
+            {"id":"review","text":"Review the change","done":false,"role_id":"Review"}],
+        "decisions":[{"text":"Keep the page static","source_role_id":"Coding"}]
+    }))?;
+    host.store.save_task_plan(task.id, &plan)?;
     host.dispatch(Request::Shutdown {})?;
     drop(host);
-    if let Some(pointer) = std::env::var_os("BREMEN_REWIND_FIXTURE") {
-        fs::write(pointer, p.root.path().to_string_lossy().as_bytes())?;
-        println!(
-            "Retained offline app data: {} (task {}, call {})",
-            p.root.path().display(),
-            task.id,
-            attempt.id
-        );
-        let _ = p.root.keep();
-    }
-    Ok(())
+    retain_fixture(
+        "BREMEN_REWIND_FIXTURE",
+        p,
+        &format!("team task {}, call {}", task.id, attempt.id),
+    )
 }
 
 /// A saved role other than the Lead, with its model chosen.
