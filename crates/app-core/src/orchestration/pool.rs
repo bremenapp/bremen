@@ -260,6 +260,9 @@ impl<'a, H: Host> Pool<'a, H> {
                 let report = format!("{role} could not start: {error:#}");
                 if error.is::<crate::policy::QuotaLimitReached>() {
                     self.limit(error, request);
+                } else if error.is::<store::WorkspaceChanged>() {
+                    // The user decides about files changed outside the task.
+                    self.error.get_or_insert((error, None));
                 }
                 if flow.calls.len() > before {
                     if let Some(call) = flow.calls.last_mut() {
@@ -699,9 +702,10 @@ impl<'a, H: Host> Pool<'a, H> {
                         let message = format!("Started {role} (attempt_id={id}). {STARTED}");
                         live.session.role_result(&call.receipt, &message, true)
                     }
-                    // The user answers the limit question before the Lead
-                    // goes on; its turn ends on its own, so its session stays.
-                    Err(report) if matches!(self.error, Some((_, Some(_)))) => {
+                    // The user answers a limit question or decides about the
+                    // changed files before the Lead goes on; its turn ends on
+                    // its own, so its session stays.
+                    Err(report) if self.error.is_some() => {
                         live.stopping = true;
                         live.session.pause_for_question(&call.receipt, &report)
                     }

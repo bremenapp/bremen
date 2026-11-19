@@ -1115,8 +1115,8 @@ fn a_lead_runs_again_after_its_failed_run_is_confirmed_stopped() -> Result<()> {
         )?;
         ensure!(stop.confirmed(), "{which:?}");
         ensure!(
-            p.store.handoff(p.task.id)?.checkpoint.map(|c| c.id) != before,
-            "{which:?}: the confirmed stop saves a newer checkpoint"
+            p.store.handoff(p.task.id)?.checkpoint.map(|c| c.id) == before,
+            "{which:?}: only a writer's end moves the checkpoint; the Lead reads"
         );
         let status = models.advance(&mut p, &mut Host::new())?;
         assert_eq!(status, flow::Status::Completed, "{which:?}");
@@ -3275,5 +3275,94 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
         .unwrap()
         .iter()
         .any(|m| m["role_id"] == design.id));
+    Ok(())
+}
+
+#[test]
+fn outside_edits_during_a_lead_turn_wait_for_use_current_files() -> Result<()> {
+    use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
+    for which in PROVIDERS {
+        // A read role called after the edit, and a Lead turn that just ends.
+        for role_call in [true, false] {
+            let case = format!("{which:?}, role call {role_call}");
+            let mut p = Project::try_new()?;
+            let models = setup(&mut p, &[which])?;
+            start(
+                &mut p,
+                request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+                &[],
+            )?;
+            let original = p
+                .store
+                .handoff(p.task.id)?
+                .checkpoint
+                .context("checkpoint")?
+                .id;
+            let edit = json!({"path": p.workspace.join("external.txt"), "content": "User edit"});
+            let first = if role_call {
+                json!({"outside_edit":edit,"calls":[call(&p,"verification","review")],"text":"Dispatched"})
+            } else {
+                json!({"outside_edit":edit,"text":"What next?"})
+            };
+            script(
+                &p,
+                which,
+                json!({
+                    "orchestrator":[first,{"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
+                    "verification":[{"text":"Reviewed"}]
+                }),
+            )?;
+            let status = models.advance(&mut p, &mut Host::new());
+            if !role_call {
+                ensure!(
+                    matches!(status, Ok(flow::Status::AwaitingInput(_))),
+                    "{case}: {status:?}"
+                );
+                p.store.send_message(p.task.id, "next", "Continue")?;
+                ensure!(
+                    models.advance(&mut p, &mut Host::new()).is_err(),
+                    "{case}: the message must wait for the user's decision"
+                );
+            } else {
+                ensure!(
+                    matches!(status, Ok(flow::Status::Paused(_))),
+                    "{case}: {status:?}"
+                );
+            }
+            let paused = p.store.workflow(p.task.id)?.unwrap();
+            ensure!(
+                paused.workspace_conflict == Some(original),
+                "{case}: the edit stays against the checkpoint before the Lead turn"
+            );
+            let report = p.store.report(p.task.id)?;
+            ensure!(report.attempts.len() == 1, "{case}: only the Lead ran");
+            let mut runtime = TaskRuntime::try_new(
+                &p.db,
+                RuntimeConfig {
+                    clients: vec![],
+                    catalog: models.catalog.clone(),
+                    policy: models.policy.clone(),
+                },
+            )?;
+            let mut controller = runtime.open_task(p.task.id)?;
+            let snapshot = controller.snapshot()?;
+            controller.apply(Action::ReconcileWorkspace {
+                session: snapshot.session,
+                revision: snapshot.revision,
+                workflow_revision: snapshot.workflow_revision,
+                checkpoint: snapshot.workspace_conflict.unwrap(),
+            })?;
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::Completed,
+                "{case}"
+            );
+            assert_eq!(
+                fs::read_to_string(p.workspace.join("external.txt"))?,
+                "User edit",
+                "{case}"
+            );
+        }
+    }
     Ok(())
 }
