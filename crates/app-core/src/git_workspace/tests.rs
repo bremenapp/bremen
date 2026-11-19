@@ -355,33 +355,6 @@ fn source_summary_respects_source_eol_and_filemode_settings() {
 }
 
 #[test]
-fn source_summary_names_the_filters_a_worktree_will_not_run() {
-    let p = Project::new();
-    let filters = |p: &Project| {
-        p.store
-            .git_source_summary(&p.source)
-            .unwrap()
-            .unwrap()
-            .filters
-    };
-    // Configured for the user's Git, but no file uses it yet.
-    p.git(&["config", "filter.lfs.smudge", "cat"]);
-    p.git(&["config", "filter.lfs.clean", "cat"]);
-    p.git(&["config", "filter.lfs.required", "true"]);
-    assert!(filters(&p).is_empty());
-    fs::create_dir(p.source.join("assets")).unwrap();
-    fs::write(
-        p.source.join("assets/.gitattributes"),
-        "*.bin filter=lfs diff=lfs -text\n*.key filter=unknown\n",
-    )
-    .unwrap();
-    p.git(&["add", "."]);
-    p.git(&["commit", "--quiet", "-m", "attributes"]);
-    // A filter no configuration defines runs nowhere, so it changes nothing.
-    assert_eq!(filters(&p), ["lfs"]);
-}
-
-#[test]
 fn source_summary_never_executes_configured_filters() {
     let p = Project::new();
     fs::write(p.source.join(".gitattributes"), "tracked.txt filter=trap\n").unwrap();

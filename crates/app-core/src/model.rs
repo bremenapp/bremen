@@ -191,11 +191,6 @@ pub struct GitSourceSummary {
     pub branches: Vec<GitBranch>,
     pub truncated: bool,
     pub uncommitted: usize,
-    /// Git filters the project's `.gitattributes` files name and the user's
-    /// Git runs, such as `lfs`. A task worktree holds their files as stored,
-    /// because the app never runs a filter. A hint, not a guarantee.
-    #[serde(default)]
-    pub filters: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
