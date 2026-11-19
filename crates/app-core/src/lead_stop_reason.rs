@@ -55,7 +55,9 @@ impl LeadStopReason {
             FailureCause::SignedOut => Self::SignedOut,
             FailureCause::Disconnected => Self::Disconnected,
             FailureCause::Unresponsive => Self::Unresponsive,
-            FailureCause::Refused(_) | FailureCause::Unverified => Self::Other,
+            FailureCause::Refused(_) | FailureCause::NotStarted | FailureCause::Unverified => {
+                Self::Other
+            }
         }
     }
 }
