@@ -178,7 +178,11 @@
    thread and its message box keep 30pt on the right so text clears the outline's ticks. */
 .task-center { container-type: inline-size; min-width: 380px; --column-margin: max(28px, (100cqw - 680px) / 2); }
 @container (max-width: 560px) { .thread-column, .task-bottom-column { --column-margin: 18px; } }
-.thread { position: relative; flex: 1; min-height: 0; }
+/* A role conversation lies over the Lead conversation, which keeps its size
+   and scroll underneath. */
+.thread-stack { position: relative; flex: 1; min-height: 0; }
+.thread { position: absolute; inset: 0; }
+.thread.covered { visibility: hidden; }
 /* The scroller fills its thread box, so its own size never depends on the rows. */
 .thread-scroll { position: absolute; inset: 0; overflow-y: auto; contain: strict; transition: opacity var(--quick) ease-out; }
 /* Product decision: spacing moves in 4pt steps and is wider between pieces than

@@ -9,6 +9,7 @@ import { showPaneTab, togglePane, toggleTerminal } from "./app/pane";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { dropTarget, focusMessageBox, markDropTarget } from "./ui/dropTarget";
+import { watchAnnouncements } from "./ui/announce";
 import { watchTips } from "./ui/tips";
 import { watchTitleBar } from "./ui/titleBar";
 import "./ui/theme.css";
@@ -141,6 +142,7 @@ async function tell(title: string, message: string): Promise<void> {
 }
 
 watchTips();
+watchAnnouncements();
 void loadSidebarChoices();
 const root = document.getElementById("app");
 if (root) render(<App model={model} />, root);

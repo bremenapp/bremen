@@ -40,3 +40,10 @@ test("a server shows the address a person opens", () => {
   assert.equal(serverEndpoints([{ address: "0.0.0.0", port: 3000 }, { address: "::", port: 3000 }]), "localhost:3000");
   assert.equal(serverEndpoints([{ address: "fe80::1", port: 80 }, { address: "10.0.0.2", port: 81 }]), "[fe80::1]:80, 10.0.0.2:81");
 });
+
+test("usage was last read when its newest window was", async () => {
+  const { observedAt } = await import("../src/app/format");
+  assert.equal(observedAt(undefined), null);
+  assert.equal(observedAt({ windows: [] }), null);
+  assert.equal(observedAt({ windows: [{ observed_ms: 5 }, { observed_ms: 9 }] }), 9);
+});

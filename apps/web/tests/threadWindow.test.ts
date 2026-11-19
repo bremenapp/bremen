@@ -42,3 +42,27 @@ test("an opening thread draws the rows that fill its last screen", () => {
   assert.deepEqual(lastSpan(tops, 401), { start: 1, end: 4 });
   assert.deepEqual(union({ start: 2, end: 3 }, { start: 1, end: 2 }), { start: 1, end: 3 });
 });
+
+test("Tab past the drawn rows draws a few more on that side, up to the loaded items' ends", async () => {
+  const { tabSpan, TAB_ROWS } = await import("../src/screens/thread/window");
+  assert.deepEqual(tabSpan({ start: 10, end: 20 }, 40, false), { start: 10, end: 20 + TAB_ROWS });
+  assert.deepEqual(tabSpan({ start: 10, end: 39 }, 40, false), { start: 10, end: 40 });
+  assert.equal(tabSpan({ start: 10, end: 40 }, 40, false), null);
+  assert.deepEqual(tabSpan({ start: 2, end: 20 }, 40, true), { start: 0, end: 20 });
+  assert.equal(tabSpan({ start: 0, end: 20 }, 40, true), null);
+});
+
+test("a tip is also the element's description, and focusable when it holds the only copy of a fact", async () => {
+  const { tipped } = await import("../src/ui/tips");
+  assert.deepEqual(tipped(null), {});
+  assert.deepEqual(tipped("Why it failed", true), { "data-tip": "Why it failed", "aria-description": "Why it failed", tabIndex: 0 });
+  assert.equal(tipped("Hint").tabIndex, undefined);
+});
+
+test("Tab keeps drawing rows without a control until one has one, and leaves the thread past the loaded items", async () => {
+  const { tabNext, TAB_ROWS } = await import("../src/screens/thread/window");
+  assert.equal(tabNext({ start: 0, end: 10 }, 40, false, true), "focus");
+  assert.deepEqual(tabNext({ start: 0, end: 10 }, 40, false, false), { start: 0, end: 10 + TAB_ROWS });
+  assert.equal(tabNext({ start: 0, end: 40 }, 40, false, false), "leave");
+  assert.equal(tabNext({ start: 0, end: 40 }, 40, true, false), "leave");
+});

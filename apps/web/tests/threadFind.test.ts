@@ -79,3 +79,14 @@ test("two panes light their own matches and closing one leaves the other's", () 
   assert.equal(page.get("find")!.size, 0);
   assert.equal(page.get("find-now")!.size, 0);
 });
+
+test("a waiting new query stays new when the saved items change and find searches again", async () => {
+  const { queueSearch } = await import("../src/screens/thread/FindBar");
+  const typed = queueSearch(null, true, "ab", false);
+  assert.deepEqual(queueSearch(typed, true, "ab", true), { text: "ab", again: false });
+  assert.deepEqual(queueSearch(queueSearch(null, true, "ab", true), true, "ab", true), { text: "ab", again: true });
+  assert.deepEqual(queueSearch(queueSearch(null, true, "a", true), true, "abc", false), { text: "abc", again: false });
+  // A new query is running when the saved items change: the search again stays new.
+  assert.deepEqual(queueSearch(null, false, "abc", true), { text: "abc", again: false });
+  assert.deepEqual(queueSearch(null, true, "abc", true), { text: "abc", again: true });
+});
