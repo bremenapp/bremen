@@ -409,8 +409,8 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   useEffect(() => {
     if (task?.prepared === false || task?.status?.kind === "stopped") model.loadWorkspaceRetry(id);
   }, [task?.status?.kind, s.creation?.state]);
-  const limit = control?.limit_question;
-  const waitingUntil = control?.waiting_until ?? (limit?.waiting ? limit.resets_ms : null);
+  const limit = control?.waiting_limit ?? control?.limit_question;
+  const waitingUntil = control?.waiting_until ?? null;
   const provider = limit?.model.provider ?? view.chatModel()?.provider ?? null;
   const providerName = provider ? providers.name(provider) : "Lead";
   const span = limit ? limitWindow(s.home?.usage ?? [], limit) : null;

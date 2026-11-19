@@ -126,7 +126,10 @@ pub struct Snapshot {
     pub awaiting_team: bool,
     pub next_instruction: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
+    /// Nil while the task waits for the reset; `waiting_limit` carries it then.
     pub limit_question: Option<crate::LimitQuestion>,
+    /// The limit a waiting task waits on, so the wait can name its model and window.
+    pub waiting_limit: Option<crate::LimitQuestion>,
     pub native_plan: Option<crate::NativePlan>,
     pub pending_messages: usize,
     pub pull_requests: Vec<PullRequestObservation>,
@@ -547,6 +550,7 @@ impl TaskController {
                 None
             },
             question,
+            waiting_limit: limit.clone().filter(|question| question.waiting),
             limit_question: limit.filter(|question| !question.waiting),
             native_plan: if state.running && !state.recovering {
                 crate::native_plan::native_plan(&store.db, &flow)?
