@@ -63,6 +63,14 @@ export class ThreadStore {
     const last = this.order.at(-1);
     return last === undefined ? undefined : this.entries.get(last)?.ordinal;
   }
+  // Opens a fold from outside its row, as find does: a new set, so the row,
+  // which redraws on its own toggles only, redraws for this one too.
+  open(id: string, fold: string): boolean {
+    const opened = this.opened_(id);
+    if (opened.has(fold)) return false;
+    this.states.set(id, new Set([...opened, fold]));
+    return true;
+  }
   opened_(id: string): Set<string> {
     let value = this.states.get(id);
     if (!value) {

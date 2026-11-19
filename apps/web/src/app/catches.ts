@@ -74,12 +74,17 @@ export function drawsItem(entry: TrunkEntry, previous: TrunkEntry | undefined): 
 export type MatchRow = { readonly row: string; readonly fold: string | null };
 export function matchRows(items: readonly TrunkEntry[], caught: ReadonlyMap<string, Catch>): Map<string, MatchRow> {
   const rows = new Map<string, MatchRow>();
+  const folded = new Map<string, string>();
+  for (const [review, c] of caught) {
+    for (const id of c.loop?.ids ?? []) {
+      folded.set(id, review);
+      rows.set(id, { row: id, fold: review });
+    }
+  }
+  // A left-out line's call may itself sit in a fold.
   items.forEach((entry, index) => {
     const previous = items[index - 1];
-    if (previous && !drawsItem(entry, previous)) rows.set(entry.id, { row: previous.id, fold: null });
+    if (previous && !drawsItem(entry, previous)) rows.set(entry.id, { row: previous.id, fold: folded.get(previous.id) ?? null });
   });
-  for (const [review, c] of caught) {
-    for (const id of c.loop?.ids ?? []) rows.set(id, { row: id, fold: review });
-  }
   return rows;
 }

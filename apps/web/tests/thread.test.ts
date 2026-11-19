@@ -215,3 +215,12 @@ test("a role call's line counts the answers its requests got, direct replies inc
     "Allowed 1 request · Answered 2 questions · Skipped 1 · Declined 1");
   assert.equal(approvalSummary(branch([answer("a", "skipped", true)])), "Skipped 1 question");
 });
+
+test("a fold opened from outside its row gives the row a new set, so the row redraws", () => {
+  const thread = new ThreadStore();
+  const before = thread.opened_("review");
+  assert.equal(thread.open("review", "loop"), true);
+  assert.notEqual(thread.opened_("review"), before);
+  assert.ok(thread.opened_("review").has("loop"));
+  assert.equal(thread.open("review", "loop"), false, "already open");
+});

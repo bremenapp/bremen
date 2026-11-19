@@ -297,10 +297,8 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
     const shown = shownIn.current.get(id);
     target.current = { id: shown?.row ?? id, by: "find" };
     painted.current = "";
-    const fold = shown?.fold != null ? task.thread.opened_(shown.fold) : null;
-    if (fold && !fold.has(LOOP)) {
+    if (shown?.fold != null && task.thread.open(shown.fold, LOOP)) {
       // The fold's rows join on the next render, which reaches the target.
-      fold.add(LOOP);
       refold();
       return;
     }

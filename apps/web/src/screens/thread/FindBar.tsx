@@ -103,12 +103,13 @@ export class FindMatches {
   }
 }
 
-// A search asked for while one runs waits, and a later ask takes its place.
-// A search again of the same words (the saved items changed) keeps the
-// current match; it never turns a waiting new query into one, which would
-// leave the new query short of moving to its latest match.
-export function queueSearch(waiting: { text: string; again: boolean } | null, text: string, again: boolean): { text: string; again: boolean } {
-  return { text, again: again && (waiting?.again ?? true) };
+// A search asked for while one runs waits, and a later ask takes its place;
+// the running one's reply then no longer applies. A search again of the same
+// words (the saved items changed) keeps the current match, but it never turns
+// a new query, waiting or running, into one: that query would stay short of
+// moving to its latest match.
+export function queueSearch(waiting: { text: string; again: boolean } | null, runningAgain: boolean, text: string, again: boolean): { text: string; again: boolean } {
+  return { text, again: again && (waiting?.again ?? runningAgain) };
 }
 
 function textRanges(row: HTMLElement, words: string): Range[] {
@@ -144,6 +145,8 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   // returns, and replies to older searches no longer apply.
   const searches = useRef(0);
   const running = useRef(false);
+  // Whether the running search is a search again of the same words.
+  const runningAgain = useRef(false);
   const waiting = useRef<{ text: string; again: boolean } | null>(null);
   // Pages loading change what is shown, not what is saved; only the saved
   // items' revision asks for a new count.
@@ -170,10 +173,11 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
       return show(false);
     }
     if (running.current) {
-      waiting.current = queueSearch(waiting.current, text, again);
+      waiting.current = queueSearch(waiting.current, runningAgain.current, text, again);
       return;
     }
     running.current = true;
+    runningAgain.current = again;
     const next = () => {
       running.current = false;
       const queued = waiting.current;

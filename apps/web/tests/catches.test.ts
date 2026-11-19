@@ -38,4 +38,7 @@ test("find shows a match in a left-out problem line in the failed call's row, an
   assert.deepEqual(rows.get("problem"), { row: "call", fold: null });
   assert.deepEqual(rows.get("fix"), { row: "fix", fold: "review" });
   assert.equal(rows.get("call"), undefined);
+  // A failed call inside a fold: its left-out problem line opens that fold too.
+  const inside = matchRows(items, new Map([["review", { problems: [], loop: { ids: ["call", "fix"], calls: 2 } }]]));
+  assert.deepEqual(inside.get("problem"), { row: "call", fold: "review" });
 });
