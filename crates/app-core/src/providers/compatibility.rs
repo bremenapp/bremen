@@ -607,10 +607,16 @@ mod tests {
             p.signed_out()
         );
         assert_eq!(reason(AccountChanged(p).into()), p.changed_account());
-        assert_eq!(
-            reason(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
-            "Claude Code stopped responding while reading usage. Refresh to try again."
-        );
+        for stalled in [
+            std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+            anyhow::Error::new(crate::LeadStopReason::Unresponsive),
+        ] {
+            assert!(connection_stalled(&stalled));
+            assert_eq!(
+                reason(stalled),
+                "Claude Code stopped responding while reading usage. Refresh to try again."
+            );
+        }
         assert_eq!(
             reason(anyhow::anyhow!("disk").context(crate::metadata_policy::LimitsNotSaved)),
             "Bremen could not save the new usage limits. Refresh to try again."
