@@ -554,6 +554,7 @@ for line in sys.stdin:
         if mode() == 'crew-tools':
             import crew_fixture
             plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,p['input'])
+            crew_fixture.leave_process(root,plan)
             if plan.get('rate_event'):
                 notify('account/rateLimits/updated', {'rateLimits':plan['rate_event']})
             elif plan.get('command'):
