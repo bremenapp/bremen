@@ -25,18 +25,22 @@ function theme(): ITheme {
   const ink = token("--ink");
   const night = dark?.matches === true;
   const ansi = night
-    ? { black: "#5A5B5F", red: "#E8503A", green: "#52C985", yellow: "#D9B26B", blue: "#6AA0F0", magenta: "#A371F7", cyan: "#5BBFC7", white: "#ECECEA" }
-    : { black: "#18191C", red: "#C8321A", green: "#2F8F5B", yellow: "#A2742A", blue: "#2F6FBF", magenta: "#7A5AC8", cyan: "#2A8A93", white: "#8A8B8E" };
+    ? { black: "#5A5B5F", yellow: "#D9B26B", blue: "#6AA0F0", magenta: "#A371F7", cyan: "#5BBFC7", white: "#ECECEA" }
+    : { black: "#18191C", yellow: "#A2742A", blue: "#2F6FBF", magenta: "#7A5AC8", cyan: "#2A8A93", white: "#8A8B8E" };
+  const red = token("--red");
+  const green = token("--added");
   return {
     background: token("--sheet"),
     foreground: ink,
     cursor: ink,
     cursorAccent: token("--sheet"),
     selectionBackground: `${ink}33`,
+    red,
+    green,
     ...ansi,
     brightBlack: night ? "#8A8B8E" : "#6B7079",
-    brightRed: ansi.red,
-    brightGreen: ansi.green,
+    brightRed: red,
+    brightGreen: green,
     brightYellow: ansi.yellow,
     brightBlue: ansi.blue,
     brightMagenta: ansi.magenta,
