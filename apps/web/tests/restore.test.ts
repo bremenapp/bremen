@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles } from "../src/app/attemptFiles";
-import { restoreAction, restoreFailed, restoreText } from "../src/app/model";
+import { restoreAction, restoreFailed, restoreText, rewindReasonMessage } from "../src/app/model";
 import type { WorkspaceRestoreStatus } from "../src/native/types";
 import { control, view, waitFor } from "./support/shell";
 import { opened, quiet, setup, type Model, pane } from "./support/app";
@@ -143,6 +143,39 @@ test("files can be rewound only in an idle task's own worktree, and the line off
   await host.reply("poll", restoreView(receipt("undo")));
   assert.equal(action(model), null);
   assert.notEqual(notice(model), null);
+});
+
+test("a reason for the rewind goes to the Lead as one message naming the rewound call, once", async () => {
+  const applied = receipt() as unknown as WorkspaceRestoreStatus;
+  assert.equal(rewindReasonMessage(applied, "  Wrong approach.\nUse a tokenizer.  "),
+    "Why I rewound the files to before Coding's call 2:\n\nWrong approach.\nUse a tokenizer.");
+  const { host, model } = await rewindModel();
+  assert.equal(pane(model).canExplainRewind(), false, "No rewind, no reason");
+  // An undone or unfinished rewind, one a run already followed, and a Lead's sheet take no reason.
+  const refused: [unknown, Record<string, unknown>][] = [
+    [receipt("undo"), {}],
+    [receipt("restore", { applied: false, error: "Restore failed" }), {}],
+    [receipt("restore", { started: true }), {}],
+    [receipt(), { question: "Which one?", question_options: [{ label: "A", description: "", recommended: false }] }],
+  ];
+  for (const [status, extra] of refused) {
+    pane(model).poll();
+    await host.reply("poll", view([], { ...restoreView(status), control: control({ session: "rewind", running: false, ...extra }) }));
+    assert.equal(pane(model).canExplainRewind(), false);
+    const sent = host.sentCount("action");
+    pane(model).explainRewind("Wrong approach", () => assert.fail("must not send"));
+    assert.equal(host.sentCount("action"), sent);
+  }
+  pane(model).poll();
+  await host.reply("poll", restoreView(receipt()));
+  assert.equal(pane(model).canExplainRewind(), true);
+  let done = 0;
+  pane(model).explainRewind("Wrong approach", () => done++);
+  const message = actionOf(host.request("action"));
+  assert.deepEqual([message.action, message.text], ["message", "Why I rewound the files to before Coding's call 2:\n\nWrong approach"]);
+  await host.reply("action", { control: control({ session: "rewind" }) });
+  await waitFor(() => done === 1, "the reason's delivery");
+  assert.equal(pane(model).canExplainRewind(), false, "One rewind takes one reason");
 });
 
 test("a successful line hides once execution starts, and stays hidden after reopening", async () => {

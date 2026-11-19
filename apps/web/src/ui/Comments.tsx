@@ -1,5 +1,6 @@
 // A comment for the Lead that waits to be sent, and the box that writes one:
-// on a diff's lines or on a row of the plan. `label` says what it points at.
+// on a diff's lines, on a row of the plan, or as the reason for a rewind.
+// `label` says what it points at.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { sendsOnReturn } from "./sendsOnReturn";
 
@@ -18,8 +19,8 @@ export function CommentCard({ label, text, edit, remove }: { label: string; text
 }
 
 // Return adds the comment, Shift-Return starts a new line and Escape cancels.
-export function CommentEditor({ initial = "", label, save, cancel }: {
-  initial?: string; label: string; save: (text: string) => void; cancel: () => void;
+export function CommentEditor({ initial = "", label, save, cancel, placeholder = "Comment for the Lead", action = initial ? "Save" : "Add Comment" }: {
+  initial?: string; label: string; save: (text: string) => void; cancel: () => void; placeholder?: string; action?: string;
 }) {
   const [text, setText] = useState(initial);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -40,12 +41,12 @@ export function CommentEditor({ initial = "", label, save, cancel }: {
   return (
     <div class="comment-card editing">
       <div class="comment-card-head"><span class="comment-card-label">{label}</span></div>
-      <textarea ref={field} class="text-field comment-card-field" rows={2} value={text} placeholder="Comment for the Lead"
+      <textarea ref={field} class="text-field comment-card-field" rows={2} value={text} placeholder={placeholder}
         onInput={(event) => setText(event.currentTarget.value)}
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }} />
       <div class="dialog-buttons">
         <button type="button" class="dialog-button secondary" onClick={cancel}>Cancel</button>
-        <button type="button" class="dialog-button primary" disabled={!ready} onClick={submit}>{initial ? "Save" : "Add Comment"}</button>
+        <button type="button" class="dialog-button primary" disabled={!ready} onClick={submit}>{action}</button>
       </div>
     </div>
   );

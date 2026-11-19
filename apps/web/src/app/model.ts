@@ -1349,6 +1349,12 @@ export function restoreText(status: WorkspaceRestoreStatus): string {
   if (status.checkpoint.workspace_snapshot?.phase === "undo") return `Rewind ${point} undone`;
   return `Files rewound ${point}${calls}`;
 }
+// The user's reason for a rewind, as the message the Lead reads in the same
+// input as Bremen's own notice of that rewind.
+export function rewindReasonMessage(status: WorkspaceRestoreStatus, reason: string): string {
+  const attempt = status.checkpoint.workspace_snapshot?.restore?.attempt_id;
+  return `Why I rewound the files to before ${status.role}'s call ${attempt}:\n\n${reason.trim()}`;
+}
 // A window past its reset time has started over: until the next read, the
 // figure saved before the reset would overstate it, so it reads as empty.
 function restarted(usage: ProviderUsage, now: number): ProviderUsage {

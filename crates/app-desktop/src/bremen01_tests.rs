@@ -1133,7 +1133,8 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
         Action::Message {
             session: restored.session,
             message_id: "after-restore".into(),
-            text: "Continue".into(),
+            // The screen sends the user's reason for a rewind as this message.
+            text: "Why I rewound the files:\n\nUse another file.".into(),
             reply_to: None,
             to_attempt: None,
         },
@@ -1141,10 +1142,14 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
     approve_fixture_file(&mut host)?;
     let resumed = wait(&host, |s| !s.running)?;
     assert!(resumed.workspace_conflict.is_none());
+    // One input carries both the reason and Bremen's notice of the rewind.
     assert!(
-        fs::read_to_string(p.root.path().join("codex/native-turns"))?.contains(
-            "[Bremen workspace restore] Restored files to the state before the Lead call"
-        )
+        fs::read_to_string(p.root.path().join("codex/native-turns"))?
+            .lines()
+            .any(|turn| turn.contains("Use another file.")
+                && turn.contains(
+                    "[Bremen workspace restore] Restored files to the state before the Lead call"
+                ))
     );
     let snapshots = host.dispatch(Request::AttemptSnapshots {
         task_id: task.id,

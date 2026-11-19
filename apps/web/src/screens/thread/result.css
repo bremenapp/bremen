@@ -18,4 +18,6 @@
 .changed-more { min-height: 32px; font-size: 12px; color: var(--quiet); }
 /* In the text column, as the card above it is. */
 .restore-line { padding-left: 40px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--quiet); }
+/* Product decision: the reason box is as wide as the changed-files card above the line. */
+.result .comment-card { margin-left: 40px; max-width: 560px; }
 .restore-action { height: 24px; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--ink); }

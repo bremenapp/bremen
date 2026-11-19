@@ -1,15 +1,18 @@
 // What the work produced, under the Lead's last message: its pull requests and
 // the changed files with their branch, drawn as every changed-file list is. A
 // file opens its diff and stays marked while it shows; the header opens
-// Changes, where Finder and Terminal are. Below them, a rewind's state.
+// Changes, where Finder and Terminal are. Below them, a rewind's state, where
+// the user can tell the Lead why they rewound.
 import { lineCounts } from "../../app/diff";
 import { restoreAction, restoreFailed, restoreText } from "../../app/model";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
+import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { FileChange, TaskPullRequest } from "../../native/types";
 import { Button, Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
+import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { tipped } from "../../ui/tips";
 
@@ -101,8 +104,11 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   useCanAct(task);
   const failure = task.rewindFailure;
   const status = task.workspaceRestoreNotice(s);
+  // The rewind a reason is being written for, by its checkpoint.
+  const [explaining, setExplaining] = useState<number | null>(null);
   if (!task.restoringFiles && !failure && !status) return null;
   const enabled = task.canRestoreFiles(s);
+  const explains = !task.restoringFiles && !failure && status !== null && task.canExplainRewind(s);
   let body;
   if (task.restoringFiles) {
     body = <><Spinner size={10} color="var(--quiet)" /><span>Restoring files…</span></>;
@@ -125,8 +131,20 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
         {action && s.control?.running !== true ? (
           <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</Button>
         ) : null}
+        {explains && explaining !== status.checkpoint.id ? (
+          <Button tactile="ghost" class="restore-action" tip="Tell the Lead why you rewound"
+            onClick={() => setExplaining(status.checkpoint.id)}>Add reason</Button>
+        ) : null}
       </>
     );
   }
-  return <div class="restore-line">{body}</div>;
+  return (
+    <>
+      <div class="restore-line">{body}</div>
+      {explains && explaining === status.checkpoint.id ? (
+        <CommentEditor label="Why you rewound" placeholder="Reason for the Lead" action="Send to Lead"
+          cancel={() => setExplaining(null)} save={(text) => task.explainRewind(text, () => setExplaining(null))} />
+      ) : null}
+    </>
+  );
 }

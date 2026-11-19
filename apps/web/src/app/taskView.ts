@@ -15,7 +15,7 @@ import type {
 import { effortForModel } from "./effort";
 import { sameModel } from "./format";
 import {
-  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, showFailure,
+  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
 import { newPanel, type Panel, type PanelState } from "./pane";
@@ -87,6 +87,8 @@ export class TaskView {
   private executionLoaded: string | null = null;
   private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
   private rewindFailureCheckpoint: number | null = null;
+  // The rewind whose reason went to the Lead, by its checkpoint.
+  private explainedRewind: number | null = null;
   private chatSettingsLoading = false;
   // Counts thread updates, so a move that waits for its first frame never
   // publishes over a newer update.
@@ -852,6 +854,22 @@ export class TaskView {
   }
   rewindFiles(attempt: number, role: string, checkpoint: number): void {
     this.restoreFiles(attempt, role, checkpoint, null);
+  }
+  // Why the user rewound: an ordinary message, like diff comments, that the
+  // core hands the Lead together with its notice of the rewind. A rewind that
+  // took and no run has followed takes one reason.
+  canExplainRewind(state = this.s): boolean {
+    const status = this.workspaceRestoreNotice(state);
+    return status !== null && !restoreFailed(status) && status.checkpoint.workspace_snapshot?.phase === "restore"
+      && status.checkpoint.id !== this.explainedRewind && this.canSendReview(state);
+  }
+  explainRewind(reason: string, sent: () => void): void {
+    const status = this.s.workspaceRestore;
+    if (!status || !this.canExplainRewind()) return;
+    this.sendReview(rewindReasonMessage(status, reason), () => {
+      this.explainedRewind = status.checkpoint.id;
+      sent();
+    });
   }
   recoverFiles(): void {
     const failure = this.rewindFailure;
