@@ -156,3 +156,41 @@ test("a pane moving to another task shows its terminal only where it was shown",
   assert.equal(newPanel(first.state, true).state.terminal, true);
   assert.equal(newPanel(first.state, false).state.open, first.state.open);
 });
+
+test("a detached view pauses reads, and a reattached one goes on with the same shell and screen", async () => {
+  let attached = true;
+  let output = [[104], [105]];
+  const { sent, send } = fake((body) => {
+    if (body.op === "terminal_open") return state("a");
+    if (body.session === "old" && !attached) return new NativeFailure("The task view changed. Reload it.");
+    const bytes = output.shift() ?? [];
+    const offset = body.offset as number;
+    return { state: state("a"), offset, next_offset: offset + bytes.length, bytes, truncated: false };
+  });
+  const view = screen();
+  // The view's session; the link reads only while it matches its own.
+  let viewSession = "old";
+  const link = new TerminalLink(1, "old", view.value, { columns: 80, rows: 24 }, send, () => false,
+    (session) => attached && session === viewSession);
+  await link.start();
+  await settle();
+  attached = false;
+  const before = sent.length;
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(sent.length, before, "no read while the view is detached");
+  // Reattached under a new session before the screen rejoins: no read goes out under the old one.
+  attached = true;
+  viewSession = "new";
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(sent.length, before, "no read under the old session");
+  output = [[106]];
+  link.rejoin("new");
+  await settle();
+  link.stop();
+  assert.equal(view.resets(), 1, "the screen keeps what it drew");
+  assert.notEqual(typeof view.shown(), "string", "no error shows");
+  assert.deepEqual(view.drawn, [[104], [105], [106]]);
+  const reads = sent.filter((b) => b.op === "terminal_read");
+  assert.equal(reads.at(-1)?.session, "new");
+  assert.equal(reads.find((b) => b.session === "new")?.offset, 2);
+});

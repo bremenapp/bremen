@@ -88,10 +88,8 @@
 .detail-card { width: 760px; height: 560px; display: flex; flex-direction: column; }
 .detail-bar { flex: none; height: 48px; padding: 0 18px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--rule); }
 .detail-title { font-size: 16px; font-weight: 500; }
-.detail-body { flex: 1; min-height: 0; overflow: auto; padding: 18px; display: flex; flex-direction: column; gap: 18px; }
+.detail-body { flex: 1; min-height: 0; overflow: auto; padding: 18px; }
 .detail-text { margin: 0; font: 11px/1.5 var(--mono); white-space: pre; }
-.detail-file { display: flex; flex-direction: column; gap: 8px; }
-.detail-file-head { display: flex; gap: 8px; font-size: 12px; font-weight: 600; }
 
 /* The Viewed box and the bar that sends diff comments. Product decision: a
    14pt box the app draws, filled with a check like a done step, so it reads

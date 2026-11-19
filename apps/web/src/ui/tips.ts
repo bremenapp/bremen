@@ -1,7 +1,9 @@
 // Hints are Bremen's own tip: one ink line under the control after a short
-// rest, gone on leaving or clicking. Any element with data-tip gets one; the
-// text is its accessible description too. data-tip-side="left" or "right"
-// puts it beside the control instead of under it.
+// rest, gone on leaving or clicking. Any element with data-tip gets one, and
+// a control that takes keyboard focus shows it at once. `tipped` also gives
+// the text to VoiceOver as the element's description, and lets a line whose
+// tip holds the only copy of a fact (why something failed) take focus.
+// data-tip-side="left" or "right" puts it beside the control instead of under it.
 let tip: HTMLDivElement | null = null;
 let owner: Element | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -48,6 +50,11 @@ function show(element: Element): void {
   owner = element;
 }
 
+export function tipped(text: string | null | undefined, focusable = false): Record<string, string | number | undefined> {
+  if (!text) return {};
+  return { "data-tip": text, "aria-description": text, tabIndex: focusable ? 0 : undefined };
+}
+
 export function watchTips(): void {
   document.addEventListener("mouseover", (event) => {
     const element = (event.target as Element | null)?.closest?.("[data-tip]") ?? null;
@@ -60,6 +67,14 @@ export function watchTips(): void {
     // A tip already showing moves at once, as the system's tooltips do.
     const delay = tip ? 50 : 600;
     timer = setTimeout(() => show(element), delay);
+  });
+  // Keyboard focus shows the tip at once; a click's focus does not.
+  document.addEventListener("focusin", (event) => {
+    const element = event.target as Element;
+    if (!element.matches?.("[data-tip]:focus-visible")) return;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    show(element);
   });
   // A click, a key or a scroll puts the tip away, like the system's.
   for (const name of ["mousedown", "keydown", "wheel", "blur"]) window.addEventListener(name, hide, true);

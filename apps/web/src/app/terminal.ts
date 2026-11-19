@@ -2,7 +2,9 @@
 // shell, reads its bytes in order, and sends keys and size. Leaving the screen
 // stops reading only; the shell and its output stay with the core until the
 // task ends. Reads and writes name the shell by id and reads carry a byte
-// offset, so a restarted shell starts over.
+// offset, so a restarted shell starts over. While the task's view is detached
+// (the window hidden) reads wait, and a view reattached under a new session
+// rejoins the same shell where the screen stopped reading.
 import { call, NativeFailure } from "../native/host";
 import { requests } from "../native/requests";
 import type { TerminalState } from "../native/types";
@@ -40,11 +42,13 @@ export class TerminalLink {
 
   constructor(
     private readonly task: number,
-    private readonly session: string,
+    private session: string,
     private readonly screen: TerminalScreen,
     private size: TerminalSize,
     private readonly send: Call = call,
     private readonly hidden: () => boolean = () => typeof document !== "undefined" && document.hidden,
+    // Whether the task's view is attached under this session; reads wait otherwise.
+    private readonly attached: (session: string) => boolean = () => true,
   ) {}
 
   async start(): Promise<void> {
@@ -59,6 +63,17 @@ export class TerminalLink {
   stop(): void {
     this.stopped = true;
     clearTimeout(this.timer);
+  }
+
+  // The task's view reattached under a new session. The core keeps the shell,
+  // so opening it again returns the same id and reading goes on from the
+  // offset; the screen keeps what it drew.
+  rejoin(session: string): void {
+    if (session === this.session) return;
+    this.session = session;
+    if (this.stopped) return;
+    this.reopened = false;
+    void this.start();
   }
 
   input(bytes: readonly number[]): void {
@@ -119,11 +134,13 @@ export class TerminalLink {
   private async read(): Promise<void> {
     const id = this.id;
     if (this.stopped || this.reading || id === null) return;
+    if (!this.attached(this.session)) return this.later(HIDDEN_MS);
+    const session = this.session;
     this.reading = true;
     // Bytes being drawn hand reading back from the draw's callback.
     let drawing = false;
     try {
-      const reply = await this.send(requests.terminalRead(this.task, this.session, id, this.offset));
+      const reply = await this.send(requests.terminalRead(this.task, session, id, this.offset));
       if (this.stopped || id !== this.id) return;
       this.running = reply.state.running;
       this.screen.show(reply.state, null);
@@ -141,7 +158,8 @@ export class TerminalLink {
       // An exited shell has nothing more to say until Restart.
       if (reply.state.running) this.later(this.delay());
     } catch (error) {
-      if (id === this.id) this.fail(error);
+      // A read under the session before a reattach fails with that view.
+      if (id === this.id && session === this.session) this.fail(error);
     } finally {
       if (!drawing) {
         this.reading = false;

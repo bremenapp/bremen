@@ -19,6 +19,15 @@ export interface TrunkEntry {
 // for a find match far from them; "later" joins a page below them.
 export type Delivery = "open" | "changes" | "earlier" | "window" | "later";
 
+// Where the reader is in the Lead conversation: following its end, or the row
+// at the top of the view (its entry, ordinal and distance below the view's
+// top). The thread writes it as the reader moves.
+export type ReadingPlace =
+  | { readonly following: true }
+  | { readonly following: false; readonly id: string; readonly ordinal: number; readonly offset: number };
+
+export const FOLLOWING: ReadingPlace = { following: true };
+
 export class ThreadStore {
   entries = new Map<string, TrunkEntry>();
   order: string[] = [];
@@ -29,6 +38,8 @@ export class ThreadStore {
   hasLater = false;
   // Back to the latest items from a window: the thread goes to its end once.
   toLatest = false;
+  // A place to put the view back at once its row is drawn.
+  returnTo: Extract<ReadingPlace, { following: false }> | null = null;
   opened = false;
   changesRevision = 0;
   // Folded blocks the reader opened, by entry; kept while the entry lives.
@@ -51,6 +62,14 @@ export class ThreadStore {
   get lastOrdinal(): number | undefined {
     const last = this.order.at(-1);
     return last === undefined ? undefined : this.entries.get(last)?.ordinal;
+  }
+  // Opens a fold from outside its row, as find does: a new set, so the row,
+  // which redraws on its own toggles only, redraws for this one too.
+  open(id: string, fold: string): boolean {
+    const opened = this.opened_(id);
+    if (opened.has(fold)) return false;
+    this.states.set(id, new Set([...opened, fold]));
+    return true;
   }
   opened_(id: string): Set<string> {
     let value = this.states.get(id);

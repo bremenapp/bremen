@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
-import { creationActive, providers, type QueuedMessage } from "../app/model";
+import { connectionCheck, creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
@@ -18,6 +18,7 @@ import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
 import type { RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useFocusedKey } from "./paneHooks";
+import { tipped } from "../ui/tips";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
 // With a role conversation open, the box writes to that role call directly.
@@ -71,7 +72,7 @@ function ExchangeChips({ task, openCall }: { task: TaskView; openCall: (entry: s
     <div class="exchange-chips">
       {calls.map(({ call, messages }) => (
         <button key={call.attempt} type="button" class="exchange-chip" onClick={() => openCall(call.entry)}
-          data-tip={`Your conversation with ${call.role} goes with your next message to the Lead.`}>
+          {...tipped(`Your conversation with ${call.role} goes with your next message to the Lead.`)}>
           <RoleTile symbol={call.symbol} size={16} />
           <span>{call.role} · {counted(messages, "message")}</span>
         </button>
@@ -202,7 +203,7 @@ function MessageField({ task, to, openCall }: {
       <div class="message-row bottom">
         {/* Product decision: the recipient sits inside the card, not only in the hint. */}
         {to ? (
-          <span key={to.attempt} class="recipient" data-tip={`Writes to ${to.role} directly`}>
+          <span key={to.attempt} class="recipient" {...tipped(`Writes to ${to.role} directly`)}>
             <RoleTile symbol={to.symbol} size={20} />
             <span class="recipient-name">{to.role}</span>
           </span>
@@ -402,6 +403,8 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const control = useStore(view.store, (state) => state.control);
   const waits = useStore(view.store, (state) => view.waitsForUser(state));
   const canAct = useCanAct(view);
+  // The provider this row asked to reconnect; its passing check lets the Lead go on.
+  const [reconnecting, setReconnecting] = useState<string | null>(null);
   const id = view.id;
   const task = model.taskRow(id, s);
   useEffect(() => {
@@ -442,10 +445,19 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   }
   if (control?.running || waits) return null;
   if (control?.lead_stop_reason === "signed_out") {
+    const info = provider ? providers.info(provider) : undefined;
+    const mark = provider ? <ProviderMark provider={provider} size={6} /> : null;
+    if (info && reconnecting === info.provider && connectionCheck(s.home, info.provider)?.stage === "connected") {
+      return <StopRow line={<>{mark}<span>{info.cli_name} connected</span></>} action={resume("Resume")} />;
+    }
+    // Bremen never signs in for the user: the row names the command, then checks again.
     return (
-      <StopRow line={<><ProblemMark />{provider ? <ProviderMark provider={provider} size={6} /> : null}<span>{providerName} signed out</span></>}
-        action={<Button tactile="ghost" class="stop-action"
-          onClick={() => { if (provider) model.beginConnection(providers.info(provider)?.provider ?? provider); }}>Reconnect</Button>} />
+      <StopRow
+        line={<><ProblemMark />{mark}<span class="stop-detail">
+          {info ? <>{info.cli_name} signed out. Run <code>{info.login_command}</code>, then reconnect.</> : `${providerName} signed out`}
+        </span>{info ? <CopyButton text={() => info.login_command} tip="Copy command" /> : null}</>}
+        action={<Button tactile="ghost" class="stop-action" disabled={!info}
+          onClick={() => { if (info) { setReconnecting(info.provider); model.beginConnection(info.provider); } }}>Reconnect</Button>} />
     );
   }
   if (control?.lead_stop_reason === "disconnected") {
