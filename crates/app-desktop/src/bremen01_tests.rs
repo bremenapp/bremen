@@ -798,11 +798,12 @@ fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Resul
     )?;
     p.mode(FixtureProvider::Claude, "turn-start-stall")?;
     run(&mut host)?;
-    // The Lead took its input but never reported system/init.
+    // The Lead took its input but never reported system/init, before any
+    // model request, so the stop names the CLI, not the network.
     let waiting = wait(&host, |s| s.retrying_connection)?;
     assert_eq!(
         waiting.lead_stop_reason,
-        Some(app_core::LeadStopReason::Disconnected)
+        Some(app_core::LeadStopReason::Unresponsive)
     );
     p.mode(FixtureProvider::Claude, "")?;
     let turns = p.root.path().join("claude/account-turns");

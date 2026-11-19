@@ -2,8 +2,8 @@
 //! Before the first input it checks the CLI's own report of its sandbox,
 //! active permission deny rules and MCP servers against what it set. On a new
 //! or resumed run, an excluded tool in the init tool list ends the run. A
-//! process whose first turn never reports `system/init` ends as a lost
-//! connection, so the Lead retries on a new process.
+//! process whose first turn never reports `system/init` ends as an
+//! unresponsive CLI, so the Lead retries on a new process.
 use super::display;
 use super::native;
 use super::protocol;
@@ -1521,11 +1521,11 @@ impl ClaudeAttempt {
             {
                 // No model request has started, so a new process may take the
                 // same input again.
-                let error = self.wire.no_answer(
+                let error = crate::provider_io::session_start(self.wire.no_answer(
                     "first turn start",
                     FIRST_TURN_START,
                     "Claude did not start the turn",
-                );
+                ));
                 self.state.protocol_failed = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 return Err(error);
