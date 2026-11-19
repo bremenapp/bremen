@@ -353,6 +353,13 @@ fn executable(path: &Path) -> bool {
     path.is_absolute()
         && fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
+/// The executable a connection check starts from. A path the user chose is
+/// kept even when it is wrong, so the check says so. A saved launcher that
+/// moved (a reinstall, a version manager) is found again by the ordinary
+/// search, as on the first connect.
+pub(super) fn launcher(chosen: Option<PathBuf>, saved: Option<PathBuf>) -> Option<PathBuf> {
+    chosen.or_else(|| saved.filter(|path| executable(path)))
+}
 fn resolve(
     provider: Provider,
     explicit: Option<&Path>,
@@ -484,6 +491,20 @@ mod tests {
             assert!(snapshot.failed_stage.is_none());
             assert!(snapshot.error.is_none());
         }
+    }
+
+    #[test]
+    fn a_moved_saved_launcher_falls_back_to_the_search() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let present = root.path().canonicalize()?.join("claude");
+        fs::write(&present, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&present, fs::Permissions::from_mode(0o700))?;
+        let gone = present.with_file_name("gone");
+        assert_eq!(launcher(None, Some(present.clone())), Some(present.clone()));
+        assert_eq!(launcher(None, Some(gone.clone())), None);
+        // A path the user chose is never replaced.
+        assert_eq!(launcher(Some(gone.clone()), Some(present)), Some(gone));
+        Ok(())
     }
 
     #[test]

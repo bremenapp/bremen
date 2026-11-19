@@ -264,7 +264,7 @@ test("caps for several accounts save one after another, even with the window hid
 test("provider names, usage IDs, order and colors come from the host, and leave with it", async () => {
   const host = quiet(setup());
   const connection = (provider: string, usage: string, name: string, brand: string, order: number) => ({
-    provider, usage_provider: usage, display_name: name, brand_key: brand, model_menu_order: order,
+    provider, usage_provider: usage, display_name: name, cli_name: name, login_command: "new login", brand_key: brand, model_menu_order: order,
     multiple_accounts: true, executable: null, inheritance: [],
   });
   const data = home({ connections: [connection("new-cli", "new-vendor", "New provider", "new-brand", 0)] });
@@ -364,6 +364,25 @@ test("a failed connection shows its reason on its own row until the user asks ag
   await host.fail("begin_connection", "Another connection check is running.");
   assert.equal(reason("claude"), verified);
   assert.equal(model.store.state.error, "Another connection check is running.");
+});
+
+test("a check the app ran on its own shows its failure until a check of this session answers", async () => {
+  const saved = "Claude Code signed out. Run \"claude auth login\" in Terminal, then connect again.";
+  const client = (connection_error?: string) =>
+    ({ provider: "claude", executable: "/usr/local/bin/claude", account: "account", connection_error });
+  const host = quiet(setup());
+  const model = await opened(host, home({ clients: [client(saved)] }));
+  const reason = (provider: string) => connectionFailure(model.store.state, provider);
+  assert.equal(reason("claude"), saved);
+  // Asking again hides it; a passing check of this session replaces it.
+  model.beginConnection("claude");
+  assert.equal(reason("claude"), null);
+  await host.reply("begin_connection", home({ clients: [client(saved)], connection_checks: [progress("claude", "checking_login")] }));
+  assert.equal(reason("claude"), null);
+  host.auto.home = () => home({ clients: [client()], connection_checks: [progress("claude", "connected")] });
+  model.refreshHome();
+  await waitFor(() => connectionCheck(model.store.state.home, "claude")?.stage === "connected", "connected");
+  assert.equal(reason("claude"), null);
 });
 
 test("both providers' failures stay on their own rows, and a success clears only its own", async () => {
