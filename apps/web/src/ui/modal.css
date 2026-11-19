@@ -40,4 +40,4 @@
 .dialog-button:disabled { opacity: 0.4; }
 .dialog-button.primary { background: var(--brand); color: var(--on-brand); }
 .dialog-button.secondary { background: var(--sheet); color: var(--ink); border-color: var(--rule); }
-.dialog-button.destructive { background: var(--red); color: #fff; }
+.dialog-button.destructive { background: var(--red); color: var(--on-red); }
