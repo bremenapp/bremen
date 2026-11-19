@@ -1,6 +1,6 @@
 // Effort values as the wire carries them, and the limit card's rules, kept apart
 // from the card so tests reach them.
-import { sameModel } from "./format";
+import { sameModel, usageWindowLabel } from "./format";
 import type { LimitChoice } from "../native/requests";
 import type { Effort, EffortSupport, LimitQuestion, ModelCapability, ModelIdentity, ProviderUsage } from "../native/types";
 
@@ -43,6 +43,13 @@ export function usageFor(usage: readonly ProviderUsage[], identity: ModelIdentit
     ...saved,
     windows: saved.windows.filter((w) => w.product === identity.product && (w.scope == null || model.includes(w.scope.toLowerCase()))),
   };
+}
+
+// The window a limit question stopped at, as "5h" or "Fable 7d"; nil when no
+// reading names it.
+export function limitWindow(usage: readonly ProviderUsage[], question: LimitQuestion): string | null {
+  const window = usageFor(usage, question.model)?.windows.find((w) => w.window === question.window);
+  return window ? usageWindowLabel(window) : null;
 }
 
 // What the user picked on the limit card. Waiting for the reset is the default

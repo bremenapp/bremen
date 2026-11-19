@@ -7,7 +7,7 @@
 // at a Bremen cap. The composer's stop button stops the task.
 import type { ComponentChildren } from "preact";
 import {
-  effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, usageBelowLimit, usageFor,
+  effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, limitWindow, usageBelowLimit, usageFor,
   type LimitFacts, type LimitPick,
 } from "../app/effort";
 import { modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
@@ -43,6 +43,9 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
     waitingNow: question.waiting && waitingUntil != null,
   };
   const below = usageBelowLimit(facts);
+  // Names the window, as "5h ", wherever the card quotes its numbers.
+  const span = limitWindow(s.home?.usage ?? [], question);
+  const named = span ? `${span} ` : "";
   const others = question.models.filter((c) => !sameModel(c.model, question.model));
   const usageOf = usageLabels(s.home?.usage ?? [], usage, others.map((c) => c.model));
   // Another account of the same provider is on offer, not only other models.
@@ -70,7 +73,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
           <ProviderMark provider={provider} size={6} />
           <span class={ownRole ? "limit-model" : "limit-role"}>{modelTitle(question.model.model)}</span>
           <span class="spacer" />
-          {facts.cap !== null ? <span class={`limit-cap mono${over ? " red" : ""}`}>Cap {Math.round(facts.cap)}%</span> : null}
+          {facts.cap !== null ? <span class={`limit-cap mono${over ? " red" : ""}`}>{span ? `${span} cap` : "Cap"} {Math.round(facts.cap)}%</span> : null}
           {usage ? <UsageRefreshButton model={model} usages={[usage]} /> : null}
         </div>
         {question.reason ? <Copyable class="limit-reason" text={question.reason} /> : null}
@@ -91,8 +94,8 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
       </div>
       {question.can_continue && !below ? (
         <Option on={pick?.kind === "continueTo100"} title="Continue to 100%"
-          detail={used !== null ? `Current usage ${used}%` : undefined} choose={() => setPick({ kind: "continueTo100" })}>
-          {used !== null ? <span class="limit-trailing mono">{used} → 100%</span> : null}
+          detail={used !== null ? `Current ${named}usage ${used}%` : undefined} choose={() => setPick({ kind: "continueTo100" })}>
+          {used !== null ? <span class="limit-trailing mono">{named}{used} → 100%</span> : null}
         </Option>
       ) : null}
       {!facts.waitingNow ? (
