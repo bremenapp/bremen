@@ -22,6 +22,7 @@ import { Button, Copyable, CopyButton, Glyph, Icon, Spinner } from "../../ui/com
 import { showMenu } from "../../ui/menu";
 import { RecordPanel } from "./Record";
 import { TerminalView } from "./Terminal";
+import { tipped } from "../../ui/tips";
 
 const NO_FILES: readonly FileChange[] = [];
 
@@ -170,7 +171,7 @@ function ChangesList({ view, root, open }: { view: TaskView; root: string | null
       </div>
       <div class="panel-scroll">
         {/* A failed read keeps the last list and says so in one line; the reason is its tip. */}
-        {error ? <div class="changes-note" data-tip={error}><Icon name="triangle" size={11} /> Couldn't refresh</div> : null}
+        {error ? <div class="changes-note" {...tipped(error, true)}><Icon name="triangle" size={11} /> Couldn't refresh</div> : null}
         {changes && !changes.baseline_available ? <div class="changes-note">No saved starting point to compare against.</div> : null}
         {changes && changes.files.length === 0 ? <div class="changes-note">No changed files</div> : null}
         {changes?.files.map((file) => (
@@ -205,7 +206,7 @@ function FileDiff({ file, root, context, back, line, review, marks }: {
           <Segments options={MODES} value={previewing ? "preview" : "diff"} choose={(mode) => setPreviewing(mode === "preview")} />
         ) : null}
         {marks ? (
-          <label class="viewed-toggle" data-tip="Clears when the file changes again">
+          <label class="viewed-toggle" {...tipped("Clears when the file changes again")}>
             <input type="checkbox" checked={seen} onChange={(event) => setViewed(task, file, event.currentTarget.checked)} />
             <span class="viewed-box" aria-hidden="true"><Icon name="checkmark" size={8} /></span>
             <span class="viewed-label">Viewed</span>

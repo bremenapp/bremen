@@ -36,7 +36,9 @@ impl LeadStopReason {
         match FailureCause::of(error) {
             FailureCause::SignedOut => Self::SignedOut,
             FailureCause::Disconnected => Self::Disconnected,
-            FailureCause::Refused(_) | FailureCause::Unverified => Self::Other,
+            FailureCause::Refused(_) | FailureCause::NotStarted | FailureCause::Unverified => {
+                Self::Other
+            }
         }
     }
 }

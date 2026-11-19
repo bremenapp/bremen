@@ -48,8 +48,11 @@ export function marksFor(task: number, session = viewed.state.marks): Marks {
   return marks;
 }
 
+// Only a marked file's patch is fingerprinted: hashing every large patch the
+// list shows would take tens of milliseconds a file.
 export function isViewed(marks: Marks, file: FileChange): boolean {
-  return marks[file.display_path] === fileSignature(file);
+  const mark = marks[file.display_path];
+  return mark !== undefined && mark === fileSignature(file);
 }
 export function setViewed(task: number, file: FileChange, on: boolean): void {
   const marks = { ...marksFor(task) };

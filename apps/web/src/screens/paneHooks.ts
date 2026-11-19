@@ -1,7 +1,8 @@
 // What a task pane's screens share: the pane they draw, whether it can act,
 // and window keys that only the focused pane answers.
 import { createContext } from "preact";
-import { useContext, useEffect, useRef } from "preact/hooks";
+import { useContext, useEffect, useMemo, useReducer, useRef } from "preact/hooks";
+import { sheetKey, type SheetDraft } from "../app/sheet";
 import { useStore } from "../app/store";
 import type { TaskView } from "../app/taskView";
 
@@ -13,6 +14,20 @@ export function useCanAct(task: TaskView): boolean {
   const ready = useStore(task.store, (s) => s.connected && !s.busy);
   const app = useStore(task.app.store, (s) => task.app.canAct(s));
   return ready && app;
+}
+
+// The waiting sheet's draft, which the app keeps for its request, so folding
+// the sheet, a role conversation or another task leaves the user's choices and
+// words in place. A change redraws the screen that made it.
+export function useSheetDraft(task: TaskView): [SheetDraft, (change: (draft: SheetDraft) => void) => void] {
+  const control = useStore(task.store, (s) => s.control);
+  const key = useMemo(() => (control ? sheetKey(control) : null) ?? "", [control]);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const draft = task.app.sheetDraft(task.id, key);
+  return [draft, (change) => {
+    change(draft);
+    redraw(0);
+  }];
 }
 
 // A window key handler that, inside a task pane, only the focused pane hears,

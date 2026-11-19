@@ -12,6 +12,7 @@ import { Button, Copyable, CopyButton, Icon, ProviderMark, Spinner } from "../ui
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { Segments } from "../ui/Segments";
+import { tipped } from "../ui/tips";
 
 const REMOVED = "Bremen's history, worktrees and linked Codex conversations are permanently removed. Claude Code transcripts remain.";
 const KEPT = "Your project folders and branches stay. This can't be undone.";
@@ -77,7 +78,8 @@ function AccountRow({ model, provider, children }: { model: AppModel; provider: 
   const usageID = providers.usage(provider);
   const usage = model.activeUsage(s).find((u) => u.provider === usageID);
   const connecting = connectionRunning(connectionCheck(s.home, provider));
-  const name = providers.name(usageID);
+  // The CLI's own name, as the failure under it and the task rows say it.
+  const name = providers.info(provider)?.cli_name ?? providers.name(usageID);
   const failure = connectionFailure(s, provider);
   // The core first lists the roles that would lose their model; removal echoes
   // that list. The CLI itself stays signed in.
@@ -201,7 +203,7 @@ function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks
   const title = row.title ?? row.task.request;
   return (
     <div class="settings-row trash-grid">
-      <span class="settings-row-title" data-tip={title}>{rowTitle({ title: row.title, request: row.task.request })}</span>
+      <span class="settings-row-title" {...tipped(title)}>{rowTitle({ title: row.title, request: row.task.request })}</span>
       <span class="trash-deleted">{day(row.deleted_ms)}</span>
       <span class="trash-remaining">{remaining}</span>
       <span class="trash-actions">
