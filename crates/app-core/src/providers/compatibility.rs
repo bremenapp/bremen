@@ -80,6 +80,8 @@ impl std::error::Error for Refusal {}
 pub(crate) enum FailureCause {
     SignedOut,
     Disconnected,
+    /// The CLI never answered a session-start request; see `provider_io::session_start`.
+    Unresponsive,
     Refused(Refusal),
     /// The CLI did not run at all: its launcher is missing, broken or exits
     /// before answering `--version`.
@@ -97,13 +99,16 @@ impl FailureCause {
         if let Some(refusal) = error.downcast_ref::<Refusal>() {
             return Self::Refused(*refusal);
         }
-        if error.is::<crate::providers::ConnectionLost>() {
-            return Self::Disconnected;
-        }
+        // An unresponsive CLI's timeout also carries ConnectionLost, so the
+        // typed stop reason is read first.
         match error.downcast_ref::<crate::LeadStopReason>() {
             Some(crate::LeadStopReason::SignedOut) => return Self::SignedOut,
             Some(crate::LeadStopReason::Disconnected) => return Self::Disconnected,
+            Some(crate::LeadStopReason::Unresponsive) => return Self::Unresponsive,
             Some(crate::LeadStopReason::Other) | None => {}
+        }
+        if error.is::<crate::providers::ConnectionLost>() {
+            return Self::Disconnected;
         }
         match error
             .downcast_ref::<std::io::Error>()
@@ -178,7 +183,7 @@ impl std::fmt::Display for CompatibilityError {
             ),
             // What happened and what to do come first; the check the CLI
             // stopped on comes last, for a copied report.
-            FailureCause::Disconnected => write!(
+            FailureCause::Disconnected | FailureCause::Unresponsive => write!(
                 f,
                 "{name} stopped responding. Connect again. Stopped at: {}.",
                 self.feature

@@ -15,7 +15,7 @@ import { useMentions } from "../ui/Mentions";
 import { askName } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
-import type { RoleIdentity } from "../native/types";
+import type { LeadStopReason, RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useFocusedKey } from "./paneHooks";
 import { tipped } from "../ui/tips";
@@ -432,9 +432,10 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
         action={<IconAction icon="refresh" title="Try again" disabled={s.busy} onClick={() => model.retryWorkspace()} />} />
     );
   }
+  const stall = transportStop(control?.lead_stop_reason, providerName);
+  const stallLine = stall && <>{stall.network ? <Icon name="wifiSlash" size={11} /> : <ProblemMark />}<span>{stall.text}</span></>;
   if (control?.retrying_connection) {
-    return <StopRow line={<><Icon name="wifiSlash" size={11} /><span>Connection lost</span></>}
-      action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
+    return <StopRow line={stallLine} action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
   }
   if (waitingUntil != null) {
     return (
@@ -460,9 +461,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
           onClick={() => { if (info) { setReconnecting(info.provider); model.beginConnection(info.provider); } }}>Reconnect</Button>} />
     );
   }
-  if (control?.lead_stop_reason === "disconnected") {
-    return <StopRow line={<><Icon name="wifiSlash" size={11} /><span>Connection lost</span></>} action={resume("Try again")} />;
-  }
+  if (stallLine) return <StopRow line={stallLine} action={resume("Try again")} />;
   if (task?.status?.kind === "stopped" && task.status.reason === "error") {
     return <StopRow line={<><ProblemMark /><span class="stop-detail">{task.status.detail ?? "Lead stopped on an error"}</span></>}
       action={resume("Try again")} />;
@@ -470,6 +469,14 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.can_resume || control?.can_run) {
     return <StopRow line={<><Icon name="pause" size={9} /><span>Stopped</span></>} action={resume("Resume")} />;
   }
+  return null;
+}
+// A stop the connection retry waits out: a lost network connection, or a CLI
+// that never answered while starting its session, with the network fine.
+export function transportStop(reason: LeadStopReason | null | undefined, providerName: string):
+  { network: boolean; text: string } | null {
+  if (reason === "disconnected") return { network: true, text: "Connection lost" };
+  if (reason === "unresponsive") return { network: false, text: `${providerName} not responding` };
   return null;
 }
 function StopRow({ line, action }: { line: preact.ComponentChildren; action: preact.ComponentChildren }) {

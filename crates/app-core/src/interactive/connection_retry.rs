@@ -66,6 +66,9 @@ pub(super) fn wait(
     store.live_policy = Some(config.policy.clone());
     let retry_state = RetryState(shared.clone());
     let mut delay = *retry_delay;
+    let mut reason = store
+        .lead_stop_reason(task_id)?
+        .unwrap_or(LeadStopReason::Disconnected);
     *retry_delay = (*retry_delay * 2).min(Duration::from_secs(30));
     loop {
         {
@@ -76,8 +79,7 @@ pub(super) fn wait(
             state.retrying_connection = true;
             state.connection_retry_at_ms =
                 Some(crate::store::now()?.saturating_add(delay.as_millis() as i64));
-            state.status =
-                Some("Connection lost. Waiting for the same account to reconnect.".into());
+            state.status = Some(reason.retry_status().into());
             state.changed();
             let _state = shared
                 .ready
@@ -125,9 +127,8 @@ pub(super) fn wait(
             }
             Err(error) => {
                 store.record_lead_error(task_id, &error)?;
-                if !LeadStopReason::retryable_error(&error)
-                    || LeadStopReason::from_error(&error) != LeadStopReason::Disconnected
-                {
+                reason = LeadStopReason::from_error(&error);
+                if !LeadStopReason::retryable_error(&error) || !reason.waits_for_retry() {
                     return Ok(None);
                 }
             }
@@ -156,6 +157,12 @@ mod tests {
             request: flow.source.clone(),
         };
         view.store.save_workflow(&mut flow)?;
+        assert!(eligible(&view.store, id)?);
+        // A CLI that stalled while starting its session is retried the same way.
+        view.store.record_lead_error(
+            id,
+            &crate::provider_io::session_start(crate::provider_io::timeout("no answer")),
+        )?;
         assert!(eligible(&view.store, id)?);
         view.store
             .send_message(id, "followup", "Additional instructions")?;
