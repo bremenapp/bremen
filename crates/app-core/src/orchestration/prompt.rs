@@ -345,8 +345,8 @@ pub(super) fn build(
                 }
                 .read(store, flow.task_id)?,
             );
-            if let Some(id) = flow.checkpoint {
-                let notes = serde_json::to_string(&store.checkpoint(id)?.progress)?;
+            if let Some(saved) = crate::store::latest_checkpoint(&store.db, flow.task_id)? {
+                let notes = serde_json::to_string(&saved.progress)?;
                 push("notes", crate::timeline::clip(&notes, 8192).0);
             }
         }
