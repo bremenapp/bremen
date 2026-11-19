@@ -271,8 +271,7 @@ impl Store {
                 read(&tx, task_id)?.context("task orchestration has not been initialized")?;
             tx.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
             flow.workspace_conflict = None;
-            flow.active = Some(ActiveStep::Cancelled);
-            flow.discard_queued();
+            flow.stop();
             update(&tx, &mut flow)?;
             store::state(&tx, task_id, TaskState::Interrupted)?;
             store::audit(&tx, task_id, None, "user_cancelled", &())?;
@@ -357,8 +356,7 @@ impl Store {
         writable(&tx, flow.task_id)?;
         crate::messages::cancel_outstanding(&tx, flow.task_id)?;
         let mut cancelled = flow.clone();
-        cancelled.active = Some(ActiveStep::Cancelled);
-        cancelled.discard_queued();
+        cancelled.stop();
         update(&tx, &mut cancelled)?;
         store::state(&tx, flow.task_id, TaskState::Interrupted)?;
         store::audit(&tx, flow.task_id, None, "user_cancelled", &())?;

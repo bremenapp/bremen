@@ -1078,6 +1078,26 @@ fn a_stop_with_nothing_running_discards_the_queued_work_calls() -> Result<()> {
 }
 
 #[test]
+fn stopping_at_a_limit_question_discards_the_queued_work_calls() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let (parent, _) = f.finished_call()?;
+    f.flow.active = None;
+    f.queue_work_call(parent)?;
+    let limit = crate::policy::QuotaLimitReached {
+        can_continue: false,
+        window: "fixture".into(),
+        resets_ms: store::now()? + 60_000,
+    };
+    f.store.ask_limit(&mut f.flow, &[], &limit)?;
+    let revision = f.store.workflow(task)?.unwrap().revision;
+    f.store
+        .answer_limit(task, revision, crate::LimitChoice::Stop)?;
+    assert!(f.store.workflow(task)?.unwrap().queued.is_empty());
+    assert_eq!(f.store.task(task)?.state, TaskState::Interrupted);
+    Ok(())
+}
+#[test]
 fn stopping_a_run_left_by_a_closed_app_discards_its_queued_work_calls() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let task = f.flow.task_id;

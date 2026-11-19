@@ -218,6 +218,11 @@ impl Workflow {
             super::auto_team::ADD_QUESTION
         }
     }
+    /// Mark the user's Stop of a task in which nothing runs.
+    pub(crate) fn stop(&mut self) {
+        self.active = Some(ActiveStep::Cancelled);
+        self.discard_queued();
+    }
     /// A full Stop discards the work calls that waited for the writer.
     /// Returns whether any waited. A saved direct turn stays: the next input
     /// replaces it, and Resume runs it.
