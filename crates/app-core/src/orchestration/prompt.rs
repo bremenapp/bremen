@@ -214,8 +214,7 @@ fn recorded_work(store: &Store, attempt: i64) -> Result<Option<String>> {
                     .and_then(|o| o.lines().rev().find(|l| !l.trim().is_empty()))
                     .map(|l| format!(": {}", crate::timeline::clip(l.trim(), RECORDED_LINE).0))
                     .unwrap_or_default();
-                let command = super::recorded_command::summary(&command);
-                commands.push(format!("- {command} -> {result}{last}"));
+                commands.push((command, format!("{result}{last}")));
             }
             AgentTool::FileChange { paths: changed } => {
                 for path in changed {
@@ -232,7 +231,11 @@ fn recorded_work(store: &Store, attempt: i64) -> Result<Option<String>> {
     if omitted > 0 {
         lines.push(format!("({omitted} earlier commands omitted)"));
     }
-    lines.extend(commands.drain(omitted..));
+    // Only the kept commands are summarized.
+    lines.extend(commands.drain(omitted..).map(|(command, result)| {
+        let command = super::recorded_command::summary(&command);
+        format!("- {command} -> {result}")
+    }));
     if !paths.is_empty() {
         let (paths, _) = crate::timeline::clip(&paths.join(", "), 4 * RECORDED_LINE);
         lines.push(format!("Changed files: {paths}"));

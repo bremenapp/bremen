@@ -21,7 +21,7 @@ pub(super) fn summary(command: &str) -> String {
 /// The script of `sh -c '...'`, `/bin/zsh -lc "..."` and the like, unquoted.
 fn unwrap_shell(command: &str) -> Option<String> {
     let (program, rest) = command.split_once(' ')?;
-    let shell = program.rsplit('/').next()?;
+    let shell = program.rsplit('/').next().unwrap_or(program);
     if !matches!(shell, "sh" | "bash" | "zsh" | "dash") {
         return None;
     }
@@ -67,10 +67,9 @@ fn shell_word(text: &str) -> Option<String> {
 }
 
 type Step = (&'static str, String);
-type Steps = Vec<Step>;
 
 /// Steps with the separator written before each; the first has none.
-fn steps(script: &str) -> Steps {
+fn steps(script: &str) -> Vec<Step> {
     let mut steps = Vec::new();
     let mut step = String::new();
     let mut separator = "";
@@ -88,39 +87,41 @@ fn steps(script: &str) -> Steps {
             }
             continue;
         }
-        let doubled = matches!(c, '&' | '|') && rest.starts_with(c);
         let next = match c {
-            '&' if doubled => " && ",
-            '|' if doubled => " || ",
+            '&' | '|' if rest.starts_with(c) => {
+                rest = &rest[1..];
+                if c == '&' {
+                    " && "
+                } else {
+                    " || "
+                }
+            }
             '|' => " | ",
             ';' | '\n' => "; ",
-            _ => "",
-        };
-        if next.is_empty() {
-            step.push(c);
-            match c {
-                '\\' => rest = take_char(rest, &mut step),
-                '\'' | '"' => quote = Some(c),
-                // A here-string, `<<<`, has no body.
-                '<' if rest.starts_with("<<") => {
-                    rest = take_char(take_char(rest, &mut step), &mut step)
+            _ => {
+                step.push(c);
+                match c {
+                    '\\' => rest = take_char(rest, &mut step),
+                    '\'' | '"' => quote = Some(c),
+                    // A here-string, `<<<`, has no body.
+                    '<' if rest.starts_with("<<") => {
+                        step.push_str("<<");
+                        rest = &rest[2..];
+                    }
+                    '<' if rest.starts_with('<') => {
+                        let (delimiter, read) = heredoc_delimiter(rest);
+                        step.push_str(&rest[..read]);
+                        rest = &rest[read..];
+                        heredocs.extend(delimiter);
+                    }
+                    _ => {}
                 }
-                '<' if rest.starts_with('<') => {
-                    let (delimiter, after) = heredoc_delimiter(&rest[1..]);
-                    step.push_str(&rest[..rest.len() - after.len()]);
-                    rest = after;
-                    heredocs.extend(delimiter);
-                }
-                _ => {}
+                continue;
             }
-            continue;
-        }
+        };
         push_step(&mut steps, &step, separator);
         step.clear();
         separator = next;
-        if doubled {
-            rest = &rest[1..];
-        }
         if c == '\n' {
             rest = heredoc_bodies(rest, &mut heredocs, &mut steps);
         }
@@ -130,8 +131,8 @@ fn steps(script: &str) -> Steps {
 }
 
 /// Adds `step` with runs of whitespace, quoted line breaks included, made one space.
-fn push_step(steps: &mut Steps, step: &str, separator: &'static str) {
-    let step = step.split_whitespace().collect::<Vec<_>>().join(" ");
+fn push_step(steps: &mut Vec<Step>, step: &str, separator: &'static str) {
+    let step = super::auto_team::squash(step);
     if !step.is_empty() {
         let separator = if steps.is_empty() { "" } else { separator };
         steps.push((separator, step));
@@ -147,11 +148,13 @@ fn take_char<'a>(text: &'a str, step: &mut String) -> &'a str {
     &text[c.len_utf8()..]
 }
 
-/// The delimiter after `<<`, and the text that follows it.
-fn heredoc_delimiter(text: &str) -> (Option<String>, &str) {
-    let word = text
+/// The delimiter of a heredoc whose `<<` starts `text` after its first `<`, and the bytes
+/// of `text` up to the end of the delimiter.
+fn heredoc_delimiter(text: &str) -> (Option<String>, usize) {
+    let after = &text[1..];
+    let word = after
         .strip_prefix('-')
-        .unwrap_or(text)
+        .unwrap_or(after)
         .trim_start_matches([' ', '\t']);
     let len = word
         .find(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>' | ')'))
@@ -160,12 +163,17 @@ fn heredoc_delimiter(text: &str) -> (Option<String>, &str) {
         .chars()
         .filter(|c| !matches!(c, '\'' | '"' | '\\'))
         .collect();
-    ((!delimiter.is_empty()).then_some(delimiter), &word[len..])
+    let read = text.len() - word.len() + len;
+    ((!delimiter.is_empty()).then_some(delimiter), read)
 }
 
 /// Turns the pending heredoc bodies at the start of `text` into steps, one per non-empty
 /// line, and returns the text after them.
-fn heredoc_bodies<'a>(mut text: &'a str, heredocs: &mut Vec<String>, steps: &mut Steps) -> &'a str {
+fn heredoc_bodies<'a>(
+    mut text: &'a str,
+    heredocs: &mut Vec<String>,
+    steps: &mut Vec<Step>,
+) -> &'a str {
     for delimiter in heredocs.drain(..) {
         while !text.is_empty() {
             let (line, after) = text.split_once('\n').unwrap_or((text, ""));
@@ -180,18 +188,19 @@ fn heredoc_bodies<'a>(mut text: &'a str, heredocs: &mut Vec<String>, steps: &mut
 }
 
 fn fit(steps: &[Step]) -> String {
-    // Keep the first step and as many of the last as fit; checks usually come last.
-    (0..=steps.len().saturating_sub(2))
-        .find_map(|omitted| {
-            if omitted == 0 {
-                return widest(steps);
-            }
-            let mut kept = vec![
-                steps[0].clone(),
-                ("; ", format!("({omitted} steps omitted)")),
-            ];
-            kept.extend_from_slice(&steps[1 + omitted..]);
-            widest(&kept)
+    // Keep the first step and as many of the last as fit; checks usually come last. A
+    // step takes at least 3 bytes, so fewer than LIMIT / 3 of the last can fit.
+    let fewest = steps.len().saturating_sub(1 + LIMIT / 3).max(1);
+    widest(steps)
+        .or_else(|| {
+            (fewest..steps.len().saturating_sub(1)).find_map(|omitted| {
+                let mut kept = vec![
+                    steps[0].clone(),
+                    ("; ", format!("({omitted} steps omitted)")),
+                ];
+                kept.extend_from_slice(&steps[1 + omitted..]);
+                widest(&kept)
+            })
         })
         .expect("two shortened steps and the omission note fit LIMIT")
 }
@@ -324,6 +333,14 @@ mod tests {
         assert!(line.starts_with("echo step-0; ("), "{line}");
         assert!(line.contains(" steps omitted) && echo step-"), "{line}");
         assert!(line.ends_with(" && echo step-39 && cargo test"), "{line}");
+    }
+
+    #[test]
+    fn a_heredoc_of_thousands_of_lines_stays_cheap() {
+        let body = "x = 1\n".repeat(5_000);
+        let line = summary(&format!("python - <<PY\n{body}PY\ncargo test"));
+        assert!(line.starts_with("python - <<PY; (4"), "{line}");
+        assert!(line.ends_with("; x = 1; cargo test"), "{line}");
     }
 
     #[test]
