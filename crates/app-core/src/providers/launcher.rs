@@ -125,19 +125,18 @@ fn node_directory(executable: &Path) -> Option<PathBuf> {
 /// Codex 0.169.0 makes `$TMPDIR` a writable root of a writing role and
 /// refuses to start a thread when that root passes through a link. An
 /// inherited value that is not an existing absolute folder falls back to the
-/// user's macOS temporary folder, then to `/tmp`, resolved the same way.
+/// user's macOS temporary folder, resolved the same way, then to `/tmp`.
 fn temporary_directory(inherited: Option<&OsStr>) -> PathBuf {
     let resolved = |path: PathBuf| {
-        path.is_absolute()
-            .then(|| path.canonicalize().ok())
-            .flatten()
+        Some(path)
+            .filter(|path| path.is_absolute())
+            .and_then(|path| path.canonicalize().ok())
             .filter(|path| path.is_dir())
     };
     inherited
         .map(PathBuf::from)
         .and_then(resolved)
         .or_else(|| user_temporary_directory().and_then(resolved))
-        .or_else(|| resolved("/tmp".into()))
         .unwrap_or_else(|| "/private/tmp".into())
 }
 

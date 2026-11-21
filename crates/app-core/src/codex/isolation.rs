@@ -229,11 +229,14 @@ mod tests {
             .iter()
             .map(|arg| arg.to_str().context("fixture arguments must be UTF-8"))
             .collect::<Result<_>>()?;
-        let environment: BTreeMap<_, _> = spec
+        fn text(v: &std::ffi::OsStr) -> Result<&str> {
+            v.to_str().context("fixture environment must be UTF-8")
+        }
+        let environment = spec
             .env
             .iter()
-            .map(|(key, value)| (key.to_string_lossy(), value.to_string_lossy()))
-            .collect();
+            .map(|(key, value)| Ok((text(key)?, text(value)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let input = json!({"root":root,"database":store.path,"args":arguments,"env":environment,"inherited_tmpdir":root.join("linked-temporary"),"name":policy.name,"instructions":PERMISSION_INSTRUCTIONS,"readonly":!writes});
         let mut stdin = child.stdin.take().context("missing fixture input")?;
         let stdout = child.stdout.take().context("missing fixture output")?;
