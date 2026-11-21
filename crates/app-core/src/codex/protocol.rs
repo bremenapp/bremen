@@ -48,34 +48,13 @@ pub struct CodexQuota {
     pub rejection_expires_ms: Option<i64>,
 }
 impl CodexQuota {
-    /// Refresh expired observations even above a cap, unless the provider reports a denial.
+    /// Re-read usage only when admission asks for it: an expired or missing
+    /// observation, even above a cap. Provider and billing denials do not retry.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
-        if self.ordinary_usage_allowed != Some(true) || !self.blocked_products.is_empty() {
-            return false;
-        }
-        let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
-            return false;
-        };
-        let mut stale = false;
-        for observation in &self.observations {
-            let bucket = &observation.bucket;
-            if bucket.provider != a.model.provider
-                || bucket.account != a.model.account
-                || bucket.product != a.model.product
-            {
-                continue;
-            }
-            let max_age_ms = rule
-                .limits
-                .iter()
-                .find(|limit| limit.window == bucket.window)
-                .map_or(policy::DEFAULT_QUOTA_MAX_AGE_MS, |limit| limit.max_age_ms);
-            stale |= (observation.observed_ms >= 0
-                && observation.observed_ms <= now
-                && now - observation.observed_ms > max_age_ms)
-                || (observation.resets_ms > 0 && observation.resets_ms <= now);
-        }
-        stale
+        self.blocked_products.is_empty()
+            && self
+                .authorize(a, p, now)
+                .is_err_and(|error| error.is::<policy::QuotaRefreshRequired>())
     }
 
     /// Check billing and mapping evidence, then every reported quota window.

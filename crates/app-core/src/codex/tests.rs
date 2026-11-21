@@ -3170,3 +3170,29 @@ fn a_read_that_reports_the_window_spent_is_the_newer_observation() {
     assert_eq!(merged.blocked_products, ["codex"]);
     assert_eq!(merged.rejection_expires_ms, Some(at + 3_600_000));
 }
+
+#[test]
+fn codex_rereads_usage_only_when_admission_asks_for_it() {
+    let p = Project::new("normal");
+    let at = super::now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":true,
+        "rateLimits":{"limitId":"codex",
+            "primary":{"usedPercent":7,"windowDurationMins":300,"resetsAt":at/1000+3600},
+            "secondary":{"usedPercent":9,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    let (assignment, policy) = (&p.attempt.assignment, &p.policy);
+    assert!(!quota.refresh_required(assignment, policy, at));
+    assert!(quota.refresh_required(assignment, policy, at + 3_600_001));
+    // Without any observation, admission asks for a read.
+    let unread = protocol::CodexQuota {
+        observations: Vec::new(),
+        ..quota.clone()
+    };
+    assert!(unread.refresh_required(assignment, policy, at));
+    // A refusal that a new read cannot change does not start one.
+    let denied = protocol::CodexQuota {
+        ordinary_usage_allowed: Some(false),
+        ..quota
+    };
+    assert!(!denied.refresh_required(assignment, policy, at + 3_600_001));
+}
