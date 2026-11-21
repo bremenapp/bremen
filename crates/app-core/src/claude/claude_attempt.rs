@@ -2,8 +2,8 @@
 //! Before the first input it checks the CLI's own report of its sandbox,
 //! active permission deny rules and MCP servers against what it set. On a new
 //! or resumed run, an excluded tool in the init tool list ends the run. A
-//! process whose first turn never reports `system/init` ends as a lost
-//! connection, so the Lead retries on a new process.
+//! process whose first turn never reports `system/init` ends as an
+//! unresponsive CLI, so the Lead retries on a new process.
 use super::display;
 use super::native;
 use super::protocol;
@@ -52,15 +52,11 @@ pub(crate) fn read_usage(
     let mut spec = command(executable, None, None)?;
     apply_profile(&mut spec, profile);
     let (guard, mut wire) = metadata_wire(spec, workspace)?;
-    let init = wire.call(
-        "initialize",
-        json!({"sdkMcpServers":[],"hooks":{}}),
-        wire::metadata,
-    )?;
+    let init = wire.initialize(json!({"sdkMcpServers":[],"hooks":{}}))?;
     let (account, _) = protocol::account(&init)?;
     ensure!(
         account == expected_account,
-        "The Claude account changed while reading usage."
+        crate::providers::compatibility::AccountChanged(Provider::Claude)
     );
     if let Some(email) = crate::providers::account_email(&init) {
         on_account(email);
@@ -284,11 +280,7 @@ pub(super) fn metadata_wire(
 }
 
 pub(super) fn initialize(wire: &mut Wire) -> Result<Value> {
-    wire.call(
-        "initialize",
-        json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}),
-        wire::metadata,
-    )
+    wire.initialize(json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}))
 }
 pub(super) fn validate_hooks(v: &Value) -> Result<()> {
     ensure!(
@@ -600,11 +592,7 @@ impl ClaudeDiscovery {
         spec.args
             .extend(["--permission-prompt-tool".into(), "stdio".into()]);
         let (guard, mut wire) = metadata_wire(spec, workspace)?;
-        let init = wire.call(
-            "initialize",
-            json!({"sdkMcpServers":[],"hooks":{}}),
-            wire::metadata,
-        )?;
+        let init = wire.initialize(json!({"sdkMcpServers":[],"hooks":{}}))?;
         let actual_version = wire.call("get_binary_version", json!({}), wire::metadata)?;
         if protocol::text(&actual_version, "version")? != version {
             guard.stop()?;
@@ -617,7 +605,8 @@ impl ClaudeDiscovery {
         )?;
         ensure!(
             client.account.as_deref() == Some(&account),
-            "The signed-in account differs from the registered account. Check the connection."
+            "{}",
+            Provider::Claude.changed_account()
         );
         // Hook isolation during metadata reads is optional, as in full discovery.
         let _ = check
@@ -810,11 +799,7 @@ impl ClaudeDiscovery {
         )?;
         let init = check.require(
             "subscription account and control initialization",
-            wire.call(
-                "initialize",
-                json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}),
-                wire::metadata,
-            ),
+            wire.initialize(json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}})),
         )?;
         let version = check.require(
             "CLI version metadata",
@@ -1351,7 +1336,15 @@ impl ClaudeAttempt {
     }
     pub(super) fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
         let params = json!({"sdkMcpServers":if self.tools.enabled() { vec![crate::role_tools::SERVER] } else { vec![] },"hooks":{}});
-        let init = self.rpc(store, "initialize", params)?;
+        // Claude sends initialize again before every turn; only the first
+        // one comes before any model request of this process.
+        let init = self.rpc(store, "initialize", params).map_err(|error| {
+            if self.state.turns_started == 0 {
+                crate::provider_io::session_start(error)
+            } else {
+                error
+            }
+        })?;
         ensure!(
             init["current_permission_mode"] == "auto",
             "Claude did not apply auto mode for this execution"
@@ -1529,11 +1522,11 @@ impl ClaudeAttempt {
             {
                 // No model request has started, so a new process may take the
                 // same input again.
-                let error = self.wire.no_answer(
+                let error = crate::provider_io::session_start(self.wire.no_answer(
                     "first turn start",
                     FIRST_TURN_START,
                     "Claude did not start the turn",
-                );
+                ));
                 self.state.protocol_failed = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 return Err(error);
@@ -1615,13 +1608,7 @@ impl ClaudeAttempt {
             "system" => self.system(store, &value)?,
             "assistant" => {
                 if value.get("error").and_then(Value::as_str) == Some("authentication_failed") {
-                    let attempt = store.attempt(self.state.attempt_id)?;
-                    if attempt.parent_attempt.is_none() {
-                        store.record_lead_error(
-                            attempt.task_id,
-                            &crate::LeadStopReason::SignedOut.into(),
-                        )?;
-                    }
+                    store.record_sign_out(self.state.attempt_id, Provider::Claude)?;
                 }
                 self.assistant(store, &value)?;
                 if let Some(mut observed) = value

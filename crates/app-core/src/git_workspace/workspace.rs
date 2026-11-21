@@ -1774,10 +1774,6 @@ impl Store {
             .map(relative)
             .collect::<Result<Vec<_>>>()?;
             self.prepare_git(&lock, &mut value, &selected)?;
-            if let Some(mut flow) = self.workflow(task_id)? {
-                flow.checkpoint = store::latest_checkpoint(&self.db, task_id)?.map(|c| c.id);
-                self.save_workflow(&mut flow)?;
-            }
             return Ok(Some(value));
         }
         if !value.retired {

@@ -77,6 +77,7 @@ impl UsageRefresh {
         let running = self.running.clone();
         let failures = self.failures.clone();
         let accounts = self.accounts.clone();
+        let provider = client.provider;
         // The host revokes metadata settings writes before closing; a slow
         // CLI read need not delay shutdown or retain the instance lock.
         thread::spawn(move || {
@@ -104,7 +105,7 @@ impl UsageRefresh {
                 Ok(Ok(())) => None,
                 Ok(Err(error)) => {
                     app_core::diagnostic!("usage", "{} usage read failed: {error:#}", key.0);
-                    Some(failure_reason(&error))
+                    Some(app_core::providers::usage_read_failure(provider, &error))
                 }
                 Err(_) => {
                     app_core::diagnostic!("usage", "{} usage read panicked", key.0);
@@ -138,21 +139,4 @@ impl UsageRefresh {
             crate::bridge::changed();
         });
     }
-}
-
-// Keep CLI output and credentials out of the tooltip; diagnostics retain the error chain.
-fn failure_reason(error: &anyhow::Error) -> String {
-    let chain = format!("{error:#}").to_ascii_lowercase();
-    if chain.contains("could not save usage limits") {
-        "The new usage limits could not be saved."
-    } else if chain.contains("timed out") || chain.contains("timeout") {
-        "The CLI did not respond before the usage read timed out."
-    } else if chain.contains("account changed") || chain.contains("another account") {
-        "The CLI is signed in to a different account."
-    } else if chain.contains("no such file") || chain.contains("executable") {
-        "The CLI could not be started to read usage."
-    } else {
-        "The CLI did not return valid usage for this account."
-    }
-    .into()
 }

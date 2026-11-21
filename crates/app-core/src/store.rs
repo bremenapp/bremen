@@ -116,16 +116,17 @@ impl std::fmt::Display for WorkspaceChanged {
 }
 impl std::error::Error for WorkspaceChanged {}
 
+/// The workflow revision a claimed turn runs under. Admission compares the
+/// files with the latest checkpoint whatever saved it, so a checkpoint Bremen
+/// saved after the claim never blocks it.
 #[derive(Clone, Copy)]
 pub(crate) struct WorkflowBoundary {
-    pub checkpoint: Option<i64>,
     pub revision: i64,
 }
 /// Returns the saved direct turn that this admission runs as, if any.
 pub(crate) fn check_workflow_boundary(
     db: &Connection,
     task_id: i64,
-    checkpoint: i64,
     boundary: Option<WorkflowBoundary>,
 ) -> Result<Option<crate::orchestration::direct::DirectTurn>> {
     let Some(boundary) = boundary else {
@@ -140,8 +141,8 @@ pub(crate) fn check_workflow_boundary(
         PendingUserMessages
     );
     ensure!(
-        boundary.checkpoint == Some(checkpoint) && boundary.revision == flow.revision,
-        "orchestration or checkpoint changed; reload before continuing"
+        boundary.revision == flow.revision,
+        "orchestration changed; reload before continuing"
     );
     Ok(flow.direct)
 }
@@ -1444,7 +1445,7 @@ impl Store {
                 }
             }
         };
-        let question = check_workflow_boundary(&tx, task_id, input.id, boundary)?;
+        let question = check_workflow_boundary(&tx, task_id, boundary)?;
         if !writing {
             #[cfg(target_os = "macos")]
             let revision = observed.revision().to_owned();
@@ -1912,7 +1913,6 @@ impl Store {
         #[cfg(not(target_os = "macos"))]
         let saved = checkpoint(&tx, &task, None, progress)?;
         if let Some(mut flow) = workflow {
-            flow.checkpoint = Some(saved.id);
             crate::orchestration::storage::update(&tx, &mut flow)?;
         }
         audit(&tx, id, None, "workspace_reconciled", &saved.id)?;

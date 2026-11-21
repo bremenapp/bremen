@@ -952,7 +952,8 @@ impl AppHost {
         let account = discovery.account();
         ensure!(
             client.account.as_deref().is_none_or(|id| id == account),
-            "The signed-in account differs from the registered account. Sign in with the original account."
+            "{}",
+            client.provider.changed_account()
         );
         let provider_clients = self
             .settings

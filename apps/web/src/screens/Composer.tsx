@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
-import { connectionCheck, creationActive, providers, type QueuedMessage } from "../app/model";
+import { limitWindow } from "../app/effort";
+import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
@@ -15,7 +16,7 @@ import { useMentions } from "../ui/Mentions";
 import { askName } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
-import type { RoleIdentity } from "../native/types";
+import type { LeadStopReason, RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useFocusedKey } from "./paneHooks";
 import { tipped } from "../ui/tips";
@@ -403,8 +404,6 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const control = useStore(view.store, (state) => state.control);
   const waits = useStore(view.store, (state) => view.waitsForUser(state));
   const canAct = useCanAct(view);
-  // The provider this row asked to reconnect; its passing check lets the Lead go on.
-  const [reconnecting, setReconnecting] = useState<string | null>(null);
   const id = view.id;
   const task = model.taskRow(id, s);
   useEffect(() => {
@@ -414,6 +413,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const waitingUntil = control?.waiting_until ?? (limit?.waiting ? limit.resets_ms : null);
   const provider = limit?.model.provider ?? view.chatModel()?.provider ?? null;
   const providerName = provider ? providers.name(provider) : "Lead";
+  const span = limit ? limitWindow(s.home?.usage ?? [], limit) : null;
   const resume = (title: "Resume" | "Try again") => (
     <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct}
       onClick={() => view.action({ kind: control?.can_resume ? "resume" : "run" })} />
@@ -432,14 +432,15 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
         action={<IconAction icon="refresh" title="Try again" disabled={s.busy} onClick={() => model.retryWorkspace()} />} />
     );
   }
+  const stall = transportStop(control?.lead_stop_reason, providerName);
+  const stallLine = stall && <>{stall.network ? <Icon name="wifiSlash" size={11} /> : <ProblemMark />}<span>{stall.text}</span></>;
   if (control?.retrying_connection) {
-    return <StopRow line={<><Icon name="wifiSlash" size={11} /><span>Connection lost</span></>}
-      action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
+    return <StopRow line={stallLine} action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
   }
   if (waitingUntil != null) {
     return (
       <StopRow
-        line={<>{provider ? <ProviderMark provider={provider} size={6} /> : null}<span>{providerName} limit</span></>}
+        line={<>{provider ? <ProviderMark provider={provider} size={6} /> : null}<span>{providerName} {span ? `${span} ` : ""}limit</span></>}
         action={<span class="stop-countdown"><Glyph kind="clock" size={12} /><Countdown until={waitingUntil} /></span>} />
     );
   }
@@ -447,9 +448,6 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.lead_stop_reason === "signed_out") {
     const info = provider ? providers.info(provider) : undefined;
     const mark = provider ? <ProviderMark provider={provider} size={6} /> : null;
-    if (info && reconnecting === info.provider && connectionCheck(s.home, info.provider)?.stage === "connected") {
-      return <StopRow line={<>{mark}<span>{info.cli_name} connected</span></>} action={resume("Resume")} />;
-    }
     // Bremen never signs in for the user: the row names the command, then checks again.
     return (
       <StopRow
@@ -457,19 +455,27 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
           {info ? <>{info.cli_name} signed out. Run <code>{info.login_command}</code>, then reconnect.</> : `${providerName} signed out`}
         </span>{info ? <CopyButton text={() => info.login_command} tip="Copy command" /> : null}</>}
         action={<Button tactile="ghost" class="stop-action" disabled={!info}
-          onClick={() => { if (info) { setReconnecting(info.provider); model.beginConnection(info.provider); } }}>Reconnect</Button>} />
+          onClick={() => { if (info) model.beginConnection(info.provider, control.lead_account ?? undefined); }}>Reconnect</Button>} />
     );
   }
-  if (control?.lead_stop_reason === "disconnected") {
-    return <StopRow line={<><Icon name="wifiSlash" size={11} /><span>Connection lost</span></>} action={resume("Try again")} />;
-  }
-  if (task?.status?.kind === "stopped" && task.status.reason === "error") {
+  if (stallLine) return <StopRow line={stallLine} action={resume("Try again")} />;
+  // Every Lead failure records a stop reason; none left means a sign-out that a
+  // later check lifted, which an ordinary Resume answers.
+  if (task?.status?.kind === "stopped" && task.status.reason === "error" && control?.lead_stop_reason !== null) {
     return <StopRow line={<><ProblemMark /><span class="stop-detail">{task.status.detail ?? "Lead stopped on an error"}</span></>}
       action={resume("Try again")} />;
   }
   if (control?.can_resume || control?.can_run) {
     return <StopRow line={<><Icon name="pause" size={9} /><span>Stopped</span></>} action={resume("Resume")} />;
   }
+  return null;
+}
+// A stop the connection retry waits out: a lost network connection, or a CLI
+// that never answered while starting its session, with the network fine.
+export function transportStop(reason: LeadStopReason | null | undefined, providerName: string):
+  { network: boolean; text: string } | null {
+  if (reason === "disconnected") return { network: true, text: "Connection lost" };
+  if (reason === "unresponsive") return { network: false, text: `${providerName} not responding` };
   return null;
 }
 function StopRow({ line, action }: { line: preact.ComponentChildren; action: preact.ComponentChildren }) {

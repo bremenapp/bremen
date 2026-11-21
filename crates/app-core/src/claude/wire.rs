@@ -45,6 +45,12 @@ impl Wire {
     ) -> Result<Value> {
         self.call_with_timeout(subtype, data, RPC_WAIT, event)
     }
+    /// Starts a metadata process's session. These processes never send a
+    /// model request, so an unanswered initialize is a session-start stall.
+    pub fn initialize(&mut self, data: Value) -> Result<Value> {
+        self.call("initialize", data, metadata)
+            .map_err(crate::provider_io::session_start)
+    }
     pub fn call_with_timeout(
         &mut self,
         subtype: &str,

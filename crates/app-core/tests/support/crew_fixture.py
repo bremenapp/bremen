@@ -2,6 +2,8 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 def own_attempt(db):
@@ -30,3 +32,14 @@ def record_input(base, plan, text):
     if not plan.get('record_input'): return
     with (base / 'crew-inputs').open('a') as stream:
         stream.write(json.dumps(text) + '\n')
+
+
+def leave_process(base, plan):
+    """Ends the CLI mid-turn and leaves a detached process in the folder the
+    row names."""
+    folder = plan.get('leave_process')
+    if not folder: return
+    left = subprocess.Popen(['/bin/sleep', '60'], cwd=folder, start_new_session=True,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    (base / 'left-process').write_text(str(left.pid))
+    sys.exit(1)

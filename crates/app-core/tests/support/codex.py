@@ -421,6 +421,10 @@ for line in sys.stdin:
         if mode() == 'pause-model-list':
             (root/'models-ready').touch()
             while not (root/'models-release').exists(): time.sleep(.001)
+        # Stalls the first model list only, as a CLI that hangs once does.
+        if mode() == 'pause-model-list-once' and not (root/'paused-once').exists():
+            (root/'paused-once').touch()
+            while not (root/'models-release').exists(): time.sleep(.001)
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
 
         if mode()=='recommendation-models':
@@ -554,6 +558,7 @@ for line in sys.stdin:
         if mode() == 'crew-tools':
             import crew_fixture
             plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,p['input'])
+            crew_fixture.leave_process(root,plan)
             if plan.get('rate_event'):
                 notify('account/rateLimits/updated', {'rateLimits':plan['rate_event']})
             elif plan.get('command'):
