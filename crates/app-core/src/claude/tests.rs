@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
 
-const SERVER: &str = include_str!("../../tests/support/claude.py");
+static SERVER: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| crate::test_support::Provider::Claude.fixture_script());
 fn install(root: &std::path::Path, exe: &std::path::Path, script: &str) -> Result<()> {
     crate::test_support::fixture_cache::script(exe, script)?;
     fs::write(
@@ -82,7 +83,7 @@ impl Project {
         let effort = effort.into();
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("claude");
-        install(root.path(), &exe, SERVER).unwrap();
+        install(root.path(), &exe, &SERVER).unwrap();
         fs::write(root.path().join("mode"), mode).unwrap();
         if mode == "model-defined" {
             fs::write(root.path().join("model-defined"), "").unwrap();

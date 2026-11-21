@@ -22,7 +22,8 @@ use tempfile::TempDir;
 
 // A protocol peer, not a model substitute. It exercises the product adapter's
 // framing, admission, storage and cleanup through actual child-process pipes.
-const SERVER: &str = include_str!("../../tests/support/codex.py");
+static SERVER: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| crate::test_support::Provider::Codex.fixture_script());
 #[path = "tests/cleanup.rs"]
 mod cleanup_tests;
 #[path = "tests/conformance.rs"]
@@ -393,7 +394,7 @@ impl Project {
     fn with_speed(mode: &str, effort: &str, speed: Speed) -> Self {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("codex-fixture");
-        fixture_cache::script(&executable, SERVER).unwrap();
+        fixture_cache::script(&executable, &SERVER).unwrap();
         runtime_fixture::install(root.path()).unwrap();
         fs::write(root.path().join("mode"), mode).unwrap();
         let workspace = root.path().join("workspace");
@@ -1341,14 +1342,16 @@ fn denied_included_usage_ends_with_the_read_that_reported_it() {
 #[test]
 // A failed discovery saves what it saw; the next read replaces it.
 fn discovery_reads_replace_denied_included_usage() {
+    let tested = crate::test_support::Provider::Codex.fixture_version();
     for (mode, message) in [
         (
             "ordinary-block-high",
-            "Codex has no included usage left. Connect again after the usage limit resets.",
+            "Codex has no included usage left. Connect again after the usage limit resets."
+                .to_owned(),
         ),
         (
             "ordinary-unknown-high",
-            "Codex 0.169.0 failed a required check. Connect again. Failed check: allowed subscription billing.",
+            format!("Codex {tested} failed a required check. Connect again. Failed check: allowed subscription billing."),
         ),
     ] {
         let mut p = Project::new("");
