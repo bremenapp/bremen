@@ -3,11 +3,14 @@
 //! active permission deny rules and MCP servers against what it set. On a new
 //! or resumed run, an excluded tool in the init tool list ends the run. A
 //! process whose first turn never reports `system/init` ends as an
-//! unresponsive CLI, so the Lead retries on a new process.
+//! unresponsive CLI, so the Lead retries on a new process. A resumed run keeps
+//! its session's temporary directory and waits for MCP servers before the
+//! first request, so the CLI does not add its sandbox or MCP notices again.
 use super::display;
 use super::native;
 use super::protocol;
 use super::protocol::{ClaudeEvent, ClaudeModel, ClaudeQuota, ClaudeState, TurnStatus};
+use super::runtime_directory::RuntimeDirectory;
 use super::sandbox;
 use super::session;
 use super::wire;
@@ -1023,7 +1026,7 @@ pub struct ClaudeAttempt {
     inherit_extensions: bool,
     /// Until this process's first turn reports `system/init`: when it must.
     pub(super) first_turn_start: Option<Instant>,
-    pub(super) _runtime: tempfile::TempDir,
+    pub(super) _runtime: RuntimeDirectory,
 }
 impl ClaudeAttempt {
     pub(crate) fn tool_result(&mut self, receipt: &Value, text: &str, success: bool) -> Result<()> {
@@ -1139,8 +1142,7 @@ impl ClaudeAttempt {
         }
         crate::task_port::environment(&mut spec, attempt.task_id);
         let workspace = store.task(attempt.task_id)?.workspace;
-        // A short path keeps Claude's socket below macOS's length limit.
-        let runtime = tempfile::Builder::new().prefix("sc-").tempdir_in("/tmp")?;
+        let runtime = RuntimeDirectory::claim(&session)?;
         let forced = sandbox::apply(
             &mut spec,
             &workspace,

@@ -4,6 +4,7 @@ mod cli_text;
 mod display;
 pub(crate) use cli_text::CliText;
 mod native;
+mod runtime_directory;
 mod sandbox;
 mod session;
 mod subagents;

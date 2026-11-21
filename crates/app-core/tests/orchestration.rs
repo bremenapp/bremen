@@ -908,6 +908,26 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
             work[1].inputs[0].resumed,
             "{which:?}: repeated work session did not resume"
         );
+        if which == Provider::Claude {
+            // Claude Code sends its sandbox notice again when a resumed
+            // session's temporary directory differs.
+            let mut directories = std::collections::BTreeMap::<String, Vec<String>>::new();
+            for line in evidence(&p, which, "launch-env")?.lines() {
+                let launch: serde_json::Value = serde_json::from_str(line)?;
+                directories
+                    .entry(launch["session"].as_str().unwrap().to_owned())
+                    .or_default()
+                    .push(launch["CLAUDE_CODE_TMPDIR"].as_str().unwrap().to_owned());
+            }
+            let resumed: Vec<_> = directories.values().filter(|d| d.len() > 1).collect();
+            assert!(!resumed.is_empty(), "{directories:?}");
+            for launches in resumed {
+                assert!(
+                    launches.iter().all(|d| d == &launches[0]),
+                    "{directories:?}"
+                );
+            }
+        }
         assert!(report.attempts.iter().all(|a| a
             .attempt
             .stop
