@@ -1,8 +1,9 @@
 """Exercise the installed app-server against a loopback Responses fixture.
 
-Rust supplies its actual NativePolicy arguments and an isolated CODEX_HOME.
-No provider account, real model, or external endpoint is used. The extra read
-rules make temporary mock-home directories behave like paths outside /tmp.
+Rust supplies its actual NativePolicy arguments, launch environment and an
+isolated CODEX_HOME. No provider account, real model, or external endpoint is
+used. The extra read rules make temporary mock-home directories behave like
+paths outside /tmp.
 """
 import http.server
 import json
@@ -116,6 +117,9 @@ memories = false
 ''')
 env = {k: v for k, v in os.environ.items() if k not in [
     'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'OPENAI_BASE_URL']}
+# The CLI sees the app's inherited TMPDIR unless the app sets its own.
+env['TMPDIR'] = fixture['inherited_tmpdir']
+env.update(fixture['env'])
 env['CODEX_HOME'] = str(home)
 
 
