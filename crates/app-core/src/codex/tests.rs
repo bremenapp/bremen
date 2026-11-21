@@ -133,12 +133,12 @@ fn selected_account_home_preserves_instructions_and_saved_grants() -> Result<()>
 thread_id = 'fixture-thread'"#,
         );
         fixture_cache::replace(&p.discovery.executable, &server)?;
-        let mut discovery = CodexDiscovery::read_with_profile(
+        let mut discovery = CodexDiscovery::read_with_rehearsal(
             &mut p.store,
             &p.discovery.executable,
             &p.task.workspace,
-            false,
             Some(&profile),
+            None,
             &mut |_| {},
         )?;
         assert_eq!(discovery.codex_home.logical, profile);
@@ -2908,6 +2908,15 @@ fn user_input_questions_use_native_receipts_and_question_ids() -> Result<()> {
 }
 
 #[test]
+fn quota_saved_with_credit_evidence_still_reads() {
+    let mut saved = serde_json::to_value(protocol::CodexQuota::default()).unwrap();
+    saved["credits_available"] = true.into();
+    saved["credits_observed_ms"] = 1.into();
+    let quota: protocol::CodexQuota = serde_json::from_value(saved).unwrap();
+    assert!(quota.observations.is_empty());
+}
+
+#[test]
 fn codex_credit_balance_cannot_replace_included_usage() {
     let p = Project::new("");
     let at = super::now().unwrap();
@@ -2920,7 +2929,6 @@ fn codex_credit_balance_cannot_replace_included_usage() {
     assert!(quota
         .authorize(&p.attempt.assignment, &p.policy, at)
         .is_err());
-    assert_eq!(quota.credits_available, Some(true));
 }
 
 #[test]

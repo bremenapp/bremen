@@ -35,8 +35,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use codex_attempt::git_fixture_policy;
 use codex_attempt::{
-    command, credit_plan, included_speed, metadata_event, now, MetadataProcess, DISABLED,
-    HIDDEN_THREAD_SOURCE,
+    command, included_speed, metadata_event, now, MetadataProcess, DISABLED, HIDDEN_THREAD_SOURCE,
 };
 pub(crate) use codex_attempt::{saved_native_plan, CLI_VERSIONS};
 pub use codex_attempt::{CodexAttempt, CodexDiscovery};

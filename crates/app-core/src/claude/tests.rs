@@ -13,7 +13,6 @@ use crate::Progress;
 use crate::QuotaLimit;
 use crate::QuotaLimitReached;
 use crate::Speed;
-use crate::SpeedUnavailableReason;
 use crate::Task;
 use crate::TaskState;
 use std::fs;
@@ -40,7 +39,6 @@ fn fixture_discovery(
         store,
         executable,
         workspace,
-        false,
         executable.parent(),
         &mut |_| {},
     )
@@ -61,22 +59,20 @@ impl Project {
         Self::with_access(effort, true)
     }
     fn with_access(effort: &str, writes_workspace: bool) -> Self {
-        Self::with_speed(effort, writes_workspace, Speed::Standard, false, "")
+        Self::with_speed(effort, writes_workspace, Speed::Standard, "")
     }
     fn with_speed(
         effort: impl Into<Effort>,
         writes_workspace: bool,
         speed: Speed,
-        allow_credits: bool,
         mode: &str,
     ) -> Self {
-        Self::with_options(effort, writes_workspace, speed, allow_credits, mode, None)
+        Self::with_options(effort, writes_workspace, speed, mode, None)
     }
     fn with_options(
         effort: impl Into<Effort>,
         writes_workspace: bool,
         speed: Speed,
-        allow_credits: bool,
         mode: &str,
         task_lead: Option<bool>,
     ) -> Self {
@@ -95,7 +91,6 @@ impl Project {
             &mut store,
             &exe,
             &workspace,
-            allow_credits,
             Some(root.path()),
             &mut |_| {},
         )
@@ -323,7 +318,7 @@ fn captured_accounts_are_classified_by_their_fields() {
 }
 
 #[test]
-fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result<()> {
+fn discovery_metadata_process_confirms_child_cleanup_on_success_and_failure() -> Result<()> {
     let root = tempfile::tempdir()?;
     let exe = root.path().join("claude");
     let script = SERVER.replace(
@@ -331,25 +326,10 @@ fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result
         "import subprocess\nchild = subprocess.Popen(['/bin/sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n(root/'metadata-child.pid').write_text(str(child.pid))\nif mode() == 'probe-fails': sys.exit(1)\nfor line in sys.stdin:",
     );
     install(root.path(), &exe, &script)?;
-    let account = protocol::account(&json!({"account":{
-        "email":"test@example.invalid", "organization":"fixture-org",
-        "subscriptionType":"Claude Pro", "apiProvider":"firstParty", "apiKeySource":"none"
-    }}))?
-    .0;
+    let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
     for mode in ["", "probe-fails"] {
         fs::write(root.path().join("mode"), mode)?;
-        let result = crate::claude::claude_attempt::probe_fast_model(
-            &exe,
-            root.path(),
-            &account,
-            ("fixture-model", Some("low")),
-            None,
-            true,
-            &crate::providers::compatibility::Check::new(
-                crate::providers::Provider::Claude,
-                CLI_VERSION,
-            ),
-        );
+        let result = fixture_discovery(&mut store, &exe, root.path());
         let pid: i32 = fs::read_to_string(root.path().join("metadata-child.pid"))?.parse()?;
         let deadline = Instant::now() + Duration::from_secs(2);
         // SAFETY: Signal 0 only probes the PID reported by this test fixture; no pointers are passed.
@@ -447,18 +427,13 @@ fn model_defined_effort_requires_consistent_native_metadata() {
         (Effort::Level("low".into()), "model-defined"),
         (Effort::ModelDefined, ""),
     ] {
-        let mut p = Project::with_speed(effort, true, Speed::Standard, false, mode);
+        let mut p = Project::with_speed(effort, true, Speed::Standard, mode);
         assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
         assert!(p.store.process(p.attempt.id).unwrap().is_none());
     }
     for drift in ["applied", "catalog"] {
-        let mut p = Project::with_speed(
-            Effort::ModelDefined,
-            true,
-            Speed::Standard,
-            false,
-            "model-defined",
-        );
+        let mut p =
+            Project::with_speed(Effort::ModelDefined, true, Speed::Standard, "model-defined");
         if drift == "applied" {
             p.mode("effort-drift");
         } else {
@@ -1256,12 +1231,12 @@ fn live_subscription_quota_admission() {
 fn model_fallback_settings_must_not_change_the_assignment() {
     let mut value = json!({"effective":{"disableAllHooks":true,"fastMode":false,
         "switchModelsOnFlag":false,"fallbackModel":[]},"applied":{"advisor":null,"ultracode":false}});
-    crate::claude::claude_attempt::validate_native_settings(&value, None, false).unwrap();
+    crate::claude::claude_attempt::validate_native_settings(&value, None).unwrap();
     value["effective"]["switchModelsOnFlag"] = true.into();
-    assert!(crate::claude::claude_attempt::validate_native_settings(&value, None, false).is_err());
+    assert!(crate::claude::claude_attempt::validate_native_settings(&value, None).is_err());
     value["effective"]["switchModelsOnFlag"] = false.into();
     value["effective"]["fallbackModel"] = json!(["another-model"]);
-    assert!(crate::claude::claude_attempt::validate_native_settings(&value, None, false).is_err());
+    assert!(crate::claude::claude_attempt::validate_native_settings(&value, None).is_err());
 }
 
 #[test]
@@ -1848,77 +1823,17 @@ fn metadata_isolation_does_not_turn_auxiliary_models_into_a_native_ban() {
 }
 
 #[test]
-fn claude_fast_availability_is_scoped_to_each_advertised_model() {
+fn claude_fast_is_listed_unavailable_for_every_fast_model() {
     let mut p = Project::new();
-    p.mode("fast-model-specific");
-    let discovery = ClaudeDiscovery::read_with_credits(
-        &mut p.store,
-        &p.discovery.executable,
-        &p.task.workspace,
-        true,
-    )
-    .unwrap();
-    let catalog = discovery.capabilities();
-    let fast = catalog
-        .iter()
-        .find(|m| m.model.model == "opus-fast")
-        .unwrap();
-    assert!(fast.speeds.contains(&Speed::Fast));
-    let blocked = catalog
-        .iter()
-        .find(|m| m.model.model == "opus-blocked")
-        .unwrap();
+    p.discovery.quota.credits_enabled = Some(true);
+    p.discovery.models[0].supports_fast = true;
+    let catalog = p.discovery.capabilities();
+    assert_eq!(catalog[0].speeds, [Speed::Standard]);
     assert_eq!(
-        blocked.unavailable_speeds[0].provider_reason.as_deref(),
-        Some("model_not_allowed")
+        catalog[0].unavailable_speeds,
+        [crate::UnavailableSpeed { value: Speed::Fast }]
     );
-    assert!(blocked.validate_speed(Speed::Fast).is_err());
-    assert!(catalog
-        .iter()
-        .find(|m| m.model.model == "sonnet-model")
-        .unwrap()
-        .unavailable_speeds
-        .is_empty());
-    let probes = fs::read_to_string(p.root.path().join("metadata-models")).unwrap();
-    assert_eq!(
-        probes.lines().collect::<Vec<_>>(),
-        // One catalog query and one probe for each advertised Fast model.
-        ["sonnet-model", "opus-fast", "opus-blocked"]
-    );
-    assert!(!p.root.path().join("session-launches").exists());
-    assert!(!p.root.path().join("submitted").exists());
-}
-
-#[test]
-fn claude_fast_probe_failure_only_disables_the_affected_model() {
-    let mut p = Project::new();
-    p.mode("fast-model-probe-fails");
-    let discovery = ClaudeDiscovery::read_with_credits(
-        &mut p.store,
-        &p.discovery.executable,
-        &p.task.workspace,
-        true,
-    )
-    .unwrap();
-    let catalog = discovery.capabilities();
-    assert!(catalog
-        .iter()
-        .find(|m| m.model.model == "opus-fast")
-        .unwrap()
-        .speeds
-        .contains(&Speed::Fast));
-    let blocked = catalog
-        .iter()
-        .find(|m| m.model.model == "opus-blocked")
-        .unwrap();
-    assert!(blocked.validate_speed(Speed::Standard).is_ok());
-    assert!(blocked.validate_speed(Speed::Fast).is_err());
-    assert_eq!(
-        blocked.unavailable_speeds[0].reason,
-        SpeedUnavailableReason::Unknown
-    );
-    assert_eq!(blocked.unavailable_speeds[0].provider_reason, None);
-    assert!(!p.root.path().join("submitted").exists());
+    assert!(catalog[0].validate_speed(Speed::Fast).is_err());
 }
 
 #[test]
@@ -1950,7 +1865,7 @@ fn display_events_validate_identity_without_acquiring_the_database_writer() {
 
 #[test]
 fn verified_untested_version_stops_when_cancellation_evidence_changes() {
-    let mut p = Project::with_speed("low", true, Speed::Standard, false, "version-2.1.300");
+    let mut p = Project::with_speed("low", true, Speed::Standard, "version-2.1.300");
     let mut session = p.connect();
     assert_eq!(session.state.cli_version, "2.1.300");
     session

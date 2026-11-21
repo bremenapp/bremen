@@ -16,8 +16,7 @@ use crate::providers::{ChangedConnection, Client, Provider};
 use crate::supervisor::{self, ProcessCommand, ProviderStop, RunningProcess};
 use crate::{
     AgentTool, AgentToolStatus, Assignment, Attempt, Effort, EffortSupport, ModelCapabilities,
-    ModelId, NativePlan, Outcome, Policy, Speed, SpeedUnavailableReason, StopEvidence, StopScope,
-    Store, UnavailableSpeed,
+    ModelId, NativePlan, Outcome, Policy, Speed, StopEvidence, StopScope, Store, UnavailableSpeed,
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -306,7 +305,6 @@ pub struct CodexDiscovery {
     pub models: Vec<CodexModel>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
     pub quota: CodexQuota,
-    pub allow_credits: bool,
 }
 pub(super) fn included_speed(
     speed: Speed,
@@ -319,29 +317,6 @@ pub(super) fn included_speed(
                 || (speed == Speed::Fast
                     && matches!(plan, "plus" | "team" | "business" | "enterprise"))))
 }
-pub(super) fn credit_plan(plan: &str) -> bool {
-    matches!(
-        plan,
-        "free"
-            | "go"
-            | "plus"
-            | "pro"
-            | "prolite"
-            | "promax"
-            | "team"
-            | "business"
-            | "enterprise"
-            | "edu"
-            | "edu_plus"
-            | "edu_pro"
-    )
-}
-pub(super) fn credit_speed(speed: Speed, plan: &str) -> bool {
-    credit_plan(plan)
-        && (included_speed(speed, plan, Some(true))
-            || (speed == Speed::Ultrafast && plan == "enterprise")
-            || matches!(plan, "edu" | "edu_plus" | "edu_pro"))
-}
 
 impl Store {}
 
@@ -350,7 +325,6 @@ impl CodexDiscovery {
         store: &mut Store,
         client: &Client,
         workspace: &Path,
-        allow_credits: bool,
     ) -> Result<Self> {
         let executable = &client.executable;
         let profile = client.profile.as_deref();
@@ -448,7 +422,6 @@ impl CodexDiscovery {
                 .clone()
                 .context("Missing model catalog evidence")?,
             quota,
-            allow_credits,
         })
     }
 
@@ -463,38 +436,13 @@ impl CodexDiscovery {
                     "ultrafast" => Speed::Ultrafast,
                     _ => continue,
                 };
-                let included = included_speed(speed, &self.plan, self.quota.ordinary_usage_allowed);
-                // Ultrafast on Enterprise/Edu is explicitly credit/usage based;
-                // an unknown plan is not proof of a subscription billing path.
-                if included
-                    || (credit_speed(speed, &self.plan)
-                        && self.allow_credits
-                        && self.quota.credits_ready())
-                {
+                // Only included usage runs; a credit-billed tier stays unavailable.
+                if included_speed(speed, &self.plan, self.quota.ordinary_usage_allowed) {
                     if !speeds.contains(&speed) {
                         speeds.push(speed);
                     }
                 } else {
-                    unavailable_speeds.push(UnavailableSpeed {
-                        provider_reason: Default::default(),
-
-                        value: speed,
-                        reason: if (speed == Speed::Ultrafast && self.plan == "enterprise")
-                            || matches!(
-                                self.plan.as_str(),
-                                "edu"
-                                    | "edu_plus"
-                                    | "edu_pro"
-                                    | "ent26"
-                                    | "enterprise_cbp_usage_based"
-                                    | "enterprise_cbp_automation"
-                                    | "self_serve_business_usage_based"
-                            ) {
-                            SpeedUnavailableReason::AdditionalBilling
-                        } else {
-                            SpeedUnavailableReason::Unknown
-                        },
-                    });
+                    unavailable_speeds.push(UnavailableSpeed { value: speed });
                 }
             }
             ModelCapabilities {
@@ -515,40 +463,12 @@ impl CodexDiscovery {
     /// Metadata-only discovery using the official client's existing login.
     /// Persists account quota evidence without model calls or login/config changes.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
-        Self::read_with_progress(store, executable, workspace, false, &mut |_| {})
-    }
-    pub(crate) fn read_with_progress(
-        store: &mut Store,
-        executable: &Path,
-        workspace: &Path,
-        allow_credits: bool,
-        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
-    ) -> Result<Self> {
-        Self::read_with_profile(store, executable, workspace, allow_credits, None, progress)
-    }
-    pub(crate) fn read_with_profile(
-        store: &mut Store,
-        executable: &Path,
-        workspace: &Path,
-        allow_credits: bool,
-        profile: Option<&Path>,
-        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
-    ) -> Result<Self> {
-        Self::read_with_rehearsal(
-            store,
-            executable,
-            workspace,
-            allow_credits,
-            profile,
-            None,
-            progress,
-        )
+        Self::read_with_rehearsal(store, executable, workspace, None, None, &mut |_| {})
     }
     pub(crate) fn read_with_rehearsal(
         store: &mut Store,
         executable: &Path,
         workspace: &Path,
-        allow_credits: bool,
         profile: Option<&Path>,
         saved: Option<&crate::providers::Rehearsal>,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
@@ -696,7 +616,6 @@ impl CodexDiscovery {
         )?;
         let mut discovery = Self {
             rehearsal,
-            allow_credits,
             cli_version,
             unverified: Vec::new(),
             source_tag_supported: schema.source_tag_supported,

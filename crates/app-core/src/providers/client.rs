@@ -410,13 +410,13 @@ impl Client {
             {
                 let read = match client.provider {
                     Provider::Codex => {
-                        CodexDiscovery::read_for_execution(store, &client, workspace, false)
+                        CodexDiscovery::read_for_execution(store, &client, workspace)
                             .map(Discovery::Codex)
                     }
-                    Provider::Claude => ClaudeDiscovery::read_for_execution(
-                        store, &client, workspace, false, assignment,
-                    )
-                    .map(Discovery::Claude),
+                    Provider::Claude => {
+                        ClaudeDiscovery::read_for_execution(store, &client, workspace, assignment)
+                            .map(Discovery::Claude)
+                    }
                 };
                 match read {
                     Err(error) if error.is::<super::ChangedConnection>() => {}
@@ -532,7 +532,6 @@ impl Client {
                 store,
                 &self.executable,
                 workspace,
-                false,
                 self.profile.as_deref(),
                 self.rehearsal.as_ref(),
                 progress,
@@ -542,7 +541,6 @@ impl Client {
                 store,
                 &self.executable,
                 workspace,
-                false,
                 self.profile.as_deref(),
                 progress,
             )

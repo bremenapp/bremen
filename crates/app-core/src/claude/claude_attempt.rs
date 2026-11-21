@@ -17,13 +17,12 @@ use crate::providers::{ChangedConnection, Client, Provider};
 use crate::supervisor::{self, ProcessCommand, ProviderStop, RunningProcess};
 use crate::{
     Assignment, Effort, EffortSupport, ModelCapabilities, ModelId, Outcome, Policy, Speed,
-    SpeedObservation, SpeedUnavailableReason, StopEvidence, StopScope, Store, UnavailableSpeed,
-    Usage, UsageWindow,
+    SpeedObservation, StopEvidence, StopScope, Store, UnavailableSpeed, Usage, UsageWindow,
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -188,39 +187,6 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
     }
 }
 
-pub(super) fn configure_speed(spec: &mut ProcessCommand, fast: bool) -> Result<()> {
-    let i = spec
-        .args
-        .iter()
-        .position(|v| v == "--settings")
-        .context("missing Claude settings")?
-        + 1;
-    let mut settings: Value =
-        serde_json::from_str(spec.args[i].to_str().context("invalid Claude settings")?)?;
-    settings["fastMode"] = fast.into();
-    spec.args[i] = serde_json::to_string(&settings)?.into();
-    Ok(())
-}
-pub(super) fn validate_fast_settings(
-    v: &Value,
-    model: Option<(&str, Option<&str>)>,
-    fast: bool,
-) -> Result<()> {
-    ensure!(
-        v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(fast),
-        "The Claude speed setting changed"
-    );
-    // Reuse every existing isolation check, including the Standard default.
-    let mut standard = v.clone();
-    standard["effective"]["fastMode"] = false.into();
-    validate_settings(&standard, model)
-}
-pub(super) fn fast_ready(init: &Value) -> bool {
-    init.get("fast_mode_state").and_then(Value::as_str) == Some("on")
-        && init
-            .get("fast_mode_disabled_reason")
-            .is_none_or(Value::is_null)
-}
 pub(super) struct MetadataProcess(pub(super) Option<Child>);
 impl MetadataProcess {
     pub(super) fn stop(mut self) -> Result<()> {
@@ -279,9 +245,6 @@ pub(super) fn metadata_wire(
     Ok((guard, wire?))
 }
 
-pub(super) fn initialize(wire: &mut Wire) -> Result<Value> {
-    wire.initialize(json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}))
-}
 pub(super) fn validate_hooks(v: &Value) -> Result<()> {
     ensure!(
         v.pointer("/policy/allDisabled").and_then(Value::as_bool) == Some(true)
@@ -340,10 +303,9 @@ pub(super) fn validate_settings(v: &Value, model: Option<(&str, Option<&str>)>) 
 pub(super) fn validate_native_settings(
     v: &Value,
     model: Option<(&str, Option<&str>)>,
-    fast: bool,
 ) -> Result<()> {
     ensure!(
-        v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(fast),
+        v.pointer("/effective/fastMode").and_then(Value::as_bool) == Some(false),
         "The Claude speed setting changed"
     );
     ensure!(
@@ -476,68 +438,6 @@ pub(super) fn observe_rate_event(
     )
 }
 #[derive(Clone, Debug)]
-pub(super) struct FastAvailability {
-    pub(super) ready: bool,
-    pub(super) reason: Option<String>,
-}
-impl FastAvailability {
-    pub(super) fn from_init(init: &Value) -> Self {
-        Self {
-            ready: fast_ready(init),
-            reason: init
-                .get("fast_mode_disabled_reason")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        }
-    }
-}
-
-// initialize.fast_mode_state is scoped to the selected model. Probe only an
-// advertised Fast model when credits are explicitly enabled; never send input.
-pub(super) fn probe_fast_model(
-    executable: &Path,
-    workspace: &Path,
-    account: &str,
-    (model, effort): (&str, Option<&str>),
-    profile: Option<&Path>,
-    hooks_verified: bool,
-    check: &crate::providers::compatibility::Check,
-) -> Result<FastAvailability> {
-    let mut spec = command(executable, Some((model, effort)), None)?;
-    apply_profile(&mut spec, profile);
-    configure_speed(&mut spec, true)?;
-    let (guard, mut wire) = metadata_wire(spec, workspace)?;
-    let result = (|| {
-        let init = initialize(&mut wire)?;
-        validate_version(
-            &wire.call("get_binary_version", json!({}), wire::metadata)?,
-            &check.version,
-        )?;
-        ensure!(
-            protocol::account(&init)?.0 == account,
-            "The Claude account changed while checking Fast availability"
-        );
-        // The same optional check as discovery: an unverifiable hook listing
-        // must not turn an advertised Fast tier into an unavailable one.
-        if hooks_verified {
-            validate_hooks(&wire.call("get_hooks_listing", json!({}), wire::metadata)?)?;
-        }
-        validate_fast_settings(
-            &wire.call("get_settings", json!({}), wire::metadata)?,
-            Some((model, effort)),
-            true,
-        )?;
-        let mut available = FastAvailability::from_init(&init);
-        available.ready &= protocol::models(&init)?
-            .iter()
-            .any(|m| m.model == model && m.supports_fast);
-        Ok(available)
-    })();
-    check.require("metadata process termination", guard.stop())?;
-    result
-}
-
-#[derive(Clone, Debug)]
 pub struct ClaudeDiscovery {
     pub(crate) cli_version: String,
     pub(crate) role_tools: bool,
@@ -551,15 +451,12 @@ pub struct ClaudeDiscovery {
     pub models: Vec<ClaudeModel>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
     pub quota: ClaudeQuota,
-    pub(super) fast_models: BTreeMap<String, FastAvailability>,
-    pub allow_credits: bool,
 }
 impl ClaudeDiscovery {
     pub(crate) fn read_for_execution(
         store: &mut Store,
         client: &Client,
         workspace: &Path,
-        allow_credits: bool,
         assignment: &Assignment,
     ) -> Result<Self> {
         let evidence = client
@@ -579,10 +476,8 @@ impl ClaudeDiscovery {
             Effort::ModelDefined => None,
         };
         let model = (&*assignment.model.model, effort);
-        let fast = selection.preferences.speed == Speed::Fast;
         let mut spec = command(&client.executable, Some(model), None)?;
         apply_profile(&mut spec, client.profile.as_deref());
-        configure_speed(&mut spec, fast)?;
         let permission = spec
             .args
             .iter()
@@ -619,7 +514,7 @@ impl ClaudeDiscovery {
         let settings = wire.call("get_settings", json!({}), wire::metadata)?;
         check.require(
             "billing and settings isolation",
-            validate_fast_settings(&settings, Some(model), fast),
+            validate_settings(&settings, Some(model)),
         )?;
         check.require(
             "host tool approval mode",
@@ -657,11 +552,6 @@ impl ClaudeDiscovery {
             return Err(ChangedConnection.into());
         }
         guard.stop()?;
-        let mut fast_models = BTreeMap::new();
-        fast_models.insert(
-            assignment.model.model.clone(),
-            FastAvailability::from_init(&init),
-        );
         Ok(Self {
             cli_version: version.to_owned(),
             role_tools: evidence.role_tools,
@@ -682,55 +572,23 @@ impl ClaudeDiscovery {
                 .clone()
                 .context("Missing model catalog evidence")?,
             quota,
-            fast_models,
-            allow_credits,
         })
     }
 
     #[must_use]
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {
-            let fast = self.fast_models.get(&model.model);
-            let ready = self.allow_credits
-                && fast.is_some_and(|f| f.ready)
-                && self.quota.credits_enabled == Some(true);
-            let provider_reason = fast.and_then(|f| f.reason.clone());
-            let mut speeds = vec![Speed::Standard];
-            let mut unavailable_speeds = Vec::new();
-            if model.supports_fast {
-                if ready {
-                    speeds.push(Speed::Fast);
-                } else {
-                    unavailable_speeds.push(UnavailableSpeed {
-                        value: Speed::Fast,
-                        provider_reason: provider_reason.clone(),
-                        reason: if self.quota.credits_enabled == Some(false) {
-                            SpeedUnavailableReason::CreditsDisabled
-                        } else if !self.allow_credits {
-                            SpeedUnavailableReason::CreditsNotAllowed
-                        } else if provider_reason.as_deref().is_some_and(|r| {
-                            matches!(
-                                r,
-                                "free"
-                                    | "preference"
-                                    | "not_first_party"
-                                    | "disabled_by_env"
-                                    | "model_not_allowed"
-                                    | "sdk_opt_in_required"
-                            )
-                        }) {
-                            SpeedUnavailableReason::ProviderDisabled
-                        } else {
-                            SpeedUnavailableReason::Unknown
-                        },
-                    });
-                }
-            }
+            // Claude Fast bills usage credits outside the plan, which Bremen
+            // does not use; `policy::authorize` refuses it.
+            let unavailable_speeds = if model.supports_fast {
+                vec![UnavailableSpeed { value: Speed::Fast }]
+            } else {
+                Vec::new()
+            };
             ModelCapabilities {
                 default_effort: None,
-                speeds,
+                speeds: vec![Speed::Standard],
                 unavailable_speeds,
-
                 unavailable_efforts: Vec::new(),
                 model: ModelId {
                     provider: "anthropic".into(),
@@ -748,30 +606,12 @@ impl ClaudeDiscovery {
     }
     /// Reads metadata only. Account quota high-water marks persist across runs.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
-        Self::read_with_credits(store, executable, workspace, false)
-    }
-    pub fn read_with_credits(
-        store: &mut Store,
-        executable: &Path,
-        workspace: &Path,
-        allow_credits: bool,
-    ) -> Result<Self> {
-        Self::read_with_progress(store, executable, workspace, allow_credits, &mut |_| {})
-    }
-    pub(crate) fn read_with_progress(
-        store: &mut Store,
-        executable: &Path,
-        workspace: &Path,
-        allow_credits: bool,
-        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
-    ) -> Result<Self> {
-        Self::read_with_profile(store, executable, workspace, allow_credits, None, progress)
+        Self::read_with_profile(store, executable, workspace, None, &mut |_| {})
     }
     pub(crate) fn read_with_profile(
         store: &mut Store,
         executable: &Path,
         workspace: &Path,
-        allow_credits: bool,
         profile: Option<&Path>,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
     ) -> Result<Self> {
@@ -782,7 +622,6 @@ impl ClaudeDiscovery {
             spec.clone(),
             workspace,
         )?;
-        configure_speed(&mut spec, allow_credits)?;
         // Exercise the native approval transport without loading user hooks or
         // integrations during model-free discovery.
         let permission = spec
@@ -820,20 +659,19 @@ impl ClaudeDiscovery {
         // The metadata probe asks the CLI to disable user hooks for itself.
         // Confirming that is optional: the connection also runs without hooks
         // during probes only, and native execution preserves them anyway.
-        let hooks_verified = check
+        let _ = check
             .prefer(
                 "hook isolation",
                 wire.call("get_hooks_listing", json!({}), wire::metadata),
             )
-            .and_then(|hooks| check.prefer("hook isolation", validate_hooks(&hooks)))
-            .is_some();
+            .and_then(|hooks| check.prefer("hook isolation", validate_hooks(&hooks)));
         let settings = check.require(
             "billing and settings isolation",
             wire.call("get_settings", json!({}), wire::metadata),
         )?;
         check.require(
             "billing and settings isolation",
-            validate_fast_settings(&settings, None, allow_credits),
+            validate_settings(&settings, None),
         )?;
         // Rule metadata only describes the user's existing approval rules; the
         // approval path itself is the permission mode and prompt tool below.
@@ -933,45 +771,10 @@ impl ClaudeDiscovery {
             .is_some();
         check.require("metadata process termination", _guard.stop())?;
         drop(wire);
-        let mut fast_models = BTreeMap::new();
-        let fast_capable_models = models.iter().filter(|m| m.supports_fast);
-        for model in fast_capable_models {
-            if fast_models.contains_key(&model.model) {
-                continue;
-            }
-            if settings.pointer("/applied/model").and_then(Value::as_str) == Some(&model.model) {
-                fast_models.insert(model.model.clone(), FastAvailability::from_init(&init));
-            } else if allow_credits && quota.credits_enabled == Some(true) {
-                fast_models.insert(
-                    model.model.clone(),
-                    probe_fast_model(
-                        executable,
-                        workspace,
-                        &account,
-                        (&model.model, model.efforts.first().map(String::as_str)),
-                        profile,
-                        hooks_verified,
-                        &check,
-                    )
-                    .or_else(|error| {
-                        if error.is::<crate::providers::CompatibilityError>() {
-                            Err(error)
-                        } else {
-                            Ok(FastAvailability {
-                                ready: false,
-                                reason: None,
-                            })
-                        }
-                    })?,
-                );
-            }
-        }
         let mut discovery = Self {
             role_tools,
             cli_version: check.version.clone(),
             unverified: Vec::new(),
-            fast_models,
-            allow_credits,
             executable: executable.into(),
             profile: profile.map(Path::to_path_buf),
             account,
@@ -1074,13 +877,6 @@ impl ClaudeAttempt {
             Effort::Level(effort) => Some(effort.clone()),
             Effort::ModelDefined => None,
         };
-        let fast = a
-            .selection
-            .as_ref()
-            .context("missing speed")?
-            .preferences
-            .speed
-            == Speed::Fast;
         let policy = store.admission_policy(id)?;
         d.quota.authorize(a, &policy, now()?)?;
         let hash = format!(
@@ -1109,7 +905,6 @@ impl ClaudeAttempt {
             Some(&session),
         )?;
         apply_profile(&mut spec, d.profile.as_deref());
-        configure_speed(&mut spec, fast)?;
         let lead_tools_restricted = previous
             .as_ref()
             .map_or(tools.lead, |state| state.lead_tools_restricted);
@@ -1366,24 +1161,9 @@ impl ClaudeAttempt {
                 "The Claude model or effort changed"
             );
         }
-        if self
-            .assignment
-            .selection
-            .as_ref()
-            .is_some_and(|s| s.preferences.speed == Speed::Fast)
-        {
-            anyhow::bail!(
-                "Claude Fast uses credits outside the plan, which Bremen 0.1 does not support"
-            );
-        }
         let settings = self.rpc(store, "get_settings", json!({}))?;
         let selected = Some((&*self.assignment.model.model, self.effort.as_deref()));
-        let fast = self
-            .assignment
-            .selection
-            .as_ref()
-            .is_some_and(|s| s.preferences.speed == Speed::Fast);
-        validate_native_settings(&settings, selected, fast)?;
+        validate_native_settings(&settings, selected)?;
         if !self.inherit_extensions {
             native::validate_extension_settings(&settings)?;
         }

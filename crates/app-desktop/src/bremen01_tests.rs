@@ -295,11 +295,8 @@ fn native_catalog_and_home_omit_retired_display_data_without_rewriting_settings(
         value: "forbidden".into(),
         reason: app_core::EffortUnavailableReason::UncontrolledDelegation,
     });
-    cap.unavailable_speeds.push(UnavailableSpeed {
-        value: Speed::Fast,
-        reason: SpeedUnavailableReason::CreditsNotAllowed,
-        provider_reason: None,
-    });
+    cap.unavailable_speeds
+        .push(UnavailableSpeed { value: Speed::Fast });
     host.save_settings(&host.settings)?;
     let before = fs::read(p.root.path().join("settings.json"))?;
     let home = host.home(None)?;

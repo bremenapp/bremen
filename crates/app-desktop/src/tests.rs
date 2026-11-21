@@ -13,8 +13,8 @@ use app_core::RoleRef;
 use app_core::{
     Assignment, Attempt, Billing, CompositionKind, Cost, CostBasis, Effort, EffortSupport,
     ExecutionPreferences, ExecutionSelection, LimitChoice, ModelId, NativePlanStatus, Outcome,
-    Preference, Purpose, RoleRevision, RoleSymbol, Speed, SpeedUnavailableReason,
-    StaleMessageQuestion, StopEvidence, TaskState, UnavailableSpeed, Usage,
+    Preference, Purpose, RoleRevision, RoleSymbol, Speed, StaleMessageQuestion, StopEvidence,
+    TaskState, UnavailableSpeed, Usage,
 };
 use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
@@ -2508,8 +2508,6 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
     host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
     host.settings.runtime.catalog[0].unavailable_speeds = vec![UnavailableSpeed {
         value: Speed::Ultrafast,
-        reason: SpeedUnavailableReason::AdditionalBilling,
-        provider_reason: None,
     }];
     let lead = host
         .store
