@@ -116,7 +116,8 @@
 - Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Bremen의 역할 도구와 겹치거나 작업 밖 세션에 닿는 내장 도구와 명령 실행 도구(명령은 역할이 돌리고 Lead는 역할 보고 뒤의 명령 기록이나 `team_history`로 확인한다)를, 혼자 일하는 역할을 뺀 팀의 다른 역할은 `Agent`와 명령 실행 도구를 뺀 같은 도구를 공식 거부 목록으로 문맥에서 제외하고(목록은 `claude/native.rs`가 정한다), ListAgents·SendMessage는 같은 Mac의 다른 Claude 세션과 Remote Control 세션에 닿으므로 뺀다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
 - 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부와 목록을 유지한다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
 - Codex Task Lead는 Claude Task Lead가 Agent·Bash를 빼듯이 Codex 하위 에이전트와 셸 없이 실행한다. 모델별 multi-agent 버전이 `multi_agent` 기능보다 우선하므로 `agents.enabled=false`와 `multi_agent`·`multi_agent_v2` 끄기를 함께 넣고, 셸은 `shell_tool`·`unified_exec`를 끄며, 입력 전에 모두 꺼졌는지 확인한다.
-- Codex의 다른 세션은 하위 에이전트 생성·대기·종료를 유지하되 multi-agent v1의 `resume_agent`와 `request_user_input_async`를 막는다. `resume_agent`는 같은 Codex 홈에 저장된 다른 대화를 ID로 다시 열어 붙이고, 작업을 지울 때 그 대화까지 지울 수 있다. `request_user_input_async`는 질문을 에이전트 메시지로만 보이고 곧바로 돌아오므로 질문 시트를 띄울 공식 요청이 없다. 이 도구를 막을 때는 `request_user_input`으로 물으라고 모델에 알린다.
+- Codex의 다른 세션은 하위 에이전트 생성·대기·종료를 유지하되 multi-agent v1의 `resume_agent`와 `request_user_input_async`를 막는다. `resume_agent`는 같은 Codex 홈에 저장된 다른 대화를 ID로 다시 열어 붙이고, 작업을 지울 때 그 대화까지 지울 수 있다.
+- `request_user_input_async`는 질문을 에이전트 메시지로만 보이고 곧바로 돌아와 질문 시트를 띄울 공식 요청이 없으므로, 막을 때 `request_user_input`으로 물으라고 모델에 알린다.
 - 이 차단에는 도구마다 공식 session-flag `PreToolUse` hook 하나와 그 hook의 신뢰 해시를 실행 인자로 넣고 `bypass_hook_trust`는 쓰지 않는다. 입력 전에 두 hook이 신뢰된 상태로 켜졌는지 확인한다.
 - 사용자가 Codex hook을 꺼 두었으면 사용자 설정을 바꾸지 않고 그 세션을 시작하지 않으며, hook을 다시 켜도록 안내한다.
 - Codex의 저장된 명령 허용 규칙이 파일 경계를 없애지 못하도록 하고, 경계 밖 쓰기는 `request_permissions`의 공식 권한 요청으로 승인받는다. Codex에는 이 경로로 요청하도록 지시하며 `require_escalated` 명령을 승인 요청으로 변환하지 않는다.
@@ -148,7 +149,7 @@
 
 - Codex는 사용자 설정과 hook을 보존하면서 사용자 MCP 서버·스킬을 일괄 제외하는 동등한 공식 실행 옵션을 확인하지 못해 이 스위치를 적용하지 않는다.
 - Claude 실행은 재개한 세션에 MCP 도구가 사라졌다 다시 생겼다는 안내가 쌓이지 않도록 첫 모델 요청 전에 상속한 MCP 서버와 claude.ai 커넥터의 연결을 기다리므로, 응답하지 않는 서버가 있으면 실행마다 시작이 Claude Code의 연결 한도(기본 5초)만큼 늦어진다.
-- Codex Task Lead에는 hook을 넣지 않는다. 넣으면 사용자가 Codex hook을 끈 동안 Lead를 시작할 수 없기 때문이다. 그래서 gpt-6 계열 모델의 Lead가 `request_user_input_async`를 부르면 그 질문은 시트 없이 대화에만 보인다.
+- 사용자가 Codex hook을 끈 동안에도 Lead를 시작하도록 Codex Task Lead에는 hook을 넣지 않는다. 그래서 gpt-6 계열 모델의 Lead가 `request_user_input_async`를 부르면 그 질문은 시트 없이 대화에만 보인다.
 - Codex의 DB 읽기 차단 프로필에서 `require_escalated`만 쓴 명령은 승인 요청 없이 샌드박스 안에서 실패한다. 모델이 지시된 `request_permissions`를 호출해야 승인 시트가 열린다.
 - Codex 역할의 대화는 사용자의 Codex 홈에 저장되어 Codex 앱의 대화 목록에 보일 수 있다. 목록에서 빼는 공식 경로인 보관은 보관한 대화를 다시 이을 수 있는지 확인하지 않아 쓰지 않는다.
 - 푸시 대상·커밋에 묶인 승인을 모든 공식 도구 경로에서 강제하는 연결은 아직 끝나지 않았다. Git 메타데이터 보호와 hook만으로 원격 변경 승인을 보장하지 않는다.
