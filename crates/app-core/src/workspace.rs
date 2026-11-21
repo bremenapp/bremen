@@ -1,6 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -68,7 +69,44 @@ fn field(hasher: &mut Sha256, value: &[u8]) {
     hasher.update((value.len() as u64).to_le_bytes());
     hasher.update(value);
 }
+/// The `core.excludesFile` setting the user's own Git applies in `directory`,
+/// from their configuration. App Git operations pass it back with `-c` so they
+/// skip the same files while loading nothing else the user configured.
+pub(crate) fn user_excludes(directory: &Path) -> Option<OsString> {
+    let mut command = Command::new("/usr/bin/git");
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(directory)
+        .args(["config", "--type=path", "--get", "core.excludesFile"]);
+    for name in ["HOME", "XDG_CONFIG_HOME"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    let output = command.output().ok().filter(|o| o.status.success())?;
+    let path = output.stdout.strip_suffix(b"\n")?;
+    if path.is_empty() {
+        return None;
+    }
+    let mut setting = OsString::from("core.excludesFile=");
+    setting.push(OsStr::from_bytes(path));
+    Some(setting)
+}
+
 pub(crate) fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
+    run_git(workspace, false, args)
+}
+
+/// For a listing the user sees: leaves out what the user's own Git ignores,
+/// by their ignore file. The fingerprint does not use this and keeps its
+/// broader scope.
+pub(crate) fn git_ignoring(workspace: &Path, args: &[&str]) -> Result<Output> {
+    run_git(workspace, true, args)
+}
+
+fn run_git(workspace: &Path, user_ignores: bool, args: &[&str]) -> Result<Output> {
     // Metadata only. Do not inherit alternate indexes/worktrees or invoke a
     // configured filesystem monitor. These calls never stage or execute hooks.
     let mut command = Command::new("/usr/bin/git");
@@ -91,8 +129,17 @@ pub(crate) fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
         ])
         .arg(workspace)
         // Resolve against -C so relative workspace arguments also stay pinned.
-        .arg("--work-tree=.")
-        .args(args);
+        .arg("--work-tree=.");
+    if user_ignores {
+        if let Some(excludes) = user_excludes(workspace) {
+            command.arg("-c").arg(excludes);
+        }
+        // Git's default ignore file lives here when no setting names one.
+        if let Some(config_directory) = std::env::var_os("XDG_CONFIG_HOME") {
+            command.env("XDG_CONFIG_HOME", config_directory);
+        }
+    }
+    command.args(args);
     // Repository-local ~/includes still need the existing home directory for
     // expansion; that does not opt into global configuration.
     if let Some(home_directory) = std::env::var_os("HOME") {
@@ -168,16 +215,14 @@ fn git_revision(
     field(hash, b"git-artifacts-v1");
     for path in paths {
         // Never follow a replaced parent into files outside the task workspace.
+        // Like Git, read a path beyond a link or a file as missing; the link
+        // is listed as a path of its own.
         let mut parent = workspace.to_path_buf();
         let mut absent = false;
         for part in path.parent().unwrap_or(Path::new("")).components() {
             parent.push(part);
             match fs::symlink_metadata(&parent) {
                 Ok(meta) => {
-                    ensure!(
-                        !meta.file_type().is_symlink(),
-                        "Git artifact crosses a symlink"
-                    );
                     if !meta.is_dir() {
                         absent = true;
                         break;

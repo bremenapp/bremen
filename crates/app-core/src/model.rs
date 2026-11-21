@@ -120,6 +120,11 @@ pub struct GitWorktree {
     /// Initially created branch. Empty for historical snapshot worktrees.
     #[serde(default)]
     pub branch: String,
+    /// The branch's commit when the checkout was removed. Restoring recreates
+    /// a deleted branch only from this. Absent while a checkout exists and in
+    /// a record an earlier version retired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_commit: Option<String>,
 }
 
 /// A linked Git worktree on a task branch starting at `source_head`.
