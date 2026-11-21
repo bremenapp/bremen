@@ -182,14 +182,11 @@ fn finished_call(store: &Store, call: &RoleCall, budget: usize) -> Result<String
 // Product decision: a finished call's report or a direct exchange is followed by
 // what Bremen recorded for it, so the Lead can verify without a team_history
 // request.
-// Keep the newest commands, one short line each, outside the report's budget;
+// Keep the newest commands outside the report's budget, each as one line that names
+// its steps (see recorded_command) with its last output line clipped to 120 bytes;
 // team_history keeps the full records.
 const RECORDED_COMMANDS: usize = 12;
 const RECORDED_LINE: usize = 120;
-
-fn first_line(text: &str) -> String {
-    crate::timeline::clip(text.lines().next().unwrap_or("").trim(), RECORDED_LINE).0
-}
 
 /// The commands, each with its exit code or status and last output line, and
 /// the changed paths the provider reported for one call, as a data block.
@@ -215,9 +212,9 @@ fn recorded_work(store: &Store, attempt: i64) -> Result<Option<String>> {
                 let last = output
                     .as_deref()
                     .and_then(|o| o.lines().rev().find(|l| !l.trim().is_empty()))
-                    .map(|l| format!(": {}", first_line(l)))
+                    .map(|l| format!(": {}", crate::timeline::clip(l.trim(), RECORDED_LINE).0))
                     .unwrap_or_default();
-                commands.push(format!("- {} -> {result}{last}", first_line(&command)));
+                commands.push((command, format!("{result}{last}")));
             }
             AgentTool::FileChange { paths: changed } => {
                 for path in changed {
@@ -234,7 +231,11 @@ fn recorded_work(store: &Store, attempt: i64) -> Result<Option<String>> {
     if omitted > 0 {
         lines.push(format!("({omitted} earlier commands omitted)"));
     }
-    lines.extend(commands.drain(omitted..));
+    // Only the kept commands are summarized.
+    lines.extend(commands.drain(omitted..).map(|(command, result)| {
+        let command = super::recorded_command::summary(&command);
+        format!("- {command} -> {result}")
+    }));
     if !paths.is_empty() {
         let (paths, _) = crate::timeline::clip(&paths.join(", "), 4 * RECORDED_LINE);
         lines.push(format!("Changed files: {paths}"));
@@ -470,13 +471,18 @@ pub(super) fn build(
             }
             let entry = super::direct::exchange_text(call, remaining.min(CALL_BYTES));
             exchanges.push_str(&entry);
-            // The Lead has not seen this turn, so its record always travels when it fits.
-            append_record(
-                store,
-                &mut exchanges,
-                call.attempt_id,
-                remaining.saturating_sub(entry.len()),
-            )?;
+            // The Lead has not seen this turn, so its record always travels when it fits;
+            // otherwise a note says where to read it.
+            let room = remaining.saturating_sub(entry.len());
+            if !append_record(store, &mut exchanges, call.attempt_id, room)? {
+                let note = format!(
+                    "\n[Recorded work omitted; use team_history with attempt_id={}.]",
+                    call.attempt_id
+                );
+                if note.len() < room {
+                    exchanges.push_str(&note);
+                }
+            }
             exchanges_through = Some(call.attempt_id);
         }
         push("role_exchanges", exchanges);
