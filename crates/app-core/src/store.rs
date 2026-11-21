@@ -570,9 +570,10 @@ pub(crate) fn ensure_releasable(db: &Connection, value: &Attempt) -> Result<()> 
 fn release(db: &Connection, value: &Attempt, task: &Task, revision: Option<String>) -> Result<()> {
     ensure_releasable(db, value)?;
     db.execute("DELETE FROM lease_holders WHERE attempt_id=?1", [value.id])?;
-    // A checkpoint marks files no execution is changing; a reader that ends
-    // beside a running writer leaves the checkpoint to that writer.
-    if value.assignment.writes_workspace || writer(db, task.id)?.is_none() {
+    // Only a writer moves the checkpoint. Readers cannot change the files, so
+    // a change under them alone came from outside the task and stays for the
+    // next admission to show as a conflict.
+    if value.assignment.writes_workspace {
         let revision = match revision {
             Some(revision) => revision,
             None => task_workspace_revision(db, &task.workspace)?,
@@ -1413,17 +1414,6 @@ impl Store {
                 "previous execution has no confirmed stop evidence"
             );
         }
-        #[cfg(target_os = "macos")]
-        if parent.is_some() && !writing {
-            let owner = attempt(&tx, parent.context("missing parent")?)?;
-            save_checkpoint_record(
-                &tx,
-                &task,
-                Some(&owner),
-                Progress::default(),
-                observed.revision().to_owned(),
-            )?;
-        }
         let input = match latest_checkpoint(&tx, task_id)? {
             Some(value) => value,
             None => {
@@ -1745,16 +1735,17 @@ impl Store {
         outcome: Outcome,
         evidence: StopEvidence,
     ) -> Result<()> {
+        // Only a writer's end saves the files, so only a writer scans them.
         #[cfg(target_os = "macos")]
-        let observed = evidence
-            .confirmed()
-            .then(|| {
-                WorkspaceObservation::attempt(&self.db, id, |db, value| {
-                    ensure!(value.ended_ms.is_none(), "attempt already ended");
-                    ensure_releasable(db, value)
-                })
-            })
-            .transpose()?;
+        let observed = if evidence.confirmed() {
+            WorkspaceObservation::attempt_if(&self.db, id, |db, value| {
+                ensure!(value.ended_ms.is_none(), "attempt already ended");
+                ensure_releasable(db, value)?;
+                Ok(value.assignment.writes_workspace)
+            })?
+        } else {
+            None
+        };
         #[cfg(target_os = "macos")]
         let snapshot = if observed.is_some() {
             crate::git_workspace::capture_attempt_snapshot(
@@ -1816,7 +1807,10 @@ impl Store {
             "writer termination remains unconfirmed"
         );
         #[cfg(target_os = "macos")]
-        let observed = WorkspaceObservation::attempt(&self.db, id, ensure_releasable)?;
+        let observed = WorkspaceObservation::attempt_if(&self.db, id, |db, value| {
+            ensure_releasable(db, value)?;
+            Ok(value.assignment.writes_workspace)
+        })?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1824,7 +1818,9 @@ impl Store {
         owns_lease(&tx, &value)?;
         let task = task(&tx, value.task_id)?;
         #[cfg(target_os = "macos")]
-        observed.validate(&tx, &task)?;
+        if let Some(observed) = &observed {
+            observed.validate(&tx, &task)?;
+        }
         value.ended_ms.get_or_insert(now()?);
         value
             .outcome
@@ -1834,7 +1830,7 @@ impl Store {
         crate::agent_tools::interrupt_commands(&tx, id)?;
         audit(&tx, task.id, Some(id), "stop_reconciled", &evidence)?;
         #[cfg(target_os = "macos")]
-        let revision = Some(observed.revision);
+        let revision = observed.map(|o| o.revision);
         #[cfg(not(target_os = "macos"))]
         let revision = None;
         release(&tx, &value, &task, revision)?;
