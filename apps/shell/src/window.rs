@@ -1,6 +1,6 @@
 //! The app's life: the one window, its events, and quitting. On exit the
 //! browser driver closes before the core stops.
-use crate::{attachments, browser, commands, link, menu, native, preview, tray};
+use crate::{attachments, browser, commands, link, menu, native, preview, signals, tray};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -56,6 +56,9 @@ pub fn run() {
             let _ = BROWSER.set(driver);
             native::notifications::start();
             native::terminate::install();
+            // `kill` and Ctrl-C quit as a confirmed Quit does.
+            let quitting = app.handle().clone();
+            signals::install(move |_| quitting.exit(0))?;
             tray::install(app.handle())?;
             // Show the window even if the page never says it drew.
             let late = app.handle().clone();
