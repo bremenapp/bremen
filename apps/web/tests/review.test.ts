@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { diffLines } from "../src/app/diff";
 import { pathMatcher } from "../src/app/paths";
-import { lineRange, reviewMessage, type ReviewComment } from "../src/app/review";
+import {
+  addPlanComment, decisionTarget, lineRange, loosePlanComments, looseLabel, removeComments, reviewMessage, reviews, samePlanItem, todoTarget,
+  type PlanComment, type ReviewComment,
+} from "../src/app/review";
 import { fileSignature, isViewed } from "../src/app/viewed";
 import { control, installShell, settle, task, userItem, view, home } from "./support/shell";
 
@@ -30,6 +33,58 @@ test("a comment names its file, both sides' lines, the rows and what the diff co
     "",
     "2. b.md, new line 6 (old line 5)\n```diff\n four\n```\nWhy?",
   ].join("\n"));
+});
+
+test("a plan comment names the item, its role and state, quotes its text, and numbers on into the diff comments", () => {
+  const todo = todoTarget({ id: "p2", text: "Implement the parser\nin two passes", done: false, running: true,
+    role: { id: "coding", name: "Coding", symbol: "code" } });
+  const decision = decisionTarget({ text: "Use SQLite", source_role: { id: "arch", name: "Architecture", symbol: "layers" } });
+  assert.deepEqual([todo.kind, todo.id, todo.role?.name, todo.state], ["todo", "p2", "Coding", "in progress"]);
+  assert.deepEqual(decisionTarget("Ship on Friday"), { kind: "decision", id: null, text: "Ship on Friday", role: null, state: null });
+  const plan: PlanComment[] = [
+    { id: "a", task: 7, item: todo, text: " Split it. " },
+    { id: "b", task: 7, item: decision, text: "Why not files?" },
+    { id: "c", task: 7, item: todoTarget({ id: "p3", text: "Ship", done: true }), text: "Not yet" },
+    { id: "d", task: 7, item: decisionTarget("Ship on Friday"), text: "Monday" },
+  ];
+  assert.equal(reviewMessage([comment({})], plan), [
+    "Comments on the plan:",
+    "",
+    "1. To-do p2 (Coding, in progress):\n> Implement the parser\n> in two passes\nSplit it.",
+    "",
+    "2. Decision (from Architecture):\n> Use SQLite\nWhy not files?",
+    "",
+    "3. To-do p3 (done):\n> Ship\nNot yet",
+    "",
+    "4. Decision:\n> Ship on Friday\nMonday",
+    "",
+    "Review comments on the task's changes since 0123456789ab (base branch main):",
+    "",
+    "5. src/a.rs, new lines 4–5 (old line 4)\n````diff\n-two\n+two!\n+three ```x``` \n````\nKeep the old name",
+  ].join("\n"));
+  assert.equal(reviewMessage([], plan.slice(0, 1)), "Comments on the plan:\n\n1. To-do p2 (Coding, in progress):\n> Implement the parser\n> in two passes\nSplit it.");
+});
+
+test("a plan comment stays with its item while the plan keeps it, and shows loose once the item is gone", () => {
+  const todo = todoTarget({ id: "p2", text: "Implement the parser", done: false });
+  const decision = decisionTarget("Use SQLite");
+  // The Lead saved the plan again: the to-do moved on, the decision was reworded.
+  const now = [todoTarget({ id: "p2", text: "Implement the parser", done: true }), decisionTarget("Use files")];
+  assert.equal(samePlanItem(todo, now[0]!), true, "a to-do is the same item by its id");
+  assert.equal(samePlanItem(decision, now[1]!), false, "a decision has only its text");
+  assert.equal(samePlanItem(todo, decisionTarget("Implement the parser")), false);
+  reviews.set({ comments: [], plan: [] });
+  addPlanComment({ task: 7, item: todo, text: "Split it" });
+  addPlanComment({ task: 7, item: decision, text: "Why?" });
+  addPlanComment({ task: 8, item: decision, text: "Another task" });
+  const mine = reviews.state.plan.filter((c) => c.task === 7);
+  assert.deepEqual(loosePlanComments(now, mine).map((c) => c.text), ["Why?"]);
+  // Only a plan that was read can say a row is gone; until then the comment just names its row.
+  assert.equal(looseLabel(decision, true), "Decision, no longer in the plan");
+  assert.equal(looseLabel(decision, false), "Decision");
+  removeComments(mine.map((c) => c.id));
+  assert.deepEqual(reviews.state.plan.map((c) => c.text), ["Another task"]);
+  reviews.set({ comments: [], plan: [] });
 });
 
 test("only known workspace files become links, with their line", () => {

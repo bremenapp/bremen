@@ -820,13 +820,19 @@ impl Store {
         } else {
             original.assignment.role
         };
-        let action = if restore.undo_of.is_some() {
-            format!("Undid the file restore for the {role} call (attempt {}); restored the files saved immediately before that restore.", original.id)
-        } else {
-            format!(
+        // One role working alone reads this itself: it has turns, and knows
+        // neither a role name nor an attempt id.
+        let action = match (
+            restore.undo_of.is_some(),
+            crate::task_plan::is_chat(&self.db, task_id)?,
+        ) {
+            (true, true) => "Undid the file restore; restored the files saved immediately before that restore.".into(),
+            (true, false) => format!("Undid the file restore for the {role} call (attempt {}); restored the files saved immediately before that restore.", original.id),
+            (false, true) => "Restored files to the state before one of your earlier turns.".into(),
+            (false, false) => format!(
                 "Restored files to the state before the {role} call (attempt {}).",
                 original.id
-            )
+            ),
         };
         Ok(Some((
             receipt,

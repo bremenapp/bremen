@@ -34,6 +34,13 @@ def record_input(base, plan, text):
         stream.write(json.dumps(text) + '\n')
 
 
+def outside_edit(plan):
+    """Changes a file the way the user would outside Bremen: no tool call,
+    so nothing tells the host which execution, if any, made the change."""
+    edit = plan.get('outside_edit')
+    if edit: Path(edit['path']).write_text(edit['content'])
+
+
 def leave_process(base, plan):
     """Ends the CLI mid-turn and leaves a detached process in the folder the
     row names."""
