@@ -1,6 +1,6 @@
 //! The files and folders a message may name with `@`. Only the paths are
 //! listed; the model decides whether to read a named file.
-use crate::workspace::git;
+use crate::workspace::git_ignoring;
 use anyhow::{ensure, Result};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -28,7 +28,7 @@ impl WorkspaceFiles {
     /// Tracked and untracked files that still exist, without what Git ignores,
     /// and the folders that hold them.
     pub fn read(workspace: &Path) -> Result<Self> {
-        let output = git(
+        let output = git_ignoring(
             workspace,
             &[
                 "ls-files",

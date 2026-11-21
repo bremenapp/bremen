@@ -11,7 +11,10 @@ pub use catalog::{
 };
 mod inheritance;
 pub(crate) use compatibility::Refusal;
-pub use compatibility::{CliCompatibility, CompatibilityError, CompatibilityStatus};
+pub use compatibility::{
+    connection_stalled, usage_read_failure, CliCompatibility, CompatibilityError,
+    CompatibilityStatus,
+};
 pub(crate) mod launcher;
 pub use launcher::user_path;
 pub(crate) mod metadata_probe;

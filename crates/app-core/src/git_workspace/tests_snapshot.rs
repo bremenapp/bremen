@@ -324,6 +324,185 @@ fn restore_and_undo_preserve_exact_trees_and_do_not_move_head() {
 }
 
 #[test]
+fn a_tracked_folder_replaced_by_a_link_reads_as_deleted_files_and_a_new_link() {
+    let mut p = Project::new();
+    for folder in ["docs", "other"] {
+        fs::create_dir(p.source.join(folder)).unwrap();
+        fs::write(p.source.join(folder).join("page.md"), folder).unwrap();
+    }
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "folders"]);
+    let task = p.create();
+    let call = start(&mut p, &task, true);
+    let before = crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap();
+    fs::remove_dir_all(task.workspace.join("docs")).unwrap();
+    std::os::unix::fs::symlink("other", task.workspace.join("docs")).unwrap();
+    // The fingerprint, the task diff and the end snapshot all still work.
+    let after = crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap();
+    assert_ne!(after, before);
+    finish(&mut p, &call);
+    let changed = |files: &[FileChange]| -> Vec<(String, FileChangeStatus)> {
+        files
+            .iter()
+            .map(|f| (f.display_path.clone(), f.status))
+            .collect()
+    };
+    let expected = [
+        ("docs".to_owned(), FileChangeStatus::Added),
+        ("docs/page.md".to_owned(), FileChangeStatus::Deleted),
+    ];
+    assert_eq!(changed(&p.store.git_diff(task.id).unwrap().files), expected);
+    assert_eq!(
+        changed(&p.store.attempt_diff(task.id, call.id).unwrap().files),
+        expected
+    );
+    // The linked folder's own file is never read as the replaced one.
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("other/page.md")).unwrap(),
+        "other"
+    );
+    // Rewinding removes the link and brings the folder back.
+    let latest = checkpoint(&p, &task);
+    p.store.restore_attempt(task.id, call.id, latest).unwrap();
+    assert!(task
+        .workspace
+        .join("docs")
+        .symlink_metadata()
+        .unwrap()
+        .is_dir());
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("docs/page.md")).unwrap(),
+        "docs"
+    );
+    assert_eq!(
+        crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn files_the_users_own_git_ignores_stay_out_of_changes_snapshots_and_rewind() {
+    let Some(home) = fixture_home(
+        "git_workspace::tests::snapshots::files_the_users_own_git_ignores_stay_out_of_changes_snapshots_and_rewind",
+    ) else {
+        return;
+    };
+    fs::write(
+        home.join(".gitconfig"),
+        "[core]\n excludesFile = ~/.gitignore_global\n",
+    )
+    .unwrap();
+    fs::write(home.join(".gitignore_global"), ".DS_Store\n.idea/\n").unwrap();
+    let mut p = Project::new();
+    let task = p.create();
+    let clean = crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap();
+    let call = start(&mut p, &task, true);
+    fs::write(task.workspace.join(".DS_Store"), "finder").unwrap();
+    fs::create_dir(task.workspace.join(".idea")).unwrap();
+    fs::write(task.workspace.join(".idea/workspace.xml"), "editor").unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "role edit\n").unwrap();
+    finish(&mut p, &call);
+    let paths = |files: &[FileChange]| -> Vec<String> {
+        files.iter().map(|f| f.display_path.clone()).collect()
+    };
+    assert_eq!(
+        paths(&p.store.git_diff(task.id).unwrap().files),
+        ["tracked.txt"]
+    );
+    assert_eq!(
+        paths(&p.store.attempt_diff(task.id, call.id).unwrap().files),
+        ["tracked.txt"]
+    );
+    let latest = checkpoint(&p, &task);
+    p.store.restore_attempt(task.id, call.id, latest).unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join(".DS_Store")).unwrap(),
+        "finder"
+    );
+    assert!(task.workspace.join(".idea/workspace.xml").exists());
+    // The `@` file list leaves them out too. The fingerprint keeps its
+    // broader scope, so it still sees them.
+    assert_ne!(
+        crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap(),
+        clean
+    );
+    let listed = crate::WorkspaceFiles::read(&task.workspace)
+        .unwrap()
+        .entries;
+    assert_eq!(
+        listed.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+        ["tracked.txt"]
+    );
+}
+
+#[test]
+fn a_calls_changes_follow_the_projects_attributes_like_the_task_diff() {
+    let mut p = Project::new();
+    fs::write(p.source.join(".gitattributes"), "*.dat -diff\n").unwrap();
+    fs::write(p.source.join("table.dat"), "one\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "attributes"]);
+    let task = p.create();
+    let call = start(&mut p, &task, true);
+    fs::write(task.workspace.join("table.dat"), "two\n").unwrap();
+    finish(&mut p, &call);
+    // The project marks the file as not for diffing, so neither view shows
+    // its text. The retired task's diff reads the branch the same way.
+    let shown = |files: &[FileChange]| -> Vec<(String, Option<u64>, bool)> {
+        files
+            .iter()
+            .map(|f| (f.display_path.clone(), f.additions, f.patch.is_some()))
+            .collect()
+    };
+    let expected = [("table.dat".to_owned(), None, false)];
+    assert_eq!(shown(&p.store.git_diff(task.id).unwrap().files), expected);
+    assert_eq!(
+        shown(&p.store.attempt_diff(task.id, call.id).unwrap().files),
+        expected
+    );
+    git(&p, &task, &["commit", "-qam", "task change"]);
+    assert!(p.store.retire_git_workspace(task.id).unwrap());
+    assert_eq!(shown(&p.store.git_diff(task.id).unwrap().files), expected);
+}
+
+#[test]
+fn rewind_keeps_the_permissions_of_the_files_it_rewrites() {
+    let mut p = Project::new();
+    let task = p.create();
+    let mode = |name: &str| {
+        fs::metadata(task.workspace.join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let set = |name: &str, mode: u32| {
+        fs::set_permissions(task.workspace.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    fs::write(task.workspace.join("private.txt"), "before\n").unwrap();
+    fs::write(task.workspace.join("tool.sh"), "before\n").unwrap();
+    set("private.txt", 0o600);
+    set("tool.sh", 0o700);
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let call = start(&mut p, &task, true);
+    for name in ["private.txt", "tool.sh", "tracked.txt"] {
+        fs::write(task.workspace.join(name), "role edit\n").unwrap();
+    }
+    finish(&mut p, &call);
+    let latest = checkpoint(&p, &task);
+    p.store.restore_attempt(task.id, call.id, latest).unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("private.txt")).unwrap(),
+        "before\n"
+    );
+    assert_eq!(mode("private.txt"), 0o600);
+    assert_eq!(mode("tool.sh"), 0o700);
+    assert_eq!(mode("tracked.txt"), 0o644);
+}
+
+#[test]
 fn running_restore_and_undo_are_rejected_without_touching_files() {
     let mut p = Project::new();
     let task = p.create();

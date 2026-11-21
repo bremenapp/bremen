@@ -101,6 +101,84 @@ impl Store {
                 .lead_stop_reason(id)?
                 .is_some_and(LeadStopReason::waits_for_retry))
     }
+    /// The model the task's latest Lead ran on, and when it ended.
+    fn last_lead(&self, task: i64) -> Result<Option<crate::Attempt>> {
+        let raw: Option<String> = self
+            .db
+            .query_row(
+                "SELECT data FROM attempts WHERE task_id=?1 AND json_extract(data,'$.parent_attempt') IS NULL ORDER BY id DESC LIMIT 1",
+                [task],
+                |r| r.get(0),
+            )
+            .optional()?;
+        raw.map(crate::store::decode).transpose()
+    }
+    /// Whether a signed-out Lead's sign-out still holds, and the account the
+    /// Lead ran on when one did. It lifts once that account passed a
+    /// connection check after the Lead stopped, so the task can go on from
+    /// wherever the user reconnected. A sign-out before any Lead ran holds
+    /// with no account.
+    pub(crate) fn sign_out(&self, task: i64) -> Result<(bool, Option<String>)> {
+        if self.lead_stop_reason(task)? != Some(LeadStopReason::SignedOut) {
+            return Ok((false, None));
+        }
+        let Some(lead) = self.last_lead(task)? else {
+            return Ok((true, None));
+        };
+        let model = &lead.assignment.model;
+        let stopped_ns =
+            u128::try_from(lead.ended_ms.unwrap_or(lead.started_ms)).unwrap_or(0) * 1_000_000;
+        let connections = self.connections.read().map_err(|_| {
+            anyhow::anyhow!("Connection evidence is unavailable after a failed update")
+        })?;
+        let signed_in_again = connections.clients.iter().any(|client| {
+            client.provider.identity().0 == model.provider
+                && client.account.as_deref() == Some(model.account.as_str())
+                && client.compatibility.is_some()
+                && client.connection_error.is_none()
+                && client.connection_checked_at_ns > stopped_ns
+        });
+        Ok(if signed_in_again {
+            (false, None)
+        } else {
+            (true, Some(model.account.clone()))
+        })
+    }
+    /// A run's CLI reported its sign-in ended. A Lead stops the task on the
+    /// signed-out row. A role's card and its report to the Lead say how to
+    /// sign in again, so the Lead can tell the user instead of retrying.
+    pub(crate) fn record_sign_out(
+        &mut self,
+        attempt_id: i64,
+        provider: crate::providers::Provider,
+    ) -> Result<()> {
+        let attempt = self.attempt(attempt_id)?;
+        if attempt.parent_attempt.is_none() {
+            return self.record_lead_error(attempt.task_id, &LeadStopReason::SignedOut.into());
+        }
+        let text = provider.signed_out();
+        crate::store::audit(
+            &self.db,
+            attempt.task_id,
+            Some(attempt_id),
+            "role_signed_out",
+            &serde_json::json!({ "text": text }),
+        )?;
+        let mut entry = crate::timeline::entry(crate::timeline::TimelineKind::Error, text);
+        entry.source = Some(crate::timeline::source(&self.db, attempt_id)?);
+        self.observe_timeline(attempt.task_id, entry)
+    }
+    /// What a role's report says when its CLI signed out during the run.
+    pub(crate) fn role_sign_out(&self, attempt_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT json_extract(data,'$.text') FROM events WHERE attempt_id=?1 AND kind='role_signed_out' ORDER BY id DESC LIMIT 1",
+                [attempt_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
     pub(crate) fn clear_lead_error(&self, id: i64) -> Result<()> {
         self.db
             .execute("DELETE FROM task_stop_reasons WHERE task_id=?1", [id])?;

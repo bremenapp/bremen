@@ -117,7 +117,7 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
                 Some(value))
             .unwrap_err()
             .to_string()
-            .contains("account changed"));
+            .contains("signed in to a different account"));
         assert!(email.is_none());
     }
     Ok(())
@@ -446,7 +446,7 @@ fn failed_execution_rechecks_keep_identity_and_settings_denials_and_update_the_r
                 });
             assert!(
                 format!("{error:#}").contains(if wrong_account {
-                    "signed-in account differs"
+                    "signed in to a different account"
                 } else {
                     reason
                 }),
@@ -651,7 +651,9 @@ fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<
             .err()
             .unwrap();
         assert!(
-            error.to_string().contains("signed-in account differs"),
+            error
+                .to_string()
+                .contains("signed in to a different account"),
             "{error:#}"
         );
         client.account = original;
@@ -834,5 +836,126 @@ fn runtime_settings_retire_only_antigravity_connections() -> Result<()> {
     saved["clients"][0]["provider"] = json!("codex");
     saved["clients"][0]["unexpected"] = json!(true);
     assert!(serde_json::from_value::<RuntimeConfig>(saved).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_sign_out_holds_until_its_account_passes_a_later_check() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    let task = project.store.create_task("x", &project.workspace)?;
+    let super::Discovery::Codex(codex) = &discovery else {
+        anyhow::bail!("Codex fixture");
+    };
+    let lead = project.store.start_attempt(
+        task.id,
+        assignment.clone(),
+        &policy(&discovery, &assignment),
+        &codex.quota.observations,
+        "test",
+    )?;
+    project
+        .store
+        .record_lead_error(task.id, &crate::LeadStopReason::SignedOut.into())?;
+    let stopped_ns = u128::try_from(lead.started_ms)? * 1_000_000;
+    // A check from before the Lead stopped does not lift the sign-out.
+    client.connection_checked_at_ns = stopped_ns - 1;
+    project
+        .store
+        .connections
+        .write()
+        .unwrap()
+        .clients
+        .push(client.clone());
+    let account = Some(assignment.model.account);
+    assert_eq!(project.store.sign_out(task.id)?, (true, account.clone()));
+    // Neither does a later check that failed.
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients[0].reject_connection("signed out".into())?;
+    }
+    assert_eq!(project.store.sign_out(task.id)?, (true, account));
+    // A later passing check of the same account does.
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients[0] = client.clone();
+        connections.clients[0].connection_checked_at_ns = stopped_ns + 1;
+    }
+    assert_eq!(project.store.sign_out(task.id)?, (false, None));
+    Ok(())
+}
+
+#[test]
+fn a_role_that_signs_out_reports_how_to_sign_in_and_a_lead_stops() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    let super::Discovery::Codex(codex) = &discovery else {
+        anyhow::bail!("Codex fixture");
+    };
+    let task = project.store.create_task("x", &project.workspace)?;
+    let policy = policy(&discovery, &assignment);
+    let observations = &codex.quota.observations;
+    let lead =
+        project
+            .store
+            .start_attempt(task.id, assignment.clone(), &policy, observations, "lead")?;
+    // One turn runs at a time here; the role only needs the Lead as parent.
+    project.store.finish_attempt(
+        lead.id,
+        crate::Outcome::Succeeded,
+        crate::StopEvidence {
+            scope: crate::StopScope::AllWriters,
+            provider_finished: true,
+            owned_processes_stopped: true,
+            external_writers_stopped: true,
+            detail: "Offline fixture has no child process".into(),
+            confirmed_by: None,
+        },
+    )?;
+    let role = project
+        .store
+        .start_attempt(task.id, assignment, &policy, observations, "role")?;
+    project.store.db.execute(
+        "UPDATE attempts SET data=json_set(data,'$.parent_attempt',?1) WHERE id=?2",
+        rusqlite::params![lead.id, role.id],
+    )?;
+    project
+        .store
+        .record_sign_out(role.id, super::Provider::Codex)?;
+    let remedy = super::Provider::Codex.signed_out();
+    assert_eq!(project.store.role_sign_out(role.id)?, Some(remedy.clone()));
+    // The role's sign-out does not stop the task; its Lead goes on.
+    assert_eq!(project.store.lead_stop_reason(task.id)?, None);
+    let errors: Vec<String> = project
+        .store
+        .db
+        .prepare("SELECT data FROM timeline_entries WHERE task_id=?1")?
+        .query_map([task.id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert!(
+        errors.iter().any(|row| {
+            let row: serde_json::Value = serde_json::from_str(row).unwrap();
+            row["kind"] == "error"
+                && row["text"] == remedy.as_str()
+                && row["source"]["attempt_id"] == role.id
+        }),
+        "{errors:?}"
+    );
+    project
+        .store
+        .record_sign_out(lead.id, super::Provider::Codex)?;
+    assert_eq!(
+        project.store.lead_stop_reason(task.id)?,
+        Some(crate::LeadStopReason::SignedOut)
+    );
+    assert_eq!(project.store.role_sign_out(lead.id)?, None);
     Ok(())
 }

@@ -1,7 +1,8 @@
 //! Turns a plain folder into a Git repository so a task can branch from it.
 //! The preview counts what the first commit would hold without writing to the
-//! folder; the setup writes `.git` and that commit only after the user agrees.
-use super::workspace::{git_in, Lock, METADATA_LIMIT};
+//! folder; the setup writes `.git` and that commit only after the user agrees,
+//! and removes the `.git` it made when it cannot finish.
+use super::workspace::{git_in, Capture, Lock, METADATA_LIMIT};
 use super::{args, GitContext};
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};
@@ -105,29 +106,46 @@ impl Store {
                 METADATA_LIMIT,
             )
         };
-        run(&["init", "--quiet"])?;
-        let exclude = source.join(".git/info/exclude");
-        let mut excluded = fs::read_to_string(&exclude).unwrap_or_default();
-        if !excluded.is_empty() && !excluded.ends_with('\n') {
-            excluded.push('\n');
+        let git_directory = source.join(".git");
+        ensure!(
+            fs::symlink_metadata(&git_directory).is_err(),
+            "This folder already has Git data"
+        );
+        let made = make_repository(&run, &git_directory);
+        if made.is_err() {
+            // A repository without its first commit is not a task source and
+            // would stop the next attempt. This call made it, under the lock.
+            let _ = fs::remove_dir_all(&git_directory);
         }
-        excluded.push_str(EXCLUDED);
-        fs::create_dir_all(source.join(".git/info"))?;
-        fs::write(&exclude, excluded)?;
-        run(&["add", "--all"])?;
-        // The user's own identity signs the commit when Git has one.
-        let named = run(&["config", "--get", "user.email"]).is_ok()
-            && run(&["config", "--get", "user.name"]).is_ok();
-        let name = format!("user.name={FALLBACK_NAME}");
-        let email = format!("user.email={FALLBACK_EMAIL}");
-        let mut commit = Vec::new();
-        if !named {
-            commit.extend(["-c", &name, "-c", &email]);
-        }
-        commit.extend(["commit", "--quiet", "--allow-empty", "-m", "Initial commit"]);
-        run(&commit).context("Git couldn't make the first commit")?;
-        Ok(())
+        made
     }
+}
+
+/// Initialize the repository at `git_directory` and commit every file that
+/// is not excluded.
+fn make_repository(run: &dyn Fn(&[&str]) -> Result<Capture>, git_directory: &Path) -> Result<()> {
+    run(&["init", "--quiet"])?;
+    let exclude = git_directory.join("info/exclude");
+    let mut excluded = fs::read_to_string(&exclude).unwrap_or_default();
+    if !excluded.is_empty() && !excluded.ends_with('\n') {
+        excluded.push('\n');
+    }
+    excluded.push_str(EXCLUDED);
+    fs::create_dir_all(git_directory.join("info"))?;
+    fs::write(&exclude, excluded)?;
+    run(&["add", "--all"])?;
+    // The user's own identity signs the commit when Git has one.
+    let named = run(&["config", "--get", "user.email"]).is_ok()
+        && run(&["config", "--get", "user.name"]).is_ok();
+    let name = format!("user.name={FALLBACK_NAME}");
+    let email = format!("user.email={FALLBACK_EMAIL}");
+    let mut commit = Vec::new();
+    if !named {
+        commit.extend(["-c", &name, "-c", &email]);
+    }
+    commit.extend(["commit", "--quiet", "--allow-empty", "-m", "Initial commit"]);
+    run(&commit).context("Git couldn't make the first commit")?;
+    Ok(())
 }
 
 fn enclosing_repository(lock: &Lock, source: &Path) -> Result<Option<PathBuf>> {
@@ -153,6 +171,32 @@ mod tests {
     use crate::store::Store;
     use std::fs;
     use std::process::Command;
+
+    #[test]
+    fn a_failed_setup_leaves_no_repository_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("a test directory");
+        let store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
+        let folder = root.path().join("plain");
+        fs::create_dir(&folder).expect("a folder");
+        let unreadable = folder.join("unreadable.txt");
+        fs::write(&unreadable, "Git cannot add this").expect("a file");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).expect("a mode");
+
+        assert!(store.set_up_git(&folder).is_err());
+        assert!(!folder.join(".git").exists());
+        // The folder is still a plain folder, so the user can try again.
+        assert!(matches!(
+            store.git_setup_preview(&folder).expect("a preview"),
+            GitSetup::New { .. }
+        ));
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).expect("a mode");
+        store.set_up_git(&folder).expect("a repository");
+        assert!(store
+            .git_source_summary(&folder)
+            .expect("a summary")
+            .is_some());
+    }
 
     #[test]
     fn setup_commits_the_counted_files_and_keeps_env_files_out() {
