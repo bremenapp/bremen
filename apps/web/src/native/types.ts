@@ -359,7 +359,10 @@ export const ControlSnapshot = obj({
   // with no execution, pending message, limit or cleanup. Empty input yields nil.
   // Accepting fills the composer; sending still requires a user action.
   next_instruction: nullable(str),
+  // Nil while the task waits for the reset; waiting_limit carries it then.
   limit_question: nullable(LimitQuestion),
+  // The limit a waiting task waits on, naming its model and window.
+  waiting_limit: nullable(LimitQuestion),
   waiting_until: nullable(int),
   pending_messages: int,
   // The role call whose direct conversation stopped the Lead's work. The task
