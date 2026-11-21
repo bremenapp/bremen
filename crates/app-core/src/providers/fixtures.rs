@@ -38,3 +38,11 @@ pub(crate) fn idle_state(attempt_id: i64) -> impl State {
     .expect("The fixture matches the saved Codex state");
     state
 }
+
+/// An MCP elicitation request, which the page answers with a form.
+pub(crate) fn elicitation_request(params: serde_json::Value) -> super::NativeApproval {
+    super::NativeApproval::Codex(crate::codex::CodexApproval::fixture(
+        "mcpServer/elicitation/request",
+        params,
+    ))
+}

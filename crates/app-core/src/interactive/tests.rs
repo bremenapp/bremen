@@ -546,11 +546,14 @@ fn elicitation_rejects_invalid_or_stale_answers_and_keeps_user_content() -> Resu
         policy_revision: "fixture".into(),
         input_request: None,
     };
-    let detail = json!({"params":{"mode":"form","serverName":"test","requestedSchema":{
+    let params = json!({"mode":"form","serverName":"test","requestedSchema":{
         "type":"object","required":["choice"],"properties":{"choice":{"type":"string","enum":["a","b"]}}
-    }}});
+    }});
+    // A display-only prompt: no attempt stands behind it.
+    let request = crate::providers::fixtures::elicitation_request(params.clone());
+    let detail = json!({ "params": params });
     assert!(host
-        .poll_response("mcp_elicitation", || Ok(detail))?
+        .poll_native(request.kind(), Some(&request), || Ok(detail))?
         .is_none());
     let snapshot = controller.snapshot()?;
     let id = snapshot.pending.unwrap().id;
@@ -592,7 +595,7 @@ fn elicitation_rejects_invalid_or_stale_answers_and_keeps_user_content() -> Resu
         })
         .is_err());
     assert_eq!(
-        host.poll_response("mcp_elicitation", || unreachable!())?,
+        host.poll_native(request.kind(), Some(&request), || unreachable!())?,
         Some(ApprovalResponse {
             decision: ApprovalDecision::Approve,
             content: Some(json!({"choice":"b"})),
