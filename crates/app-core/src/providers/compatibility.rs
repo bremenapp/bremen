@@ -731,7 +731,8 @@ mod tests {
 
     #[test]
     fn optional_checks_record_their_feature_once_and_never_refuse() {
-        let check = Check::new(Provider::Codex, "0.169.0");
+        let tested = crate::test_support::Provider::Codex.fixture_version();
+        let check = Check::new(Provider::Codex, tested);
         assert_eq!(check.prefer("durable hidden threads", Ok(1)), Some(1));
         assert!(check.unverified().is_empty());
         assert_eq!(
@@ -743,11 +744,11 @@ mod tests {
             None
         );
         assert_eq!(check.unverified(), ["durable hidden threads"]);
-        let compatibility = Provider::Codex.compatibility("0.169.0", &check.unverified());
+        let compatibility = Provider::Codex.compatibility(tested, &check.unverified());
         assert_eq!(compatibility.status, CompatibilityStatus::TestedVersion);
         assert_eq!(compatibility.unverified, ["durable hidden threads"]);
         let saved: CliCompatibility =
-            serde_json::from_str(r#"{"status":"tested_version","tested_versions":["0.169.0"]}"#)
+            serde_json::from_str(r#"{"status":"tested_version","tested_versions":["1.0.0"]}"#)
                 .unwrap();
         assert!(saved.unverified.is_empty());
     }

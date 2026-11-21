@@ -5,7 +5,7 @@
 use crate::policy;
 use crate::providers::Refusal;
 use crate::{
-    Assignment, Bucket, Cost, CostBasis, Policy, QuotaLimitReached, QuotaObservation, Speed, Usage,
+    Assignment, Bucket, Cost, CostBasis, Policy, QuotaLimitReached, QuotaObservation, Usage,
     UsageWindow,
 };
 use anyhow::{ensure, Context, Result};
@@ -263,14 +263,6 @@ impl ClaudeQuota {
                     && o.bucket.product == a.model.product),
             "The Claude account or product does not match"
         );
-        if a.selection
-            .as_ref()
-            .is_some_and(|s| s.preferences.speed == Speed::Fast)
-        {
-            anyhow::bail!(
-                "Claude Fast uses credits outside the plan, which Bremen 0.1 does not support"
-            );
-        }
         let extra = self.overage.as_ref().ok_or_else(|| {
             policy::QuotaRefreshRequired("Could not verify Claude additional billing status".into())
         })?;
@@ -1025,10 +1017,6 @@ pub struct ClaudeState {
     pub queue_cleared: bool,
     #[serde(default)]
     pub settled_turn: Option<String>,
-    /// Terminal turns of this connection whose external-writer receipt waits
-    /// for the handoff. Only `confirm_native_stop` clears them.
-    #[serde(default)]
-    pub deferred_turns: Vec<String>,
     /// Old native attempts did not save transcripts and cannot be resumed.
     #[serde(default)]
     pub session_persisted: bool,

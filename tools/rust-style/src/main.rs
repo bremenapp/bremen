@@ -178,7 +178,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let source = fs::read_to_string(root.join(manifest))?;
         for (line, path) in crate_deps::path_dependencies(&source) {
             if !allowed.contains(&path.as_str()) {
-                eprintln!("{manifest}:{line}: depends on {path}; the host depends only on the core, and the core on no workspace crate");
+                eprintln!("{manifest}:{line}: depends on {path}; the host depends only on the core, and the core only on itself");
                 failed = true;
             }
         }

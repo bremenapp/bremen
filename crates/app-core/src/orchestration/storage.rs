@@ -579,6 +579,7 @@ impl Store {
         Ok(true)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn answer_workflow(&mut self, task_id: i64, answer: &str) -> Result<()> {
         self.answer_workflow_at(task_id, None, answer)
     }

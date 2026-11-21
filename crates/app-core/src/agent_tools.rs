@@ -61,7 +61,7 @@ pub struct AgentToolRun {
 
 /// Trusted handoff evidence from provider terminal results and local process
 /// observations, or a host receipt when those cannot establish cleanup. Never
-/// deserialize model text into it. It covers the named turn and deferred turns.
+/// deserialize model text into it. It covers the named turn.
 #[derive(Clone, Debug)]
 pub struct AgentStop {
     pub scope: crate::StopScope,

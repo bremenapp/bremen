@@ -22,7 +22,8 @@ use tempfile::TempDir;
 
 // A protocol peer, not a model substitute. It exercises the product adapter's
 // framing, admission, storage and cleanup through actual child-process pipes.
-const SERVER: &str = include_str!("../../tests/support/codex.py");
+static SERVER: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| crate::test_support::Provider::Codex.fixture_script());
 #[path = "tests/cleanup.rs"]
 mod cleanup_tests;
 #[path = "tests/conformance.rs"]
@@ -132,12 +133,12 @@ fn selected_account_home_preserves_instructions_and_saved_grants() -> Result<()>
 thread_id = 'fixture-thread'"#,
         );
         fixture_cache::replace(&p.discovery.executable, &server)?;
-        let mut discovery = CodexDiscovery::read_with_profile(
+        let mut discovery = CodexDiscovery::read_with_rehearsal(
             &mut p.store,
             &p.discovery.executable,
             &p.task.workspace,
-            false,
             Some(&profile),
+            None,
             &mut |_| {},
         )?;
         assert_eq!(discovery.codex_home.logical, profile);
@@ -393,7 +394,7 @@ impl Project {
     fn with_speed(mode: &str, effort: &str, speed: Speed) -> Self {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("codex-fixture");
-        fixture_cache::script(&executable, SERVER).unwrap();
+        fixture_cache::script(&executable, &SERVER).unwrap();
         runtime_fixture::install(root.path()).unwrap();
         fs::write(root.path().join("mode"), mode).unwrap();
         let workspace = root.path().join("workspace");
@@ -1341,14 +1342,16 @@ fn denied_included_usage_ends_with_the_read_that_reported_it() {
 #[test]
 // A failed discovery saves what it saw; the next read replaces it.
 fn discovery_reads_replace_denied_included_usage() {
+    let tested = crate::test_support::Provider::Codex.fixture_version();
     for (mode, message) in [
         (
             "ordinary-block-high",
-            "Codex has no included usage left. Connect again after the usage limit resets.",
+            "Codex has no included usage left. Connect again after the usage limit resets."
+                .to_owned(),
         ),
         (
             "ordinary-unknown-high",
-            "Codex 0.169.0 failed a required check. Connect again. Failed check: allowed subscription billing.",
+            format!("Codex {tested} failed a required check. Connect again. Failed check: allowed subscription billing."),
         ),
     ] {
         let mut p = Project::new("");
@@ -2905,6 +2908,15 @@ fn user_input_questions_use_native_receipts_and_question_ids() -> Result<()> {
 }
 
 #[test]
+fn quota_saved_with_credit_evidence_still_reads() {
+    let mut saved = serde_json::to_value(protocol::CodexQuota::default()).unwrap();
+    saved["credits_available"] = true.into();
+    saved["credits_observed_ms"] = 1.into();
+    let quota: protocol::CodexQuota = serde_json::from_value(saved).unwrap();
+    assert!(quota.observations.is_empty());
+}
+
+#[test]
 fn codex_credit_balance_cannot_replace_included_usage() {
     let p = Project::new("");
     let at = super::now().unwrap();
@@ -2917,7 +2929,6 @@ fn codex_credit_balance_cannot_replace_included_usage() {
     assert!(quota
         .authorize(&p.attempt.assignment, &p.policy, at)
         .is_err());
-    assert_eq!(quota.credits_available, Some(true));
 }
 
 #[test]
@@ -3106,4 +3117,16 @@ fn captured_accounts_are_classified_by_their_fields() {
         let error = protocol::account(answer).unwrap_err();
         assert_eq!(FailureCause::of(&error), expected, "{name}");
     }
+}
+
+#[test]
+fn state_saved_with_deferred_turns_still_reads() -> Result<()> {
+    let mut p = Project::new("");
+    let mut session = p.connect();
+    let mut saved = serde_json::to_value(session.state())?;
+    saved["deferred_turns"] = json!(["earlier-turn"]);
+    let state: crate::codex::CodexState = serde_json::from_value(saved)?;
+    assert_eq!(state.attempt_id, p.attempt.id);
+    session.abort(&mut p.store, Outcome::Cancelled)?;
+    Ok(())
 }

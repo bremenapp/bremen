@@ -10,7 +10,8 @@ if (root/"trace-metadata").exists():
 state=root
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
 fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
-fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '2.1.325'
+# Provider::fixture_script substitutes the newest tested release.
+fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '@TESTED_VERSION@'
 if sys.argv[1:] == ['update']:
  os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 if sys.argv[1:] == ['plugin','list','--json']:
@@ -70,7 +71,6 @@ settings=json.loads((root/'user-settings.json').read_text()) if (root/'user-sett
 settings.update(json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {})
 if session!='metadata':(state/'launch-settings').write_text(json.dumps(settings))
 def mode():return (profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode').read_text()
-if mode() in ['fast-model-specific','fast-model-probe-fails']:model=sys.argv[sys.argv.index('--model')+1] if '--model' in sys.argv else 'sonnet-model'
 def send(v):print(json.dumps(v),flush=True)
 def reply(i,v):
  response={'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}}
@@ -79,9 +79,9 @@ def reply(i,v):
  else:send(response)
 def quota():
  if (root/'quota.json').exists():return json.loads((root/'quota.json').read_text())
- q={'five_hour':{'utilization':90 if mode()=='high' or (mode()=='quota-before-first-turn' and session!='metadata' and usage_reads>=2) else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid' or mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-unknown','fast-model-specific','fast-model-probe-fails']}}
+ q={'five_hour':{'utilization':90 if mode()=='high' or (mode()=='quota-before-first-turn' and session!='metadata' and usage_reads>=2) else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
  q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
- if mode() in ['missing-extra','fast-missing-extra']:q.pop('extra_usage')
+ if mode()=='missing-extra':q.pop('extra_usage')
  if mode()=='missing-window':q.pop('seven_day')
  if mode() in ['weekly-only', 'empty-quota']:
   q.pop('five_hour')
@@ -101,9 +101,7 @@ def account():
  return {'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Team' if mode()=='plan-team' else 'Claude Pro','tokenSource':'claude.ai','apiProvider':'firstParty','apiKeySource':'none'}
 def models():
  if (root/'model-defined').exists():return [{'value':'haiku','resolvedModel':model}]
- if mode() in ['fast-model-specific','fast-model-probe-fails']:
-  return [{'value':alias,'resolvedModel':name,'supportsFastMode':fast,'supportedEffortLevels':['low','high']} for alias,name,fast in [('sonnet','sonnet-model',False),('opus','opus-fast',True),('opus-alias','opus-fast',True),('blocked','opus-blocked',True)]]
- rows=[{'supportsFastMode':mode().startswith('fast-'),'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
+ rows=[{'supportsFastMode':False,'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
  if mode() in ['duplicate-models','conflicting-models']:
   rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if mode()=='duplicate-models' else ['low']})
  if mode()=='mixed-models':
@@ -124,13 +122,6 @@ def complete(error=False):
  if mode()=='zero-error':
   usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
  if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
- if mode()=='fast-fallback-no-retry':
-  usage={};error=True
-  send({'type':'system','subtype':'notification','session_id':session,'key':'fast-mode-overage-rejected','text':'Fast mode disabled · usage credits exhausted'})
- if mode() in ['fast-enabled','fast-fallback']:
-  if mode()=='fast-fallback':send({'type':'system','subtype':'notification','session_id':session,'key':'fast-mode-overage-rejected','text':'Fast mode disabled · usage credits exhausted'})
-  message={'id':'usage-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':10,'output_tokens':5,'cache_read_input_tokens':0,'cache_creation_input_tokens':0,'speed':'standard' if mode()=='fast-fallback' else 'fast'}}
-  send({'type':'assistant','session_id':session,'message':message,'parent_tool_use_id':None})
  send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':final_answer})
 def native_tool(name,args):
  global native_name,native_args
@@ -337,10 +328,7 @@ for line in sys.stdin:
   # left running is reported stopped, then closed by a result without a model turn.
   leftover=mode().startswith('resume-leftover-task') and not leftover_sent;leftover_sent=True
   if leftover:send({'type':'system','subtype':'task_notification','session_id':session,'task_id':'leftover','tool_use_id':'toolu_leftover','status':'running' if mode().endswith('-running') else 'stopped','output_file':'','summary':"Background shell command didn't finish before the previous session ended"})
-  if mode() in ['fast-model-specific','fast-model-probe-fails']:
-   with (state/'metadata-models').open('a') as log:log.write(model+'\n')
-  fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
-  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else permission_mode,'account':account(),'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+  reply(i,{'fast_mode_state':'off','fast_mode_disabled_reason':'unknown','current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else permission_mode,'account':account(),'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
   if leftover:
    init()
    send({'type':'result','uuid':'leftover-result','session_id':session,'subtype':'success','is_error':False,'num_turns':1 if mode().endswith('-model-turn') else 0,'origin':{'kind':'task-notification'},'modelUsage':{},'result':''})
@@ -353,7 +341,7 @@ for line in sys.stdin:
   ultracode=settings.get('ultracode',False) and os.environ.get('CLAUDE_CODE_DISABLE_WORKFLOWS')!='1'
   if mode()=='advisor-still-enabled':advisor='opus'
   if mode()=='ultracode-still-enabled':ultracode=True
-  reply(i,{'effective':settings,'applied':{'model':'substituted' if mode()=='fast-model-probe-fails' and model=='opus-blocked' else model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
+  reply(i,{'effective':settings,'applied':{'model':model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
  elif name=='get_sandbox_dialog':
   # A managed policy can outrank the flag settings.
   sandbox={} if mode()=='managed-sandbox-off' else settings.get('sandbox',{})

@@ -46,6 +46,26 @@ impl Provider {
             Self::Claude => ("anthropic", "claude-code"),
         }
     }
+    /// The release the scripted CLI reports: the newest tested one.
+    pub fn fixture_version(self) -> &'static str {
+        let provider = match self {
+            Self::Codex => app_core::providers::Provider::Codex,
+            Self::Claude => app_core::providers::Provider::Claude,
+        };
+        provider
+            .tested_versions()
+            .last()
+            .expect("each provider lists a tested release")
+    }
+    /// The scripted CLI, reporting `fixture_version` unless a test's
+    /// `version-*` mode picks another.
+    pub fn fixture_script(self) -> String {
+        let script = match self {
+            Self::Codex => include_str!("codex.py"),
+            Self::Claude => include_str!("claude.py"),
+        };
+        script.replace("@TESTED_VERSION@", self.fixture_version())
+    }
 }
 
 pub struct Client {
@@ -414,14 +434,7 @@ impl Project {
         if !executable.exists() {
             match provider {
                 Provider::Codex | Provider::Claude => {
-                    fixture_cache::script(
-                        &executable,
-                        if provider == Provider::Codex {
-                            include_str!("codex.py")
-                        } else {
-                            include_str!("claude.py")
-                        },
-                    )?;
+                    fixture_cache::script(&executable, &provider.fixture_script())?;
                     fs::write(
                         root.join("quota-epoch"),
                         std::time::UNIX_EPOCH.elapsed()?.as_secs().to_string(),

@@ -19,7 +19,7 @@ fn connect(p: &mut Project) -> ClaudeAttempt {
 }
 
 fn task_lead(chat: bool) -> Project {
-    Project::with_options("low", chat, Speed::Standard, false, "", Some(chat))
+    Project::with_options("low", chat, Speed::Standard, "", Some(chat))
 }
 
 fn launch_args(p: &Project) -> Vec<String> {
@@ -788,7 +788,6 @@ fn native_selected_profile_keeps_model_defined_effort() {
         Effort::ModelDefined,
         false,
         Speed::Standard,
-        false,
         "model-defined",
     );
     let profile = p.root.path().join("selected-profile");
@@ -804,7 +803,6 @@ fn native_selected_profile_keeps_model_defined_effort() {
         &mut p.store,
         &p.root.path().join("claude"),
         &p.task.workspace,
-        false,
         Some(&profile),
         &mut |_| {},
     )

@@ -4,11 +4,11 @@
 import { json, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
-  AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
-  ExecutionSnapshot, HomeReply, ProjectInfoReply, RecordBook, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
+  AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
+  ExecutionSnapshot, HomeReply, ProjectInfoReply, RecordBook, RoleRevision, ShutdownReply, ShutdownStatus,
   StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
-  type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
+  type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
   type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleOverride, type RoleReference, type ServerReference,
   type TimelineReference, type Who,
 } from "./types";
@@ -122,8 +122,6 @@ export const requests = {
     request("poll", TaskViewReply, {
       task_id: taskID, session, since_revision: sinceRevision, report_revision: reportRevision,
     }),
-  state: (taskID: number, session: string, reportRevision?: number) =>
-    request("poll", StateReply, { task_id: taskID, session, state_only: true, report_revision: reportRevision }),
   threadEarlier: (taskID: number, beforeOrdinal: number, count = 40) =>
     request("thread_earlier", ThreadBatch, { task_id: taskID, before_ordinal: beforeOrdinal, count }),
   threadLater: (taskID: number, afterOrdinal: number, count = 40) =>
@@ -136,8 +134,6 @@ export const requests = {
   threadCall: (taskID: number, attemptID: number) =>
     request("thread_call", ThreadCall, { task_id: taskID, attempt_id: attemptID }),
   action: (taskID: number, action: TaskAction) => request("action", ActionReply, { task_id: taskID, action }),
-  connect: (client: ClientConfiguration, workspace: string | undefined, maxPercent: number) =>
-    request("connect", ConnectionReply, { client, workspace, max_percent: maxPercent }),
   beginConnection: (a: {
     provider: string; account?: string; executable?: string; workspace?: string; maxPercent: number;
     limits?: Readonly<Record<string, number>>;

@@ -4,10 +4,12 @@
 use crate::policy;
 use crate::providers::ConnectionCache;
 use crate::{
-    Assignment, Attempt, Checkpoint, CrewRef, Event, FileIdentity, GitWorkspace, Handoff, Outcome,
-    Policy, ProcessOwner, ProcessPhase, ProcessRecord, Progress, PromptInput, QuotaObservation,
+    Assignment, Attempt, Checkpoint, CrewRef, FileIdentity, GitWorkspace, Outcome, Policy,
+    ProcessOwner, ProcessPhase, ProcessRecord, Progress, PromptInput, QuotaObservation,
     StopEvidence, Task, TaskState, Usage, Verification,
 };
+#[cfg(any(test, feature = "test-support"))]
+use crate::{Event, Handoff};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::de::DeserializeOwned;
@@ -840,6 +842,7 @@ impl Store {
         }
     }
 
+    #[cfg(test)]
     /// Recent tasks in one committed view. Page by the last returned ID, without
     /// loading execution history or starting a runtime.
     pub fn tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<Task>> {
@@ -1256,6 +1259,7 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn handoff(&self, id: i64) -> Result<Handoff> {
         let tx = self.db.unchecked_transaction()?;
         let task = task(&tx, id)?;
@@ -1279,6 +1283,7 @@ impl Store {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_attempt(
         &mut self,
         task_id: i64,
@@ -1517,6 +1522,7 @@ impl Store {
         Ok(value)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// A duplicate/late event is ignored, including after an attempt has ended.
     pub fn save_checkpoint(
         &mut self,
@@ -1838,6 +1844,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Explicitly accept external file changes. Never called as an automatic retry.
     pub fn reconcile_workspace(&mut self, id: i64, progress: Progress) -> Result<Checkpoint> {
         self.reconcile_workspace_inner(id, Some(progress), None)
@@ -1916,6 +1923,7 @@ impl Store {
         Ok(saved)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// User cancellation is sticky; only a new explicit resume request clears it.
     pub fn resume_task(&mut self, id: i64) -> Result<()> {
         let tx = self
@@ -1933,6 +1941,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn record_verification(&mut self, id: i64, verification: Verification) -> Result<i64> {
         let tx = self
             .db
@@ -1942,6 +1951,7 @@ impl Store {
         Ok(result)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Read recorded evidence without converting model assessments into command
     /// results. Historical records can still be read after they are invalidated.
     pub fn verification(&self, task_id: i64, verification_id: i64) -> Result<Verification> {
@@ -1952,6 +1962,7 @@ impl Store {
         )?)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn complete_task(&mut self, id: i64, verification_id: i64) -> Result<()> {
         let tx = self
             .db
@@ -1961,6 +1972,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn events(&self, id: i64) -> Result<Vec<Event>> {
         let mut query = self.db.prepare(
             "SELECT id,attempt_id,at_ms,kind,data FROM events WHERE task_id=?1 ORDER BY id",
@@ -1990,6 +2002,7 @@ impl Store {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Read the retained-proof marker without depending on a platform adapter.
 pub(crate) fn retains_verification(db: &Connection, task_id: i64, id: i64) -> Result<bool> {
     let raw: Option<String> = db
@@ -2003,6 +2016,7 @@ pub(crate) fn retains_verification(db: &Connection, task_id: i64, id: i64) -> Re
     Ok(flow["completed_followup"].as_i64() == Some(id))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> Result<()> {
     ensure!(
         !retains_verification(db, id, verification_id)?,

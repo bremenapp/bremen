@@ -547,6 +547,7 @@ impl Store {
         Ok(Some(diff))
     }
 
+    #[cfg(test)]
     /// The durable restore checkpoint holds a lease from before backup capture until
     /// the resulting fingerprint is committed. Branch refs and HEAD stay put;
     /// only changed files are written and the real index follows HEAD.
@@ -578,6 +579,7 @@ impl Store {
         )
     }
 
+    #[cfg(test)]
     pub fn undo_workspace_restore(
         &mut self,
         task_id: i64,

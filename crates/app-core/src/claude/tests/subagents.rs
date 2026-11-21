@@ -34,13 +34,7 @@ fn settle(s: &mut ClaudeAttempt, store: &mut Store) {
 
 #[test]
 fn native_children_preserve_model_defined_effort() {
-    let mut p = Project::with_speed(
-        Effort::ModelDefined,
-        true,
-        Speed::Standard,
-        false,
-        "model-defined",
-    );
+    let mut p = Project::with_speed(Effort::ModelDefined, true, Speed::Standard, "model-defined");
     assert_eq!(
         p.discovery.capabilities()[0].effort,
         EffortSupport::ModelDefined

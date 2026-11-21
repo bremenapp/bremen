@@ -13,8 +13,8 @@ use app_core::RoleRef;
 use app_core::{
     Assignment, Attempt, Billing, CompositionKind, Cost, CostBasis, Effort, EffortSupport,
     ExecutionPreferences, ExecutionSelection, LimitChoice, ModelId, NativePlanStatus, Outcome,
-    Preference, Purpose, RoleRevision, RoleSymbol, Speed, SpeedUnavailableReason,
-    StaleMessageQuestion, StopEvidence, TaskState, UnavailableSpeed, Usage,
+    Preference, Purpose, RoleRevision, RoleSymbol, Speed, StaleMessageQuestion, StopEvidence,
+    TaskState, UnavailableSpeed, Usage,
 };
 use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
@@ -509,7 +509,6 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
             task_id: p.task.id,
             session: old.session,
             since_revision: None,
-            state_only: None,
             report_revision: None,
         })
         .is_err());
@@ -918,7 +917,6 @@ fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
             task_id: p.task.id,
             session: old.session,
             since_revision: None,
-            state_only: None,
             report_revision: None,
         })
         .is_err());
@@ -2414,12 +2412,11 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
             rusqlite::params![serde_json::to_string(&attempt)?, attempt.id],
         )?;
         let opened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
-        for state_only in [Some(false), Some(true)] {
+        {
             let polled = host.dispatch(Request::Poll {
                 task_id: p.task.id,
                 session: opened["control"]["session"].as_str().unwrap().into(),
                 since_revision: None,
-                state_only,
                 report_revision: None,
             })?;
             assert_eq!(polled["report"], opened["report"]);
@@ -2508,8 +2505,6 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
     host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
     host.settings.runtime.catalog[0].unavailable_speeds = vec![UnavailableSpeed {
         value: Speed::Ultrafast,
-        reason: SpeedUnavailableReason::AdditionalBilling,
-        provider_reason: None,
     }];
     let lead = host
         .store
@@ -3177,7 +3172,10 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
     fs::write(root.join("models-release"), "")?;
     let done = connection_result(&mut host)?;
     assert_eq!(done["connection_checks"][0]["stage"], "connected");
-    assert_eq!(done["connection_checks"][0]["cli_version"], "0.169.0");
+    assert_eq!(
+        done["connection_checks"][0]["cli_version"],
+        support::Provider::Codex.fixture_version()
+    );
     assert_eq!(
         done["connection_checks"][0]["compatibility"]["status"],
         "tested_version"
@@ -3199,7 +3197,10 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
 fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Result<()> {
     let (p, mut host) = fixture()?;
     let initial = host.home(None)?;
-    assert_eq!(initial["clients"][0]["cli_version"], "0.169.0");
+    assert_eq!(
+        initial["clients"][0]["cli_version"],
+        support::Provider::Codex.fixture_version()
+    );
     assert_eq!(
         initial["clients"][0]["compatibility"]["status"],
         "tested_version"
@@ -3502,12 +3503,11 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
     let opened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     let session = opened["control"]["session"].as_str().unwrap().to_owned();
     let revision = opened["report_revision"].as_i64().unwrap();
-    for state_only in [None, Some(true)] {
+    {
         let response = host.dispatch(Request::Poll {
             task_id: p.task.id,
             session: session.clone(),
             since_revision: None,
-            state_only,
             report_revision: Some(revision),
         })?;
         assert!(response["report"].is_null());
@@ -3523,7 +3523,6 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
         task_id: p.task.id,
         session: session.clone(),
         since_revision: None,
-        state_only: None,
         report_revision: Some(revision),
     })?;
     assert_eq!(changed["report"]["task"]["request"], "updated request");
@@ -3533,7 +3532,6 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
             task_id: p.task.id,
             session: "stale view".into(),
             since_revision: None,
-            state_only: Some(true),
             report_revision: changed["report_revision"].as_i64()
         })
         .is_err());
@@ -3542,7 +3540,6 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
         task_id: p.task.id,
         session,
         since_revision: None,
-        state_only: Some(true),
         report_revision: None,
     })?;
     assert_eq!(legacy["report"], changed["report"]);
@@ -4391,7 +4388,6 @@ fn split_views_keep_the_other_pane() -> Result<()> {
             task_id,
             session: session.to_owned(),
             since_revision: None,
-            state_only: Some(true),
             report_revision: None,
         })
     };

@@ -12,6 +12,9 @@ workspace = true
 # Shortens fixed waits that tests otherwise sit out in full. Only test builds
 # enable it, through app-desktop's dev-dependency; never enable it in a build.
 short-waits = []
+# Store and adapter entry points that only tests call. Test builds enable it
+# through the dev-dependencies here and in app-desktop; never in a build.
+test-support = []
 
 [dependencies]
 anyhow = "1"
@@ -28,4 +31,5 @@ serde_yaml_ng = "0.10"
 time = { version = "0.3", default-features = false, features = ["parsing"] }
 
 [dev-dependencies]
+app-core = { path = ".", features = ["test-support"] }
 tempfile = "3"

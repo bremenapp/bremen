@@ -5,7 +5,8 @@ set -eu
 #
 # Both modes first run scripts/check-docs.sh, which reads only text files.
 # Without --all, checks only what changed from origin/main (commits, staged,
-# unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
+# unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
+# build of the core and host, without test-support) and the unit tests
 # of the changed modules plus changed integration test files; desktop host
 # edits also run the Native contract check; Tauri shell edits run the Rust
 # lints; web page edits type-check and test the page, and edits to its Native
@@ -141,6 +142,7 @@ if [ -n "$all" ]; then
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
   step clippy nice cargo clippy --workspace --all-targets --locked -- -D warnings
+  step clippy-app nice cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
   # The same selection as rust_tests, so the locked steps compile nothing.
   step test-build nice cargo test --workspace --all-targets --locked --no-run
   step web nice ./scripts/build-web.sh --check
@@ -247,6 +249,8 @@ if [ -n "$rust" ]; then
   step rust-style cargo run -p rust-style --locked --quiet
   step style-tests cargo test -p rust-style --locked
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+  # Test builds turn on app-core's test-support; lint the app build without it.
+  step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
 fi
 if [ "$core_lib" = all ]; then
   step core-unit cargo test -p app-core --lib --locked -- $skip

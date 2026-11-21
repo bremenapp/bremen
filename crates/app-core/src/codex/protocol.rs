@@ -39,11 +39,6 @@ pub struct CodexQuota {
     /// Account-wide permission; bucket events cannot grant or restore it.
     #[serde(default)]
     pub ordinary_usage_allowed: Option<bool>,
-    /// Explicit account-scoped credits and spend-control evidence from the CLI.
-    #[serde(default)]
-    pub credits_available: Option<bool>,
-    #[serde(default)]
-    pub credits_observed_ms: Option<i64>,
     pub blocked_products: Vec<String>,
     /// Only ordinary quota exhaustion; absent in historical rejection records.
     #[serde(default)]
@@ -130,10 +125,6 @@ impl CodexQuota {
         }
         admission?;
         Ok(())
-    }
-
-    pub(super) fn credits_ready(&self) -> bool {
-        self.credits_available == Some(true) && self.plan.as_deref().is_some_and(super::credit_plan)
     }
 
     /// Bremen runs on included usage only, never additional credits.
@@ -315,14 +306,6 @@ impl CodexQuota {
             display_windows: Some(display_bucket(value, now)),
             observations,
             ordinary_usage_allowed: self.ordinary_usage_allowed,
-            // Only the Codex bucket can revoke its credits. No bucket event can
-            // grant credits or renew account evidence.
-            credits_available: if product != "codex" || credits(value) == Some(true) {
-                self.credits_available
-            } else {
-                credits(value)
-            },
-            credits_observed_ms: self.credits_observed_ms,
             blocked_products: Vec::new(),
             exhausted_products: Vec::new(),
             rejection_expires_ms: None,
@@ -338,16 +321,6 @@ impl CodexQuota {
         *self = next.merge(Some(self.clone()), now);
         Ok(())
     }
-}
-
-fn credits(bucket: &Value) -> Option<bool> {
-    let credit = bucket.get("credits")?;
-    let available = credit.get("hasCredits")?.as_bool()?;
-    let unlimited = credit.get("unlimited")?.as_bool()?;
-    let spending_blocked = bucket.get("spendControlReached")?.as_bool()?;
-    // An unlimited/usage-based billing path is not evidence of purchased
-    // subscription credits. This observation never authorizes spending outside the plan.
-    Some(available && !unlimited && !spending_blocked)
 }
 
 fn rejection_expiry(observations: &[QuotaObservation], exhausted: bool) -> Option<i64> {
@@ -477,12 +450,6 @@ pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota
         display_windows: None,
         observations: Vec::new(),
         ordinary_usage_allowed: value.get("ordinaryUsageAllowed").and_then(Value::as_bool),
-        credits_available: credits(
-            value
-                .pointer("/rateLimitsByLimitId/codex")
-                .unwrap_or(&value["rateLimits"]),
-        ),
-        credits_observed_ms: Some(now),
         blocked_products: Vec::new(),
         exhausted_products: Vec::new(),
         rejection_expires_ms: None,
@@ -728,10 +695,6 @@ pub struct CodexState {
     /// host evidence for writers outside the supervised process group.
     #[serde(default)]
     pub settled_turn: Option<String>,
-    /// Terminal turns of this connection whose external-writer receipt waits
-    /// for the handoff. Only `confirm_native_stop` clears them.
-    #[serde(default)]
-    pub deferred_turns: Vec<String>,
     #[serde(default)]
     pub resumed: bool,
     #[serde(default)]

@@ -193,7 +193,7 @@ mod tests {
     fn classification_uses_machine_errors_and_survives_sanitization() {
         let check = crate::providers::compatibility::Check::new(
             crate::providers::Provider::Codex,
-            "0.169.0",
+            crate::test_support::Provider::Codex.fixture_version(),
         );
         for (error, expected) in [
             (

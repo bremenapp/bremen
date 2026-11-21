@@ -788,22 +788,6 @@ impl CodexAttempt {
         Ok(tools)
     }
 
-    /// The terminal-turn checks of `settle_native`, without the writer receipt.
-    pub(super) fn native_turn_quiet(&self) -> bool {
-        self.state.background_cleaned
-            && self.state.turn_status.is_some()
-            && self.state.turn_status != Some(TurnStatus::Running)
-            && !self.state.protocol_failed
-            && !self.state.external_writers_possible
-            && self.approvals.is_empty()
-            && self.native_inflight.is_empty()
-            && self.platform_inflight.is_empty()
-            && self
-                .owned_children
-                .values()
-                .all(|status| !matches!(status.as_str(), "running" | "pendingInit"))
-    }
-
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
         ensure!(
             self.state.background_cleaned
@@ -815,7 +799,6 @@ impl CodexAttempt {
             "native Codex writer termination remains unconfirmed"
         );
         self.state.settled_turn = self.state.turn_id.clone();
-        self.state.deferred_turns.clear();
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
 }

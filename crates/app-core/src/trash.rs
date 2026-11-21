@@ -139,6 +139,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Retry incomplete purges after a crash. Mark before filesystem work so
     /// restore can never race deletion. A failed cleanup keeps all database data.
     #[cfg(target_os = "macos")]
