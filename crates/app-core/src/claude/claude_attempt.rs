@@ -4,8 +4,8 @@
 //! or resumed run, an excluded tool in the init tool list ends the run. A
 //! process whose first turn never reports `system/init` ends as an
 //! unresponsive CLI, so the Lead retries on a new process. A resumed run keeps
-//! its session's temporary directory, so the CLI does not add its sandbox
-//! notice again.
+//! its session's temporary directory and waits for MCP servers before the
+//! first request, so the CLI does not add its sandbox or MCP notices again.
 use super::display;
 use super::native;
 use super::protocol;
@@ -176,6 +176,12 @@ pub(super) fn command(
     ] {
         s.env.insert(name.into(), "1".into());
     }
+    // Each run is a new process, and an MCP server or claude.ai connector
+    // that connects after the first request is announced as removed and then
+    // added again in every resumed session. Wait for them, up to Claude
+    // Code's connect timeout (MCP_CONNECT_TIMEOUT_MS, 5 seconds by default).
+    s.env
+        .insert("MCP_CONNECTION_NONBLOCKING".into(), "0".into());
     s.env_remove.retain(|key| !s.env.contains_key(key));
     Ok(s)
 }

@@ -181,6 +181,28 @@ fn a_resumed_session_keeps_its_runtime_directory() {
 }
 
 #[test]
+fn sessions_wait_for_mcp_servers_before_the_first_request() {
+    // A connector that connects after the first request is announced as
+    // removed and then added again in every resumed session.
+    for inherit in [true, false] {
+        for mut p in [task_lead(false), task_role(crate::Purpose::Work)] {
+            crate::task_settings::pin(
+                &p.store.db,
+                p.task.id,
+                &crate::TaskSettings {
+                    inherit_cli_extensions: inherit,
+                },
+            )
+            .unwrap();
+            let mut session = connect(&mut p);
+            finish_native_turn(&mut p, &mut session);
+            assert!(session.close(&mut p.store).unwrap().confirmed());
+            assert_eq!(launch_env(&p)[0]["MCP_CONNECTION_NONBLOCKING"], "0");
+        }
+    }
+}
+
+#[test]
 fn a_taken_runtime_directory_name_falls_back_to_a_random_one() {
     let session = format!("fallback-{}", std::process::id());
     let first = claude::claude_attempt::runtime_directory(&session).unwrap();
