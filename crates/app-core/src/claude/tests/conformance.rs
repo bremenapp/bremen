@@ -3,6 +3,7 @@
 //! without a subscription. scripts/check-cli.sh supplies both locked CLIs.
 use super::*;
 use crate::claude::claude_attempt::{apply_profile, command};
+use crate::claude::runtime_directory::RuntimeDirectory;
 use crate::claude::sandbox;
 use crate::test_support::conformance::{assert_all, quote, Fixture, TEMPORARY};
 use std::process::{Command, Stdio};
@@ -75,13 +76,26 @@ impl Claude {
         approve: &[PathBuf],
         disallowed: &[&str],
     ) -> Result<Value> {
+        self.run_in(&self.runtime(), None, writes, calls, approve, disallowed)
+    }
+
+    /// `session` saves the run's session, or resumes it when the flag is set.
+    fn run_in(
+        &self,
+        runtime: &Path,
+        session: Option<(&str, bool)>,
+        writes: bool,
+        calls: Value,
+        approve: &[PathBuf],
+        disallowed: &[&str],
+    ) -> Result<Value> {
         let mut spec = command(&self.program, Some(("claude-haiku-4-5", None)), None)?;
         apply_profile(&mut spec, Some(&self.config));
         native::configure(&mut spec, "fixture")?;
         if !disallowed.is_empty() {
             native::restrict_tools(&mut spec, disallowed);
         }
-        let forced = sandbox::apply(&mut spec, &self.f.workspace, &[], &self.runtime(), writes)?;
+        let forced = sandbox::apply(&mut spec, &self.f.workspace, &[], runtime, writes)?;
         let text = |v: &std::ffi::OsStr| v.to_str().map(str::to_owned).context("non-UTF-8 fixture");
         let job = json!({
             "program": spec.program,
@@ -92,6 +106,7 @@ impl Claude {
             "config": self.config,
             "calls": calls,
             "approve": approve,
+            "session": session.map(|(id, resume)| json!({"id": id, "resume": resume})),
         });
         let mut driver = Command::new("/usr/bin/python3")
             .args(["-I", "-c", DRIVER])
@@ -472,5 +487,71 @@ fn claude_approval_allows_only_the_requested_write() -> Result<()> {
         approvals[0]["input"]["file_path"],
         allowed.to_str().unwrap()
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn claude_resumed_session_reclaims_a_runtime_directory_a_detached_hook_recreated() -> Result<()> {
+    // A user's SessionEnd hook can start a detached Claude Code, which
+    // creates CLAUDE_CODE_TMPDIR with cc-socks and claude-501, all 0700,
+    // after the run removed it. This hook does the same.
+    let c = Claude::try_new()?;
+    let settings = c.config.join("settings.json");
+    let mut user: Value = serde_json::from_slice(&fs::read(&settings)?)?;
+    let detached = c.f.base.join("detached.py");
+    fs::write(
+        &detached,
+        "import os,time\nos.setsid()\ntime.sleep(1)\nfor name in ('cc-socks','claude-501'):\n    os.makedirs(os.path.join(os.environ['CLAUDE_CODE_TMPDIR'],name),mode=0o700,exist_ok=True)\n",
+    )?;
+    user["hooks"] = json!({"SessionEnd": [{"hooks": [{"type": "command",
+        "command": format!("/usr/bin/python3 -I {} >/dev/null 2>&1 &", quote(&detached))}]}]});
+    fs::write(&settings, user.to_string())?;
+    let id = crate::identity::fresh()?;
+    let session = format!(
+        "{}-{}-4{}-a{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[13..16],
+        &id[17..20],
+        &id[20..32]
+    );
+    let first = RuntimeDirectory::claim(&session)?;
+    let path = first.path().to_owned();
+    c.run_in(
+        &path.canonicalize()?,
+        Some((&session, false)),
+        true,
+        json!([bash("probe", "echo probe".into(), false)]),
+        &[],
+        &[],
+    )?;
+    drop(first);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !path.join("cc-socks").exists() {
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "the hook did not recreate {path:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let resumed = RuntimeDirectory::claim(&session)?;
+    assert_eq!(resumed.path(), path);
+    c.run_in(
+        &path.canonicalize()?,
+        Some((&session, true)),
+        true,
+        json!([]),
+        &[],
+        &[],
+    )?;
+    drop(resumed);
+    assert!(!path.exists());
+    // The resumed run's hook creates it once more; leave nothing behind.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !path.join("cc-socks").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    drop(RuntimeDirectory::claim(&session)?);
     Ok(())
 }
