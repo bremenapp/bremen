@@ -736,11 +736,7 @@ impl CodexAttempt {
             json!({"threadId":thread,"limit":100}),
         )?;
         ensure!(
-            terminals
-                .get("data")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
-                && terminals.get("nextCursor").is_none_or(Value::is_null),
+            protocol::no_background_terminals(&terminals) == Some(true),
             "native Codex background work remains active"
         );
         let current = self.rpc(
