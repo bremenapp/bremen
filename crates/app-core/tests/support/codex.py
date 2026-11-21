@@ -372,15 +372,18 @@ for i, arg in enumerate(sys.argv[:-1]):
     if arg == '--disable': features[sys.argv[i+1]] = False
     if arg == '--enable': features[sys.argv[i+1]] = True
 mcp_disabled = 'mcp_servers.fixture.enabled=false' in sys.argv
-# The session-flag resume_agent hook and its trust state, as Codex reads them.
-hook_group = next((a for a in sys.argv if a.startswith('hooks.PreToolUse=')), None)
+# The session-flag hooks that block resume_agent and request_user_input_async,
+# and their trust state, as Codex reads them.
+hook_groups = next((a for a in sys.argv if a.startswith('hooks.PreToolUse=')), None)
 hook_state = next((a for a in sys.argv if a.startswith('hooks.state=')), '')
-hook = None
-if hook_group:
-    matcher, command, timeout = re.fullmatch(r'hooks\.PreToolUse=\[\{matcher="([^"]*)",hooks=\[\{type="command",command="([^"]*)",timeout=(\d+)\}\]\}\]', hook_group).groups()
-    hook = {'matcher':matcher, 'hooks':[{'type':'command','command':command,'timeout':int(timeout)}]}
-HOOK_KEY = '/<session-flags>/config.toml:pre_tool_use:0:0'
-HOOK_HASH = 'sha256:4bf26cbe96c4232d230ed934119ed2ba1db0ef7da5bc78762c8d1ae74504a5fc'
+hooks_declared = []
+if hook_groups:
+    group = r'\{matcher="([^"]*)",hooks=\[\{type="command",command="([^"]*)",timeout=(\d+)\}\]\}'
+    assert re.fullmatch(r'hooks\.PreToolUse=\[' + group + '(,' + group + ')*\]', hook_groups), hook_groups
+    hooks_declared = [{'matcher':matcher, 'hooks':[{'type':'command','command':command,'timeout':int(timeout)}]}
+        for matcher, command, timeout in re.findall(group, hook_groups)]
+HOOK_HASHES = ['sha256:4bf26cbe96c4232d230ed934119ed2ba1db0ef7da5bc78762c8d1ae74504a5fc',
+    'sha256:f9091862c597c51d699d82af797582e7367b45e558b27dc9da4bc34cf6df701c']
 for line in sys.stdin:
     message = json.loads(line)
     if 'method' not in message:
@@ -473,9 +476,10 @@ for line in sys.stdin:
         config['agents'] = {'enabled':'agents.enabled=false' not in sys.argv}
         configured = root/'configured-developer-instructions'
         config['developer_instructions'] = configured.read_text() if configured.exists() else None
-        config['hooks'] = {'PreToolUse':[hook] if hook else []}
+        config['hooks'] = {'PreToolUse':list(hooks_declared)}
         if mode() == 'hooks-off': config['features'] = dict(features, hooks=False)
         if mode() == 'hook-missing': config['hooks']['PreToolUse'] = []
+        if mode() == 'question-hook-missing': config['hooks']['PreToolUse'] = hooks_declared[:1]
         if mode() == 'agents-enabled': config['agents']['enabled'] = True
         elif mode() == 'agents-missing': del config['agents']
         elif mode() == 'agents-null': config['agents']['enabled'] = None
@@ -484,12 +488,14 @@ for line in sys.stdin:
     elif method == 'hooks/list':
         assert p == {'cwds':[p['cwds'][0]]}, p
         hooks = []
-        if hook and mode() != 'hooks-off':
-            trusted = f'"{HOOK_KEY}"={{enabled=true,trusted_hash="{HOOK_HASH}"}}' in hook_state
-            hooks.append({'key':HOOK_KEY,'eventName':'preToolUse','handlerType':'command',
+        for index, hook in enumerate(hooks_declared if mode() != 'hooks-off' else []):
+            key = f'/<session-flags>/config.toml:pre_tool_use:{index}:0'
+            trusted = f'"{key}"={{enabled=true,trusted_hash="{HOOK_HASHES[index]}"}}' in hook_state
+            untrusted = mode() == 'hook-untrusted' or (mode() == 'question-hook-untrusted' and index == 1)
+            hooks.append({'key':key,'eventName':'preToolUse','handlerType':'command',
                 'command':hook['hooks'][0]['command'],'matcher':hook['matcher'],'source':'sessionFlags',
-                'enabled':True,'isManaged':False,'currentHash':HOOK_HASH,
-                'trustStatus':'trusted' if trusted and mode() != 'hook-untrusted' else 'untrusted'})
+                'enabled':True,'isManaged':False,'currentHash':HOOK_HASHES[index],
+                'trustStatus':'trusted' if trusted and not untrusted else 'untrusted'})
         reply(i, {'data':[{'cwd':p['cwds'][0],'hooks':hooks,'warnings':[],'errors':[]}]})
     elif method == 'thread/resume' and (mode() == 'archived' or (mode() == 'crew-tools' and (root/'archive-resume').exists())):
         assert 'allowProviderModelFallback' not in p
@@ -511,10 +517,10 @@ for line in sys.stdin:
         if instructions is None and instructions_file.exists(): instructions = instructions_file.read_text()
         (root/'effective-developer-instructions').write_text(json.dumps(instructions))
         # Which boundary this execution launched with: the Lead runs without
-        # subagents or a shell, and every other session with the resume_agent hook.
+        # subagents or a shell, and every other session with the tool hooks.
         lead = any(tool.get('name') == 'team_call' for tool in p.get('dynamicTools') or [])
         with (root/'delegation').open('a') as log:
-            log.write(json.dumps({'lead':lead,'agents_off':'agents.enabled=false' in sys.argv and features.get('multi_agent') is False and features.get('multi_agent_v2') is False,'shell_off':features.get('shell_tool') is False and features.get('unified_exec') is False,'hook':hook is not None}) + '\n')
+            log.write(json.dumps({'lead':lead,'agents_off':'agents.enabled=false' in sys.argv and features.get('multi_agent') is False and features.get('multi_agent_v2') is False,'shell_off':features.get('shell_tool') is False and features.get('unified_exec') is False,'hook':bool(hooks_declared)}) + '\n')
         selected_profile = permissions.get(p.get('permissions'), {})
         thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'workspace-write')
         native = True

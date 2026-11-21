@@ -6,7 +6,8 @@ to an execution. One
 app-server stores a conversation and exits. A second app-server, started with
 those arguments in the same isolated CODEX_HOME, reports its configuration and
 hooks, then runs one turn whose mock model tries to reopen the first
-conversation and uses the subagent tools Bremen keeps. No provider account,
+conversation and uses the subagent tools Bremen keeps, and one gpt-6 turn whose
+mock model calls request_user_input_async. No provider account,
 real model, or external endpoint is used.
 """
 import http.server
@@ -246,6 +247,13 @@ try:
         ]
         guarded.turn(task, TASK)
         loaded = guarded.request('thread/loaded/list', {})['data']
+        # A gpt-6 model is offered request_user_input_async; the hook refuses it.
+        first = len(requests)
+        plan[:] = [lambda _: {'type': 'function_call', 'name': 'request_user_input_async',
+            'arguments': json.dumps({'questions': [{'title': 'Pick red or blue.', 'options': ['Red', 'Blue']}]})}]
+        guarded.turn(guarded.thread('gpt-6.1-sol'), TASK)
+        asked = requests[first:]
+        del requests[first:]
     finally:
         guarded.stop()
     outputs = {}
@@ -260,10 +268,15 @@ try:
     agent = thread_id(outputs['c2'])
     assert agent in outputs['c3'] and 'not found' not in outputs['c4'], outputs
     assert foreign not in loaded, loaded
+    # gpt-6 models receive their tools in an additional_tools input item.
+    assert '"name": "request_user_input_async"' in json.dumps(asked[0]), 'Codex no longer offers request_user_input_async'
+    refused = [json.dumps(item.get('output')) for request in asked for item in request.get('input', [])
+        if item.get('type') == 'function_call_output']
+    assert len(refused) == 1 and 'blocked by PreToolUse hook' in refused[0] and 'Ask with request_user_input' in refused[0], refused
     database = next(home.glob('state_*.sqlite'))
     edges = sqlite3.connect(database).execute('select parent_thread_id, child_thread_id from thread_spawn_edges').fetchall()
     assert (task, agent) in edges and all(child != foreign for _, child in edges), edges
-    print(json.dumps({'status': 'Official app-server: the trusted session-flag hook blocks resume_agent, directly and through exec, without loading or reparenting another conversation; spawn_agent, wait_agent and close_agent still run.'}))
+    print(json.dumps({'status': 'Official app-server: the trusted session-flag hook blocks resume_agent, directly and through exec, without loading or reparenting another conversation; spawn_agent, wait_agent and close_agent still run. The second hook refuses request_user_input_async.'}))
 finally:
     server.shutdown()
     shutil.rmtree(root, ignore_errors=True)

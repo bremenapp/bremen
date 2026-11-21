@@ -668,7 +668,7 @@ impl CodexAttempt {
         if tools.lead {
             runtime::restrict_lead(&mut spec);
         } else {
-            super::resume_guard::apply(&mut spec);
+            super::tool_guard::apply(&mut spec);
         }
         let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
         if let Some(git) = &git {
@@ -768,9 +768,9 @@ impl CodexAttempt {
         if this.tools.lead {
             runtime::lead_settings(config)?;
         } else {
-            super::resume_guard::verify_config(config)?;
+            super::tool_guard::verify_config(config)?;
             let hooks = this.rpc(store, "hooks/list", json!({"cwds":[&workspace]}))?;
-            super::resume_guard::verify_list(&hooks)?;
+            super::tool_guard::verify_list(&hooks)?;
         }
         this.state.storage = Some(super::cleanup::Storage::capture(
             &discovery.executable,

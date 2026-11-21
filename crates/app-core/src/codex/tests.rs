@@ -350,7 +350,7 @@ fn verified_capabilities_accept_tested_and_untested_versions() {
 }
 
 #[test]
-fn execution_requires_the_trusted_resume_agent_hook_before_any_thread() {
+fn execution_requires_the_trusted_tool_hooks_before_any_thread() {
     let mut p = Project::new("normal");
     let session = p.connect();
     drop(session);
@@ -363,6 +363,14 @@ fn execution_requires_the_trusted_resume_agent_hook_before_any_thread() {
         (
             "hook-untrusted",
             "does not trust the hook that blocks resume_agent",
+        ),
+        (
+            "question-hook-missing",
+            "did not load the hook that blocks request_user_input_async",
+        ),
+        (
+            "question-hook-untrusted",
+            "does not trust the hook that blocks request_user_input_async",
         ),
     ] {
         let mut p = Project::new(mode);
