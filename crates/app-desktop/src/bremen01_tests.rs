@@ -472,6 +472,7 @@ fn native_contract_matches_the_page() -> Result<()> {
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
     assert_eq!(requests.len(), 23);
+    assert!(!requests.iter().any(Request::only_in_tests));
     assert!(matches!(
         &requests[17],
         Request::TerminalOpen {

@@ -731,7 +731,7 @@ mod tests {
 
     #[test]
     fn optional_checks_record_their_feature_once_and_never_refuse() {
-        let tested = Provider::Codex.tested_versions()[0];
+        let tested = crate::test_support::Provider::Codex.fixture_version();
         let check = Check::new(Provider::Codex, tested);
         assert_eq!(check.prefer("durable hidden threads", Ok(1)), Some(1));
         assert!(check.unverified().is_empty());

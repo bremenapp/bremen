@@ -607,6 +607,7 @@ impl ClaudeDiscovery {
             }
         }))
     }
+    #[cfg(any(test, feature = "test-support"))]
     /// Reads metadata only. Account quota high-water marks persist across runs.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {
         Self::read_with_profile(store, executable, workspace, None, &mut |_| {})

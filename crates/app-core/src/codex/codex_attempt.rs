@@ -460,6 +460,7 @@ impl CodexDiscovery {
             }
         }))
     }
+    #[cfg(any(test, feature = "test-support"))]
     /// Metadata-only discovery using the official client's existing login.
     /// Persists account quota evidence without model calls or login/config changes.
     pub fn read(store: &mut Store, executable: &Path, workspace: &Path) -> Result<Self> {

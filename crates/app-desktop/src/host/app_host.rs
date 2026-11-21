@@ -307,7 +307,6 @@ pub(crate) enum Request {
         task_id: i64,
         session: String,
         since_revision: Option<i64>,
-        state_only: Option<bool>,
         report_revision: Option<i64>,
     },
     Action {
@@ -335,6 +334,14 @@ pub(crate) enum Request {
     },
     ShutdownStatus {},
     Shutdown {},
+}
+#[cfg(test)]
+impl Request {
+    /// Requests the app build rejects. The Native contract check fails if
+    /// the page sends one.
+    pub(super) fn only_in_tests(&self) -> bool {
+        matches!(self, Self::Connect { .. })
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -2205,23 +2212,10 @@ impl AppHost {
                 task_id,
                 session,
                 since_revision,
-                state_only,
                 report_revision,
             } => {
                 self.check_view(task_id, &session)?;
-                if state_only == Some(true) {
-                    let (report_revision, report) =
-                        self.store.report_update(task_id, report_revision)?;
-                    let report = report
-                        .as_ref()
-                        .map(app_core::TaskReport::display_value)
-                        .transpose()?;
-                    Ok(
-                        json!({"control": self.view(task_id)?.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
-                    )
-                } else {
-                    self.current(task_id, since_revision, report_revision)
-                }
+                self.current(task_id, since_revision, report_revision)
             }
             Request::Action { task_id, action } => {
                 let controller = view_mut(&mut self.views, task_id)?;

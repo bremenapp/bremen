@@ -443,7 +443,8 @@ fn removing_codex_profile_retires_conversations_before_later_task_deletion() -> 
         assert_eq!(state["conversation_deleted"], true);
         host.store.trash_task(p.task.id)?;
         host.store.expire_trashed(Some(p.task.id))?;
-        assert!(host.store.purge_expired_tasks()?.is_empty());
+        let errors = host.store.purge_expired_tasks()?;
+        assert!(errors.is_empty(), "{errors:?}");
         assert!(host.store.trashed_tasks(None, 50)?.is_empty());
         assert!(p.workspace.exists());
     }
@@ -531,7 +532,6 @@ fn failed_account_removal_keeps_other_task_stop_controls_available() -> Result<(
         task_id: p.task.id,
         session: pending.session.clone(),
         since_revision: None,
-        state_only: Some(true),
         report_revision: None,
     })?;
     apply(

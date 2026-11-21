@@ -981,7 +981,6 @@ impl Store {
             .transpose()
     }
 
-    #[cfg(test)]
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn provider_snapshot<T: DeserializeOwned>(
         &self,

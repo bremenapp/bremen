@@ -509,7 +509,6 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
             task_id: p.task.id,
             session: old.session,
             since_revision: None,
-            state_only: None,
             report_revision: None,
         })
         .is_err());
@@ -918,7 +917,6 @@ fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
             task_id: p.task.id,
             session: old.session,
             since_revision: None,
-            state_only: None,
             report_revision: None,
         })
         .is_err());
@@ -2414,12 +2412,11 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
             rusqlite::params![serde_json::to_string(&attempt)?, attempt.id],
         )?;
         let opened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
-        for state_only in [Some(false), Some(true)] {
+        {
             let polled = host.dispatch(Request::Poll {
                 task_id: p.task.id,
                 session: opened["control"]["session"].as_str().unwrap().into(),
                 since_revision: None,
-                state_only,
                 report_revision: None,
             })?;
             assert_eq!(polled["report"], opened["report"]);
@@ -3506,12 +3503,11 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
     let opened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     let session = opened["control"]["session"].as_str().unwrap().to_owned();
     let revision = opened["report_revision"].as_i64().unwrap();
-    for state_only in [None, Some(true)] {
+    {
         let response = host.dispatch(Request::Poll {
             task_id: p.task.id,
             session: session.clone(),
             since_revision: None,
-            state_only,
             report_revision: Some(revision),
         })?;
         assert!(response["report"].is_null());
@@ -3527,7 +3523,6 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
         task_id: p.task.id,
         session: session.clone(),
         since_revision: None,
-        state_only: None,
         report_revision: Some(revision),
     })?;
     assert_eq!(changed["report"]["task"]["request"], "updated request");
@@ -3537,7 +3532,6 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
             task_id: p.task.id,
             session: "stale view".into(),
             since_revision: None,
-            state_only: Some(true),
             report_revision: changed["report_revision"].as_i64()
         })
         .is_err());
@@ -3546,7 +3540,6 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
         task_id: p.task.id,
         session,
         since_revision: None,
-        state_only: Some(true),
         report_revision: None,
     })?;
     assert_eq!(legacy["report"], changed["report"]);
@@ -4395,7 +4388,6 @@ fn split_views_keep_the_other_pane() -> Result<()> {
             task_id,
             session: session.to_owned(),
             since_revision: None,
-            state_only: Some(true),
             report_revision: None,
         })
     };

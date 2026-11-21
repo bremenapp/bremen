@@ -22,11 +22,27 @@ impl Speed {
     }
 }
 /// A provider-advertised speed Bremen does not offer for this model and
-/// account. Older settings also hold a `reason` and `provider_reason`, which
-/// nothing read; serde ignores them.
+/// account. Saved settings also hold a `reason`, and older ones a
+/// `provider_reason`; nothing reads either.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "SavedUnavailableSpeed")]
 pub struct UnavailableSpeed {
     pub value: Speed,
+}
+/// Earlier builds require `reason` when they read settings, so a data folder
+/// this build saved still opens in them.
+#[derive(Serialize)]
+struct SavedUnavailableSpeed {
+    value: Speed,
+    reason: &'static str,
+}
+impl From<UnavailableSpeed> for SavedUnavailableSpeed {
+    fn from(speed: UnavailableSpeed) -> Self {
+        Self {
+            value: speed.value,
+            reason: "unknown",
+        }
+    }
 }
 impl ModelCapabilities {
     pub fn validate_speed(&self, speed: Speed) -> Result<()> {
@@ -141,6 +157,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved, UnavailableSpeed { value: Speed::Fast });
+    }
+
+    #[test]
+    fn saved_unavailable_speed_still_reads_in_earlier_builds() {
+        // The shape earlier builds read, with `reason` required.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum EarlierReason {
+            AdditionalBilling,
+            CreditsNotAllowed,
+            CreditsDisabled,
+            Unknown,
+            ProviderDisabled,
+        }
+        #[derive(Deserialize)]
+        struct EarlierUnavailableSpeed {
+            value: Speed,
+            reason: EarlierReason,
+        }
+        let saved = serde_json::to_string(&UnavailableSpeed { value: Speed::Fast }).unwrap();
+        let earlier: EarlierUnavailableSpeed = serde_json::from_str(&saved).unwrap();
+        assert_eq!(earlier.value, Speed::Fast);
+        assert!(matches!(earlier.reason, EarlierReason::Unknown));
     }
     use crate::EffortSupport;
     use crate::ExecutionPreferences;

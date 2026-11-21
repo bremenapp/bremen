@@ -191,8 +191,10 @@ mod tests {
     use super::*;
     #[test]
     fn classification_uses_machine_errors_and_survives_sanitization() {
-        let codex = crate::providers::Provider::Codex;
-        let check = crate::providers::compatibility::Check::new(codex, codex.tested_versions()[0]);
+        let check = crate::providers::compatibility::Check::new(
+            crate::providers::Provider::Codex,
+            crate::test_support::Provider::Codex.fixture_version(),
+        );
         for (error, expected) in [
             (
                 anyhow::Error::new(LeadStopReason::SignedOut),
