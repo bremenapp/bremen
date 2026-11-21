@@ -46,3 +46,18 @@ pub(crate) fn elicitation_request(params: serde_json::Value) -> super::NativeApp
         params,
     ))
 }
+
+/// A Codex question request, which the page answers with a form.
+pub(crate) fn codex_question_request(params: serde_json::Value) -> super::NativeApproval {
+    super::NativeApproval::Codex(crate::codex::CodexApproval::fixture(
+        "item/tool/requestUserInput",
+        params,
+    ))
+}
+
+/// A Claude `AskUserQuestion` request, which the page answers with a form.
+pub(crate) fn claude_question_request(input: serde_json::Value) -> super::NativeApproval {
+    super::NativeApproval::Claude(crate::claude::ClaudeApproval::fixture(
+        json!({"tool_name":"AskUserQuestion","input":input}),
+    ))
+}

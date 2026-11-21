@@ -3,6 +3,7 @@ use super::compatibility;
 use super::compatibility::CliCompatibility;
 use super::launcher;
 use super::metadata_probe::MetadataProbe;
+use super::state::{Ledger, State};
 use super::usage_session::UsageSession;
 use crate::claude::{ClaudeApproval, ClaudeAttempt, ClaudeDiscovery, ClaudeEvent};
 use crate::codex::{CodexApproval, CodexAttempt, CodexDiscovery, CodexEvent};
@@ -822,18 +823,19 @@ impl NativeSession {
         }
     }
 
-    /// The connection reopened an earlier attempt's conversation of this execution.
-    pub fn resumed(&self) -> bool {
+    /// The saved turn ledger, whose fields mean the same for every provider.
+    fn ledger(&self) -> Ledger<'_> {
         match self {
-            Self::Codex(s, _) => s.state().resumed,
-            Self::Claude(s, _) => s.state().resumed,
+            Self::Codex(s, _) => s.state().ledger(),
+            Self::Claude(s, _) => s.state().ledger(),
         }
     }
+    /// The connection reopened an earlier attempt's conversation of this execution.
+    pub fn resumed(&self) -> bool {
+        self.ledger().resumed
+    }
     pub fn turns_started(&self) -> u64 {
-        match self {
-            Self::Codex(s, _) => s.state().turns_started,
-            Self::Claude(s, _) => s.state().turns_started,
-        }
+        self.ledger().turns_started
     }
     /// Bytes of the rules this connection handed to the CLI's session-level
     /// instructions, excluding the user's own inherited instructions.
@@ -865,10 +867,7 @@ impl NativeSession {
         }
     }
     pub fn running(&self) -> bool {
-        match self {
-            Self::Codex(s, _) => s.state().turn_status == Some(codex::TurnStatus::Running),
-            Self::Claude(s, _) => s.state().turn_status == Some(claude::TurnStatus::Running),
-        }
+        self.ledger().turn_status == Some(TurnStatus::Running)
     }
     pub fn pending_approval_count(&self) -> usize {
         match self {
@@ -937,30 +936,14 @@ impl NativeSession {
         self.answer_approval(store, request, response.decision)
     }
     pub fn settled(&self) -> bool {
-        match self {
-            Self::Codex(s, _) => {
-                !s.state().protocol_failed
-                    && s.state().turn_id.is_some()
-                    && s.state().settled_turn == s.state().turn_id
-            }
-            Self::Claude(s, _) => {
-                !s.state().protocol_failed
-                    && s.state().turn_id.is_some()
-                    && s.state().settled_turn == s.state().turn_id
-            }
-        }
+        let ledger = self.ledger();
+        !ledger.protocol_failed && ledger.turn_id.is_some() && ledger.settled_turn == ledger.turn_id
     }
     pub fn turn_id(&self) -> Option<&str> {
-        match self {
-            Self::Codex(s, _) => s.state().turn_id.as_deref(),
-            Self::Claude(s, _) => s.state().turn_id.as_deref(),
-        }
+        self.ledger().turn_id
     }
     pub fn attempt_id(&self) -> i64 {
-        match self {
-            Self::Codex(s, _) => s.state().attempt_id,
-            Self::Claude(s, _) => s.state().attempt_id,
-        }
+        self.ledger().attempt_id
     }
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
         match self {

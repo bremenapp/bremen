@@ -190,17 +190,20 @@ pub(super) fn metadata_wire(
 ) -> Result<(MetadataProcess, Wire)> {
     let mut child = crate::providers::metadata_probe::spawn_piped(spec, workspace)
         .context("Could not start the Claude query")?;
-    let wire = Wire::try_new(
-        child.stdin.take().context("Claude input is unavailable")?,
-        child
-            .stdout
-            .take()
-            .context("Claude output is unavailable")?,
-        child
-            .stderr
-            .take()
-            .context("Claude error output is unavailable")?,
-    );
+    let wire = (|| {
+        Wire::try_new(
+            child.stdin.take().context("Claude input is unavailable")?,
+            child
+                .stdout
+                .take()
+                .context("Claude output is unavailable")?,
+            child
+                .stderr
+                .take()
+                .context("Claude error output is unavailable")?,
+        )
+    })();
+    // Own the process before a missing pipe can return early.
     let guard = MetadataProcess::new(child);
     Ok((guard, wire?))
 }

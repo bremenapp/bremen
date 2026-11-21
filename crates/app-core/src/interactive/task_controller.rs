@@ -74,11 +74,21 @@ pub struct Prompt {
     pub id: u64,
     pub kind: &'static str,
     pub detail: Value,
-    /// The provider request behind a native prompt; it decides which answers fit.
+    /// The provider request behind a native prompt; it decides which answers
+    /// fit. It stays in the controller: snapshots carry `for_display` copies.
     #[serde(skip)]
-    pub approval: Option<NativeApproval>,
+    pub(super) approval: Option<NativeApproval>,
 }
 impl Prompt {
+    /// The prompt as the page sees it, without the provider request.
+    pub(super) fn for_display(&self) -> Self {
+        Self {
+            id: self.id,
+            kind: self.kind,
+            detail: self.detail.clone(),
+            approval: None,
+        }
+    }
     pub(super) fn survives_cancel(&self) -> bool {
         // Local commands have already stopped before this prompt. A native
         // session is still owned and must be allowed to abort on cancellation.
@@ -474,7 +484,7 @@ impl TaskController {
                     .transpose()?
             },
             workspace_conflict: flow.workspace_conflict,
-            pending: state.pending.clone(),
+            pending: state.pending.as_ref().map(Prompt::for_display),
             requesting_role: if state.pending.is_some() || question.is_some() {
                 store.requesting_role(
                     self.task_id,

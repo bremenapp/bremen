@@ -233,7 +233,7 @@ impl TaskRuntime {
                     Live {
                         running: state.running,
                         stopping: state.cancelling || state.recovering,
-                        pending: state.pending.clone(),
+                        pending: state.pending.as_ref().map(Prompt::for_display),
                         waiting_until: state.waiting_until,
                         reset_ms: state.reset_ms,
                         status: state.status.clone(),
