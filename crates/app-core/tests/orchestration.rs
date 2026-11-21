@@ -1919,8 +1919,12 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
         let attempt = p.store.attempt(role)?;
         let stop = attempt.stop.as_ref().unwrap();
         assert!(stop.confirmed(), "ignored={ignored}: {stop:?}");
+        assert_eq!(attempt.outcome, Some(app_core::Outcome::Cancelled));
+        // The Lead hears that the role stopped, not that it failed.
+        let flow = p.store.workflow(p.task.id)?.unwrap();
+        let call = flow.calls.iter().find(|c| c.attempt_id == role).unwrap();
+        assert_eq!(call.report, None, "ignored={ignored}");
         if !ignored {
-            assert_eq!(attempt.outcome, Some(app_core::Outcome::Cancelled));
             assert!(stop.provider_finished, "{stop:?}");
             assert!(ended < Duration::from_secs(3));
         }
