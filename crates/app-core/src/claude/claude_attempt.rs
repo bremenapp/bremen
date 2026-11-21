@@ -17,7 +17,7 @@ use super::wire;
 use super::wire::{Wire, RPC_WAIT};
 use crate::providers::compatibility::Check;
 use crate::providers::{ChangedConnection, Client, Provider};
-use crate::supervisor::{self, ProcessCommand, ProviderStop, RunningProcess};
+use crate::supervisor::{ProcessCommand, ProviderStop, RunningProcess};
 use crate::{
     Assignment, Effort, EffortSupport, ModelCapabilities, ModelId, Outcome, Policy, Speed,
     SpeedObservation, StopEvidence, StopScope, Store, UnavailableSpeed, Usage, UsageWindow,
@@ -26,10 +26,8 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 // Product decision: give screen usage reads a 45s budget. Recovery and execution
 // RPCs keep their existing budget; shutdown never joins screen reads.
 const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
@@ -102,12 +100,7 @@ pub(super) fn validate_receipt(v: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn now() -> Result<i64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_millis()
-        .try_into()?)
-}
+pub(super) use crate::store::now;
 pub(super) fn command(
     executable: &Path,
     model: Option<(&str, Option<&str>)>,
@@ -190,48 +183,12 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
     }
 }
 
-pub(super) struct MetadataProcess(pub(super) Option<Child>);
-impl MetadataProcess {
-    pub(super) fn stop(mut self) -> Result<()> {
-        supervisor::stop_utility_child(
-            self.0.as_mut().context("Missing Claude metadata process")?,
-        )?;
-        self.0.take();
-        Ok(())
-    }
-}
-impl Drop for MetadataProcess {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            if supervisor::peek_exit(&child).is_ok() {
-                // SAFETY: kill takes no pointers. The unreaped child or verified process
-                // identity still anchors this owned process group; std only signals one child.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-            }
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-    }
-}
+pub(super) use crate::providers::metadata_probe::MetadataProcess;
 pub(super) fn metadata_wire(
     spec: ProcessCommand,
     workspace: &Path,
 ) -> Result<(MetadataProcess, Wire)> {
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(spec.args)
-        .current_dir(workspace)
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .envs(spec.env);
-    for key in spec.env_remove {
-        cmd.env_remove(key);
-    }
-    let mut child = crate::providers::metadata_probe::spawn(&mut cmd)
+    let mut child = crate::providers::metadata_probe::spawn_piped(spec, workspace)
         .context("Could not start the Claude query")?;
     let wire = Wire::try_new(
         child.stdin.take().context("Claude input is unavailable")?,
@@ -244,7 +201,7 @@ pub(super) fn metadata_wire(
             .take()
             .context("Claude error output is unavailable")?,
     );
-    let guard = MetadataProcess(Some(child));
+    let guard = MetadataProcess::new(child);
     Ok((guard, wire?))
 }
 

@@ -13,7 +13,7 @@ use super::wire;
 use super::wire::{Wire, RPC_WAIT};
 use crate::providers::compatibility::Check;
 use crate::providers::{ChangedConnection, Client, Provider};
-use crate::supervisor::{self, ProcessCommand, ProviderStop, RunningProcess};
+use crate::supervisor::{ProcessCommand, ProviderStop, RunningProcess};
 use crate::{
     AgentTool, AgentToolStatus, Assignment, Attempt, Effort, EffortSupport, ModelCapabilities,
     ModelId, NativePlan, Outcome, Policy, Speed, StopEvidence, StopScope, Store, UnavailableSpeed,
@@ -21,10 +21,9 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::Child;
+use std::time::{Duration, Instant};
 
 /// Reads subscription metadata without verifying execution capabilities.
 pub(crate) fn read_usage(
@@ -36,25 +35,9 @@ pub(crate) fn read_usage(
 ) -> Result<Option<String>> {
     let mut spec = command(executable, true)?;
     apply_profile(&mut spec, profile);
-    let mut command = Command::new(&spec.program);
-    command
-        .args(spec.args)
-        .envs(spec.env)
-        .current_dir(workspace)
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for name in spec.env_remove {
-        command.env_remove(name);
-    }
-    let mut child = crate::providers::metadata_probe::spawn(&mut command)?;
-    let wire = Wire::try_new(
-        child.stdin.take().context("missing Codex stdin")?,
-        child.stdout.take().context("missing Codex stdout")?,
-        child.stderr.take().context("missing Codex stderr")?,
-    );
-    let guard = MetadataProcess(Some(child));
+    let (guard, wire) = metadata_wire(crate::providers::metadata_probe::spawn_piped(
+        spec, workspace,
+    )?);
     let mut wire = wire?;
     initialize(&mut wire)?;
     let value = wire.call(
@@ -100,12 +83,7 @@ pub(super) const DISABLED: &[&str] = &[
     "daemon_auto_start",
 ];
 
-pub(super) fn now() -> Result<i64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_millis()
-        .try_into()?)
-}
+pub(super) use crate::store::now;
 
 /// A metadata probe disables delegation, notifications, web search and every
 /// optional feature so a connection check observes only the CLI's own metadata
@@ -162,6 +140,17 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
     }
 }
 
+/// Takes ownership of a metadata CLI and opens its JSON-RPC stream.
+fn metadata_wire(mut child: Child) -> (MetadataProcess, Result<Wire>) {
+    let wire = (|| {
+        Wire::try_new(
+            child.stdin.take().context("missing Codex stdin")?,
+            child.stdout.take().context("missing Codex stdout")?,
+            child.stderr.take().context("missing Codex stderr")?,
+        )
+    })();
+    (MetadataProcess::new(child), wire)
+}
 pub(super) fn initialize(wire: &mut Wire) -> Result<Value> {
     let initialized = wire
         .call(
@@ -185,30 +174,7 @@ pub(super) fn metadata_event(wire: &mut Wire, value: Value) -> Result<()> {
 
 /// Metadata connections never start a provider thread or model turn. Their owned
 /// child is killed on every exit path, with its unreaped PID as ownership anchor.
-pub(super) struct MetadataProcess(pub(super) Option<Child>);
-impl MetadataProcess {
-    pub(super) fn stop(mut self) -> Result<()> {
-        supervisor::stop_utility_child(self.0.as_mut().context("missing metadata process")?)?;
-        self.0.take();
-        Ok(())
-    }
-}
-impl Drop for MetadataProcess {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            if supervisor::peek_exit(&child).is_ok() {
-                // SAFETY: kill takes no pointers. The unreaped child or verified process
-                // identity still anchors this owned process group; std only signals one child.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-            }
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-    }
-}
+pub(super) use crate::providers::metadata_probe::MetadataProcess;
 
 pub(super) fn read_quota_snapshot(
     store: &mut Store,
@@ -334,25 +300,9 @@ impl CodexDiscovery {
             .context("Missing connection evidence")?;
         let mut spec = command(executable, true)?;
         apply_profile(&mut spec, profile);
-        let mut command = Command::new(&spec.program);
-        command
-            .args(spec.args)
-            .envs(spec.env)
-            .current_dir(workspace)
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for name in spec.env_remove {
-            command.env_remove(name);
-        }
-        let mut child = crate::providers::metadata_probe::spawn(&mut command)?;
-        let wire = Wire::try_new(
-            child.stdin.take().context("missing Codex stdin")?,
-            child.stdout.take().context("missing Codex stdout")?,
-            child.stderr.take().context("missing Codex stderr")?,
-        );
-        let guard = MetadataProcess(Some(child));
+        let (guard, wire) = metadata_wire(crate::providers::metadata_probe::spawn_piped(
+            spec, workspace,
+        )?);
         let mut wire = wire?;
         let initialized = initialize(&mut wire)?;
         let (runtime, _) = runtime::identity(&mut wire, &initialized, Some(executable))?;
@@ -482,27 +432,10 @@ impl CodexDiscovery {
             workspace,
         )?;
         let schema = compatibility::check(executable, workspace, &check)?;
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(spec.args)
-            .envs(spec.env)
-            .current_dir(workspace)
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for name in spec.env_remove {
-            cmd.env_remove(name);
-        }
-        let mut child = check.require(
+        let (guard, wire) = metadata_wire(check.require(
             "app-server metadata process",
-            crate::providers::metadata_probe::spawn(&mut cmd).map_err(Into::into),
-        )?;
-        let wire = Wire::try_new(
-            child.stdin.take().context("missing Codex stdin")?,
-            child.stdout.take().context("missing Codex stdout")?,
-            child.stderr.take().context("missing Codex stderr")?,
-        );
-        let guard = MetadataProcess(Some(child));
+            crate::providers::metadata_probe::spawn_piped(spec, workspace).map_err(Into::into),
+        )?);
         let mut wire = check.require("app-server metadata stream", wire)?;
         let initialized = check.require(
             "app-server initialization with app isolation settings",

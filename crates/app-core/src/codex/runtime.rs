@@ -177,7 +177,7 @@ fn handshake(host: &Path, workspace: &Path, timeout: Duration) -> Result<()> {
         .context("cannot start codex-code-mode-host")?;
     let mut stdin = child.stdin.take().context("missing host input")?;
     let mut stdout = child.stdout.take().context("missing host output")?;
-    let guard = MetadataProcess(Some(child));
+    let guard = MetadataProcess::new(child);
     let hello = serde_json::to_vec(&json!({"type":"connection/hello", "supportedVersions":[1],
         "requiredCapabilities":[], "optionalCapabilities":[]}))?;
     // This fixed, small message fits in a fresh pipe even if the host never reads.
