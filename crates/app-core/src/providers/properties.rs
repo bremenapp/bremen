@@ -13,6 +13,18 @@ pub struct ProviderProperties {
     pub executable: &'static str,
     pub multiple_accounts: bool,
     pub(crate) duration_slot_windows: bool,
+    pub(crate) unlisted_quota_windows: UnlistedQuotaWindows,
+}
+
+/// How admission treats an observed usage window that no saved limit names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnlistedQuotaWindows {
+    /// Every reported window is a real provider limit, so it blocks at 100%
+    /// and a model needs no saved limit.
+    EnforceAtFullUse,
+    /// The parser reports only verified scopes; an unnamed window does not
+    /// count, so a model needs at least one saved limit.
+    Skip,
 }
 
 impl Provider {
@@ -82,6 +94,8 @@ impl Provider {
                 executable: "codex",
                 multiple_accounts: true,
                 duration_slot_windows: true,
+                // Codex's primary and secondary periods are actual provider limits.
+                unlisted_quota_windows: UnlistedQuotaWindows::EnforceAtFullUse,
             },
             Self::Claude => &ProviderProperties {
                 display_name: "Claude",
@@ -91,6 +105,8 @@ impl Provider {
                 executable: "claude",
                 multiple_accounts: true,
                 duration_slot_windows: false,
+                // Claude's parser keeps unverified model scopes out of observations.
+                unlisted_quota_windows: UnlistedQuotaWindows::Skip,
             },
         }
     }
