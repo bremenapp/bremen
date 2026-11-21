@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
+import { limitWindow } from "../app/effort";
 import { connectionCheck, creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
@@ -414,6 +415,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const waitingUntil = control?.waiting_until ?? (limit?.waiting ? limit.resets_ms : null);
   const provider = limit?.model.provider ?? view.chatModel()?.provider ?? null;
   const providerName = provider ? providers.name(provider) : "Lead";
+  const span = limit ? limitWindow(s.home?.usage ?? [], limit) : null;
   const resume = (title: "Resume" | "Try again") => (
     <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct}
       onClick={() => view.action({ kind: control?.can_resume ? "resume" : "run" })} />
@@ -440,7 +442,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (waitingUntil != null) {
     return (
       <StopRow
-        line={<>{provider ? <ProviderMark provider={provider} size={6} /> : null}<span>{providerName} limit</span></>}
+        line={<>{provider ? <ProviderMark provider={provider} size={6} /> : null}<span>{providerName} {span ? `${span} ` : ""}limit</span></>}
         action={<span class="stop-countdown"><Glyph kind="clock" size={12} /><Countdown until={waitingUntil} /></span>} />
     );
   }

@@ -161,11 +161,12 @@ pub fn direct_exchanges(flow: &Workflow) -> Vec<DirectExchange> {
 
 /// One direct turn for the Lead: the user's words stay instructions, and the
 /// role's reply is data within the same per-call budget as a role report.
+/// Callers append the turn's recorded commands and file changes.
 pub(super) fn exchange_text(call: &RoleCall, budget: usize) -> String {
     let (role, _) = crate::timeline::clip(&call.role, 256);
     let (text, _) = crate::timeline::clip(&call.instructions, 1024);
     let writes = if call.purpose == Purpose::Work {
-        " The role could change files in this turn; check the workspace."
+        " The role could change files in this turn."
     } else {
         ""
     };
