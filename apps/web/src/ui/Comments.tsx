@@ -19,8 +19,9 @@ export function CommentCard({ label, text, edit, remove }: { label: string; text
 }
 
 // Return adds the comment, Shift-Return starts a new line and Escape cancels.
-export function CommentEditor({ initial = "", label, save, cancel, placeholder = "Comment for the Lead", action = initial ? "Save" : "Add Comment" }: {
-  initial?: string; label: string; save: (text: string) => void; cancel: () => void; placeholder?: string; action?: string;
+// `blocked`: the words cannot go yet; they stay in the box until they can.
+export function CommentEditor({ initial = "", label, save, cancel, placeholder = "Comment for the Lead", action = initial ? "Save" : "Add Comment", blocked = false }: {
+  initial?: string; label: string; save: (text: string) => void; cancel: () => void; placeholder?: string; action?: string; blocked?: boolean;
 }) {
   const [text, setText] = useState(initial);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -28,7 +29,7 @@ export function CommentEditor({ initial = "", label, save, cancel, placeholder =
   // Reads the field itself: a Hangul syllable committed by Return is not in `text` yet.
   const submit = () => {
     const value = field.current?.value.trim() ?? "";
-    if (value) save(value);
+    if (value && !blocked) save(value);
   };
   const latest = useRef(submit);
   latest.current = submit;
@@ -46,7 +47,7 @@ export function CommentEditor({ initial = "", label, save, cancel, placeholder =
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }} />
       <div class="dialog-buttons">
         <button type="button" class="dialog-button secondary" onClick={cancel}>Cancel</button>
-        <button type="button" class="dialog-button primary" disabled={!ready} onClick={submit}>{action}</button>
+        <button type="button" class="dialog-button primary" disabled={!ready || blocked} onClick={submit}>{action}</button>
       </div>
     </div>
   );

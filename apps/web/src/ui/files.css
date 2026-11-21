@@ -102,7 +102,7 @@
 .comment-card { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--card); font: 14px/1.45 var(--text); display: flex; flex-direction: column; gap: 6px; }
 .diff .comment-card { margin: 6px 16px 8px var(--diff-gutter); }
 .comment-card-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }
-.comment-card-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.comment-card-label { min-width: 0; overflow-wrap: anywhere; }
 .comment-card-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .comment-card-action { all: unset; height: 24px; padding: 0 6px; margin: -4px 0; display: inline-flex; align-items: center; border-radius: 6px; font-size: 12px; color: var(--quiet); }
 .comment-card-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }

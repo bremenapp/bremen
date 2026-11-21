@@ -181,6 +181,55 @@ test("a reason for the rewind goes to the Lead as one message naming the rewound
   await host.reply("action", { control: control({ session: "rewind" }) });
   await waitFor(() => done === 1, "the reason's delivery");
   assert.equal(pane(model).canExplainRewind(), false, "One rewind takes one reason");
+  assert.equal(pane(model).rewindToExplain(), null);
+  // Another task and back: the rewind still stands with no run after it, and its reason stays sent.
+  model.openTask(2);
+  await host.reply("open_task", restoreView());
+  model.openTask(1);
+  await host.reply("open_task", restoreView(receipt()));
+  assert.equal(pane(model).rewindToExplain(), null, "Opening the task again must not ask for a second reason");
+});
+
+test("a reason being written stays while the task is busy, and a failed send keeps it open", async () => {
+  const { host, model } = await rewindModel();
+  pane(model).poll();
+  await host.reply("poll", restoreView(receipt()));
+  assert.equal(pane(model).rewindToExplain()?.checkpoint.id, 20);
+  let done = 0;
+  pane(model).explainRewind("Wrong approach", () => done++);
+  // While the message is on its way nothing more can be sent, but the rewind still takes its reason.
+  assert.equal(pane(model).canExplainRewind(), false);
+  assert.equal(pane(model).rewindToExplain()?.checkpoint.id, 20, "The box must not close under the words being sent");
+  await host.fail("action", "No connection");
+  assert.equal(done, 0);
+  assert.equal(pane(model).rewindToExplain()?.checkpoint.id, 20, "A failed send leaves the reason to send again");
+  assert.equal(pane(model).canExplainRewind(), true);
+});
+
+test("a turn with no start snapshot says so once, sends no restore, and loses its button", async () => {
+  const { host, model } = await rewindModel();
+  assert.equal(pane(model).rewindsTurn(2), true);
+  pane(model).rewindTurn(2, "Coding");
+  await host.reply("attempt_snapshots", snapshots({ start: boundary("start", { commit: false, error: "Capture failed" }) }));
+  assert.equal(host.sentCount("action"), 0, "The core would only refuse it");
+  assert.equal(pane(model).rewindFailure, null, "No Try again that can never work");
+  assert.match(pane(model).store.state.error ?? "", /Capture failed/);
+  assert.equal(pane(model).rewindsTurn(2), false);
+  assert.equal(pane(model).rewindsTurn(3), true);
+});
+
+test("a turn the files are already rewound to offers no second rewind until a run follows or it is undone", async () => {
+  const { host, model } = await rewindModel();
+  pane(model).poll();
+  await host.reply("poll", restoreView(receipt()));
+  assert.equal(pane(model).rewindsTurn(2), false, "A second rewind would replace the Undo of the first");
+  assert.equal(pane(model).rewindsTurn(3), true);
+  pane(model).poll();
+  await host.reply("poll", restoreView(receipt("undo")));
+  assert.equal(pane(model).rewindsTurn(2), true);
+  pane(model).poll();
+  await host.reply("poll", restoreView(receipt("restore", { started: true })));
+  assert.equal(pane(model).rewindsTurn(2), true);
 });
 
 test("a turn of one role working alone rewinds from its first run, reading the checkpoint when asked", async () => {

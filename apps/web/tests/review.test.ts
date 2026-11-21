@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { diffLines } from "../src/app/diff";
 import { pathMatcher } from "../src/app/paths";
 import {
-  addPlanComment, decisionTarget, lineRange, loosePlanComments, removeComments, reviewMessage, reviews, samePlanItem, todoTarget,
+  addPlanComment, decisionTarget, lineRange, loosePlanComments, looseLabel, removeComments, reviewMessage, reviews, samePlanItem, todoTarget,
   type PlanComment, type ReviewComment,
 } from "../src/app/review";
 import { fileSignature, isViewed } from "../src/app/viewed";
@@ -79,6 +79,9 @@ test("a plan comment stays with its item while the plan keeps it, and shows loos
   addPlanComment({ task: 8, item: decision, text: "Another task" });
   const mine = reviews.state.plan.filter((c) => c.task === 7);
   assert.deepEqual(loosePlanComments(now, mine).map((c) => c.text), ["Why?"]);
+  // Only a plan that was read can say a row is gone; until then the comment just names its row.
+  assert.equal(looseLabel(decision, true), "Decision, no longer in the plan");
+  assert.equal(looseLabel(decision, false), "Decision");
   removeComments(mine.map((c) => c.id));
   assert.deepEqual(reviews.state.plan.map((c) => c.text), ["Another task"]);
   reviews.set({ comments: [], plan: [] });

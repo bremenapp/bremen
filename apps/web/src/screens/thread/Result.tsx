@@ -112,7 +112,11 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   const [explaining, setExplaining] = useState<number | null>(null);
   if (!task.restoringFiles && !failure && !status) return null;
   const enabled = task.canRestoreFiles(s);
-  const explains = !task.restoringFiles && !failure && status !== null && task.canExplainRewind(s);
+  // The reason box follows the rewind, not whether a message can go this
+  // moment: the words being written stay through a send and a failed one.
+  const toExplain = !task.restoringFiles && !failure ? task.rewindToExplain(s) : null;
+  const canExplain = toExplain !== null && task.canExplainRewind(s);
+  const writing = toExplain !== null && explaining === toExplain.checkpoint.id;
   let body;
   if (task.restoringFiles) {
     body = <><Spinner size={10} color="var(--quiet)" /><span>Restoring files…</span></>;
@@ -135,7 +139,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
         {action && s.control?.running !== true ? (
           <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</Button>
         ) : null}
-        {explains && explaining !== status.checkpoint.id ? (
+        {canExplain && !writing ? (
           <Button tactile="ghost" class="restore-action" tip={`Tell ${reader} why you rewound`}
             onClick={() => setExplaining(status.checkpoint.id)}>Add reason</Button>
         ) : null}
@@ -145,8 +149,8 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   return (
     <>
       <div class="restore-line">{body}</div>
-      {explains && explaining === status.checkpoint.id ? (
-        <CommentEditor label="Why you rewound" placeholder={`Reason for ${reader}`} action={alone ? "Send" : "Send to Lead"}
+      {writing ? (
+        <CommentEditor label="Why you rewound" placeholder={`Reason for ${reader}`} action={alone ? "Send" : "Send to Lead"} blocked={!canExplain}
           cancel={() => setExplaining(null)} save={(text) => task.explainRewind(text, () => setExplaining(null))} />
       ) : null}
     </>

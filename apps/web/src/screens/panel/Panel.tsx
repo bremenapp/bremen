@@ -10,7 +10,7 @@ import { useCanAct } from "../paneHooks";
 import { showPaneTab, toggleTerminal, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
 import {
-  addPlanComment, decisionTarget, editComment, loosePlanComments, planItemLabel, removeComments, reviewMessage, reviews, samePlanItem,
+  addPlanComment, decisionTarget, editComment, looseLabel, loosePlanComments, removeComments, reviewMessage, reviews, samePlanItem,
   todoTarget, type PlanTarget, type ReviewBasis,
 } from "../../app/review";
 import { useStore } from "../../app/store";
@@ -134,7 +134,9 @@ function PlanPanel({ view }: { view: TaskView }) {
         save={(text) => { editComment(comment.id, text); setEditing(null); }} />
     : <CommentCard key={comment.id} label={label} text={comment.text}
         edit={() => { setWriting(null); setEditing(comment.id); }} remove={() => removeComments([comment.id])} />;
-  const row = (target: PlanTarget, key: string | number) => (
+  // `notes`: whether the row carries its comments. A decision has only its
+  // text, so the first of two that read the same carries them for both.
+  const row = (target: PlanTarget, key: string, notes = true) => (
     <Fragment key={key}>
       <div class="plan-item copy-host">
         {target.kind === "todo" ? (
@@ -146,14 +148,14 @@ function PlanPanel({ view }: { view: TaskView }) {
         <span class={`plan-text${target.state === "done" ? " done" : target.state === "in progress" ? " running" : ""}`}>{target.text}</span>
         {target.role ? <RoleTile symbol={target.role.symbol} size={22} /> : null}
         <Button tactile="ghost" class="copy-button reveal corner plan-comment-button" tip="Comment for the Lead"
-          aria-label={`Comment on this ${target.kind === "todo" ? "to-do" : "decision"}`}
+          aria-label={`Comment on ${target.kind === "todo" ? "to-do" : "decision"}: ${target.text}`}
           onClick={() => { setEditing(null); setWriting(target); }}>
           <Icon name="plus" size={12} />
         </Button>
         <CopyButton text={() => target.text} reveal corner />
       </div>
-      {mine.filter((c) => samePlanItem(c.item, target)).map((c) => card(c, "Your comment"))}
-      {writing && samePlanItem(writing, target) ? (
+      {notes ? mine.filter((c) => samePlanItem(c.item, target)).map((c) => card(c, "Your comment")) : null}
+      {notes && writing && samePlanItem(writing, target) ? (
         <CommentEditor label="Your comment" cancel={() => setWriting(null)}
           save={(text) => { addPlanComment({ task: view.id, item: target, text }); setWriting(null); }} />
       ) : null}
@@ -162,13 +164,18 @@ function PlanPanel({ view }: { view: TaskView }) {
   return (
     <div class="panel-scroll plan selectable">
       {/* A comment whose row the Lead has since taken out of the plan names the row it was on. */}
-      {loosePlanComments([...todos, ...decisions], mine).map((c) => card(c, `${planItemLabel(c.item)}, no longer in the plan`))}
+      {loosePlanComments([...todos, ...decisions], mine).map((c) => card(c, looseLabel(c.item, plan !== null)))}
       <div class="panel-label">Goal</div>
       <Copyable class="plan-goal" text={goal} />
       {todos.length > 0 ? <div class="panel-label">To-do</div> : null}
       {todos.map((target) => row(target, target.id!))}
       {decisions.length > 0 ? <div class="panel-label">Decisions</div> : null}
-      {decisions.map(row)}
+      {decisions.map((target, index) => {
+        // Keyed by its text and which of that text it is, so a comment being
+        // written stays with its decision when the plan is saved again.
+        const nth = decisions.slice(0, index).filter((other) => samePlanItem(other, target)).length;
+        return row(target, `${nth}:${target.text}`, nth === 0);
+      })}
     </div>
   );
 }

@@ -1133,8 +1133,10 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
         Action::Message {
             session: restored.session,
             message_id: "after-restore".into(),
-            // The screen sends the user's reason for a rewind as this message.
-            text: "Why I rewound the files:\n\nUse another file.".into(),
+            // What the screen sends as the user's reason for rewinding a turn
+            // of one role working alone (rewindReasonMessage in app/model.ts).
+            text: "Why I rewound the files to before one of your turns:\n\nUse another file."
+                .into(),
             reply_to: None,
             to_attempt: None,
         },

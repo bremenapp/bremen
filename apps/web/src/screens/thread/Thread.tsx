@@ -82,7 +82,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
     }
     return hidden.size === 0 ? all : all.filter((e) => !hidden.has(e.id));
   }, [all, caught, loops]);
-  const turns = useMemo(() => turnFacts(items, running, rewind), [items, running, rewind]);
+  const turns = useMemo(() => turnFacts(items, running, rewind, thread.hasEarlier), [items, running, rewind, thread.hasEarlier]);
   const lastTurn = items[items.length - 1]?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
   const live = useMemo(() => livePart(items), [items]);
@@ -572,7 +572,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
                 {row}
                 {/* The finished task's own card lists its changed files; the last turn leaves them to it. */}
                 <TurnFooter facts={doneShown && entry.id === lastTurn ? { ...facts, files: [] } : facts} card={card}>
-                  {alone && facts.attempt !== null ? <RewindTurn task={task} attempt={facts.attempt} role={alone.name} /> : null}
+                  {alone && facts.attempt !== null ? <RewindTurn task={task} attempt={facts.attempt} role={alone.name} asked={facts.asked} /> : null}
                 </TurnFooter>
               </Fragment>
             );

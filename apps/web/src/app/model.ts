@@ -270,6 +270,9 @@ export class AppModel {
   attachmentDraftID = crypto.randomUUID();
   // What the user chose and wrote on each task's sheet, while its request stands.
   private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
+  // The rewind whose reason the user sent, by task and restore checkpoint, so
+  // opening the task again does not offer a second reason.
+  private explainedRewinds = new Map<number, number>();
 
   // ---- Derived values ------------------------------------------------------
 
@@ -285,6 +288,12 @@ export class AppModel {
   taskRow(id: number | null, state = this.s): TaskRow | undefined {
     if (id === null) return undefined;
     return state.home?.tasks.find((row) => row.id === id) ?? state.older.rows.find((row) => row.id === id);
+  }
+  explainedRewind(task: number): number | null {
+    return this.explainedRewinds.get(task) ?? null;
+  }
+  rewindExplained(task: number, checkpoint: number): void {
+    this.explainedRewinds.set(task, checkpoint);
   }
   // The role when one role works alone on the task; null when a team works.
   aloneRole(id: number | null, state = this.s): RoleIdentity | null {
@@ -1144,6 +1153,7 @@ export class AppModel {
         this.drafts.delete(id);
         this.attachmentDrafts.delete(id);
         this.sheetDrafts.delete(id);
+        this.explainedRewinds.delete(id);
         this.messageReceipts.delete(id);
         this.updateHome(home);
         this.reloadOlderTasks();

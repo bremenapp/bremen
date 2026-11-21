@@ -46,9 +46,9 @@ test("an earlier page joins above without moving the head revision", () => {
   assert.equal(store.hasEarlier, false);
 });
 
-const lead = (id: string, ordinal: number, text: string, started: number | null, ended: number | null, files: string[] = []) => ({
+const lead = (id: string, ordinal: number, text: string, started: number | null, ended: number | null, files: string[] = [], attempt = ordinal) => ({
   id, ordinal, revision: 1, summary_text: null,
-  value: { lead: { _0: { attemptID: ordinal, model: "m", provider: "claude", kind: "conversation", startedMs: started,
+  value: { lead: { _0: { attemptID: attempt, model: "m", provider: "claude", kind: "conversation", startedMs: started,
     endedMs: ended, segmentID: id, live: false, blocks: [{ prose: { id: `${id}p`, text, streaming: false, interrupted: false } }] } } },
   render: { activity: [], work: {}, files: files.map((path) => ({ path })), streaming: false },
 });
@@ -76,6 +76,37 @@ test("each finished turn gets its time, words and files; a running turn gets not
   const stopped = turnFacts(store.items, false);
   assert.equal(stopped.get("l3")?.ms, null);
   assert.equal(stopped.get("l3")?.markdown, "On it.");
+});
+
+test("a turn rewinds from the first run that started after its message, never from a run an earlier turn began", () => {
+  // The second message came while run 7 worked: the journal keeps it where it
+  // arrived, so run 7's later part shows under it, before the run it started.
+  const queued = [
+    userItem("u1", 1, "Build it"),
+    lead("a", 2, "Building.", 1_000, 5_000, ["src/a.ts"], 7),
+    userItem("u2", 3, "Also the form"),
+    lead("b", 4, "Built.", 1_000, 5_000, ["src/b.ts"], 7),
+    lead("c", 5, "Form done.", 6_000, 8_000, ["src/form.ts"], 8),
+  ];
+  const store = new ThreadStore();
+  store.apply(batch(queued), "open");
+  const facts = turnFacts(store.items, false);
+  assert.equal(facts.get("a")?.attempt, 7);
+  assert.equal(facts.get("c")?.attempt, 8, "Rewinding the second turn must not take the first turn with it");
+  // The message joined the run in flight and no run started for it: no snapshot stands before this turn.
+  const joined = new ThreadStore();
+  joined.apply(batch(queued.slice(0, 4)), "open");
+  assert.equal(turnFacts(joined.items, false).get("b")?.attempt, null);
+  // With earlier items not loaded, a turn's first run counts only once a run
+  // before its message is loaded to show which run was in flight.
+  const page = new ThreadStore();
+  page.apply(batch(queued.slice(2), { has_earlier: true }), "open");
+  assert.equal(turnFacts(page.items, false, null, true).get("c")?.attempt, null);
+  const wider = new ThreadStore();
+  wider.apply(batch(queued.slice(1), { has_earlier: true }), "open");
+  assert.equal(turnFacts(wider.items, false, null, true).get("c")?.attempt, 8);
+  // The first line of the turn's message names its button.
+  assert.equal(facts.get("c")?.asked, "Also the form");
 });
 
 test("a rewind takes back the files of the runs from the rewound call until the rewind, and Undo gives them back", () => {

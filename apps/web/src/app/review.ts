@@ -59,6 +59,13 @@ export function loosePlanComments(items: readonly PlanTarget[], comments: readon
   return comments.filter((comment) => !items.some((item) => samePlanItem(item, comment.item)));
 }
 
+// What a comment that stands under no row says it was on. Only a plan that
+// was read can say the row is gone: before the read, and after a failed one,
+// the comment just names its row.
+export function looseLabel(item: PlanTarget, loaded: boolean): string {
+  return loaded ? `${planItemLabel(item)}, no longer in the plan` : planItemLabel(item);
+}
+
 // Unsent comments, kept while the page lives, by task.
 export const reviews = new Store<{ comments: readonly ReviewComment[]; plan: readonly PlanComment[] }>({ comments: [], plan: [] });
 

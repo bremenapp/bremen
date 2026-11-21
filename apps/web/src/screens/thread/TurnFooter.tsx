@@ -42,16 +42,22 @@ export function TurnFooter({ facts, card, children }: { facts: TurnFacts; card: 
   );
 }
 
+// Product decision: a turn's button is named by up to 60 characters of its message.
+const NAMED = 60;
+
 // Restores the work folder to before a turn of one role working alone. Shown
-// while the task is idle in its own worktree, as a role call's button is; it
-// reads the task's state itself, so the thread is not redrawn when that changes.
-export function RewindTurn({ task, attempt, role }: { task: TaskView; attempt: number; role: string }) {
-  const s = useStoreKeys(task.store, ["control", "connected", "busy", "workspace"]);
+// while the task is idle in its own worktree, as a role call's button is, and
+// not on the turn the files already stand rewound to. It reads the task's
+// state itself, so the thread is not redrawn when that changes. `asked` is the
+// turn's message, which tells one turn's button from another's.
+export function RewindTurn({ task, attempt, role, asked }: { task: TaskView; attempt: number; role: string; asked: string | null }) {
+  const s = useStoreKeys(task.store, ["control", "connected", "busy", "workspace", "workspaceRestore", "snapshotless"]);
   useCanAct(task);
-  if (!task.canRestoreFiles(s)) return null;
+  if (!task.canRestoreFiles(s) || !task.rewindsTurn(attempt, s)) return null;
+  const named = asked ? `Rewind files to before your message: ${asked.length > NAMED ? `${asked.slice(0, NAMED)}…` : asked}` : undefined;
   return (
     <Button tactile="ghost" class="turn-rewind" tip="Restore files to before this turn, including later turns and your edits."
-      onClick={() => task.rewindTurn(attempt, role)}>
+      aria-label={named} onClick={() => task.rewindTurn(attempt, role)}>
       Rewind files
     </Button>
   );
