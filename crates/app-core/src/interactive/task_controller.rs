@@ -10,7 +10,7 @@ use super::recovery;
 use super::runtime::TaskRuntime;
 #[cfg(test)]
 use super::tests;
-use crate::providers::{ApprovalDecision, ApprovalRequest, ApprovalResponse, NativeApproval};
+use crate::providers::{ApprovalDecision, ApprovalResponse, NativeApproval};
 use crate::{
     orchestration as flow, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt,
     CommandPermission, CommandRequest, CommandRun, CommandStop, ModelCapabilities, Policy,
@@ -74,6 +74,9 @@ pub struct Prompt {
     pub id: u64,
     pub kind: &'static str,
     pub detail: Value,
+    /// The provider request behind a native prompt; it decides which answers fit.
+    #[serde(skip)]
+    pub approval: Option<NativeApproval>,
 }
 impl Prompt {
     pub(super) fn survives_cancel(&self) -> bool {
@@ -726,20 +729,11 @@ impl TaskController {
                     !state.cancelling,
                     "A cancelled execution cannot be approved"
                 );
-                let response = match prompt.kind {
-                    "codex_approval" => crate::providers::approval_choice_response(
-                        prompt.detail["method"]
-                            .as_str()
-                            .context("The platform method is missing")?,
-                        &prompt.detail["params"],
-                        &response,
-                    )?,
-                    "claude_approval" => crate::providers::claude_approval_response(
-                        &prompt.detail["params"],
-                        &response,
-                    )?,
-                    _ => anyhow::bail!("Choose a native approval option for this request"),
-                };
+                let response = prompt
+                    .approval
+                    .as_ref()
+                    .context("Choose a native approval option for this request")?
+                    .choice_response(&response)?;
                 if let Some(text) = instructions.filter(|text| !text.trim().is_empty()) {
                     ensure!(
                         response.decision == ApprovalDecision::Decline,
@@ -768,12 +762,12 @@ impl TaskController {
                     .pending
                     .as_ref()
                     .context("This request has already been handled")?;
+                let approval = prompt
+                    .approval
+                    .as_ref()
+                    .filter(|approval| approval.takes_form());
                 ensure!(
-                    matches!(
-                        prompt.kind,
-                        "mcp_elicitation" | "codex_user_input" | "claude_user_input"
-                    ) && prompt.id == request_id
-                        && state.answer.is_none(),
+                    approval.is_some() && prompt.id == request_id && state.answer.is_none(),
                     "This form response belongs to another request"
                 );
                 ensure!(
@@ -785,24 +779,8 @@ impl TaskController {
                     "The form response exceeds the input limit"
                 );
                 let decision = decision.into();
-                if prompt.kind == "codex_user_input" {
-                    crate::providers::user_input_response(
-                        &prompt.detail["params"],
-                        decision,
-                        content.as_ref(),
-                    )?;
-                } else if prompt.kind == "claude_user_input" {
-                    crate::providers::claude_question_input(
-                        &prompt.detail["params"],
-                        decision,
-                        content.as_ref(),
-                    )?;
-                } else {
-                    crate::providers::elicitation::validate(
-                        &prompt.detail["params"],
-                        decision,
-                        content.as_ref(),
-                    )?;
+                if let Some(approval) = approval {
+                    approval.validate_answer(decision, content.as_ref())?;
                 }
                 state.pending = None;
                 state.answer = Some(ApprovalResponse {
@@ -829,48 +807,16 @@ impl TaskController {
                     !state.cancelling || prompt.survives_cancel(),
                     "A cancelled execution cannot be approved"
                 );
-                if prompt.kind == "codex_user_input" {
-                    crate::providers::user_input_response(
-                        &prompt.detail["params"],
-                        if accept {
-                            ApprovalDecision::Approve
-                        } else {
-                            ApprovalDecision::Decline
-                        },
-                        None,
-                    )?;
-                }
-                if prompt.kind == "claude_user_input" {
-                    crate::providers::claude_question_input(
-                        &prompt.detail["params"],
-                        if accept {
-                            ApprovalDecision::Approve
-                        } else {
-                            ApprovalDecision::Decline
-                        },
-                        None,
-                    )?;
-                }
-                if prompt.kind == "mcp_elicitation" {
-                    crate::providers::elicitation::validate(
-                        &prompt.detail["params"],
-                        if accept {
-                            ApprovalDecision::Approve
-                        } else {
-                            ApprovalDecision::Decline
-                        },
-                        None,
-                    )?;
+                let decision = if accept {
+                    ApprovalDecision::Approve
+                } else {
+                    ApprovalDecision::Decline
+                };
+                if let Some(approval) = &prompt.approval {
+                    approval.validate_answer(decision, None)?;
                 }
                 state.pending = None;
-                state.answer = Some(
-                    if accept {
-                        ApprovalDecision::Approve
-                    } else {
-                        ApprovalDecision::Decline
-                    }
-                    .into(),
-                );
+                state.answer = Some(decision.into());
                 state.changed();
                 self.execution.shared.ready.notify_all();
                 return Ok(());
@@ -1471,27 +1417,7 @@ impl InteractiveHost {
                 .is_none_or(|pending| pending == &request),
             "This approval request belongs to another execution"
         );
-        let (kind, detail) = match &request {
-            NativeApproval::Codex(r) => (
-                if r.method == "item/tool/requestUserInput" {
-                    "codex_user_input"
-                } else if r.method == "mcpServer/elicitation/request" {
-                    "mcp_elicitation"
-                } else {
-                    "codex_approval"
-                },
-                json!({"attempt_id":r.attempt_id,"method":r.method,"params":r.params,"request":ApprovalRequest::codex(&r.method,&r.params),"choices":crate::providers::approval_choices(&r.method,&r.params)}),
-            ),
-            NativeApproval::Claude(r) => (
-                if r.params["tool_name"] == "AskUserQuestion" {
-                    "claude_user_input"
-                } else {
-                    "claude_approval"
-                },
-                json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params,"request":ApprovalRequest::claude(&r.params),"choices":crate::providers::claude_approval_choices(&r.params)}),
-            ),
-        };
-        let accepted = self.poll_response(kind, || Ok(detail))?;
+        let accepted = self.poll_native(request.kind(), Some(&request), || Ok(request.detail()))?;
         if let Some(input) = &mut self.input_request {
             input.approval = Some(request);
         }
@@ -1531,6 +1457,15 @@ impl InteractiveHost {
     }
 
     pub(super) fn request(&self, kind: &'static str, detail: Value) -> Result<Option<u64>> {
+        self.request_prompt(kind, detail, None)
+    }
+
+    fn request_prompt(
+        &self,
+        kind: &'static str,
+        detail: Value,
+        approval: Option<&NativeApproval>,
+    ) -> Result<Option<u64>> {
         ensure!(
             serde_json::to_vec(&detail)?.len() <= 256 * 1024,
             "The request exceeds the display limit. Execution stopped without approval."
@@ -1548,6 +1483,7 @@ impl InteractiveHost {
             id: state.next_request,
             kind,
             detail,
+            approval: approval.cloned(),
         });
         state.changed();
         self.shared.ready.notify_all();
@@ -1569,12 +1505,23 @@ impl InteractiveHost {
         kind: &'static str,
         detail: impl FnOnce() -> Result<Value>,
     ) -> Result<Option<ApprovalResponse>> {
+        self.poll_native(kind, None, detail)
+    }
+
+    pub(super) fn poll_native(
+        &mut self,
+        kind: &'static str,
+        approval: Option<&NativeApproval>,
+        detail: impl FnOnce() -> Result<Value>,
+    ) -> Result<Option<ApprovalResponse>> {
         if self.input_request.is_none() {
-            self.input_request = self.request(kind, detail()?)?.map(|id| InputRequest {
-                id,
-                kind,
-                approval: None,
-            });
+            self.input_request =
+                self.request_prompt(kind, detail()?, approval)?
+                    .map(|id| InputRequest {
+                        id,
+                        kind,
+                        approval: None,
+                    });
         }
         ensure!(
             self.input_request

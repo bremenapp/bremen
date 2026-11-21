@@ -58,15 +58,8 @@ pub use connection_evidence::ConnectionEvidence;
 mod rehearsal;
 pub use rehearsal::Rehearsal;
 
-pub(crate) use crate::codex::user_input_response;
-
-pub(crate) use crate::codex::{approval_choice_response, approval_choices};
-
 mod approval_choice;
 mod approval_request;
-pub(crate) use crate::claude::{
-    approval_choice_response as claude_approval_response,
-    approval_choices as claude_approval_choices, question_input as claude_question_input,
-};
+mod native_approval;
 pub use approval_choice::ApprovalChoice;
 pub use approval_request::{ApprovalRequest, ApprovalRequestKind, AskedLine};

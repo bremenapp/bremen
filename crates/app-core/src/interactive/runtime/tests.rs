@@ -44,6 +44,7 @@ fn active_count_includes_detached_approval_reset_and_pending_cancellation_beyond
                         id: 1,
                         kind: "fixture_prompt",
                         detail: json!({}),
+                        approval: None,
                     })
                 }
                 1 => {
@@ -167,6 +168,7 @@ fn shutdown_closes_every_task_before_waiting_for_database_writes() -> Result<()>
             id: 1,
             kind: "fixture_prompt",
             detail: json!({}),
+            approval: None,
         });
     }
     let executions = [first.execution.clone(), second.execution.clone()];

@@ -327,11 +327,8 @@ impl CodexAttempt {
                 "thread/backgroundTerminals/list",
                 json!({"threadId":child}),
             )?;
-            if !terminals["data"]
-                .as_array()
+            if !protocol::no_background_terminals(&terminals)
                 .context("invalid Codex child background terminal list")?
-                .is_empty()
-                || terminals.get("nextCursor").is_some_and(|v| !v.is_null())
             {
                 return Ok(false);
             }

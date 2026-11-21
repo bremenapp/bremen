@@ -202,7 +202,7 @@ impl Connection {
             child.stdout.take().context("Missing Codex output")?,
             child.stderr.take().context("Missing Codex diagnostics")?,
         );
-        let process = MetadataProcess(Some(child));
+        let process = MetadataProcess::new(child);
         let mut wire = stream?;
         let initialized = codex_attempt::initialize(&mut wire)?;
         if let Some(saved) = saved {

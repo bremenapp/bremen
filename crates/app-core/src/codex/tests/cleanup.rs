@@ -387,7 +387,7 @@ fn installed_cli_purges_recorded_conversations_without_model_turns() -> Result<(
                 child.stdout.take().unwrap(),
                 child.stderr.take().unwrap(),
             )?;
-            let guard = codex_attempt::MetadataProcess(Some(child));
+            let guard = codex_attempt::MetadataProcess::new(child);
             let initialized = codex_attempt::initialize(&mut wire)?;
             let pid = runtime::process_id(&mut wire)?;
             let storage = cleanup::Storage::capture(&wrapper, &initialized, pid)?;

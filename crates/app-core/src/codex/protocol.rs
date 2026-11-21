@@ -760,6 +760,13 @@ pub(crate) fn native_plan_step(step: &str, status: &str) -> Result<NativePlanSte
     })
 }
 
+/// Whether a `thread/backgroundTerminals/list` reply shows no live terminal
+/// and no further page; None when the reply has no terminal list.
+pub(super) fn no_background_terminals(list: &Value) -> Option<bool> {
+    let terminals = list.get("data")?.as_array()?;
+    Some(terminals.is_empty() && list.get("nextCursor").is_none_or(Value::is_null))
+}
+
 #[cfg(test)]
 mod usage_tests {
     use serde_json::json;

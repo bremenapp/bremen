@@ -530,6 +530,7 @@ mod tests {
                 id: 1,
                 kind: "agent_cleanup",
                 detail: json!({}),
+                approval: None,
             });
             state.changed();
         }

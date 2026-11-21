@@ -1,7 +1,13 @@
+//! Metadata CLI processes: how many a read starts, how they start, and who
+//! owns them until they end.
 use super::Provider;
+use crate::supervisor::{self, ProcessCommand};
+use anyhow::{Context, Result};
 use std::cell::Cell;
 use std::io;
-use std::process::{Child, Command};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 thread_local! {
@@ -56,6 +62,53 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
     let child = command.spawn()?;
     PROCESSES.set(PROCESSES.get().map(|count| count + 1));
     Ok(child)
+}
+
+/// Starts a metadata CLI in its own process group with piped standard streams.
+pub(crate) fn spawn_piped(spec: ProcessCommand, workspace: &Path) -> io::Result<Child> {
+    let mut command = Command::new(&spec.program);
+    command
+        .args(spec.args)
+        .envs(spec.env)
+        .current_dir(workspace)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in spec.env_remove {
+        command.env_remove(name);
+    }
+    spawn(&mut command)
+}
+
+/// Owns a metadata CLI until `stop` confirms that it ended. Dropping it kills
+/// the process group and reaps the child in the background.
+pub(crate) struct MetadataProcess(Option<Child>);
+impl MetadataProcess {
+    pub(crate) fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+    pub(crate) fn stop(mut self) -> Result<()> {
+        supervisor::stop_utility_child(self.0.as_mut().context("Missing metadata process")?)?;
+        self.0.take();
+        Ok(())
+    }
+}
+impl Drop for MetadataProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            if supervisor::peek_exit(&child).is_ok() {
+                // SAFETY: kill takes no pointers. The unreaped child or verified process
+                // identity still anchors this owned process group; std only signals one child.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+            }
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
 }
 
 #[cfg(test)]
