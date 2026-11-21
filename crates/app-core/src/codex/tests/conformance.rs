@@ -1,13 +1,13 @@
 //! The four containment scenarios (tests/support/conformance.rs) in the
-//! installed Codex CLI's own sandbox, under the permission profile the app
-//! launches with. `scripts/check-cli.sh` supplies the locked test CLI;
-//! `codex sandbox` applies the profile without a model.
+//! installed Codex CLI's own sandbox, under the permission profile and the
+//! environment the app launches with. `scripts/check-cli.sh` supplies the
+//! locked test CLI; `codex sandbox` applies the profile without a model.
 use crate::codex::isolation::NativePolicy;
 use crate::supervisor::ProcessCommand;
 use crate::test_support::conformance::{assert_all, Fixture};
 use crate::Store;
 use anyhow::{ensure, Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 struct Codex {
@@ -30,7 +30,7 @@ impl Codex {
 
     /// The probe script's output inside the work-run sandbox.
     fn run(&self, script: &str) -> Result<String> {
-        let mut spec = ProcessCommand::new("codex".into());
+        let mut spec = crate::providers::launcher::command(Path::new("codex"))?;
         spec.args = vec![
             "sandbox".into(),
             "-C".into(),
@@ -54,6 +54,7 @@ impl Codex {
         ]);
         let output = Command::new(&spec.program)
             .args(&spec.args)
+            .envs(&spec.env)
             .env("CODEX_HOME", &self.home)
             .current_dir(&self.f.workspace)
             .output()?;
