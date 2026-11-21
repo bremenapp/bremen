@@ -205,6 +205,36 @@ pub(super) fn metadata_wire(
     Ok((guard, wire?))
 }
 
+/// Routes tool approvals to the host over the control protocol.
+fn use_host_approvals(spec: &mut ProcessCommand) -> Result<()> {
+    let permission = spec
+        .args
+        .iter()
+        .position(|v| v == "--permission-mode")
+        .context("missing Claude permission mode")?;
+    spec.args[permission + 1] = "default".into();
+    spec.args
+        .extend(["--permission-prompt-tool".into(), "stdio".into()]);
+    Ok(())
+}
+/// Records whether the metadata CLI disabled user hooks. Optional: an
+/// unverifiable listing only marks the connection unverified.
+fn prefer_hook_isolation(wire: &mut Wire, check: &Check) {
+    let _ = check
+        .prefer(
+            "hook isolation",
+            wire.call("get_hooks_listing", json!({}), wire::metadata),
+        )
+        .and_then(|hooks| check.prefer("hook isolation", validate_hooks(&hooks)));
+}
+/// Every usage window is understood and the additional-billing status is known.
+fn billing_complete(quota: &ClaudeQuota) -> Result<()> {
+    ensure!(
+        quota.unsupported.is_empty() && quota.overage.is_some() && quota.credits_enabled.is_some(),
+        "incomplete billing evidence"
+    );
+    Ok(())
+}
 pub(super) fn validate_hooks(v: &Value) -> Result<()> {
     ensure!(
         v.pointer("/policy/allDisabled").and_then(Value::as_bool) == Some(true)
@@ -438,14 +468,7 @@ impl ClaudeDiscovery {
         let model = (&*assignment.model.model, effort);
         let mut spec = command(&client.executable, Some(model), None)?;
         apply_profile(&mut spec, client.profile.as_deref());
-        let permission = spec
-            .args
-            .iter()
-            .position(|v| v == "--permission-mode")
-            .context("missing Claude permission mode")?;
-        spec.args[permission + 1] = "default".into();
-        spec.args
-            .extend(["--permission-prompt-tool".into(), "stdio".into()]);
+        use_host_approvals(&mut spec)?;
         let (guard, mut wire) = metadata_wire(spec, workspace)?;
         let init = wire.initialize(json!({"sdkMcpServers":[],"hooks":{}}))?;
         let actual_version = wire.call("get_binary_version", json!({}), wire::metadata)?;
@@ -463,13 +486,7 @@ impl ClaudeDiscovery {
             "{}",
             Provider::Claude.changed_account()
         );
-        // Hook isolation during metadata reads is optional, as in full discovery.
-        let _ = check
-            .prefer(
-                "hook isolation",
-                wire.call("get_hooks_listing", json!({}), wire::metadata),
-            )
-            .and_then(|hooks| check.prefer("hook isolation", validate_hooks(&hooks)));
+        prefer_hook_isolation(&mut wire, &check);
         // Billing and permission settings still require the current user configuration.
         let settings = wire.call("get_settings", json!({}), wire::metadata)?;
         check.require(
@@ -497,15 +514,7 @@ impl ClaudeDiscovery {
         )?;
         check.require(
             "complete usage windows and additional-billing status",
-            (|| {
-                ensure!(
-                    quota.unsupported.is_empty()
-                        && quota.overage.is_some()
-                        && quota.credits_enabled.is_some(),
-                    "incomplete billing evidence"
-                );
-                Ok(())
-            })(),
+            billing_complete(&quota),
         )?;
         if !client.has_current_evidence() {
             guard.stop()?;
@@ -585,14 +594,7 @@ impl ClaudeDiscovery {
         )?;
         // Exercise the native approval transport without loading user hooks or
         // integrations during model-free discovery.
-        let permission = spec
-            .args
-            .iter()
-            .position(|v| v == "--permission-mode")
-            .context("missing Claude permission mode")?;
-        spec.args[permission + 1] = "default".into();
-        spec.args
-            .extend(["--permission-prompt-tool".into(), "stdio".into()]);
+        use_host_approvals(&mut spec)?;
         let (_guard, mut wire) = check.require(
             "stream-json control protocol",
             metadata_wire(spec, workspace),
@@ -620,12 +622,7 @@ impl ClaudeDiscovery {
         // The metadata probe asks the CLI to disable user hooks for itself.
         // Confirming that is optional: the connection also runs without hooks
         // during probes only, and native execution preserves them anyway.
-        let _ = check
-            .prefer(
-                "hook isolation",
-                wire.call("get_hooks_listing", json!({}), wire::metadata),
-            )
-            .and_then(|hooks| check.prefer("hook isolation", validate_hooks(&hooks)));
+        prefer_hook_isolation(&mut wire, &check);
         let settings = check.require(
             "billing and settings isolation",
             wire.call("get_settings", json!({}), wire::metadata),
@@ -710,14 +707,7 @@ impl ClaudeDiscovery {
         )?;
         check.require(
             "complete usage windows and additional-billing status",
-            if quota.unsupported.is_empty()
-                && quota.overage.is_some()
-                && quota.credits_enabled.is_some()
-            {
-                Ok(())
-            } else {
-                Err(anyhow::anyhow!("incomplete billing evidence"))
-            },
+            billing_complete(&quota),
         )?;
         let role_tools = check
             .prefer(

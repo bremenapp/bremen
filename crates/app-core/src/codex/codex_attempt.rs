@@ -1767,12 +1767,9 @@ impl CodexAttempt {
                 json!({"threadId":thread, "limit":100}),
             );
             self.state.background_cleaned = clean.is_ok()
-                && terminals.as_ref().is_ok_and(|v| {
-                    v.get("data")
-                        .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty)
-                        && v.get("nextCursor").is_none_or(Value::is_null)
-                });
+                && terminals
+                    .as_ref()
+                    .is_ok_and(|v| protocol::no_background_terminals(v) == Some(true));
             let idle = self
                 .rpc(
                     store,
