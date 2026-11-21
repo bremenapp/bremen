@@ -1331,21 +1331,18 @@ impl CodexAttempt {
                     }
                     // `clock.sleep` only waits, and Codex 0.169.0 ends an
                     // interrupted turn without completing its item.
-                    let ended = if method == "turn/completed" {
-                        std::mem::take(&mut self.waits)
-                    } else {
-                        HashSet::new()
-                    };
-                    for wait in ended {
-                        self.platform_inflight.remove(&wait);
-                        store.observe_native_tool(
-                            self.state.attempt_id,
-                            id,
-                            &wait,
-                            "sleep",
-                            &Value::Null,
-                            AgentToolStatus::Interrupted,
-                        )?;
+                    if method == "turn/completed" {
+                        for wait in std::mem::take(&mut self.waits) {
+                            self.platform_inflight.remove(&wait);
+                            store.observe_native_tool(
+                                self.state.attempt_id,
+                                id,
+                                &wait,
+                                "sleep",
+                                &Value::Null,
+                                AgentToolStatus::Interrupted,
+                            )?;
+                        }
                     }
                     state_changed = true;
                     self.emit(CodexEvent::Turn {

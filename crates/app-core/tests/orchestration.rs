@@ -1902,6 +1902,12 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        let ended = stopped_at.elapsed();
+        // The process-group stop is confirmed after the attempt ends.
+        while controller.snapshot()?.running {
+            ensure!(Instant::now() < deadline, "The Lead did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         if which == Provider::Codex {
             assert_eq!(evidence(&p, which, "cancel-observed")?, "Cancelled");
         } else {
@@ -1916,11 +1922,7 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
         if !ignored {
             assert_eq!(attempt.outcome, Some(app_core::Outcome::Cancelled));
             assert!(stop.provider_finished, "{stop:?}");
-            assert!(stopped_at.elapsed() < Duration::from_secs(3));
-        }
-        while controller.snapshot()?.running {
-            ensure!(Instant::now() < deadline, "The Lead did not finish");
-            std::thread::sleep(Duration::from_millis(10));
+            assert!(ended < Duration::from_secs(3));
         }
         assert_ne!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
         let lead = p.store.report(p.task.id)?.attempts;

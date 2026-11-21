@@ -62,26 +62,19 @@ fn key(group: usize) -> String {
 /// the keys. Codex merges hook state per key across layers, so the user's own
 /// entries remain.
 pub(super) fn apply(spec: &mut ProcessCommand) {
-    let groups: Vec<_> = GUARDS
-        .iter()
-        .map(|g| {
-            format!(
-                "{{matcher=\"{}\",hooks=[{{type=\"command\",command=\"{}\",timeout={TIMEOUT_SECONDS}}}]}}",
-                g.matcher, g.command
-            )
-        })
-        .collect();
-    let state: Vec<_> = GUARDS
-        .iter()
-        .enumerate()
-        .map(|(group, g)| {
-            format!(
-                "\"{}\"={{enabled=true,trusted_hash=\"{}\"}}",
-                key(group),
-                g.hash
-            )
-        })
-        .collect();
+    let mut groups = Vec::new();
+    let mut state = Vec::new();
+    for (group, g) in GUARDS.iter().enumerate() {
+        groups.push(format!(
+            "{{matcher=\"{}\",hooks=[{{type=\"command\",command=\"{}\",timeout={TIMEOUT_SECONDS}}}]}}",
+            g.matcher, g.command
+        ));
+        state.push(format!(
+            "\"{}\"={{enabled=true,trusted_hash=\"{}\"}}",
+            key(group),
+            g.hash
+        ));
+    }
     spec.args.extend([
         "-c".into(),
         format!("hooks.PreToolUse=[{}]", groups.join(",")).into(),
