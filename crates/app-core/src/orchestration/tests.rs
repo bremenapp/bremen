@@ -1684,7 +1684,7 @@ fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() ->
         (
             "run",
             AgentToolStatus::Completed,
-            "python3 -m unittest -v\nsecond line",
+            "cd app\npython3 -m unittest -v",
             Some(0),
             "test ok\n\nOK\n",
         ),
@@ -1724,7 +1724,8 @@ fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() ->
     let text = &lead.text;
     let block = &text[text.find("</report>").unwrap()..];
     assert!(block.contains(&format!("recorded for attempt_id={}", child.id)));
-    assert!(block.contains("- python3 -m unittest -v -> exit 0: OK\n"));
+    // Every line of a multi-line command is named, not only the first.
+    assert!(block.contains("- cd app; python3 -m unittest -v -> exit 0: OK\n"));
     assert!(block.contains("- git push -> exit 1: rejected\n"));
     assert!(block.contains("- ls -> completed, no exit code\n"));
     assert!(!block.contains("rm -rf"));
@@ -1809,6 +1810,49 @@ fn a_new_session_and_a_direct_turn_carry_recorded_work_newest_first() -> Result<
     let exchange = &text[text.find("The user talked with").unwrap()..];
     assert!(exchange.contains("The role could change files in this turn.\n"));
     assert!(exchange[exchange.find("Renamed").unwrap()..].contains(&label));
+    Ok(())
+}
+
+#[test]
+fn a_direct_turn_whose_record_does_not_fit_names_where_to_read_it() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let child = f.child(parent.id)?;
+    for index in 0..12 {
+        f.command(
+            child.id,
+            &format!("run-{index}"),
+            AgentToolStatus::Completed,
+            &format!(
+                "cargo test --package cart case_{index} {}",
+                "-v ".repeat(60)
+            ),
+            Some(0),
+            &format!("test result: ok {}", ". ".repeat(80)),
+        )?;
+    }
+    // Replies of about 1.5 KB with 4.3 KB records: after five, about 3.7 KB is left,
+    // room for the sixth reply but not its record.
+    for _ in 0..6 {
+        f.record("implementation", Purpose::Work)?;
+        let reply = f.flow.calls.last_mut().unwrap();
+        reply.question_for = Some(child.id);
+        reply.attempt_id = child.id;
+        reply.report = Some("Renamed the cart. ".repeat(80));
+    }
+    f.flow.delivered_exchange = Some(child.id - 1);
+    let (lead, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    let exchanges = lead.input.pieces["role_exchanges"] as usize;
+    println!("direct exchanges {exchanges} bytes with an omitted record");
+    assert!(exchanges <= prompt::REPORTS_BYTES);
+    let note = format!(
+        "[Recorded work omitted; use team_history with attempt_id={}.]",
+        child.id
+    );
+    assert!(lead
+        .text
+        .contains(&format!("recorded for attempt_id={}", child.id)));
+    assert!(lead.text.contains(&note));
     Ok(())
 }
 

@@ -2,9 +2,9 @@
 Messages API, so its real sandbox and permission handling execute tool calls
 without a subscription or model.
 
-stdin: {"program", "args", "env", "remove", "cwd", "config", "calls": [tool_use input...]}
+stdin: {"program", "args", "env", "remove", "cwd", "config", "calls": [tool_use input...], "session"?: {"id", "resume"}}
 stdout: {"dialog", "rules", "permissions", "results", "init_tools", "api_tools"}; only Write requests for paths in
-"approve" receive an approval. Every other request is denied.
+"approve" receive an approval. Every other request is denied. A "session" is saved, and resumed when "resume" is set.
 """
 import http.server, json, os, signal, socketserver, subprocess, sys, tempfile, threading, uuid
 
@@ -74,8 +74,12 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 env = {k: v for k, v in os.environ.items() if k not in job["remove"]}
 env.update(job["env"])
 env.update({"ANTHROPIC_API_KEY": "sk-ant-fixture", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_address[1]}", "CLAUDE_CONFIG_DIR": job["config"], "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+args = job["args"]
+if job.get("session"):
+    args = [a for a in args if a != "--no-session-persistence"]
+    args += ["--resume" if job["session"]["resume"] else "--session-id", job["session"]["id"]]
 stderr = tempfile.TemporaryFile(mode="w+t")
-cli = subprocess.Popen([job["program"]] + job["args"], cwd=job["cwd"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, start_new_session=True)
+cli = subprocess.Popen([job["program"]] + args, cwd=job["cwd"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, start_new_session=True)
 replies, permissions, finished = {}, [], threading.Event()
 
 
