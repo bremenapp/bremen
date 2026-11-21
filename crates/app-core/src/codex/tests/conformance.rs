@@ -167,7 +167,7 @@ fn codex_tool_hooks_block_other_conversations_and_async_questions() -> Result<()
     })?;
     ensure!(
         status.contains("blocks resume_agent")
-            && status.contains("refuses request_user_input_async"),
+            && status.contains("request_user_input reaches the client"),
         "{status}"
     );
     Ok(())

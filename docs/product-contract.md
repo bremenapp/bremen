@@ -117,7 +117,7 @@
 - 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부와 목록을 유지한다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
 - Codex Task Lead는 Claude Task Lead가 Agent·Bash를 빼듯이 Codex 하위 에이전트와 셸 없이 실행한다. 모델별 multi-agent 버전이 `multi_agent` 기능보다 우선하므로 `agents.enabled=false`와 `multi_agent`·`multi_agent_v2` 끄기를 함께 넣고, 셸은 `shell_tool`·`unified_exec`를 끄며, 입력 전에 모두 꺼졌는지 확인한다.
 - Codex의 다른 세션은 하위 에이전트 생성·대기·종료를 유지하되 multi-agent v1의 `resume_agent`와 `request_user_input_async`를 막는다. `resume_agent`는 같은 Codex 홈에 저장된 다른 대화를 ID로 다시 열어 붙이고, 작업을 지울 때 그 대화까지 지울 수 있다.
-- `request_user_input_async`는 질문을 에이전트 메시지로만 보이고 곧바로 돌아와 질문 시트를 띄울 공식 요청이 없으므로, 막을 때 `request_user_input`으로 물으라고 모델에 알린다.
+- `request_user_input_async`는 질문을 에이전트 메시지로만 보이고 곧바로 돌아와 질문 시트를 띄울 공식 요청이 없으므로, 막을 때 `request_user_input`으로 물으라고 모델에 알린다. Codex 0.169.0은 Plan 모드 밖에서 `request_user_input`을 거절하므로, 이 세션에는 `default_mode_request_user_input`을 켜고 입력 전에 켜졌는지 확인한다.
 - 이 차단에는 도구마다 공식 session-flag `PreToolUse` hook 하나와 그 hook의 신뢰 해시를 실행 인자로 넣고 `bypass_hook_trust`는 쓰지 않는다. 입력 전에 두 hook이 신뢰된 상태로 켜졌는지 확인한다.
 - 사용자가 Codex hook을 꺼 두었으면 사용자 설정을 바꾸지 않고 그 세션을 시작하지 않으며, hook을 다시 켜도록 안내한다.
 - Codex의 저장된 명령 허용 규칙이 파일 경계를 없애지 못하도록 하고, 경계 밖 쓰기는 `request_permissions`의 공식 권한 요청으로 승인받는다. Codex에는 이 경로로 요청하도록 지시하며 `require_escalated` 명령을 승인 요청으로 변환하지 않는다.

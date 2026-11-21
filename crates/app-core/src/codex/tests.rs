@@ -372,6 +372,10 @@ fn execution_requires_the_trusted_tool_hooks_before_any_thread() {
             "question-hook-untrusted",
             "does not trust the hook that blocks request_user_input_async",
         ),
+        (
+            "question-feature-off",
+            "did not turn on default_mode_request_user_input",
+        ),
     ] {
         let mut p = Project::new(mode);
         fs::write(p.root.path().join("trace-metadata"), "").unwrap();

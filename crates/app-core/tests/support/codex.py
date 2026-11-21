@@ -480,6 +480,7 @@ for line in sys.stdin:
         if mode() == 'hooks-off': config['features'] = dict(features, hooks=False)
         if mode() == 'hook-missing': config['hooks']['PreToolUse'] = []
         if mode() == 'question-hook-missing': config['hooks']['PreToolUse'] = hooks_declared[:1]
+        if mode() == 'question-feature-off': config['features'] = dict(features, default_mode_request_user_input=False)
         if mode() == 'agents-enabled': config['agents']['enabled'] = True
         elif mode() == 'agents-missing': del config['agents']
         elif mode() == 'agents-null': config['agents']['enabled'] = None

@@ -1,4 +1,5 @@
-//! Blocks two Codex tools in every Bremen execution except the Task Lead.
+//! Blocks two Codex tools in every Bremen execution except the Task Lead,
+//! and lets those executions ask the user with the blocking question tool.
 //!
 //! - Multi-agent v1 `resume_agent` has no ownership check. It reopens any
 //!   stored conversation in the same Codex home by thread ID, attaches it to
@@ -11,6 +12,12 @@
 //!   the model waits in `clock.sleep`. Bremen answers questions through the
 //!   blocking `request_user_input` request, so the refusal sends the model
 //!   there.
+//!
+//! Codex 0.169.0 refuses `request_user_input` outside Plan mode unless
+//! `default_mode_request_user_input` is on. Turning it on changes nothing
+//! else the model receives but that tool's description, so these executions
+//! turn it on and check it before any input. A CLI without the feature
+//! refuses to start.
 //!
 //! Codex has no setting that removes only one of these tools. Each block is
 //! an official session-flag `PreToolUse` hook that exits with status 2.
@@ -57,7 +64,7 @@ fn key(group: usize) -> String {
     format!("/<session-flags>/config.toml:pre_tool_use:{group}:0")
 }
 
-/// Adds the hooks and their trust state. `hooks.state` is an inline table
+/// Adds the hooks, their trust state and the question feature. `hooks.state` is an inline table
 /// because Codex splits a dotted `-c` key at every dot, including the dots in
 /// the keys. Codex merges hook state per key across layers, so the user's own
 /// entries remain.
@@ -76,6 +83,8 @@ pub(super) fn apply(spec: &mut ProcessCommand) {
         ));
     }
     spec.args.extend([
+        "--enable".into(),
+        QUESTION_FEATURE.into(),
         "-c".into(),
         format!("hooks.PreToolUse=[{}]", groups.join(",")).into(),
         "-c".into(),
@@ -83,8 +92,18 @@ pub(super) fn apply(spec: &mut ProcessCommand) {
     ]);
 }
 
-/// The effective configuration must keep hooks on and carry the declared hooks.
+const QUESTION_FEATURE: &str = "default_mode_request_user_input";
+
+/// The effective configuration must keep hooks on, carry the declared hooks,
+/// and offer the blocking question tool the refusal points to.
 pub(super) fn verify_config(config: &Value) -> Result<()> {
+    ensure!(
+        config
+            .pointer(&format!("/features/{QUESTION_FEATURE}"))
+            .and_then(Value::as_bool)
+            == Some(true),
+        "Codex did not turn on {QUESTION_FEATURE}, so a role's questions could not reach the user"
+    );
     ensure!(
         config.pointer("/features/hooks").and_then(Value::as_bool) != Some(false),
         "Codex hooks are off (features.hooks = false). Bremen needs hooks to block resume_agent, which can open and delete conversations outside this task, and request_user_input_async, whose questions Bremen cannot show. Turn Codex hooks on, then try again."
