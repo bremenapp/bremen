@@ -169,7 +169,17 @@ impl Project {
         value
     }
     fn git(&self, values: &[&str]) -> Vec<u8> {
-        let out = Command::new("/usr/bin/git")
+        let out = self.try_git(values);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+    /// For a command the test expects Git to refuse.
+    fn try_git(&self, values: &[&str]) -> std::process::Output {
+        Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -187,13 +197,7 @@ impl Project {
             .args(values)
             .current_dir(&self.source)
             .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out.stdout
+            .unwrap()
     }
     fn create(&mut self) -> Task {
         let task = self
@@ -655,31 +659,37 @@ fn diff_preserves_current_index_conversion_metadata_without_stat_flags() {
     );
 }
 
+/// Give only an isolated child a fixture HOME; parallel tests retain the host
+/// environment. The named test is the child's entry point: the parent gets
+/// None after the child passes, and the child gets its HOME.
+pub(super) fn fixture_home(test: &str) -> Option<PathBuf> {
+    if std::env::var_os("APP_GIT_HOME_FIXTURE").is_some() {
+        return Some(PathBuf::from(std::env::var_os("HOME").unwrap()));
+    }
+    let fixture_home = tempfile::tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("HOME", fixture_home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env("APP_GIT_HOME_FIXTURE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    None
+}
+
 #[test]
 fn managed_git_expands_home_includes_without_loading_global_config() {
-    // Give only the isolated child a fixture HOME; parallel tests retain the
-    // host environment. Reuse this test as the child entry point.
-    if std::env::var_os("APP_GIT_HOME_FIXTURE").is_none() {
-        let fixture_home = tempfile::tempdir().unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "git_workspace::tests::managed_git_expands_home_includes_without_loading_global_config",
-                "--nocapture",
-            ])
-            .env("HOME", fixture_home.path())
-            .env("APP_GIT_HOME_FIXTURE", "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    let Some(fixture_home) = fixture_home(
+        "git_workspace::tests::managed_git_expands_home_includes_without_loading_global_config",
+    ) else {
         return;
-    }
-    let fixture_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    };
     fs::write(
         fixture_home.join(".gitconfig"),
         "[app]\n globalValue = must-not-load\n",
@@ -1678,6 +1688,237 @@ fn expire_trash(store: &Store, task_id: i64) {
         .unwrap();
 }
 
+/// A source project that ignores its local files and names one for worktrees.
+fn project_with_local_files() -> Project {
+    let p = Project::new();
+    fs::write(
+        p.source.join(".gitignore"),
+        ".env\n.env.*\nnode_modules/\n*.log\nlocal.db\n",
+    )
+    .unwrap();
+    fs::write(p.source.join(".worktreeinclude"), "local.db\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "ignore local files"]);
+    fs::write(p.source.join(".env"), "TOKEN=source\n").unwrap();
+    fs::write(p.source.join("local.db"), "source rows\n").unwrap();
+    p
+}
+
+#[test]
+fn retirement_removes_a_checkout_whose_ignored_files_can_be_made_again() -> Result<()> {
+    let mut p = project_with_local_files();
+    let task = p.create();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join(".env"))?,
+        "TOKEN=source\n"
+    );
+    // Installed dependencies and build output do not keep the checkout, even
+    // when a dependency ships its own environment file.
+    fs::create_dir_all(task.workspace.join("node_modules/package"))?;
+    fs::write(
+        task.workspace.join("node_modules/package/.env.example"),
+        "A=1\n",
+    )?;
+    fs::write(task.workspace.join("build.log"), "output\n")?;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    assert!(!task.workspace.exists());
+    // Recreating it copies the source's local files again.
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(
+        fs::read_to_string(task.workspace.join(".env"))?,
+        "TOKEN=source\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("local.db"))?,
+        "source rows\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn retirement_ignores_a_source_file_that_changed_after_it_was_copied() -> Result<()> {
+    let mut p = project_with_local_files();
+    let task = p.create();
+    // The user rotates a secret and the app writes its database in the
+    // source project. The worktree's copies were not touched.
+    fs::write(p.source.join(".env"), "TOKEN=rotated\n")?;
+    fs::write(p.source.join("local.db"), "many more source rows\n")?;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    // The same holds for the copies a restore brings in.
+    p.store.continue_git_workspace(task.id)?;
+    fs::write(p.source.join(".env"), "TOKEN=rotated again\n")?;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    Ok(())
+}
+
+#[test]
+fn retirement_keeps_a_checkout_whose_local_files_exist_nowhere_else() -> Result<()> {
+    for (name, text) in [
+        (".env", "TOKEN=task\n"),
+        (".env.local", "ONLY=here\n"),
+        ("local.db", "task rows\n"),
+    ] {
+        let mut p = project_with_local_files();
+        let task = p.create();
+        fs::write(task.workspace.join(name), text)?;
+        assert!(!p.store.retire_git_workspace(task.id)?, "{name}");
+        assert_eq!(fs::read_to_string(task.workspace.join(name))?, text);
+        if name != ".env" {
+            continue;
+        }
+        // Neither Trash nor permanent deletion removes the file.
+        p.store.trash_task(task.id)?;
+        assert!(!p.store.retire_git_workspace(task.id)?, "{name}");
+        expire_trash(&p.store, task.id);
+        assert!(p.store.purge_expired_tasks()?.is_empty());
+        assert_eq!(fs::read_to_string(task.workspace.join(name))?, text);
+        assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn retirement_keeps_a_checkout_that_left_its_task_branch() -> Result<()> {
+    for state in [
+        "detached",
+        "stopped rebase",
+        "branch without a commit",
+        "another branch",
+    ] {
+        let mut p = Project::new();
+        let task = p.create();
+        let workspace = task.workspace.to_str().unwrap();
+        let head = |p: &Project| p.try_git(&["-C", workspace, "rev-parse", "HEAD"]).stdout;
+        let commit = |p: &Project| {
+            p.git(&[
+                "-C",
+                workspace,
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "work",
+            ]);
+        };
+        match state {
+            "detached" => {
+                p.git(&["-C", workspace, "checkout", "-q", "--detach"]);
+                commit(&p);
+            }
+            "stopped rebase" => {
+                commit(&p);
+                // The command fails after the first replayed commit, which leaves
+                // the rebase stopped with a clean detached checkout.
+                let rebase = ["-C", workspace, "rebase", "-q", "--exec", "false", "HEAD~1"];
+                assert!(!p.try_git(&rebase).status.success());
+            }
+            "another branch" => {
+                // The record keeps naming the task branch, which is the one
+                // the task may push, so a restore could not return here.
+                p.git(&["-C", workspace, "switch", "-q", "-c", "made-by-a-role"]);
+                commit(&p);
+            }
+            _ => {
+                // Git cannot name a commit for HEAD here, and the index
+                // still holds the files of the branch that was left.
+                p.git(&["-C", workspace, "checkout", "-q", "--orphan", "empty"]);
+            }
+        }
+        let kept = head(&p);
+        let branch = p.worktree(task.id).branch;
+        assert!(!p.store.retire_git_workspace(task.id)?, "{state}");
+        assert_eq!(p.worktree(task.id).branch, branch);
+        purge_keeps_the_folder(&mut p, &task);
+        assert_eq!(head(&p), kept, "{state}");
+    }
+    Ok(())
+}
+
+/// Permanent deletion leaves the checkout and still removes the records.
+fn purge_keeps_the_folder(p: &mut Project, task: &Task) {
+    p.store.trash_task(task.id).unwrap();
+    expire_trash(&p.store, task.id);
+    assert_eq!(p.store.purge_expired_tasks().unwrap(), Vec::<String>::new());
+    assert!(p.store.trashed_tasks(None, 50).unwrap().is_empty());
+    assert!(task.workspace.join(".git").exists());
+}
+
+#[test]
+fn retirement_keeps_a_checkout_whose_local_files_cannot_be_checked() -> Result<()> {
+    let mut p = project_with_local_files();
+    let task = p.create();
+    // The list of local files is a link now, which is never read through.
+    fs::remove_file(p.source.join(".worktreeinclude"))?;
+    std::os::unix::fs::symlink("elsewhere", p.source.join(".worktreeinclude"))?;
+    assert!(!p.store.retire_git_workspace(task.id)?);
+    // The reason stays in the task's record.
+    let reasons: i64 = p.store.db.query_row(
+        "SELECT count(*) FROM events WHERE task_id=?1 AND kind='git_workspace_kept'",
+        [task.id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(reasons, 1);
+    purge_keeps_the_folder(&mut p, &task);
+    assert!(task.workspace.join(".env").exists());
+    Ok(())
+}
+
+#[test]
+fn permanent_deletion_finishes_after_the_source_repository_is_gone() -> Result<()> {
+    for (gone, retired) in [
+        ("moved", false),
+        ("moved", true),
+        ("deleted", false),
+        ("replaced", true),
+    ] {
+        let mut p = Project::new();
+        let task = p.create();
+        if retired {
+            assert!(p.store.retire_git_workspace(task.id)?);
+        }
+        p.store.trash_task(task.id)?;
+        expire_trash(&p.store, task.id);
+        match gone {
+            "deleted" => fs::remove_dir_all(&p.source)?,
+            _ => fs::rename(&p.source, p.root.path().join("moved"))?,
+        }
+        if gone == "replaced" {
+            fs::create_dir(&p.source)?;
+            p.git(&["init", "--quiet"]);
+        }
+        assert_eq!(
+            p.store.purge_expired_tasks()?,
+            Vec::<String>::new(),
+            "{gone}"
+        );
+        assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+        // A checkout that can no longer be checked for changes stays.
+        assert_eq!(task.workspace.join("tracked.txt").exists(), !retired);
+    }
+    Ok(())
+}
+
+#[test]
+fn permanent_deletion_unlocks_the_registration_of_a_checkout_it_leaves() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    fs::write(task.workspace.join("tracked.txt"), "uncommitted\n")?;
+    let locked = |p: &Project| {
+        String::from_utf8_lossy(&p.git(&["worktree", "list", "--porcelain"])).contains("\nlocked")
+    };
+    assert!(locked(&p));
+    p.store.trash_task(task.id)?;
+    expire_trash(&p.store, task.id);
+    assert!(p.store.purge_expired_tasks()?.is_empty());
+    assert!(p.store.trashed_tasks(None, 50)?.is_empty());
+    assert!(!locked(&p));
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "uncommitted\n"
+    );
+    Ok(())
+}
+
 #[test]
 fn trash_retains_nested_git_used_by_managed_and_external_worktrees() {
     let mut p = Project::new();
@@ -2179,6 +2420,164 @@ fn restoration_retry_keeps_task_commits_and_the_original_diff_baseline() -> Resu
         .patch
         .windows(b"+task commit".len())
         .any(|v| v == b"+task commit"));
+    Ok(())
+}
+
+/// A retired task with one commit on its branch.
+fn retired_with_task_commit() -> Result<(Project, Task, String)> {
+    let mut p = Project::new();
+    let task = p.create();
+    let workspace = task.workspace.to_str().unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "task commit\n")?;
+    p.git(&["-C", workspace, "commit", "-qam", "task change"]);
+    let branch = p.worktree(task.id).branch;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    Ok((p, task, branch))
+}
+
+#[test]
+fn a_refused_restore_leaves_the_task_retired_and_able_to_try_again() -> Result<()> {
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    // The user checks the task branch out in their own project, so Git
+    // refuses a second checkout of it.
+    p.git(&["checkout", "-q", &branch]);
+    for _ in 0..2 {
+        let error = p.store.continue_git_workspace(task.id).unwrap_err();
+        assert!(format!("{error:#}").contains("already used by worktree"));
+        let value = p.store.git_workspace(task.id)?.unwrap();
+        assert!(value.retired && value.phase == GitWorkspacePhase::Ready);
+        assert!(!task.workspace.exists());
+    }
+    p.git(&["checkout", "-q", "main"]);
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn restoring_recreates_a_deleted_task_branch_at_its_last_commit() -> Result<()> {
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    let commit = p.git(&["rev-parse", &branch]);
+    p.git(&["branch", "-q", "-D", &branch]);
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(p.git(&["rev-parse", &branch]), commit);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    assert!(p
+        .store
+        .git_diff(task.id)?
+        .patch
+        .windows(b"+task commit".len())
+        .any(|v| v == b"+task commit"));
+    Ok(())
+}
+
+#[test]
+fn a_restore_left_unfinished_by_an_earlier_version_recovers() -> Result<()> {
+    // An earlier version saved the phase and made the folder before Git
+    // refused. Nothing was registered, so the task simply continues.
+    let (mut p, task, _) = retired_with_task_commit()?;
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.phase = GitWorkspacePhase::Restoring;
+    super::workspace::save(&p.store.db, &value)?;
+    fs::create_dir(&task.workspace)?;
+    p.store.continue_git_workspace(task.id)?;
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+
+    // A folder with files in it is kept, and the explicit retry starts a
+    // new checkout from the branch.
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.phase = GitWorkspacePhase::Restoring;
+    super::workspace::save(&p.store.db, &value)?;
+    fs::create_dir(&task.workspace)?;
+    fs::write(task.workspace.join("partial"), "keep")?;
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    let retry = p.store.workspace_retry_info(task.id)?.retry.unwrap();
+    assert_eq!(retry.preserved_path.as_ref(), Some(&task.workspace));
+    assert_eq!(
+        retry.checkout_commit.as_bytes(),
+        p.git(&["rev-parse", &branch]).trim_ascii_end()
+    );
+    let next =
+        p.store
+            .retry_git_workspace(task.id, &retry.token, &GitCreationControl::new(|| {}))?;
+    assert_eq!(
+        fs::read_to_string(next.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    assert_eq!(fs::read_to_string(task.workspace.join("partial"))?, "keep");
+    Ok(())
+}
+
+#[test]
+fn a_restore_git_registered_waits_for_a_retry_after_its_folder_is_deleted() -> Result<()> {
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    // The host stopped after Git registered the worktree and before the
+    // record was sealed.
+    let folder = task.workspace.to_str().unwrap();
+    p.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--no-checkout",
+        "--lock",
+        folder,
+        &branch,
+    ]);
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.phase = GitWorkspacePhase::Restoring;
+    super::workspace::save(&p.store.db, &value)?;
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    // The user deletes the folder the error named. Git still holds its
+    // locked registration, so restoring in place would fail every time.
+    fs::remove_dir_all(&task.workspace)?;
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    assert_eq!(
+        p.store.git_workspace(task.id)?.unwrap().phase,
+        GitWorkspacePhase::Restoring
+    );
+    let retry = p.store.workspace_retry_info(task.id)?.retry.unwrap();
+    let next =
+        p.store
+            .retry_git_workspace(task.id, &retry.token, &GitCreationControl::new(|| {}))?;
+    assert_eq!(
+        fs::read_to_string(next.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_deleted_branch_is_recreated_only_from_the_commit_saved_at_retirement() -> Result<()> {
+    // An earlier version retired this record. Its checkout commit is the
+    // commit of an older restore, which later task commits moved past.
+    let (mut p, task, branch) = retired_with_task_commit()?;
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.checkout_commit = Some(value.source_head.clone());
+    value.worktree.as_mut().unwrap().retired_commit = None;
+    super::workspace::save(&p.store.db, &value)?;
+    p.git(&["branch", "-q", "-D", &branch]);
+    let error = p.store.continue_git_workspace(task.id).unwrap_err();
+    assert!(format!("{error:#}").contains("was deleted"), "{error:#}");
+    assert!(!p
+        .try_git(&[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}")
+        ])
+        .status
+        .success());
+    assert!(!task.workspace.exists());
     Ok(())
 }
 

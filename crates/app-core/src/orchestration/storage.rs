@@ -5,6 +5,9 @@ use super::{
 use crate::{store, ProcessOwner};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
+pub(crate) const WORKSPACE_CHANGED: &str =
+    "Files changed outside the saved work. Review them and choose Use current files.";
+
 pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
     let raw: Option<(i64, String)> = db
         .query_row(
@@ -22,8 +25,19 @@ pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
 }
 
 /// A new Lead or direct turn may start beside running role calls.
+/// The user stopped the task before this turn could be claimed.
+#[derive(Debug)]
+pub(super) struct Stopped;
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The task was stopped before the turn started")
+    }
+}
+impl std::error::Error for Stopped {}
+
 fn claimable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     let task = store::task(db, id)?;
+    ensure!(task.state != TaskState::Interrupted, Stopped);
     ensure!(
         store::top_level_free(db, &task)?
             && matches!(
@@ -35,12 +49,51 @@ fn claimable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     Ok(task)
 }
 
+/// The workflow follows the task's team. The one gap is an addition approved
+/// while roles work: the task has the new team at once, and the workflow takes
+/// it with the approval's message. Its proposal stays open until then.
+fn follows_team(task: &Task, flow: &Workflow) -> bool {
+    task.crew == Some(flow.crew) || flow.team_proposal.is_some()
+}
+
 pub(super) fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     let task = store::task(db, id)?;
     ensure!(matches!(task.state, TaskState::Ready | TaskState::Waiting),
         "stop and reconcile work, and explicitly resume cancellation before continuing orchestration");
     store::workspace_free(db, &task.workspace)?;
     Ok(task)
+}
+
+/// The saved workflow is newer than the copy being saved.
+#[derive(Debug)]
+struct Stale;
+impl std::fmt::Display for Stale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("orchestration changed; reload before dispatch")
+    }
+}
+impl std::error::Error for Stale {}
+
+/// Save the running worker's copy. A Stop that found no execution to stop
+/// saves the cancellation itself, ahead of that copy; the worker then keeps
+/// what its run recorded and takes the Stop instead of failing as changed.
+pub(super) fn update_running(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
+    let Err(error) = update(db, flow) else {
+        return Ok(());
+    };
+    if !error.is::<Stale>() {
+        return Err(error);
+    }
+    let saved = read(db, flow.task_id)?.context("workflow disappeared")?;
+    if store::task(db, flow.task_id)?.state != TaskState::Interrupted
+        || !matches!(saved.active, Some(ActiveStep::Cancelled))
+    {
+        return Err(error);
+    }
+    flow.revision = saved.revision;
+    flow.workspace_conflict = saved.workspace_conflict;
+    flow.discard_queued();
+    update(db, flow)
 }
 
 pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<()> {
@@ -54,7 +107,7 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
             "UPDATE orchestrations SET revision=?2,data=?3 WHERE task_id=?1 AND revision=?4",
             params![flow.task_id, next, store::encode(flow)?, flow.revision]
         )? == 1,
-        "orchestration changed; reload before dispatch"
+        Stale
     );
     flow.revision = next;
     store::audit(
@@ -120,6 +173,7 @@ impl Store {
             &flow,
             "Resume the stopped task from the saved conversation and reports.",
         )?;
+        flow.crew = crew.reference;
         flow.source = request.clone();
         flow.orchestration_request = Some(request.clone());
         flow.action = Action::Model { request };
@@ -158,14 +212,14 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = store::task(&tx, task_id)?;
+        let mut recovered = None;
         if let Some((revision, _)) = expected {
+            let flow = read(&tx, task_id)?.context("missing recovery workflow")?;
             ensure!(
-                read(&tx, task_id)?
-                    .context("missing recovery workflow")?
-                    .revision
-                    == revision,
+                flow.revision == revision,
                 "The task execution record changed. Reload it."
             );
+            recovered = Some(flow);
         }
         if allow_completed {
             if let Some(mut question) = crate::limits::read(&tx, task_id)? {
@@ -228,10 +282,17 @@ impl Store {
                 read(&tx, task_id)?.context("task orchestration has not been initialized")?;
             tx.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
             flow.workspace_conflict = None;
-            flow.active = Some(ActiveStep::Cancelled);
+            flow.stop();
             update(&tx, &mut flow)?;
             store::state(&tx, task_id, TaskState::Interrupted)?;
             store::audit(&tx, task_id, None, "user_cancelled", &())?;
+        }
+        // A live worker owns the saved workflow and discards its queued calls
+        // when it stops. A recovered run has no worker, so it is done here.
+        if let Some(mut flow) = recovered {
+            if flow.discard_queued() {
+                update(&tx, &mut flow)?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -304,7 +365,7 @@ impl Store {
         writable(&tx, flow.task_id)?;
         crate::messages::cancel_outstanding(&tx, flow.task_id)?;
         let mut cancelled = flow.clone();
-        cancelled.active = Some(ActiveStep::Cancelled);
+        cancelled.stop();
         update(&tx, &mut cancelled)?;
         store::state(&tx, flow.task_id, TaskState::Interrupted)?;
         store::audit(&tx, flow.task_id, None, "user_cancelled", &())?;
@@ -319,7 +380,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = claimable(&tx, flow.task_id)?;
         ensure!(
-            task.crew == Some(flow.crew),
+            follows_team(&task, flow),
             "team changed; reload before continuing"
         );
         flow.active = Some(ActiveStep::Dispatching);
@@ -333,14 +394,11 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = store::task(&tx, flow.task_id)?;
-        ensure!(
-            task.crew == Some(flow.crew),
-            "Team changed during execution"
-        );
+        ensure!(follows_team(&task, flow), "Team changed during execution");
         if flow.active.is_none() && !store::leased(&tx, task.id)? {
             store::workspace_free(&tx, &task.workspace)?;
         }
-        update(&tx, flow)?;
+        update_running(&tx, flow)?;
         tx.commit()?;
         Ok(())
     }
@@ -411,25 +469,7 @@ impl Store {
                     )),
             "previous execution still needs cleanup"
         );
-        let saved = store::latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
-        // A running writer owns its changes; files are compared after it ends.
-        let writing = store::writer(&tx, task.id)?.is_some();
-        if previous.workspace_conflict.is_some()
-            || (!writing
-                && store::task_workspace_revision(&tx, &task.workspace)?
-                    != saved.workspace_revision)
-        {
-            if previous.workspace_conflict.is_none() {
-                let mut next = previous;
-                next.workspace_conflict = Some(saved.id);
-                update(&tx, &mut next)?;
-                tx.commit()?;
-                *flow = next;
-            }
-            anyhow::bail!(
-                "Files changed outside the saved work. Review them and choose Use current files."
-            );
-        }
+        ensure!(previous.workspace_conflict.is_none(), WORKSPACE_CHANGED);
         // Messages run in order. A message to a role call becomes that role's
         // direct turn; the Lead's messages before it go to the Lead first.
         let (first, to_attempt, text): (i64, Option<i64>, String) = tx.query_row(
@@ -437,13 +477,29 @@ impl Store {
             [task.id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        // The Lead receives the messages it was given before a direct message
+        // first; its next role call then stops for the direct turn. A running
+        // call answers once it ends.
         if let Some(call) = to_attempt {
-            // The Lead receives the messages it was given before this one
-            // first; its next role call then stops for the direct turn. A
-            // running call answers once it ends.
             if crate::messages::lead_waiting(&tx, task.id)? || store::holds(&tx, call, task.id)? {
                 return Ok(false);
             }
+        }
+        // Only a message that is applied now compares the files: a waiting
+        // one is checked again every poll, inside this write transaction. A
+        // running writer owns its changes; they are compared after it ends.
+        let saved = store::latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+        if store::writer(&tx, task.id)?.is_none()
+            && store::task_workspace_revision(&tx, &task.workspace)? != saved.workspace_revision
+        {
+            let mut next = previous;
+            next.workspace_conflict = Some(saved.id);
+            update(&tx, &mut next)?;
+            tx.commit()?;
+            *flow = next;
+            anyhow::bail!(WORKSPACE_CHANGED);
+        }
+        if let Some(call) = to_attempt {
             let mut next = flow.clone();
             next.active = None;
             super::direct::begin(&tx, &mut next, first, call, &text)?;

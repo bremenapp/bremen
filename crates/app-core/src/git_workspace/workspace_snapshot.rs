@@ -2,8 +2,8 @@
 //! restore, pinned by hidden refs. They serve call diffs, restore, undo and ref
 //! cleanup.
 use super::workspace::{
-    args, diff_trees, entry, git, identity, load, metadata, oid, paths, relative, tree, validate,
-    without_filters, GitFiles, Lock,
+    args, diff_trees, entry, git, identity, load, metadata, oid, outside_checkout, paths, relative,
+    source_repository_present, tree, validate, without_filters, GitFiles, Lock,
 };
 use crate::{
     store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
@@ -13,6 +13,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// A pending restore checkpoint is the restore lease. It survives host death and keeps
@@ -251,7 +252,7 @@ fn compare(
         false,
         (start, end),
         None,
-        &args(&["--git-dir", directory]),
+        &outside_checkout(directory, end),
     )?;
     let truncated = patch.total > patch.bytes.len() as u64;
     Ok(AttemptDiff {
@@ -264,6 +265,13 @@ fn compare(
         total_bytes: patch.total,
         truncated,
     })
+}
+
+/// The mode of a rewritten file: the read and write bits it had before, and
+/// when the snapshot says it is executable, run permission for whoever could
+/// read it.
+fn restored_mode(before: u32, executable: bool) -> u32 {
+    (before & 0o666) | if executable { (before & 0o444) >> 2 } else { 0 }
 }
 
 /// Check every obstructing file before mutation. Git checkout/reset can delete
@@ -352,6 +360,9 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
         }
     }
     let mut remove = Vec::new();
+    // A snapshot is a Git tree, which keeps only the executable bit. A file
+    // that is rewritten keeps the other permission bits it has now.
+    let mut modes = Vec::new();
     for path in current.intersection(&changed) {
         if let Some((absolute, info)) = entry(root, path)? {
             ensure!(
@@ -359,6 +370,9 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
                 "Unsupported workspace entry: {}",
                 path.display()
             );
+            if info.is_file() && target.contains(path) {
+                modes.push((absolute.clone(), info.permissions().mode()));
+            }
             remove.push(absolute);
         }
     }
@@ -403,6 +417,17 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
         let mut values = overrides.clone();
         values.extend(args(&["checkout-index", "--force", "-z", "--stdin"]));
         git(lock, root, true, &values, Some(&records), files, 1024)?;
+    }
+    for (path, before) in modes {
+        let info = fs::symlink_metadata(&path)?;
+        if !info.is_file() {
+            continue;
+        }
+        let written = info.permissions().mode() & 0o777;
+        let mode = restored_mode(before, written & 0o111 != 0);
+        if mode != written {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+        }
     }
     let mut values = overrides;
     values.extend(args(&["read-tree", "--reset", "HEAD"]));
@@ -813,10 +838,12 @@ impl Store {
         let Some(workspace) = load(&self.db, task_id)? else {
             return Ok(());
         };
-        if workspace.worktree.is_none() {
-            return Ok(());
-        }
-        let repository = repository(&workspace)?;
+        // Refs in a repository the user moved, deleted or replaced are out of
+        // reach; the records must not wait for them.
+        let repository = match &workspace.worktree {
+            Some(worktree) if source_repository_present(worktree)? => &worktree.common_directory,
+            _ => return Ok(()),
+        };
         let directory = repository.to_str().context("Invalid Git directory path")?;
         let lock = Lock::acquire(self)?;
         let prefix = prefix(&self.db, task_id)?;
@@ -853,6 +880,19 @@ mod tests {
     use super::*;
     use std::process::Command;
     use std::time::Instant;
+
+    #[test]
+    fn a_rewritten_file_keeps_who_may_read_it_and_follows_the_snapshot_for_running() {
+        for (before, executable, restored) in [
+            (0o600, false, 0o600),
+            (0o600, true, 0o700),
+            (0o644, true, 0o755),
+            (0o755, false, 0o644),
+            (0o640, true, 0o750),
+        ] {
+            assert_eq!(restored_mode(before, executable), restored, "{before:o}");
+        }
+    }
 
     /// Offline comparison on a clean Bremen checkout. Each pair observes the
     /// same managed worktree; alternating order reduces warm-cache bias. No

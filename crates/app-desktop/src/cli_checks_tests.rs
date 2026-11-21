@@ -109,7 +109,7 @@ fn cli_checks_preserves_account_mismatch_from_checks_and_reconnection() -> Resul
         .required_error
         .as_deref()
         .unwrap()
-        .contains("signed-in account differs"));
+        .contains("signed in to a different account"));
     assert_eq!(host.cli_checks.rows[0].recovery.account, client.account);
 
     // The explicit connection path records the same plain account-check error.
@@ -198,4 +198,29 @@ fn checked(host: &mut AppHost) -> Result<()> {
         ensure!(Instant::now() < deadline, "CLI check did not finish");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_cli_that_stopped_running_fails_the_launch_check_instead_of_skipping_it() -> Result<()> {
+    let (p, host, executable) = provider_fixture(FixtureProvider::Codex)?;
+    drop(host);
+    // The saved launcher is still there but no longer runs.
+    fs::remove_file(&executable)?;
+    fs::write(&executable, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(
+        &executable,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )?;
+    let mut host = AppHost::open(p.root.path())?;
+    until(&mut host, |host, _| {
+        !host.cli_checks.busy() && !host.cli_checks.rows.is_empty()
+    })?;
+    host.finish_cli_checks()?;
+    let client = &host.settings.runtime.clients[0];
+    assert_eq!(
+        client.connection_error.as_deref(),
+        Some("Codex could not be started. Reinstall it, then connect again.")
+    );
+    assert!(client.compatibility.is_none());
+    Ok(())
 }

@@ -8,7 +8,7 @@ use crate::roles::{add_member, create_role_in, current, model_execution};
 use crate::store::{self, Store};
 use crate::{
     CrewConfig, Effort, ExecutionPreferences, ModelCapabilities, ModelId, Preference,
-    RoleDefinition, RoleOverride, RoleRef, RoleRevision, RoleRun, RoleSymbol,
+    RoleDefinition, RoleOverride, RoleRef, RoleRevision, RoleRun, RoleSymbol, TaskState,
 };
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::TransactionBehavior;
@@ -21,6 +21,13 @@ pub const QUESTION: &str = "Team for this task";
 /// Receipt prefix of the message an approval leaves for the Lead; any other
 /// reply to an open proposal rejects it.
 pub(super) const APPROVAL_RECEIPT: &str = "team-approval-";
+
+/// Whether a message is the receipt an approval saved. The approval already
+/// changed the task's team; the receipt only tells the Lead, so the user
+/// cannot edit it or take it back.
+pub(crate) fn is_approval_receipt(client_id: &str) -> bool {
+    client_id.starts_with(APPROVAL_RECEIPT)
+}
 /// The question a proposal to add roles answers once the team is set.
 pub const ADD_QUESTION: &str = "Add to this team";
 // Product decision: a proposal names at most nine roles, the size of the
@@ -371,8 +378,9 @@ fn free_name(library: &[RoleRevision], wanted: &str) -> String {
 impl Store {
     /// Fix the approved team, or the approved additions, as the task's team
     /// copy and save new roles to the library, in one transaction, only at the
-    /// idle proposal boundary. A saved team is never changed: its first
-    /// addition makes the task a private copy.
+    /// proposal boundary: the Lead waits, alone or while its roles still work.
+    /// Those roles keep the team revision they started under. A saved team is
+    /// never changed: its first addition makes the task a private copy.
     pub fn approve_team(
         &mut self,
         task_id: i64,
@@ -383,7 +391,16 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = writable(&tx, task_id)?;
+        let task = store::task(&tx, task_id)?;
+        let roles_working = store::roles_only(&tx, &task)?;
+        if !roles_working {
+            // A Lead or direct turn runs, or a role is being stopped.
+            ensure!(
+                !matches!(task.state, TaskState::Running | TaskState::Stopping),
+                "Approve the team once the running turn ends"
+            );
+            writable(&tx, task_id)?;
+        }
         let mut flow = read(&tx, task_id)?.context("Task has no workflow")?;
         ensure!(
             super::question_seen(
@@ -393,15 +410,16 @@ impl Store {
             ),
             "The proposal changed. Review it again."
         );
+        let adding = !flow.awaiting_team();
         ensure!(
-            flow.active.is_none() && matches!(flow.action, Action::Ask { .. }),
+            (flow.active.is_none() || (roles_working && adding))
+                && matches!(flow.action, Action::Ask { .. }),
             "Lead is not waiting for a team approval"
         );
         ensure!(
             crate::messages::pending(&tx, task_id)? == 0,
             "Lead has a newer message to read first"
         );
-        let adding = !flow.awaiting_team();
         let proposal = flow
             .team_proposal
             .as_ref()
@@ -510,14 +528,19 @@ impl Store {
             Some(revision),
             None,
         )?;
-        flow.crew = crew.reference;
-        if !adding {
-            flow.auto_team = Some(AutoTeam {
-                approved: true,
-                rejected: false,
-            });
+        // The worker running the roles owns the saved workflow. It takes the
+        // new team when it applies this approval's message, which starts the
+        // Lead's next turn; until then the open proposal accounts for the gap.
+        if !roles_working {
+            flow.crew = crew.reference;
+            if !adding {
+                flow.auto_team = Some(AutoTeam {
+                    approved: true,
+                    rejected: false,
+                });
+            }
+            update(&tx, &mut flow)?;
         }
-        update(&tx, &mut flow)?;
         store::audit(
             &tx,
             task_id,

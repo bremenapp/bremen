@@ -1,4 +1,6 @@
-//! Recoverable task deletion. Files remain at their original paths until expiry.
+//! Recoverable task deletion. Records and the task branch stay until expiry; the
+//! host removes a clean managed worktree at once, and continuing a restored task
+//! recreates it. Other files remain at their original paths.
 //! Expiry, or deleting from Trash, purges a task. Provider conversations,
 //! snapshots and the managed workspace go before the records; the record book
 //! keeps the task's call numbers.

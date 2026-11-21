@@ -329,6 +329,10 @@ export const ControlSnapshot = obj({
   // Machine account/transport evidence; nil while running or after a normal stop.
   // Set while retrying_connection, naming what the retry waits out.
   lead_stop_reason: optional(LeadStopReason),
+  // With signed_out, the account the Lead ran on; Reconnect checks it. Once
+  // that account passes a check after the stop, both read null and the task
+  // shows an ordinary Resume.
+  lead_account: nullable(str),
   can_run: bool,
   // Enable the resume action for a user-stopped task; Run does not reset cancellation.
   can_resume: optional(bool),
@@ -355,7 +359,10 @@ export const ControlSnapshot = obj({
   // with no execution, pending message, limit or cleanup. Empty input yields nil.
   // Accepting fills the composer; sending still requires a user action.
   next_instruction: nullable(str),
+  // Nil while the task waits for the reset; waiting_limit carries it then.
   limit_question: nullable(LimitQuestion),
+  // The limit a waiting task waits on, naming its model and window.
+  waiting_limit: nullable(LimitQuestion),
   waiting_until: nullable(int),
   pending_messages: int,
   // The role call whose direct conversation stopped the Lead's work. The task

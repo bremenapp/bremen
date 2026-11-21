@@ -1612,3 +1612,48 @@ fn member_leaving_the_group_after_snapshot_is_not_a_cleanup_failure() {
     assert!(members.iter().all(|p| p.identity.pid != pid));
     assert!(members.iter().any(|p| p.identity.pid == pgid));
 }
+
+#[test]
+fn listing_members_from_another_connection_keeps_the_stop_the_run_saved() {
+    let mut p = Project::new();
+    let running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command(
+            r#"
+import os, time
+if os.fork() == 0:
+    open('child', 'w').close()
+    while True: time.sleep(.02)
+while True: time.sleep(.02)
+"#,
+        ),
+    )
+    .unwrap();
+    until(|| p.marker("child").exists());
+    let (path, id) = (p.store.path.clone(), p.attempt.id);
+    // The listing has read the Running record. Before it inspects the group,
+    // the run's worker stops the group and saves that from its own connection.
+    let mut running = Some(running);
+    let hook = SnapshotHook::install(move || {
+        let Some(mut running) = running.take() else {
+            return;
+        };
+        let path = path.clone();
+        thread::spawn(move || {
+            let mut store = Store::open(&path).unwrap();
+            running
+                .stop(&mut store, Outcome::Cancelled, ProviderStop::default())
+                .unwrap();
+        })
+        .join()
+        .unwrap();
+    });
+    let host = p.reopen();
+    assert!(super::owned_members(&host, id).unwrap().is_empty());
+    drop(hook);
+    assert_eq!(
+        p.store.process(id).unwrap().unwrap().phase,
+        ProcessPhase::GroupStopped
+    );
+}

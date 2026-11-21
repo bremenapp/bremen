@@ -1,7 +1,8 @@
 //! The task's running executions. One worker polls a Lead or direct turn and
 //! every role call the Lead started, so roles work while the Lead's turn
 //! continues or ends. The Lead wakes once no role is running, with every
-//! finished report in its input as data.
+//! finished report in its input as data. An execution whose step fails ends
+//! alone, with its cleanup confirmed; the failure is reported once nothing runs.
 use super::workflow::{
     failed, pause_for_user, role_request, Live, Polled, RunResult, Runner, POLL,
 };
@@ -33,6 +34,9 @@ pub(super) struct Pool<'a, H> {
     /// A failure that stops new turns; handled once nothing runs. A role's
     /// usage limit carries that call, so the limit question names the role.
     error: Option<(anyhow::Error, Option<super::ModelRequest>)>,
+    /// A step of the pool's own bookkeeping failed while executions ran. No
+    /// queued call starts after that: its save would fail the same way.
+    stalled: bool,
 }
 
 /// Role reports the Lead has not read, failures to start included.
@@ -57,6 +61,7 @@ impl<'a, H: Host> Pool<'a, H> {
             approval: None,
             status: None,
             error: None,
+            stalled: false,
         }
     }
 
@@ -70,15 +75,54 @@ impl<'a, H: Host> Pool<'a, H> {
                 && checked.is_none_or(|at| self.roles.is_empty() || at.elapsed() >= POLL)
             {
                 checked = Some(std::time::Instant::now());
-                self.start_top(store, flow)?;
+                let started = self.start_top(store, flow);
+                self.keep_running(store, flow, started)?;
             }
-            self.start_queued(store, flow)?;
+            if !self.stalled {
+                let started = self.start_queued(store, flow);
+                self.keep_running(store, flow, started)?;
+            }
             if self.top.is_none() && self.roles.is_empty() {
                 break;
             }
-            self.poll(store, flow)?;
+            self.poll(store, flow);
         }
         self.finish(store, flow)
+    }
+
+    /// A step that failed while executions run stops new turns and is
+    /// reported once nothing runs. Returning it from the loop would drop those
+    /// executions, which kills their processes without the evidence that
+    /// releases the workspace.
+    ///
+    /// A Stop can land after `start_top` saw none and before the turn was
+    /// claimed. The claim then refuses the stopped task, which is the Stop's
+    /// doing and not a failure to report.
+    fn keep_running(&mut self, store: &Store, flow: &Workflow, step: Result<()>) -> Result<()> {
+        if step
+            .as_ref()
+            .is_err_and(|error| error.is::<storage::Stopped>())
+        {
+            return Ok(());
+        }
+        if self.top.is_none() && self.roles.is_empty() {
+            return step;
+        }
+        self.note(store, flow, step);
+        Ok(())
+    }
+
+    /// Keep the first failure of the pool's own bookkeeping for `finish`.
+    fn note(&mut self, store: &Store, flow: &Workflow, step: Result<()>) {
+        let Err(error) = step else {
+            return;
+        };
+        self.stalled = true;
+        if self.error.is_none() {
+            // Shown as the reason the task stopped, as a failed run is.
+            let _ = store.record_lead_error(flow.task_id, &error);
+            self.error = Some((error, None));
+        }
     }
 
     fn busy(&self, flow: &Workflow) -> bool {
@@ -152,6 +196,10 @@ impl<'a, H: Host> Pool<'a, H> {
         // receives the saved reports and continues from its session.
         let crew = store.task_crew_revision(flow.task_id)?;
         let request = storage::lead_request(&crew, flow, &flow.feedback)?;
+        // An addition approved while roles worked may not have reached the
+        // workflow, if its message was stopped first. The Lead starts under
+        // the task's team either way.
+        flow.crew = crew.reference;
         flow.source = request.clone();
         flow.orchestration_request = Some(request.clone());
         flow.action = Action::Model {
@@ -210,9 +258,25 @@ impl<'a, H: Host> Pool<'a, H> {
             return Ok(());
         }
         let next = flow.queued.remove(0);
+        let (calls, failures) = (flow.calls.len(), flow.start_failures.len());
+        let started = self.start_dequeued(store, flow, next.clone());
+        // A step that failed before the call was admitted or reported leaves
+        // it queued, to start when the user continues.
+        if started.is_err() && flow.calls.len() == calls && flow.start_failures.len() == failures {
+            flow.queued.insert(0, next);
+        }
+        started
+    }
+
+    fn start_dequeued(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        next: QueuedCall,
+    ) -> Result<()> {
         store.save_workflow(flow)?;
         if self.cancelled(store, flow)? {
-            flow.queued.clear();
+            flow.discard_queued();
             return store.save_workflow(flow);
         }
         let before = flow.calls.len();
@@ -292,34 +356,45 @@ impl<'a, H: Host> Pool<'a, H> {
             .map(|live| super::ActiveStep::Model(live.id()));
     }
 
-    fn poll(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
-        let count = u32::try_from(self.roles.len() + usize::from(self.top.is_some()))?;
-        let wait = POLL / count.max(1);
+    fn poll(&mut self, store: &mut Store, flow: &mut Workflow) {
+        let count = self.roles.len() + usize::from(self.top.is_some());
+        let wait = POLL / u32::try_from(count).unwrap_or(u32::MAX).max(1);
+        // An execution whose step fails ends as a failed run of its own, with
+        // its cleanup confirmed; the others keep working.
         if let Some(mut live) = self.top.take() {
-            match self.poll_one(store, &mut live, wait) {
-                Ok(Polled::Running) => self.top = Some(live),
-                Ok(Polled::Call(call)) => {
-                    self.lead_call(store, flow, &mut live, call)?;
-                    self.top = Some(live);
+            let polled = self.poll_one(store, &mut live, wait);
+            let step = polled.and_then(|polled| match polled {
+                Polled::Running => Ok(None),
+                Polled::Call(call) => self.lead_call(store, flow, &mut live, call).map(|()| None),
+                Polled::Ended(result) => Ok(Some(result)),
+            });
+            match step.transpose() {
+                None => self.top = Some(live),
+                Some(result) => {
+                    let ended = self.top_ended(store, flow, live, result);
+                    self.note(store, flow, ended);
                 }
-                Ok(Polled::Ended(result)) => self.top_ended(store, flow, live, Ok(result))?,
-                Err(error) => self.top_ended(store, flow, live, Err(error))?,
             }
         }
         for mut live in std::mem::take(&mut self.roles) {
-            match self.poll_one(store, &mut live, wait) {
-                Ok(Polled::Running) => self.roles.push(live),
-                Ok(Polled::Call(call)) => {
-                    // Roles get no team tools; refuse rather than hang the call.
-                    live.session
-                        .role_result(&call.receipt, "This tool is for the Lead.", false)?;
-                    self.roles.push(live);
+            let polled = self.poll_one(store, &mut live, wait);
+            let step = polled.and_then(|polled| match polled {
+                Polled::Running => Ok(None),
+                // Roles get no team tools; refuse rather than hang the call.
+                Polled::Call(call) => live
+                    .session
+                    .role_result(&call.receipt, "This tool is for the Lead.", false)
+                    .map(|()| None),
+                Polled::Ended(result) => Ok(Some(result)),
+            });
+            match step.transpose() {
+                None => self.roles.push(live),
+                Some(result) => {
+                    let ended = self.role_ended(store, flow, live, result);
+                    self.note(store, flow, ended);
                 }
-                Ok(Polled::Ended(result)) => self.role_ended(store, flow, live, Ok(result))?,
-                Err(error) => self.role_ended(store, flow, live, Err(error))?,
             }
         }
-        Ok(())
     }
 
     fn poll_one(
@@ -421,7 +496,9 @@ impl<'a, H: Host> Pool<'a, H> {
             self.status = Some(Status::AwaitingInput(question));
         } else if result.terminal != Terminal::Completed {
             store.save_workflow(flow)?;
-            self.status = Some(Status::Paused("The lead response was interrupted".into()));
+            self.status = Some(Status::Paused(
+                "Execution stopped: The lead response was interrupted".into(),
+            ));
         } else {
             flow.last_response = Some(result.text.clone());
             flow.consumed_user_message = flow.user_message;
@@ -435,7 +512,7 @@ impl<'a, H: Host> Pool<'a, H> {
                         // leave a resumable boundary, not a stale active run.
                         flow.feedback = error.to_string();
                         store.save_workflow(flow)?;
-                        Status::Paused(format!("{error:#}"))
+                        Status::Paused(super::workflow::stopped_detail(&error))
                     }
                 });
             } else if self.busy(flow) || unread(flow) {
@@ -471,11 +548,12 @@ impl<'a, H: Host> Pool<'a, H> {
         };
         self.idle(flow);
         let turn = flow.direct.take().context("The direct message was lost")?;
-        let interrupted = store.task(flow.task_id)?.state == TaskState::Interrupted;
         let tx = store
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        storage::update(&tx, flow)?;
+        storage::update_running(&tx, flow)?;
+        // Read inside the transaction, so a Stop saved before it is kept.
+        let interrupted = store::task(&tx, flow.task_id)?.state == TaskState::Interrupted;
         if !interrupted && !store::leased(&tx, flow.task_id)? {
             store::state(&tx, flow.task_id, turn.state)?;
         }
@@ -483,7 +561,7 @@ impl<'a, H: Host> Pool<'a, H> {
         self.status = Some(if interrupted || turn.state == TaskState::Interrupted {
             Status::Interrupted
         } else if result.terminal != Terminal::Completed {
-            Status::Paused("The role response was interrupted".into())
+            Status::Paused("Execution stopped: The role response was interrupted".into())
         } else if turn.state == TaskState::Completed {
             Status::Completed
         } else {
@@ -500,7 +578,7 @@ impl<'a, H: Host> Pool<'a, H> {
     fn finish(mut self, store: &mut Store, flow: &mut Workflow) -> Result<Status> {
         self.idle(flow);
         if self.cancelled(store, flow)? {
-            flow.queued.clear();
+            flow.discard_queued();
             if store.task(flow.task_id)?.state == TaskState::Interrupted {
                 store.save_workflow(flow)?;
             } else {

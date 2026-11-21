@@ -1212,6 +1212,15 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
             .join("\n");
         assert!(question.limit_question.is_none());
         let details = host.store.limit_question(p.task.id)?.unwrap();
+        // The wait names the limit it waits on, model and window.
+        let waiting = question
+            .waiting_limit
+            .as_ref()
+            .expect("a waiting task names its limit");
+        assert_eq!(
+            (&waiting.model, &waiting.window),
+            (&details.model, &details.window)
+        );
         assert!(!body.contains(&details.model.account));
         for forbidden in ["모델 1:", "모델 번호", "답변:", " / effort "] {
             assert!(!body.contains(forbidden), "{body}");
@@ -3967,7 +3976,7 @@ fn claude_email_survives_usage_failure_and_timeout_without_delaying_shutdown() -
             assert!(failures[0]["reason"]
                 .as_str()
                 .unwrap()
-                .contains("timed out"));
+                .contains("stopped responding while reading usage"));
         }
         assert_eq!(
             fs::read(&settings)?,

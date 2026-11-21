@@ -197,6 +197,10 @@ impl Store {
             old == expected_text,
             "The message changed. Reload it before editing or deleting."
         );
+        ensure!(
+            !crate::orchestration::is_approval_receipt(&client_id),
+            "A team approval cannot be edited or deleted"
+        );
         if status == "applied" {
             let current = store::task(&tx, task_id)?;
             ensure!(
@@ -457,30 +461,30 @@ pub(crate) fn insert(
         crate::orchestration::direct::check_target(tx, task_id, call)?;
     }
     let question = if let Some(revision) = reply_to {
-        let (current, data): (i64, String) = tx.query_row(
-            "SELECT revision,data FROM orchestrations WHERE task_id=?1",
-            [task_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let flow: serde_json::Value = serde_json::from_str(&data)?;
+        let flow = crate::orchestration::storage::read(tx, task_id)?
+            .context("task orchestration has not been initialized")?;
         let task = store::task(tx, task_id)?;
         // The Lead may ask while its roles still work.
-        let lead_idle = (flow["active"].is_null()
+        let lead_idle = (flow.active.is_none()
             && matches!(
                 task.state,
                 crate::TaskState::Ready | crate::TaskState::Waiting
             ))
             || store::roles_only(tx, &task)?;
+        let asked = match &flow.action {
+            crate::orchestration::Action::Ask { question } => Some(question),
+            _ => None,
+        };
         // A reply answers the question it saw. Workflow saves that leave the
         // question in place, such as a role ending, do not outdate it. A limit
         // question is asked only once nothing runs, so it keeps exact revisions.
         let answers = if limit.is_some() {
-            current == revision
+            flow.revision == revision
         } else {
-            flow["action"]["kind"] == "ask"
+            asked.is_some()
                 && crate::orchestration::question_seen(
-                    flow["asked"]["revision"].as_i64(),
-                    current,
+                    flow.asked.as_ref().map(|asked| asked.revision),
+                    flow.revision,
                     revision,
                 )
         };
@@ -488,20 +492,17 @@ pub(crate) fn insert(
         Some(if let Some(limit) = &limit {
             limit.text()
         } else {
-            let question = flow["action"]["question"]
-                .as_str()
-                .context("missing question")?;
-            let options = &flow["action"]["options"];
+            let question = asked.context("missing question")?;
             // A label alone may be ambiguous after an unsent edit, another
             // message or a model switch replaces the workflow's feedback.
             // Keep choices in the existing durable reply context and budget.
-            if options
-                .as_array()
-                .is_some_and(|options| !options.is_empty())
-            {
-                format!("{question}\nOptions: {options}")
+            if flow.question_options.is_empty() {
+                question.clone()
             } else {
-                question.to_owned()
+                format!(
+                    "{question}\nOptions:\n{}",
+                    crate::orchestration::question_choices_text(&flow.question_options)
+                )
             }
         })
     } else {

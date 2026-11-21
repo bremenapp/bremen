@@ -407,7 +407,7 @@ pub(crate) fn page_facts(
     }
     let mut receipts = Vec::new();
     for id in messages {
-        let (status, delivery, mut receipt): (String, Option<String>, MessageDelivery) = db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted,to_attempt FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?, r.get(1)?, MessageDelivery {
+        let (status, delivery, client_id, mut receipt): (String, Option<String>, String, MessageDelivery) = db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted,to_attempt,client_id FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?, r.get(1)?, r.get(7)?, MessageDelivery {
             text: r.get(4)?,
             editable: false,
             deleted: r.get(5)?,
@@ -428,7 +428,8 @@ pub(crate) fn page_facts(
         };
         receipt.editable = matches!(status.as_str(), "pending" | "applied")
             && delivery.as_deref() == Some("pending")
-            && !receipt.deleted;
+            && !receipt.deleted
+            && !crate::orchestration::is_approval_receipt(&client_id);
         receipts.push(receipt);
     }
     Ok((chapters, checks, receipts))

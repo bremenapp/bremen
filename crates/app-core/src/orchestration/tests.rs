@@ -179,14 +179,22 @@ impl Fixture {
         )
     }
     fn child(&mut self, parent: i64) -> Result<Attempt> {
+        self.role(parent, Purpose::Work)
+    }
+    /// The implementation role's work call, as the Lead's tool makes it.
+    fn request(&self) -> Result<ModelRequest> {
         let crew = self.store.task_crew_revision(self.flow.task_id)?;
-        let request = ModelRequest::configured(
+        ModelRequest::configured(
             &crew,
             "implementation",
             None,
             "Edit files".into(),
             "Role tool".into(),
-        )?;
+        )
+    }
+    fn role(&mut self, parent: i64, purpose: Purpose) -> Result<Attempt> {
+        let mut request = self.request()?;
+        request.purpose = purpose;
         self.store.start_role_attempt(
             parent,
             request.assignment(self.flow.crew),
@@ -194,6 +202,33 @@ impl Fixture {
             &self.quota,
             "Role tool",
         )
+    }
+    /// The saved workflow after the fixture's attempts changed it.
+    fn reload(&mut self) -> Result<()> {
+        self.flow = self.store.workflow(self.flow.task_id)?.unwrap();
+        Ok(())
+    }
+    /// A Lead turn and the work call it made, both ended: (Lead, call).
+    fn finished_call(&mut self) -> Result<(i64, i64)> {
+        let parent = self.parent()?.id;
+        let call = self.child(parent)?.id;
+        self.store
+            .finish_attempt(call, Outcome::Succeeded, stopped())?;
+        self.store
+            .finish_attempt(parent, Outcome::Succeeded, stopped())?;
+        self.reload()?;
+        Ok((parent, call))
+    }
+    fn direct_text(&self) -> Option<&str> {
+        self.flow
+            .direct
+            .as_ref()
+            .map(|turn| turn.request.instructions.as_str())
+    }
+    fn queue_work_call(&mut self, parent: i64) -> Result<()> {
+        let request = self.request()?;
+        self.flow.queued.push(QueuedCall { request, parent });
+        self.store.save_workflow(&mut self.flow)
     }
 }
 fn stopped() -> StopEvidence {
@@ -995,6 +1030,225 @@ fn lead_input_carries_a_direct_exchange_once_then_restores_it_with_reports() -> 
     assert!(!fresh.input.pieces.contains_key("role_exchanges"));
     assert!(
         fresh.text.contains("Direct user message") && fresh.text.contains("Direct role answer")
+    );
+    Ok(())
+}
+
+#[test]
+fn messages_behind_an_accepted_direct_turn_wait_for_it_in_order() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let (_, call) = f.finished_call()?;
+    f.store.send_message_to(task, "one", "First", call)?;
+    f.store.send_message_to(task, "two", "Second", call)?;
+    f.store.send_message(task, "lead", "Then continue")?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.direct_text(), Some("First"));
+    // The pool applies messages again before it starts the turn.
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.direct_text(), Some("First"));
+    assert_eq!(f.store.pending_messages(task)?, 2);
+    // The first turn ran and ended.
+    f.flow.direct = None;
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.direct_text(), Some("Second"));
+    assert!(
+        !f.store.apply_pending_messages(&mut f.flow)?,
+        "The Lead's message does not drop the turn before it"
+    );
+    assert_eq!(f.direct_text(), Some("Second"));
+    f.flow.direct = None;
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert!(f.flow.direct.is_none() && matches!(f.flow.action, Action::Model { .. }));
+    assert_eq!(f.store.pending_messages(task)?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_message_waiting_for_its_running_call_does_not_compare_the_files() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    let call = f.role(parent.id, Purpose::ReadOnly)?.id;
+    f.store
+        .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
+    f.reload()?;
+    // No execution writes, so a comparison would report this change.
+    std::fs::write(f.store.task(task)?.workspace.join("outside.txt"), "new")?;
+    f.store
+        .send_message_to(task, "wait", "While you read", call)?;
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    assert!(f
+        .store
+        .workflow(task)?
+        .unwrap()
+        .workspace_conflict
+        .is_none());
+    // A message that is applied does compare them.
+    f.store.send_message(task, "lead", "Continue")?;
+    f.store
+        .change_pending_message(task, 1, "While you read", None)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow).is_err());
+    assert!(f
+        .store
+        .workflow(task)?
+        .unwrap()
+        .workspace_conflict
+        .is_some());
+    Ok(())
+}
+
+#[test]
+fn a_stop_with_nothing_running_discards_the_queued_work_calls() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let (parent, _) = f.finished_call()?;
+    // A worker that ended on an error leaves its queue saved.
+    f.queue_work_call(parent)?;
+    f.store.send_message(task, "later", "Also this")?;
+    f.store.cancel_task(task)?;
+    assert!(f.store.workflow(task)?.unwrap().queued.is_empty());
+    assert_eq!(f.store.task(task)?.state, TaskState::Interrupted);
+    Ok(())
+}
+
+#[test]
+fn stopping_at_a_limit_question_discards_the_queued_work_calls() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let (parent, _) = f.finished_call()?;
+    f.flow.active = None;
+    f.queue_work_call(parent)?;
+    let limit = crate::policy::QuotaLimitReached {
+        can_continue: false,
+        window: "fixture".into(),
+        resets_ms: store::now()? + 60_000,
+    };
+    f.store.ask_limit(&mut f.flow, &[], &limit)?;
+    let revision = f.store.workflow(task)?.unwrap().revision;
+    f.store
+        .answer_limit(task, revision, crate::LimitChoice::Stop)?;
+    assert!(f.store.workflow(task)?.unwrap().queued.is_empty());
+    assert_eq!(f.store.task(task)?.state, TaskState::Interrupted);
+    Ok(())
+}
+
+#[test]
+fn a_team_approval_during_a_running_turn_says_to_wait_for_it() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    // The Lead's own turn holds the task, so no proposal is waiting.
+    f.parent()?;
+    let revision = f.store.workflow(task)?.unwrap().revision;
+    let approval = TeamApproval { roles: vec![] };
+    let error = f
+        .store
+        .approve_team(task, revision, &approval, &[])
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Approve the team once the running turn ends"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_team_approval_receipt_cannot_be_edited_or_deleted() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let receipt = format!("{}7", auto_team::APPROVAL_RECEIPT);
+    f.store
+        .send_message(task, &receipt, "Added to the team: Design")?;
+    for text in [None, Some("Added to the team: Review")] {
+        let error = f
+            .store
+            .change_pending_message(task, 1, "Added to the team: Design", text)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "A team approval cannot be edited or deleted"
+        );
+    }
+    assert_eq!(f.store.pending_messages(task)?, 1);
+    Ok(())
+}
+
+#[test]
+fn stopping_a_run_left_by_a_closed_app_discards_its_queued_work_calls() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    f.reload()?;
+    f.queue_work_call(parent.id)?;
+    // No worker runs it any more: the app was closed by force.
+    let revision = f.store.workflow(task)?.unwrap().revision;
+    f.store.cancel_recovered_task(
+        task,
+        revision,
+        crate::ProcessOwner::Attempt {
+            attempt_id: parent.id,
+        },
+    )?;
+    assert!(f.store.workflow(task)?.unwrap().queued.is_empty());
+    assert_eq!(
+        f.store.attempt(parent.id)?.stop_requested,
+        Some(Outcome::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_worker_save_after_a_stop_that_found_nothing_running_takes_the_stop() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    // The worker is about to start the Lead; no execution exists yet.
+    f.store.claim_workflow(&mut f.flow)?;
+    let mut app = Store::open(&f.store.path)?;
+    app.cancel_task(task)?;
+    // What the worker's run recorded is kept under that Stop.
+    f.flow.title = Some("Kept".into());
+    f.flow.active = None;
+    f.store.save_workflow(&mut f.flow)?;
+    let saved = f.store.workflow(task)?.unwrap();
+    assert_eq!(saved.title.as_deref(), Some("Kept"));
+    assert_eq!(f.store.task(task)?.state, TaskState::Interrupted);
+    // Any other newer save still refuses the worker's older copy.
+    let mut stale = f.flow.clone();
+    app.resume_workflow(task, saved.revision)?;
+    assert!(f.store.save_workflow(&mut stale).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_reply_to_a_question_with_choices_keeps_the_choices_it_answered() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    f.flow.action = Action::Ask {
+        question: "Which layout?".into(),
+    };
+    f.flow.question_options = vec![
+        QuestionOption {
+            label: "Grid".into(),
+            description: "Three columns".into(),
+            recommended: true,
+            preview: None,
+        },
+        QuestionOption {
+            label: "List".into(),
+            description: "One column".into(),
+            recommended: false,
+            preview: None,
+        },
+    ];
+    f.store.save_workflow(&mut f.flow)?;
+    f.store
+        .send_message_at(task, "answer", "Grid", Some(f.flow.revision))?;
+    let question = f.store.user_messages(task, 0, 1)?[0].question.clone();
+    assert_eq!(
+        question.as_deref(),
+        Some("Which layout?\nOptions:\n- Grid: Three columns\n- List: One column")
     );
     Ok(())
 }

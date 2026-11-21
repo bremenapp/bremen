@@ -34,6 +34,27 @@ impl Provider {
         }
     }
 
+    /// A run found the CLI signed out. The user signs in; Bremen never does.
+    #[must_use]
+    pub fn signed_out(self) -> String {
+        format!(
+            "{} signed out. Run \"{}\" in Terminal, then reconnect.",
+            self.properties().cli_name,
+            self.login_command()
+        )
+    }
+
+    /// The connection check found the CLI signed in to another account than
+    /// the one Bremen registered. The user signs back in; Bremen never does.
+    #[must_use]
+    pub fn changed_account(self) -> String {
+        format!(
+            "{} is signed in to a different account than the one Bremen connected. Run \"{}\" in Terminal with that account, then connect again.",
+            self.properties().cli_name,
+            self.login_command()
+        )
+    }
+
     /// What the user runs in a terminal to update the CLI to its latest release.
     pub(crate) fn update_command(self) -> &'static str {
         match self {
