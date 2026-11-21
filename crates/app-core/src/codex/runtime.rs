@@ -175,9 +175,11 @@ fn handshake(host: &Path, workspace: &Path, timeout: Duration) -> Result<()> {
     }
     let mut child = crate::providers::metadata_probe::spawn(&mut cmd)
         .context("cannot start codex-code-mode-host")?;
-    let mut stdin = child.stdin.take().context("missing host input")?;
-    let mut stdout = child.stdout.take().context("missing host output")?;
+    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    // Own the process before a missing pipe can return early.
     let guard = MetadataProcess::new(child);
+    let mut stdin = stdin.context("missing host input")?;
+    let mut stdout = stdout.context("missing host output")?;
     let hello = serde_json::to_vec(&json!({"type":"connection/hello", "supportedVersions":[1],
         "requiredCapabilities":[], "optionalCapabilities":[]}))?;
     // This fixed, small message fits in a fresh pipe even if the host never reads.
