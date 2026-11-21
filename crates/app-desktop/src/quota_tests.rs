@@ -183,7 +183,7 @@ fn unreadable_settings_do_not_publish_caps_or_admit_work() -> Result<()> {
         state
             .status
             .as_deref()
-            .is_some_and(|s| s.contains("Execution stopped:")),
+            .is_some_and(|s| s.contains("failed a required check")),
         "{state:?}"
     );
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
@@ -311,7 +311,7 @@ fn failed_lightweight_read_preserves_usage_and_reports_reason_and_time() -> Resu
     assert_eq!(failure["provider"], "openai");
     assert_eq!(
         failure["reason"],
-        "The CLI is signed in to a different account."
+        app_core::providers::Provider::Codex.changed_account()
     );
     assert!(failure["failed_ms"].as_i64().unwrap() > 0);
     p.mode(FixtureProvider::Codex, "version-99.0.0")?;
@@ -730,5 +730,65 @@ fn new_codex_periods_keep_settings_and_enforce_the_provider_limit() -> Result<()
         }
         assert_eq!(saved_policy(&p)?, saved);
     }
+    Ok(())
+}
+
+#[test]
+fn a_launch_check_that_stalls_once_tries_again_before_it_fails() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    host.cli_checks.stop();
+    let mut next = host.settings.clone();
+    next.runtime.clients[0].connection_evidence = None;
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    p.mode(FixtureProvider::Codex, "pause-model-list-once")?;
+    host.cli_checks.reset_started();
+    host.check_cli_versions();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while host.cli_checks.busy() {
+        ensure!(Instant::now() < deadline, "The launch check did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+        host.dispatch(Request::Home { before: None })?;
+    }
+    host.finish_cli_checks()?;
+    let client = &host.settings.runtime.clients[0];
+    assert!(client
+        .executable
+        .parent()
+        .unwrap()
+        .join("paused-once")
+        .exists());
+    assert!(
+        client.connection_error.is_none(),
+        "{:?}",
+        client.connection_error
+    );
+    assert!(client.has_current_evidence());
+    Ok(())
+}
+
+#[test]
+fn a_launch_refused_for_no_included_usage_waits_for_that_window_to_reset() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let root = host.settings.runtime.clients[0]
+        .executable
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    // The five-hour window is full and the account refuses ordinary usage.
+    fs::write(root.join("native-quota"), "100")?;
+    p.mode(FixtureProvider::Codex, "ordinary-block-high")?;
+    run(&mut host)?;
+    // It waits for the reset instead of stopping with the refusal.
+    let state = wait(&host, |state| state.waiting_until.is_some())?;
+    assert!(
+        state
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("Waiting for the usage reset")),
+        "{state:?}"
+    );
+    assert!(state.lead_stop_reason.is_none());
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
     Ok(())
 }

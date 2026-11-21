@@ -120,7 +120,8 @@ impl Client {
             self.account
                 .as_deref()
                 .is_none_or(|id| id == discovery.account()),
-            "The signed-in account differs from the registered account. Check the connection."
+            "{}",
+            self.provider.changed_account()
         );
         let provider = match discovery {
             Discovery::Codex(_) => Provider::Codex,
@@ -551,7 +552,8 @@ impl Client {
             self.account
                 .as_deref()
                 .is_none_or(|id| id == discovery.account()),
-            "The signed-in account differs from the registered account. Check the connection."
+            "{}",
+            self.provider.changed_account()
         );
         Ok(discovery)
     }

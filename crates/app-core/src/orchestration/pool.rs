@@ -493,7 +493,9 @@ impl<'a, H: Host> Pool<'a, H> {
             self.status = Some(Status::AwaitingInput(question));
         } else if result.terminal != Terminal::Completed {
             store.save_workflow(flow)?;
-            self.status = Some(Status::Paused("The lead response was interrupted".into()));
+            self.status = Some(Status::Paused(
+                "Execution stopped: The lead response was interrupted".into(),
+            ));
         } else {
             flow.last_response = Some(result.text.clone());
             flow.consumed_user_message = flow.user_message;
@@ -507,7 +509,7 @@ impl<'a, H: Host> Pool<'a, H> {
                         // leave a resumable boundary, not a stale active run.
                         flow.feedback = error.to_string();
                         store.save_workflow(flow)?;
-                        Status::Paused(format!("{error:#}"))
+                        Status::Paused(super::workflow::stopped_detail(&error))
                     }
                 });
             } else if self.busy(flow) || unread(flow) {
@@ -556,7 +558,7 @@ impl<'a, H: Host> Pool<'a, H> {
         self.status = Some(if interrupted || turn.state == TaskState::Interrupted {
             Status::Interrupted
         } else if result.terminal != Terminal::Completed {
-            Status::Paused("The role response was interrupted".into())
+            Status::Paused("Execution stopped: The role response was interrupted".into())
         } else if turn.state == TaskState::Completed {
             Status::Completed
         } else {

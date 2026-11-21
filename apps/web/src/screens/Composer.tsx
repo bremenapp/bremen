@@ -6,7 +6,7 @@ import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { limitWindow } from "../app/effort";
-import { connectionCheck, creationActive, providers, type QueuedMessage } from "../app/model";
+import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
@@ -404,8 +404,6 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const control = useStore(view.store, (state) => state.control);
   const waits = useStore(view.store, (state) => view.waitsForUser(state));
   const canAct = useCanAct(view);
-  // The provider this row asked to reconnect; its passing check lets the Lead go on.
-  const [reconnecting, setReconnecting] = useState<string | null>(null);
   const id = view.id;
   const task = model.taskRow(id, s);
   useEffect(() => {
@@ -450,9 +448,6 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.lead_stop_reason === "signed_out") {
     const info = provider ? providers.info(provider) : undefined;
     const mark = provider ? <ProviderMark provider={provider} size={6} /> : null;
-    if (info && reconnecting === info.provider && connectionCheck(s.home, info.provider)?.stage === "connected") {
-      return <StopRow line={<>{mark}<span>{info.cli_name} connected</span></>} action={resume("Resume")} />;
-    }
     // Bremen never signs in for the user: the row names the command, then checks again.
     return (
       <StopRow
@@ -460,11 +455,13 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
           {info ? <>{info.cli_name} signed out. Run <code>{info.login_command}</code>, then reconnect.</> : `${providerName} signed out`}
         </span>{info ? <CopyButton text={() => info.login_command} tip="Copy command" /> : null}</>}
         action={<Button tactile="ghost" class="stop-action" disabled={!info}
-          onClick={() => { if (info) { setReconnecting(info.provider); model.beginConnection(info.provider); } }}>Reconnect</Button>} />
+          onClick={() => { if (info) model.beginConnection(info.provider, control.lead_account ?? undefined); }}>Reconnect</Button>} />
     );
   }
   if (stallLine) return <StopRow line={stallLine} action={resume("Try again")} />;
-  if (task?.status?.kind === "stopped" && task.status.reason === "error") {
+  // Every Lead failure records a stop reason; none left means a sign-out that a
+  // later check lifted, which an ordinary Resume answers.
+  if (task?.status?.kind === "stopped" && task.status.reason === "error" && control?.lead_stop_reason !== null) {
     return <StopRow line={<><ProblemMark /><span class="stop-detail">{task.status.detail ?? "Lead stopped on an error"}</span></>}
       action={resume("Try again")} />;
   }

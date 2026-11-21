@@ -495,12 +495,34 @@ pub(super) fn failed(
         }
         store.save_workflow(flow)?;
     }
-    if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {
+    // A CLI that reports no included usage left at launch waits for its
+    // reset like any provider limit.
+    let exhausted = error
+        .downcast_ref::<crate::providers::CompatibilityError>()
+        .and_then(|e| e.exhausted.as_ref())
+        .map(|e| crate::policy::QuotaLimitReached {
+            can_continue: false,
+            window: e.window.clone(),
+            resets_ms: e.resets_ms,
+        });
+    if let Some(limit) = error
+        .downcast_ref::<crate::policy::QuotaLimitReached>()
+        .or(exhausted.as_ref())
+    {
         flow.active = None;
         store.save_workflow(flow)?;
         store.ask_limit(flow, catalog, limit)
     } else {
-        Ok(Status::Paused(format!("{error:#}")))
+        Ok(Status::Paused(stopped_detail(error)))
+    }
+}
+
+/// What a stopped task shows. A connection failure is already a whole
+/// sentence with its remedy; anything else says execution stopped.
+pub(crate) fn stopped_detail(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<crate::providers::CompatibilityError>() {
+        Some(connection) => connection.to_string(),
+        None => format!("Execution stopped: {error:#}"),
     }
 }
 
@@ -847,13 +869,19 @@ impl<H: Host> Runner<'_, H> {
         if attempt.parent_attempt.is_none() && attempt.question_for.is_none() {
             crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
         }
-        if response.terminal == Terminal::Completed {
+        // A role that signed out reports how to sign in again.
+        let report = if response.terminal == Terminal::Completed {
+            Some(response.text.clone())
+        } else {
+            store.role_sign_out(attempt.id)?
+        };
+        if let Some(report) = report {
             if let Some(call) = flow
                 .calls
                 .iter_mut()
                 .find(|call| call.attempt_id == attempt.id)
             {
-                call.report = Some(response.text.clone());
+                call.report = Some(report);
             }
         }
         Ok(response)

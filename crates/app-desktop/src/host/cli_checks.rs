@@ -38,10 +38,12 @@ impl AppHost {
                 continue;
             };
             if let Some(client) = next.runtime.clients.iter_mut().find(|client| {
+                // The saved path the check started from: a moved CLI comes
+                // back with the path it was found at.
                 client.provider == update.provider
                     && client.account == update.account
                     && client.profile == update.profile
-                    && client.executable == update.executable
+                    && Some(&client.executable) == row.recovery.executable.as_ref()
             }) {
                 // The usage handshake or a rename may finish during this check.
                 let mut refreshed = update.clone();

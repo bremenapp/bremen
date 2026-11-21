@@ -34,5 +34,6 @@ pub use workflow::{
     RoleCall, Status, Workflow,
 };
 pub(crate) use workflow::{
-    question_choices_text, question_seen, session_instructions, session_instructions_in, Prompt,
+    question_choices_text, question_seen, session_instructions, session_instructions_in,
+    stopped_detail, Prompt,
 };

@@ -66,7 +66,7 @@ pub(crate) fn read_usage(
     let (account, plan) = protocol::account(&value)?;
     ensure!(
         account == expected_account,
-        "The Codex account changed while reading usage."
+        crate::providers::compatibility::AccountChanged(Provider::Codex)
     );
     let usage = wire.call("account/rateLimits/read", json!({}), metadata_event)?;
     // Screen read failures preserve the entire last snapshot, including display-only windows.
@@ -400,7 +400,8 @@ impl CodexDiscovery {
         )?;
         ensure!(
             client.account.as_deref() == Some(&account),
-            "The signed-in account differs from the registered account. Check the connection."
+            "{}",
+            Provider::Codex.changed_account()
         );
         // Account, billing and user configuration can change without a new executable.
         let usage = wire.call("account/rateLimits/read", json!({}), metadata_event)?;
@@ -1472,7 +1473,9 @@ impl CodexAttempt {
                         if let Some(error) = turn.get("error") {
                             let reason = protocol::stop_reason(error);
                             let attempt = store.attempt(self.state.attempt_id)?;
-                            if attempt.parent_attempt.is_none() {
+                            if reason == crate::LeadStopReason::SignedOut {
+                                store.record_sign_out(attempt.id, Provider::Codex)?;
+                            } else if attempt.parent_attempt.is_none() {
                                 store.record_lead_error(attempt.task_id, &reason.into())?;
                             }
                         }
