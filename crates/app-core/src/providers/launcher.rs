@@ -121,10 +121,55 @@ fn node_directory(executable: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The temporary folder every CLI gets, with no symbolic link left in it.
+/// Codex 0.169.0 makes `$TMPDIR` a writable root of a writing role and
+/// refuses to start a thread when that root passes through a link. An
+/// inherited value that is not an existing absolute folder falls back to the
+/// user's macOS temporary folder, then to `/tmp`, resolved the same way.
+fn temporary_directory(inherited: Option<&OsStr>) -> PathBuf {
+    let resolved = |path: PathBuf| {
+        path.is_absolute()
+            .then(|| path.canonicalize().ok())
+            .flatten()
+            .filter(|path| path.is_dir())
+    };
+    inherited
+        .map(PathBuf::from)
+        .and_then(resolved)
+        .or_else(|| user_temporary_directory().and_then(resolved))
+        .or_else(|| resolved("/tmp".into()))
+        .unwrap_or_else(|| "/private/tmp".into())
+}
+
+/// The per-user folder macOS gives a process without `TMPDIR`.
+fn user_temporary_directory() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the buffer is live and its length is passed with it.
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    // The length counts the terminating NUL; 0 means no value.
+    if length == 0 || length > buffer.len() {
+        return None;
+    }
+    buffer.truncate(length - 1);
+    Some(OsString::from_vec(buffer).into())
+}
+
 /// GUI launches may omit the selected Node installation from PATH. Keep the
-/// launcher's own runtime available to both metadata and execution subprocesses.
+/// launcher's own runtime available to both metadata and execution
+/// subprocesses. Every CLI also gets the resolved [`temporary_directory`].
 pub(crate) fn command(executable: &Path) -> Result<ProcessCommand> {
     let mut command = ProcessCommand::new(executable.into());
+    command.env.insert(
+        "TMPDIR".into(),
+        temporary_directory(std::env::var_os("TMPDIR").as_deref()).into(),
+    );
     let user = user_path();
     let paths: Vec<PathBuf> = node_directory(executable)
         .into_iter()
@@ -181,6 +226,34 @@ mod path_tests {
         let resolved = super::path_from_output(reader, Duration::from_secs(30));
         drop(writer);
         assert_eq!(resolved, Some("/opt/tools/bin".into()));
+    }
+
+    #[test]
+    fn the_temporary_folder_has_no_link_left_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().canonicalize().unwrap().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(super::temporary_directory(Some(link.as_os_str())), target);
+        // The macOS default passes through the /var link.
+        let user = super::user_temporary_directory().unwrap();
+        assert!(user.starts_with("/var/folders"));
+        let resolved = super::temporary_directory(Some(user.as_os_str()));
+        assert!(resolved.starts_with("/private/var/folders"));
+        // A value that is not an existing absolute folder falls back to it.
+        let file = target.join("file");
+        std::fs::write(&file, "").unwrap();
+        let missing = dir.path().join("missing");
+        for unusable in [
+            None,
+            Some(OsStr::new("")),
+            Some(OsStr::new("relative")),
+            Some(missing.as_os_str()),
+            Some(file.as_os_str()),
+        ] {
+            assert_eq!(super::temporary_directory(unusable), resolved);
+        }
     }
 
     #[test]

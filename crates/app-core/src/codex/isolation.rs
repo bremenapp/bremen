@@ -185,6 +185,7 @@ impl NativePolicy {
 mod tests {
     use super::*;
     use crate::providers::ApprovalDecision;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::process::Command;
@@ -206,8 +207,12 @@ mod tests {
         let home = root.join("codex-home");
         fs::create_dir(&workspace)?;
         fs::create_dir(&home)?;
+        // The app may inherit a TMPDIR that passes through a link.
+        let temporary = root.join("temporary");
+        fs::create_dir(&temporary)?;
+        std::os::unix::fs::symlink(&temporary, root.join("linked-temporary"))?;
         let store = Store::open(&root.join("control.db"))?;
-        let mut spec = ProcessCommand::new("codex".into());
+        let mut spec = crate::providers::launcher::command(Path::new("/usr/bin/false"))?;
         let policy = NativePolicy::apply(&mut spec, &store, &workspace, &home, writes, None)?;
         let mut child = Command::new("/usr/bin/python3")
             .args([
@@ -224,7 +229,12 @@ mod tests {
             .iter()
             .map(|arg| arg.to_str().context("fixture arguments must be UTF-8"))
             .collect::<Result<_>>()?;
-        let input = json!({"root":root,"database":store.path,"args":arguments,"name":policy.name,"instructions":PERMISSION_INSTRUCTIONS,"readonly":!writes});
+        let environment: BTreeMap<_, _> = spec
+            .env
+            .iter()
+            .map(|(key, value)| (key.to_string_lossy(), value.to_string_lossy()))
+            .collect();
+        let input = json!({"root":root,"database":store.path,"args":arguments,"env":environment,"inherited_tmpdir":root.join("linked-temporary"),"name":policy.name,"instructions":PERMISSION_INSTRUCTIONS,"readonly":!writes});
         let mut stdin = child.stdin.take().context("missing fixture input")?;
         let stdout = child.stdout.take().context("missing fixture output")?;
         let replies = (|| -> Result<()> {
