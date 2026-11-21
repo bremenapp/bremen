@@ -84,36 +84,70 @@ mod tests {
 
     #[test]
     fn kinds_and_details_keep_the_native_contract() {
-        let codex = |method: &str| NativeApproval::Codex(CodexApproval::fixture(method, json!({})));
-        let claude = |tool: &str| {
+        let codex =
+            |method: &str, params| NativeApproval::Codex(CodexApproval::fixture(method, params));
+        let claude = |tool: &str, input| {
             NativeApproval::Claude(ClaudeApproval::fixture(
-                json!({"tool_name":tool,"input":{}}),
+                json!({"tool_name":tool,"input":input}),
             ))
         };
-        for (request, kind, form) in [
+        let questions = json!({"questions":[{"id":"q","question":"Where?"}]});
+        let schema = json!({"mode":"form","requestedSchema":{"type":"object",
+            "required":["choice"],"properties":{"choice":{"type":"string"}}}});
+        // Each form kind accepts only its own provider's answer shape, which
+        // shows that `validate_answer` reaches the matching checker.
+        let codex_answer = json!({"answers":{"q":{"answers":["Top"]}}});
+        let claude_answer = json!({"answers":{"Where?":"Top"}});
+        let form_answer = json!({"choice":"Top"});
+        for (request, kind, provider_key, accepted) in [
             (
-                codex("item/tool/requestUserInput"),
+                codex("item/tool/requestUserInput", questions.clone()),
                 "codex_user_input",
-                true,
+                ("method", json!("item/tool/requestUserInput")),
+                Some(&codex_answer),
             ),
             (
-                codex("mcpServer/elicitation/request"),
+                codex("mcpServer/elicitation/request", schema),
                 "mcp_elicitation",
-                true,
+                ("method", json!("mcpServer/elicitation/request")),
+                Some(&form_answer),
             ),
             (
-                codex("item/fileChange/requestApproval"),
+                codex("item/fileChange/requestApproval", json!({})),
                 "codex_approval",
-                false,
+                ("method", json!("item/fileChange/requestApproval")),
+                None,
             ),
-            (claude("AskUserQuestion"), "claude_user_input", true),
-            (claude("Write"), "claude_approval", false),
+            (
+                claude("AskUserQuestion", questions),
+                "claude_user_input",
+                ("turn_id", json!("fixture-turn")),
+                Some(&claude_answer),
+            ),
+            (
+                claude("Write", json!({})),
+                "claude_approval",
+                ("turn_id", json!("fixture-turn")),
+                None,
+            ),
         ] {
             assert_eq!(request.kind(), kind);
-            assert_eq!(request.takes_form(), form);
             let detail = request.detail();
             for key in ["attempt_id", "params", "request", "choices"] {
                 assert!(detail.get(key).is_some(), "{kind} {key}");
+            }
+            assert_eq!(detail[provider_key.0], provider_key.1, "{kind}");
+            let form = accepted.is_some();
+            assert_eq!(request.takes_form(), form);
+            for answer in [&codex_answer, &claude_answer, &form_answer] {
+                let valid = request
+                    .validate_answer(ApprovalDecision::Approve, Some(answer))
+                    .is_ok();
+                assert_eq!(
+                    valid,
+                    accepted.is_none_or(|a| a == answer),
+                    "{kind} {answer}"
+                );
             }
             if form {
                 assert!(request.choice_response(&json!("accept")).is_err());
