@@ -105,6 +105,9 @@ pub struct Snapshot {
     pub queued_roles: Vec<crate::QueuedRole>,
     pub status: Option<String>,
     pub lead_stop_reason: Option<crate::LeadStopReason>,
+    /// With a `signed_out` stop, the account the Lead ran on, for Reconnect.
+    /// A passing check of that account after the stop clears both.
+    pub lead_account: Option<String>,
     pub can_run: bool,
     pub can_resume: bool,
     pub can_cancel: bool,
@@ -422,6 +425,14 @@ impl TaskController {
             } else {
                 None
             };
+        let stopped = !((state.running && !state.retrying_connection)
+            || limit.is_some()
+            || matches!(task.state, TaskState::Interrupted | TaskState::Completed));
+        let (signed_out, lead_account) = if stopped {
+            store.sign_out(self.task_id)?
+        } else {
+            (false, None)
+        };
         Ok(Snapshot {
             session: self.session.clone(),
             revision: state.revision,
@@ -439,14 +450,12 @@ impl TaskController {
             } else {
                 Vec::new()
             },
-            lead_stop_reason: if (state.running && !state.retrying_connection)
-                || limit.is_some()
-                || matches!(task.state, TaskState::Interrupted | TaskState::Completed)
-            {
-                None
-            } else {
-                store.lead_stop_reason(self.task_id)?
-            },
+            lead_stop_reason: stopped
+                .then(|| store.lead_stop_reason(self.task_id))
+                .transpose()?
+                .flatten()
+                .filter(|reason| *reason != crate::LeadStopReason::SignedOut || signed_out),
+            lead_account,
             cancelling: state.cancelling,
             recovering: state.recovering,
             waiting_until: state.waiting_until,
@@ -1102,13 +1111,13 @@ impl TaskController {
                             flow::Status::Completed => "Task completed".into(),
                             flow::Status::Interrupted => "Task interrupted".into(),
                             flow::Status::AwaitingInput(_) => "Awaiting a response".into(),
-                            flow::Status::Paused(error) => format!("Execution stopped: {error}"),
+                            flow::Status::Paused(detail) => detail,
                             flow::Status::QuotaWait { reason, .. } => {
                                 format!("Usage limit wait stopped: {reason}")
                             }
                             flow::Status::Advanced => unreachable!(),
                         },
-                        Ok(Err(error)) => format!("Execution stopped: {error:#}"),
+                        Ok(Err(error)) => flow::stopped_detail(&error),
                         Err(_) => {
                             "The worker exited. Confirm termination before resuming the task."
                                 .into()
@@ -1380,7 +1389,7 @@ pub(super) fn run(
         )
         .unwrap_or_else(|error| {
             let _ = store.record_lead_error(task_id, &error);
-            flow::Status::Paused(format!("{error:#}"))
+            flow::Status::Paused(flow::stopped_detail(&error))
         });
         // Input can arrive after the last boundary check, including during a
         // completion transaction. Drain it only after the old owner has stopped.

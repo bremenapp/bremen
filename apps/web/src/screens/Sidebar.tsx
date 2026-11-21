@@ -9,7 +9,7 @@ import { shownTasks, sidebarGroups, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
-import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
 import { followRowDrag, type Side } from "./rowDrag";
 import { confirm, dismiss, present } from "../ui/Modal";
@@ -329,6 +329,8 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
               <div class="usage-line">
                 <ProviderMark provider={reading.provider} size={7} />
                 <span class="usage-name">{model.usageName(reading)}</span>
+                {/* The last read failed; the popover says why. */}
+                {model.usageReadHelp(reading) ? <ProblemMark /> : null}
                 <span class="spacer" />
                 <Figure model={model} usage={reading} windows={shared} />
               </div>
@@ -436,6 +438,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
     <div class="usage-popover">
       {usage.map((reading) => {
         const seenAt = observedAt(reading);
+        const failure = model.usageReadHelp(reading);
         return (
           <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
             <div class="usage-popover-head">
@@ -447,9 +450,16 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
               </span>
               {reading.plan ? <span class="usage-plan">{capitalized(reading.plan)}</span> : null}
               <span class="spacer" />
-              {seenAt !== null ? <span class="usage-age" title={model.usageReadHelp(reading)}>{usageAge(seenAt)}</span> : null}
+              {seenAt !== null ? <span class="usage-age">{usageAge(seenAt)}</span> : null}
               <UsageRefreshButton model={model} usages={[reading]} />
             </div>
+            {failure ? (
+              <div class="usage-failure error-line copy-host">
+                <Icon name="triangle" size={12} />
+                <span class="error-text selectable">{failure}</span>
+                <CopyButton text={() => failure} tip="Copy error" reveal />
+              </div>
+            ) : null}
             {/* A window without a reading, such as unused credits, says nothing here. */}
             {reading.windows.filter((w) => w.used_percent != null).map((window) => {
               const isOver = over(model, reading, window);

@@ -56,7 +56,7 @@ pub(crate) fn read_usage(
     let (account, _) = protocol::account(&init)?;
     ensure!(
         account == expected_account,
-        "The Claude account changed while reading usage."
+        crate::providers::compatibility::AccountChanged(Provider::Claude)
     );
     if let Some(email) = crate::providers::account_email(&init) {
         on_account(email);
@@ -605,7 +605,8 @@ impl ClaudeDiscovery {
         )?;
         ensure!(
             client.account.as_deref() == Some(&account),
-            "The signed-in account differs from the registered account. Check the connection."
+            "{}",
+            Provider::Claude.changed_account()
         );
         // Hook isolation during metadata reads is optional, as in full discovery.
         let _ = check
@@ -1607,13 +1608,7 @@ impl ClaudeAttempt {
             "system" => self.system(store, &value)?,
             "assistant" => {
                 if value.get("error").and_then(Value::as_str) == Some("authentication_failed") {
-                    let attempt = store.attempt(self.state.attempt_id)?;
-                    if attempt.parent_attempt.is_none() {
-                        store.record_lead_error(
-                            attempt.task_id,
-                            &crate::LeadStopReason::SignedOut.into(),
-                        )?;
-                    }
+                    store.record_sign_out(self.state.attempt_id, Provider::Claude)?;
                 }
                 self.assistant(store, &value)?;
                 if let Some(mut observed) = value

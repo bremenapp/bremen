@@ -2801,7 +2801,10 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
                     flow.calls[0].attempt_id
                 )));
             } else {
-                assert_eq!(status, flow::Status::Paused(reason.clone()));
+                assert_eq!(
+                    status,
+                    flow::Status::Paused(format!("Execution stopped: {reason}"))
+                );
             }
             assert!(p
                 .store

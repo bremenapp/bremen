@@ -329,6 +329,10 @@ export const ControlSnapshot = obj({
   // Machine account/transport evidence; nil while running or after a normal stop.
   // Set while retrying_connection, naming what the retry waits out.
   lead_stop_reason: optional(LeadStopReason),
+  // With signed_out, the account the Lead ran on; Reconnect checks it. Once
+  // that account passes a check after the stop, both read null and the task
+  // shows an ordinary Resume.
+  lead_account: nullable(str),
   can_run: bool,
   // Enable the resume action for a user-stopped task; Run does not reset cancellation.
   can_resume: optional(bool),
