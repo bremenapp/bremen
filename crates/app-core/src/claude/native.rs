@@ -294,6 +294,13 @@ pub(super) fn configure(spec: &mut ProcessCommand, addition: &str) -> Result<()>
     ] {
         spec.env.remove(std::ffi::OsStr::new(key));
     }
+    // Each task run is a new process, and an MCP server or claude.ai
+    // connector that connects after the first request is announced as
+    // removed and then added again in every resumed session. Wait for them,
+    // up to Claude Code's connect timeout (MCP_CONNECT_TIMEOUT_MS, 5 seconds
+    // by default).
+    spec.env
+        .insert("MCP_CONNECTION_NONBLOCKING".into(), "0".into());
     Ok(())
 }
 

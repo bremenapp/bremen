@@ -26,6 +26,14 @@ fn launch_args(p: &Project) -> Vec<String> {
     serde_json::from_slice(&fs::read(p.root.path().join("launch-args")).unwrap()).unwrap()
 }
 
+fn launch_env(p: &Project) -> Vec<serde_json::Value> {
+    fs::read_to_string(p.root.path().join("launch-env"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 fn disallowed_arg(p: &Project) -> Option<String> {
     launch_args(p)
         .windows(2)
@@ -152,6 +160,117 @@ fn task_roles_reject_unapplied_tool_rules_before_input_including_on_resume() {
             assert_eq!(saved.turns_started, 0);
         }
     }
+}
+
+#[test]
+fn a_resumed_session_keeps_its_runtime_directory() {
+    // Claude Code lists the runtime directory in its sandbox notice and sends
+    // the whole notice again when a resumed session's directory differs.
+    let mut p = role_attempt(true);
+    let mut session = connect(&mut p);
+    finish_native_turn(&mut p, &mut session);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    drop(session);
+    let directories: Vec<_> = launch_env(&p)
+        .iter()
+        .map(|env| env["CLAUDE_CODE_TMPDIR"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(directories.len(), 2, "{directories:?}");
+    assert_eq!(directories[0], directories[1]);
+    assert!(!Path::new(&directories[1]).exists());
+}
+
+#[test]
+fn sessions_wait_for_mcp_servers_before_the_first_request() {
+    // A connector that connects after the first request is announced as
+    // removed and then added again in every resumed session.
+    for inherit in [true, false] {
+        for mut p in [task_lead(false), task_role(crate::Purpose::Work)] {
+            crate::task_settings::pin(
+                &p.store.db,
+                p.task.id,
+                &crate::TaskSettings {
+                    inherit_cli_extensions: inherit,
+                },
+            )
+            .unwrap();
+            let mut session = connect(&mut p);
+            finish_native_turn(&mut p, &mut session);
+            assert!(session.close(&mut p.store).unwrap().confirmed());
+            assert_eq!(launch_env(&p)[0]["MCP_CONNECTION_NONBLOCKING"], "0");
+        }
+    }
+}
+
+fn runtime_session(name: &str) -> String {
+    format!(
+        "{name}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    )
+}
+
+#[test]
+fn a_runtime_directory_another_process_created_again_is_taken_over() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let session = runtime_session("recreated");
+    let first = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    let path = first.path().to_owned();
+    drop(first);
+    assert!(!path.exists());
+    // A detached process the run left creates it again, without an owner,
+    // and may still be using what it put there.
+    fs::DirBuilder::new().mode(0o755).create(&path).unwrap();
+    fs::create_dir(path.join("cc-socks")).unwrap();
+    let resumed = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    assert_eq!(resumed.path(), path);
+    assert!(path.join("cc-socks").is_dir());
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    drop(resumed);
+    assert!(!path.exists());
+    // One that others can write to is not used.
+    fs::DirBuilder::new().mode(0o777).create(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+    let open = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    assert_ne!(open.path(), path);
+    fs::remove_dir(&path).unwrap();
+}
+
+#[test]
+fn an_older_runtime_directory_handle_leaves_a_newer_claim_in_place() {
+    let session = runtime_session("older");
+    let older = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    let newer = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    assert_eq!(older.path(), newer.path());
+    let path = newer.path().to_owned();
+    drop(older);
+    assert!(path.is_dir());
+    drop(newer);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_runtime_directory_name_held_by_another_session_or_a_link_is_not_used() {
+    let session = runtime_session("held");
+    let first = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    let path = first.path().to_owned();
+    // Another session whose name shares the prefix.
+    fs::write(path.join(".bremen-session"), "another session").unwrap();
+    let other = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    assert_ne!(other.path(), path);
+    assert!(path.join(".bremen-session").exists());
+    drop(first);
+    drop(other);
+    let target = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(target.path(), &path).unwrap();
+    let linked = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    assert_ne!(linked.path(), path);
+    assert!(fs::symlink_metadata(&path)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    fs::remove_file(&path).unwrap();
 }
 
 #[test]

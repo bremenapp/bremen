@@ -57,6 +57,7 @@ effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else Non
 if session!='metadata':
  (state/'launch-effort').write_text(effort or '')
  (state/'launch-args').write_text(json.dumps(sys.argv[1:]))
+ with (root/'launch-env').open('a') as log:log.write(json.dumps({'session':session,**{k:os.environ.get(k) for k in ('CLAUDE_CODE_TMPDIR','MCP_CONNECTION_NONBLOCKING')}})+'\n')
 native='--permission-prompt-tool' in sys.argv
 permission_mode = sys.argv[len(sys.argv)-1-list(reversed(sys.argv)).index('--permission-mode')+1] if '--permission-mode' in sys.argv else 'default'
 disallowed_tools=sys.argv[sys.argv.index('--disallowedTools')+1].split(',') if '--disallowedTools' in sys.argv else []
