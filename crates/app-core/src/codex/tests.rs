@@ -3130,3 +3130,43 @@ fn state_saved_with_deferred_turns_still_reads() -> Result<()> {
     session.abort(&mut p.store, Outcome::Cancelled)?;
     Ok(())
 }
+
+fn spent_codex_window(resets_ms: i64, observed_ms: i64) -> crate::policy::QuotaObservation {
+    crate::policy::QuotaObservation {
+        bucket: crate::policy::Bucket {
+            provider: "openai".into(),
+            account: "a".into(),
+            product: "codex".into(),
+            window: "300m".into(),
+        },
+        used_percent: 100.0,
+        observed_ms,
+        resets_ms,
+        window_not_started: false,
+    }
+}
+
+#[test]
+fn a_read_that_reports_the_window_spent_is_the_newer_observation() {
+    let at = 1_000_000;
+    let rejected = protocol::CodexQuota {
+        observations: vec![spent_codex_window(at + 3_600_000, at)],
+        ordinary_usage_allowed: Some(true),
+        blocked_products: vec!["codex".into()],
+        exhausted_products: vec!["codex".into()],
+        rejection_expires_ms: Some(at + 3_600_000),
+        ..Default::default()
+    };
+    let read = protocol::CodexQuota {
+        observations: vec![spent_codex_window(at + 3_600_500, at + 10)],
+        ordinary_usage_allowed: Some(true),
+        ..Default::default()
+    };
+    let merged = read.merge(Some(rejected), at + 10);
+    assert_eq!(
+        merged.observations,
+        [spent_codex_window(at + 3_600_500, at + 10)]
+    );
+    assert_eq!(merged.blocked_products, ["codex"]);
+    assert_eq!(merged.rejection_expires_ms, Some(at + 3_600_000));
+}

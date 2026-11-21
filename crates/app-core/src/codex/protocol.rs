@@ -231,6 +231,14 @@ impl CodexQuota {
                     self.exhaust(product, Some(until));
                     // This read saw the same window, so the refusal is current.
                     for mut exhausted in spent {
+                        // A read that reports the window spent itself is newer.
+                        if self
+                            .observations
+                            .iter()
+                            .any(|o| o.bucket == exhausted.bucket && o.used_percent == 100.0)
+                        {
+                            continue;
+                        }
                         if let Some(seen) = self
                             .observations
                             .iter()
