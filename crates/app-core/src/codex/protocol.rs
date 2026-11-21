@@ -3,6 +3,7 @@
 //! real limit windows. Admission also needs the account's ordinary-usage
 //! allowance, only `codex` product buckets, and no explicit block.
 use crate::policy;
+use crate::providers::quota_hold;
 use crate::{
     Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaObservation, Usage,
     UsageWindow,
@@ -183,45 +184,13 @@ impl CodexQuota {
                         .iter()
                         .filter(|o| &o.bucket.product == product && o.used_percent == 100.0)
                         .collect();
-                    // Each spent window holds until it resets or this read shows
-                    // a new window in its place below the limit.
-                    let spent: Vec<_> = full
-                        .iter()
-                        .filter(|exhausted| {
-                            exhausted.resets_ms > now
-                                && !self.observations.iter().any(|o| {
-                                    o.bucket == exhausted.bucket
-                                        && o.resets_ms.abs_diff(exhausted.resets_ms) > 1000
-                                        && o.used_percent < 100.0
-                                })
-                        })
-                        .map(|o| (*o).clone())
-                        .collect();
-                    if !full.is_empty() && spent.is_empty() {
+                    let Some(spent) = quota_hold::held_windows(&full, &self.observations, now)
+                    else {
                         continue;
-                    }
+                    };
                     let until = spent.iter().map(|o| o.resets_ms).max().unwrap_or(expires);
                     self.exhaust(product, Some(until));
-                    // This read saw the same window, so the refusal is current.
-                    for mut exhausted in spent {
-                        // A read that reports the window spent itself is newer.
-                        if self
-                            .observations
-                            .iter()
-                            .any(|o| o.bucket == exhausted.bucket && o.used_percent == 100.0)
-                        {
-                            continue;
-                        }
-                        if let Some(seen) = self
-                            .observations
-                            .iter()
-                            .find(|o| o.bucket == exhausted.bucket)
-                        {
-                            exhausted.observed_ms = seen.observed_ms;
-                        }
-                        self.observations.retain(|o| o.bucket != exhausted.bucket);
-                        self.observations.push(exhausted);
-                    }
+                    quota_hold::keep_spent(&mut self.observations, spent);
                 }
             }
             let unexpired_observations = old.observations.into_iter().filter(|o| o.resets_ms > now);

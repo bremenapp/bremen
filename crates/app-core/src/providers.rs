@@ -19,6 +19,7 @@ pub(crate) mod launcher;
 pub use launcher::user_path;
 pub(crate) mod metadata_probe;
 mod properties;
+pub(crate) mod quota_hold;
 mod state;
 use crate::claude::ClaudeState;
 use crate::codex::CodexState;

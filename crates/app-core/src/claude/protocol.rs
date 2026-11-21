@@ -3,7 +3,7 @@
 //! display facts; an explicit refusal or a model-scoped window without a
 //! verified model mapping blocks admission.
 use crate::policy;
-use crate::providers::Refusal;
+use crate::providers::{quota_hold, Refusal};
 use crate::{Assignment, Bucket, Cost, CostBasis, Policy, QuotaObservation, Usage, UsageWindow};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -360,21 +360,7 @@ impl ClaudeQuota {
                     .iter()
                     .filter(|o| o.used_percent == 100.0)
                     .collect();
-                // Each spent window holds until it resets or this read shows a
-                // new window in its place below the limit.
-                let spent: Vec<_> = full
-                    .iter()
-                    .filter(|exhausted| {
-                        exhausted.resets_ms > now
-                            && !self.observations.iter().any(|o| {
-                                o.bucket == exhausted.bucket
-                                    && o.resets_ms.abs_diff(exhausted.resets_ms) > 1000
-                                    && o.used_percent < 100.0
-                            })
-                    })
-                    .map(|o| (*o).clone())
-                    .collect();
-                if full.is_empty() || !spent.is_empty() {
+                if let Some(spent) = quota_hold::held_windows(&full, &self.observations, now) {
                     let until = spent.iter().map(|o| o.resets_ms).max().unwrap_or(expires);
                     if !self.blocked {
                         self.exhaustion_only = true;
@@ -382,26 +368,7 @@ impl ClaudeQuota {
                     }
                     self.blocked = true;
                     rejection_expiry = rejection_expiry.max(Some(until));
-                    // This read saw the same window, so the refusal is current.
-                    for mut exhausted in spent {
-                        // A read that reports the window spent itself is newer.
-                        if self
-                            .observations
-                            .iter()
-                            .any(|o| o.bucket == exhausted.bucket && o.used_percent == 100.0)
-                        {
-                            continue;
-                        }
-                        if let Some(seen) = self
-                            .observations
-                            .iter()
-                            .find(|o| o.bucket == exhausted.bucket)
-                        {
-                            exhausted.observed_ms = seen.observed_ms;
-                        }
-                        self.observations.retain(|o| o.bucket != exhausted.bucket);
-                        self.observations.push(exhausted);
-                    }
+                    quota_hold::keep_spent(&mut self.observations, spent);
                 }
             }
             let unexpired_observations = old.observations.into_iter().filter(|p| p.resets_ms > now);
