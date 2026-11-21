@@ -141,7 +141,7 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
 }
 
 /// Takes ownership of a metadata CLI and opens its JSON-RPC stream.
-fn metadata_wire(mut child: Child) -> (MetadataProcess, Result<Wire>) {
+pub(super) fn metadata_wire(mut child: Child) -> (MetadataProcess, Result<Wire>) {
     let wire = (|| {
         Wire::try_new(
             child.stdin.take().context("missing Codex stdin")?,

@@ -194,15 +194,10 @@ impl Connection {
         for name in &spec.env_remove {
             command.env_remove(name);
         }
-        let mut child = command
+        let child = command
             .spawn()
             .context("Could not start Codex to remove this task's conversations")?;
-        let stream = Wire::try_new(
-            child.stdin.take().context("Missing Codex input")?,
-            child.stdout.take().context("Missing Codex output")?,
-            child.stderr.take().context("Missing Codex diagnostics")?,
-        );
-        let process = MetadataProcess::new(child);
+        let (process, stream) = codex_attempt::metadata_wire(child);
         let mut wire = stream?;
         let initialized = codex_attempt::initialize(&mut wire)?;
         if let Some(saved) = saved {

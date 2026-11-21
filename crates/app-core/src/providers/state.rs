@@ -114,38 +114,66 @@ fn rules_in_revision(
         .transpose()
 }
 
-pub(crate) trait State: Serialize + DeserializeOwned {
-    fn transition(&self) -> Transition;
+/// The turn ledger fields that both providers save under the same name and
+/// with the same meaning, borrowed from the saved state.
+pub(crate) struct Ledger<'a> {
+    pub attempt_id: i64,
+    /// The connection reopened an earlier attempt's conversation.
+    pub resumed: bool,
     /// Turns this attempt has submitted, counting the one being submitted.
-    fn turns_started(&self) -> u64;
+    pub turns_started: u64,
+    pub turn_id: Option<&'a str>,
+    pub turn_status: Option<TurnStatus>,
+    /// The turn whose writers and background work the adapter confirmed ended.
+    pub settled_turn: Option<&'a str>,
+    pub protocol_failed: bool,
+    pub external_writers_possible: bool,
+}
+
+pub(crate) trait State: Serialize + DeserializeOwned {
+    fn ledger(&self) -> Ledger<'_>;
+    fn conversation_id(&self) -> Option<String>;
+    fn transition(&self) -> Transition {
+        let ledger = self.ledger();
+        Transition {
+            conversation_id: self.conversation_id(),
+            turn_id: ledger.turn_id.map(Into::into),
+            turn_status: ledger.turn_status,
+            protocol_failed: ledger.protocol_failed,
+            external_writers_possible: Some(ledger.external_writers_possible),
+        }
+    }
+}
+
+macro_rules! ledger {
+    ($state:expr) => {
+        Ledger {
+            attempt_id: $state.attempt_id,
+            resumed: $state.resumed,
+            turns_started: $state.turns_started,
+            turn_id: $state.turn_id.as_deref(),
+            turn_status: $state.turn_status,
+            settled_turn: $state.settled_turn.as_deref(),
+            protocol_failed: $state.protocol_failed,
+            external_writers_possible: $state.external_writers_possible,
+        }
+    };
 }
 
 impl State for CodexState {
-    fn turns_started(&self) -> u64 {
-        self.turns_started
+    fn ledger(&self) -> Ledger<'_> {
+        ledger!(self)
     }
-    fn transition(&self) -> Transition {
-        Transition {
-            conversation_id: self.thread_id.clone(),
-            turn_id: self.turn_id.clone(),
-            turn_status: self.turn_status,
-            protocol_failed: self.protocol_failed,
-            external_writers_possible: Some(self.external_writers_possible),
-        }
+    fn conversation_id(&self) -> Option<String> {
+        self.thread_id.clone()
     }
 }
 impl State for ClaudeState {
-    fn turns_started(&self) -> u64 {
-        self.turns_started
+    fn ledger(&self) -> Ledger<'_> {
+        ledger!(self)
     }
-    fn transition(&self) -> Transition {
-        Transition {
-            conversation_id: Some(self.session_id.clone()),
-            turn_id: self.turn_id.clone(),
-            turn_status: self.turn_status,
-            protocol_failed: self.protocol_failed,
-            external_writers_possible: Some(self.external_writers_possible),
-        }
+    fn conversation_id(&self) -> Option<String> {
+        Some(self.session_id.clone())
     }
 }
 /// Stable identity of the actual CLI conversation, including its account.

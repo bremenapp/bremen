@@ -1078,7 +1078,7 @@ impl Store {
         // An attempt's first turn carries the input it was started with; a
         // message that arrived since waits for the next boundary instead of
         // stopping the attempt before it could say anything.
-        let first_turn = check_artifacts && data.turns_started() == 1;
+        let first_turn = check_artifacts && data.ledger().turns_started == 1;
         ensure!(
             first_turn || crate::messages::blocking(&tx, &value)? == 0,
             PendingUserMessages

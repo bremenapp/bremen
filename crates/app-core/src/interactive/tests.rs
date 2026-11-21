@@ -539,70 +539,95 @@ fn pending_message_edits_and_deletion_are_atomic_and_refresh_history() -> Result
 }
 
 #[test]
-fn elicitation_rejects_invalid_or_stale_answers_and_keeps_user_content() -> Result<()> {
-    let (_root, mut controller, _) = fixture()?;
-    let mut host = InteractiveHost {
-        shared: controller.execution.shared.clone(),
-        policy_revision: "fixture".into(),
-        input_request: None,
-    };
-    let params = json!({"mode":"form","serverName":"test","requestedSchema":{
+fn form_prompts_reject_invalid_or_stale_answers_and_keep_user_content() -> Result<()> {
+    use crate::providers::fixtures;
+    let elicitation = json!({"mode":"form","serverName":"test","requestedSchema":{
         "type":"object","required":["choice"],"properties":{"choice":{"type":"string","enum":["a","b"]}}
     }});
-    // A display-only prompt: no attempt stands behind it.
-    let request = crate::providers::fixtures::elicitation_request(params.clone());
-    let detail = json!({ "params": params });
-    assert!(host
-        .poll_native(request.kind(), Some(&request), || Ok(detail))?
-        .is_none());
-    let snapshot = controller.snapshot()?;
-    let id = snapshot.pending.unwrap().id;
-    for content in [json!({}), json!({"choice":"invalid"})] {
-        assert!(controller
-            .apply(Action::RespondElicitation {
-                session: snapshot.session.clone(),
-                revision: snapshot.revision,
-                request_id: id,
-                decision: ElicitationDecision::Accept,
-                content: Some(content)
-            })
-            .is_err());
-        assert_eq!(controller.snapshot()?.pending.unwrap().id, id);
-    }
-    // An old approve button cannot silently satisfy a required field.
-    assert!(controller
-        .apply(Action::Respond {
+    let codex = json!({"questions":[{"id":"placement","header":"Placement","question":"Where?",
+        "options":[{"label":"Top","description":"First screen"}],"isOther":true}]});
+    let claude = json!({"questions":[{"question":"Which branch?","header":"Branch",
+        "options":[{"label":"main","description":"Default"}]}]});
+    for (request, params, invalid, valid, stale) in [
+        (
+            fixtures::elicitation_request(elicitation.clone()),
+            elicitation,
+            vec![json!({}), json!({"choice":"invalid"})],
+            json!({"choice":"b"}),
+            json!({"choice":"a"}),
+        ),
+        (
+            fixtures::codex_question_request(codex.clone()),
+            codex,
+            vec![
+                json!({"answers":{}}),
+                json!({"answers":{"other":{"answers":["Top"]}}}),
+                json!({"answers":{"placement":{"answers":[" "]}}}),
+            ],
+            json!({"answers":{"placement":{"answers":["Below the schedule"]}}}),
+            json!({"answers":{"placement":{"answers":["Top"]}}}),
+        ),
+        (
+            fixtures::claude_question_request(claude.clone()),
+            claude,
+            vec![
+                json!({}),
+                json!({"answers":{"Other question":"main"}}),
+                json!({"answers":{"Which branch?":"main"},"questions":[]}),
+            ],
+            json!({"answers":{"Which branch?":"feature"}}),
+            json!({"answers":{"Which branch?":"main"}}),
+        ),
+    ] {
+        let kind = request.kind();
+        let (_root, mut controller, _) = fixture()?;
+        let mut host = InteractiveHost {
+            shared: controller.execution.shared.clone(),
+            policy_revision: "fixture".into(),
+            input_request: None,
+        };
+        // A display-only prompt: no attempt stands behind it.
+        let detail = json!({ "params": params });
+        assert!(host
+            .poll_native(kind, Some(&request), || Ok(detail))?
+            .is_none());
+        let snapshot = controller.snapshot()?;
+        let id = snapshot.pending.unwrap().id;
+        let answer = |content| Action::RespondElicitation {
             session: snapshot.session.clone(),
             revision: snapshot.revision,
             request_id: id,
-            accept: true
-        })
-        .is_err());
-    controller.apply(Action::RespondElicitation {
-        session: snapshot.session.clone(),
-        revision: snapshot.revision,
-        request_id: id,
-        decision: ElicitationDecision::Accept,
-        content: Some(json!({"choice":"b"})),
-    })?;
-    assert!(controller
-        .apply(Action::RespondElicitation {
-            session: snapshot.session,
-            revision: snapshot.revision,
-            request_id: id,
             decision: ElicitationDecision::Accept,
-            content: Some(json!({"choice":"a"}))
-        })
-        .is_err());
-    assert_eq!(
-        host.poll_native(request.kind(), Some(&request), || unreachable!())?,
-        Some(ApprovalResponse {
-            decision: ApprovalDecision::Approve,
-            content: Some(json!({"choice":"b"})),
-            answered: None,
-        })
-    );
-    assert!(controller.snapshot()?.pending.is_none());
+            content: Some(content),
+        };
+        for content in invalid {
+            assert!(controller.apply(answer(content)).is_err(), "{kind}");
+            assert_eq!(controller.snapshot()?.pending.unwrap().id, id);
+        }
+        // An old approve button cannot silently satisfy a required field.
+        assert!(
+            controller
+                .apply(Action::Respond {
+                    session: snapshot.session.clone(),
+                    revision: snapshot.revision,
+                    request_id: id,
+                    accept: true
+                })
+                .is_err(),
+            "{kind}"
+        );
+        controller.apply(answer(valid.clone()))?;
+        assert!(controller.apply(answer(stale)).is_err(), "{kind}");
+        assert_eq!(
+            host.poll_native(kind, Some(&request), || unreachable!())?,
+            Some(ApprovalResponse {
+                decision: ApprovalDecision::Approve,
+                content: Some(valid),
+                answered: None,
+            })
+        );
+        assert!(controller.snapshot()?.pending.is_none());
+    }
     Ok(())
 }
 

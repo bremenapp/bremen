@@ -1,7 +1,7 @@
 //! Whether one call may run now, from trusted settings and fresh usage. A saved
 //! limit sets its window's cap and freshness; a Claude window without one does
 //! not count. Without any counted observation, admission stops.
-use crate::providers::Provider;
+use crate::providers::{Provider, UnlistedQuotaWindows};
 use crate::{Assignment, Billing, ModelId};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -208,9 +208,9 @@ pub fn authorize(
         !assignment.writes_workspace || rule.allow_workspace_write,
         "workspace writes are not allowed"
     );
-    let provider = Provider::for_model(model);
+    let unlisted = Provider::for_model(model).map(|p| p.properties().unlisted_quota_windows);
     ensure!(
-        !rule.limits.is_empty() || provider == Some(Provider::Codex),
+        !rule.limits.is_empty() || unlisted == Some(UnlistedQuotaWindows::EnforceAtFullUse),
         "quota windows are unavailable"
     );
     let mut names = HashSet::new();
@@ -243,11 +243,11 @@ pub fn authorize(
             .find(|limit| limit.window == bucket.window);
         let (max_age_ms, ceiling) = match limit {
             Some(limit) => (limit.max_age_ms, limit.ceiling(value.resets_ms)),
-            // Codex's primary and secondary periods are actual provider limits.
-            None if provider == Some(Provider::Codex) => (DEFAULT_QUOTA_MAX_AGE_MS, 100.0),
-            // Claude's parser keeps unverified model scopes out of observations.
-            None if provider == Some(Provider::Claude) => continue,
-            None => anyhow::bail!("The usage policy needs refreshing"),
+            None => match unlisted {
+                Some(UnlistedQuotaWindows::EnforceAtFullUse) => (DEFAULT_QUOTA_MAX_AGE_MS, 100.0),
+                Some(UnlistedQuotaWindows::Skip) => continue,
+                None => anyhow::bail!("The usage policy needs refreshing"),
+            },
         };
         ensure!(
             observed_names.insert(&bucket.window),
@@ -368,6 +368,88 @@ mod tests {
             }
             assignment.selection.as_mut().unwrap().preferences.speed = crate::Speed::Standard;
             assert!(super::authorize(&policy, &assignment, &[observation], 2000).is_ok());
+        }
+    }
+
+    #[test]
+    fn unlisted_windows_follow_the_provider() {
+        for provider in [Provider::Codex, Provider::Claude] {
+            let (vendor, product) = provider.identity();
+            let model = ModelId {
+                provider: vendor.into(),
+                product: product.into(),
+                account: "a".into(),
+                model: "m".into(),
+            };
+            let assignment = Assignment {
+                model: model.clone(),
+                role: "work".into(),
+                crew: None,
+                purpose: None,
+                billing: Billing::Subscription,
+                writes_workspace: false,
+                selection: Some(ExecutionSelection {
+                    preferences: ExecutionPreferences {
+                        model: Preference::Fixed(model.clone()),
+                        effort: Preference::Fixed(crate::Effort::ModelDefined),
+                        speed: crate::Speed::Standard,
+                    },
+                    effort: crate::Effort::ModelDefined,
+                    reason: "test".into(),
+                }),
+            };
+            let observe = |window: &str, used_percent| QuotaObservation {
+                bucket: Bucket {
+                    provider: vendor.into(),
+                    product: product.into(),
+                    account: "a".into(),
+                    window: window.into(),
+                },
+                used_percent,
+                observed_ms: 1000,
+                resets_ms: 9000,
+                window_not_started: false,
+            };
+            let policy = |limits| Policy {
+                revision: "r".into(),
+                models: vec![ModelPolicy {
+                    model: model.clone(),
+                    allow_workspace_write: false,
+                    limits,
+                }],
+            };
+            let listed = || QuotaLimit {
+                continue_until_reset: None,
+                window: "listed".into(),
+                max_percent: 90.,
+                max_age_ms: 60000,
+            };
+            let spent = [observe("listed", 10.), observe("unlisted", 100.)];
+            let without_limits = authorize(
+                &policy(vec![]),
+                &assignment,
+                &[observe("unlisted", 10.)],
+                2000,
+            );
+            let spent_unlisted = authorize(&policy(vec![listed()]), &assignment, &spent, 2000);
+            match provider {
+                // Codex enforces every reported window at 100%.
+                Provider::Codex => {
+                    assert!(without_limits.is_ok());
+                    assert!(spent_unlisted
+                        .unwrap_err()
+                        .downcast_ref::<QuotaLimitReached>()
+                        .is_some_and(|reached| reached.window == "unlisted"));
+                }
+                // Claude counts only windows a saved limit names.
+                Provider::Claude => {
+                    assert!(without_limits
+                        .unwrap_err()
+                        .to_string()
+                        .contains("quota windows are unavailable"));
+                    assert!(spent_unlisted.is_ok());
+                }
+            }
         }
     }
 

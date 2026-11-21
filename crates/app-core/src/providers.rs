@@ -26,6 +26,7 @@ use crate::{ProviderUsage, QuotaObservation, UsageWindow};
 use anyhow::Result;
 pub use inheritance::{InheritanceItem, InheritanceState};
 pub use properties::ProviderProperties;
+pub(crate) use properties::UnlistedQuotaWindows;
 use serde::{Deserialize, Serialize};
 pub(crate) use state::{
     conversation_identity, conversation_matches, conversation_target, saved_usage, State,
