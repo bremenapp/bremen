@@ -344,6 +344,7 @@ impl ClaudeQuota {
     /// until new evidence replaces it. Exhaustion holds until its reset, so a
     /// cached read cannot restart work Claude just refused, unless the read
     /// shows that window replaced by a new one (a plan change resets usage).
+    /// An exhaustion with no spent window holds until its recorded expiry.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         let mut rejection_expiry = self.rejection_expiry();
         if let Some(old) = previous {
@@ -362,24 +363,28 @@ impl ClaudeQuota {
                 old.display_windows.clone(),
                 &old.observations,
             );
-            if old.rejection_expiry().is_some_and(|end| end > now) {
-                // Each spent window holds until it resets or this read shows a
-                // new window in its place below the limit.
-                let spent: Vec<_> = old
+            if let Some(expires) = old.rejection_expiry().filter(|end| *end > now) {
+                let full: Vec<_> = old
                     .observations
                     .iter()
+                    .filter(|o| o.used_percent == 100.0)
+                    .collect();
+                // Each spent window holds until it resets or this read shows a
+                // new window in its place below the limit.
+                let spent: Vec<_> = full
+                    .iter()
                     .filter(|exhausted| {
-                        exhausted.used_percent == 100.0
-                            && exhausted.resets_ms > now
+                        exhausted.resets_ms > now
                             && !self.observations.iter().any(|o| {
                                 o.bucket == exhausted.bucket
                                     && o.resets_ms.abs_diff(exhausted.resets_ms) > 1000
                                     && o.used_percent < 100.0
                             })
                     })
-                    .cloned()
+                    .map(|o| (*o).clone())
                     .collect();
-                if let Some(until) = spent.iter().map(|o| o.resets_ms).max() {
+                if full.is_empty() || !spent.is_empty() {
+                    let until = spent.iter().map(|o| o.resets_ms).max().unwrap_or(expires);
                     if !self.blocked {
                         self.exhaustion_only = true;
                         self.block_reason = old.block_reason.clone();
