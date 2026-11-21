@@ -757,7 +757,12 @@ impl<H: Host> Runner<'_, H> {
         approvals: bool,
     ) -> Result<Polled> {
         let id = live.attempt.id;
-        if (!live.stopping || live.question.is_some()) && self.host.cancelled(Active::Model(id))? {
+        // The host reports a stop of the whole task. Stopping one role call
+        // is saved on its attempt; `Fallback` stops interrupt on their own.
+        if (!live.stopping || live.question.is_some())
+            && (self.host.cancelled(Active::Model(id))?
+                || store.attempt(id)?.stop_requested == Some(Outcome::Cancelled))
+        {
             live.question = None;
             live.session.interrupt(store)?;
             live.stopping = true;

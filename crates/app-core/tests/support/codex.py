@@ -336,6 +336,13 @@ def native_work(plan):
     if plan.get('wait_before_complete'):
         (root/'turn-ready').touch()
         while not (root/'turn-release').exists(): time.sleep(.002)
+    if plan.get('sleep'):
+        # The model waits in clock.sleep, as after request_user_input_async.
+        # Codex 0.169.0 ends the turn on turn/interrupt and never completes
+        # this item; the turn stays active until then.
+        notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'sleep','id':'sleep-'+turn,'durationMs':60000}})
+        (root/'sleeping').touch()
+        return
     if 'calls' in plan:
         crew_pending=list(plan['calls']);next_crew_call();return
     if plan.get('finish'):
@@ -631,7 +638,7 @@ for line in sys.stdin:
         db = sqlite3.connect('file:'+os.path.realpath(root/'tasks.sqlite')+'?mode=ro', uri=True)
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
-        if mode() == 'quota-completed': reply(i,{}); continue
+        if mode() == 'quota-completed' or (root/'ignore-interrupt').exists(): reply(i,{}); continue
         if mode() == 'terminal-interrupt-race':
             send({'id':i,'error':{'code':-32600,'message':'no active turn to interrupt'}}); continue
         if detached_workers:
