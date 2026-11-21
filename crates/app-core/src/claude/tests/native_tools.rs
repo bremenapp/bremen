@@ -26,6 +26,14 @@ fn launch_args(p: &Project) -> Vec<String> {
     serde_json::from_slice(&fs::read(p.root.path().join("launch-args")).unwrap()).unwrap()
 }
 
+fn launch_env(p: &Project) -> Vec<serde_json::Value> {
+    fs::read_to_string(p.root.path().join("launch-env"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 fn disallowed_arg(p: &Project) -> Option<String> {
     launch_args(p)
         .windows(2)
@@ -152,6 +160,33 @@ fn task_roles_reject_unapplied_tool_rules_before_input_including_on_resume() {
             assert_eq!(saved.turns_started, 0);
         }
     }
+}
+
+#[test]
+fn a_resumed_session_keeps_its_runtime_directory() {
+    // Claude Code lists the runtime directory in its sandbox notice and sends
+    // the whole notice again when a resumed session's directory differs.
+    let mut p = role_attempt(true);
+    let mut session = connect(&mut p);
+    finish_native_turn(&mut p, &mut session);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    drop(session);
+    let directories: Vec<_> = launch_env(&p)
+        .iter()
+        .map(|env| env["CLAUDE_CODE_TMPDIR"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(directories.len(), 2, "{directories:?}");
+    assert_eq!(directories[0], directories[1]);
+    assert!(!Path::new(&directories[1]).exists());
+}
+
+#[test]
+fn a_taken_runtime_directory_name_falls_back_to_a_random_one() {
+    let session = format!("fallback-{}", std::process::id());
+    let first = claude::claude_attempt::runtime_directory(&session).unwrap();
+    let second = claude::claude_attempt::runtime_directory(&session).unwrap();
+    assert_ne!(first.path(), second.path());
+    assert!(first.path().is_dir() && second.path().is_dir());
 }
 
 #[test]
