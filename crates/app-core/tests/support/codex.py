@@ -556,6 +556,10 @@ for line in sys.stdin:
             if mode() == 'truncated-eof': print('{"method":', end='', flush=True)
             sys.exit(0)
         if mode() == 'start-reply-first': continue
+        if mode() == 'long-answer':
+            usage(count*100)
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':'a'*(100*1024),'phase':'final_answer'}})
+            complete('completed'); continue
         if mode() == 'terminal-interrupt-race': complete('completed'); continue
         if mode() == 'crew-tools':
             import crew_fixture

@@ -162,9 +162,13 @@ fn user_temporary_directory() -> Option<PathBuf> {
 
 /// GUI launches may omit the selected Node installation from PATH. Keep the
 /// launcher's own runtime available to both metadata and execution
-/// subprocesses. Every CLI also gets the resolved [`temporary_directory`].
+/// subprocesses. Every CLI also gets the resolved [`temporary_directory`] and,
+/// when the app has none, a UTF-8 character locale.
 pub(crate) fn command(executable: &Path) -> Result<ProcessCommand> {
     let mut command = ProcessCommand::new(executable.into());
+    if let Some((name, value)) = crate::login_shell::character_locale() {
+        command.env.insert(name.into(), value.into());
+    }
     command.env.insert(
         "TMPDIR".into(),
         temporary_directory(std::env::var_os("TMPDIR").as_deref()).into(),
