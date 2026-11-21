@@ -304,6 +304,27 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_heredoc_fix_shows_the_test_after_it() {
+        // A Codex fix recorded in a measurement run; its first line alone hid the test.
+        let command = r#"/bin/zsh -lc "python - <<'PY'
+p='cart.py'
+s=open(p).read().replace('subtotal = sum(item[\"price\"] for item in items)','subtotal = sum(item[\"price\"] * item[\"quantity\"] for item in items)')
+open(p,'w').write(s)
+PY
+python -m unittest -v""#;
+        let line = summary(command);
+        assert!(line.len() <= LIMIT, "{}", line.len());
+        assert!(
+            line.starts_with("python - <<'PY'; p='cart.py'; s=open(p)"),
+            "{line}"
+        );
+        assert!(
+            line.ends_with("; open(p,'w').write(s); python -m unittest -v"),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn a_long_heredoc_keeps_the_commands_after_it() {
         let body = "text = text.replace(\"old\", \"new\")\n".repeat(8);
         let line = summary(&format!(
