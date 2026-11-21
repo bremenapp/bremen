@@ -15,12 +15,12 @@ import type {
 import { effortForModel } from "./effort";
 import { sameModel } from "./format";
 import {
-  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, showFailure,
+  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
 import { newPanel, type Panel, type PanelState } from "./pane";
 import { sameJSON, Store } from "./store";
-import { FOLLOWING, ThreadStore, type ReadingPlace } from "./thread";
+import { appliedRewind, FOLLOWING, ThreadStore, type ReadingPlace } from "./thread";
 
 export interface TaskState {
   // The task view in the core is open and current.
@@ -42,6 +42,9 @@ export interface TaskState {
   // chapter ends or the task opens, not on every poll.
   readonly workspace: WorkspaceLocation | null;
   readonly workspaceRestore: WorkspaceRestoreStatus | null;
+  // Turns whose first run saved no start snapshot, by that run: found when the
+  // user asked to rewind one, so its button is not offered again.
+  readonly snapshotless: readonly number[];
   // Problems Review calls found, oldest first; the same array while unchanged.
   readonly blockingProblems: readonly BlockingProblem[];
   readonly changes: WorkspaceChanges | null;
@@ -109,7 +112,7 @@ export class TaskView {
     });
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
-      workspace: null, workspaceRestore: null, blockingProblems: [], changes: null, changesError: null, taskCrew: null, taskPlan: null,
+      workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, taskPlan: null,
       draft: app.savedDraft(id), attachments: app.savedAttachments(id), chatSettings: null, servers: [],
     });
   }
@@ -853,23 +856,71 @@ export class TaskView {
   rewindFiles(attempt: number, role: string, checkpoint: number): void {
     this.restoreFiles(attempt, role, checkpoint, null);
   }
+  // One role working alone has no call to open, so its turn rewinds from the
+  // turn's first run.
+  rewindTurn(attempt: number, role: string): void {
+    this.restoreFrom(attempt, role, null);
+  }
+  // Whether that turn offers the rewind. Not while the files already stand
+  // where it would put them: a second rewind there would replace the first
+  // one's Undo with a backup of the rewound files.
+  rewindsTurn(attempt: number, state = this.s): boolean {
+    const status = state.workspaceRestore;
+    const standsThere = !!status && !status.execution_started && appliedRewind(status)?.attempt === attempt;
+    return !standsThere && !state.snapshotless.includes(attempt);
+  }
+  // Why the user rewound: an ordinary message, like diff comments, that the
+  // core hands the Lead together with its notice of the rewind. A rewind that
+  // took and no run has followed takes one reason: `rewindToExplain` is that
+  // rewind for as long as it does, so a reason being written stays through a
+  // busy or disconnected moment, and `canExplainRewind` says whether it can go now.
+  rewindToExplain(state = this.s): WorkspaceRestoreStatus | null {
+    const status = this.workspaceRestoreNotice(state);
+    return status !== null && !restoreFailed(status) && status.checkpoint.workspace_snapshot?.phase === "restore"
+      && status.checkpoint.id !== this.app.explainedRewind(this.id) ? status : null;
+  }
+  canExplainRewind(state = this.s): boolean {
+    return this.rewindToExplain(state) !== null && this.canSendReview(state);
+  }
+  explainRewind(reason: string, sent: () => void): void {
+    const status = this.rewindToExplain();
+    if (!status || !this.canExplainRewind()) return;
+    this.sendReview(rewindReasonMessage(status, reason, this.app.isAlone(this.id)), () => {
+      this.app.rewindExplained(this.id, status.checkpoint.id);
+      sent();
+    });
+  }
   recoverFiles(): void {
     const failure = this.rewindFailure;
-    const control = this.s.control;
-    if (failure) {
-      // A rejection before a durable receipt needs fresh optimistic-lock tokens.
-      if (!this.canRestoreFiles() || !control) return;
-      this.submit(requests.attemptSnapshots(this.id, control.session, failure.attempt), {}, (value) => {
-        if (value.checkpoint_id != null) this.restoreFiles(failure.attempt, failure.role, value.checkpoint_id, failure.undo);
-      });
-      return;
-    }
+    // A rejection before a durable receipt needs fresh optimistic-lock tokens.
+    if (failure) return this.restoreFrom(failure.attempt, failure.role, failure.undo);
     const status = this.s.workspaceRestore;
     const restore = status?.checkpoint.workspace_snapshot?.restore;
     if (status && restore && restoreAction(status) !== null) {
       const undo = status.checkpoint.workspace_snapshot?.commit != null ? status.checkpoint.id : (restore.undo_of ?? null);
       this.restoreFiles(restore.attempt_id, status.role, status.checkpoint_id, undo);
     }
+  }
+  // Reads the task's current checkpoint, which the restore must name, then restores.
+  private restoreFrom(attempt: number, role: string, undo: number | null): void {
+    const control = this.s.control;
+    if (!this.canRestoreFiles() || !control) return;
+    this.submit(requests.attemptSnapshots(this.id, control.session, attempt), {}, (value) => {
+      // Only a saved start can be rewound to, and the core would refuse every
+      // try: say why once instead of a line that offers to try again. An undo
+      // goes back to its own backup and needs no start.
+      const start = value.start?.workspace_snapshot;
+      if (undo === null && start?.commit == null) {
+        this.rewindFailure = null;
+        const point = this.app.isAlone(this.id) ? "turn" : "call";
+        this.set({
+          snapshotless: [...this.s.snapshotless, attempt],
+          error: `Can't rewind files to before this ${point}: ${start?.error ?? "Bremen saved no snapshot before it started."}`,
+        });
+        return;
+      }
+      if (value.checkpoint_id != null) this.restoreFiles(attempt, role, value.checkpoint_id, undo);
+    });
   }
   private restoreFiles(attempt: number, role: string, checkpoint: number, undo: number | null): void {
     const control = this.s.control;
