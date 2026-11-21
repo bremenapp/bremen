@@ -28,7 +28,17 @@ pub fn check() -> CommandRequest {
         directory: ".".into(),
     }
 }
+/// A point inside a run where a test acts as the app's other threads would.
+pub enum Moment {
+    /// A run is being prepared and no execution exists for it yet.
+    Preparing,
+    /// A role call was admitted.
+    RoleAssigned,
+    /// The core asks whether the user stopped, once per poll of an execution.
+    Poll,
+}
 pub struct Host {
+    pub watch: Option<Box<dyn FnMut(Moment)>>,
     pub allow: bool,
     pub allow_children: bool,
     pub native_command: Option<String>,
@@ -60,6 +70,7 @@ pub struct Host {
 impl Host {
     pub fn new() -> Self {
         Self {
+            watch: None,
             allow: true,
             allow_children: false,
             native_command: None,
@@ -110,6 +121,13 @@ impl flow::Host for Host {
     }
     fn activity(&mut self, activity: flow::Activity<'_>) {
         use flow::{Activity, ProviderEvent};
+        if let Some(watch) = self.watch.as_mut() {
+            match &activity {
+                Activity::Preparing { .. } => watch(Moment::Preparing),
+                Activity::Assigned(a) if a.parent_attempt.is_some() => watch(Moment::RoleAssigned),
+                _ => {}
+            }
+        }
         if let Activity::Preparing { task_id, .. } = &activity {
             if let Some(path) = self.queue_before_lead.take() {
                 queue_lead_message(&path, *task_id, "lead-before-start");
@@ -256,6 +274,9 @@ impl flow::Host for Host {
             detail: "this protocol peer runs only the fixture's fixed local subprocesses, which create no detached or remote work".into() }))
     }
     fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
+        if let Some(watch) = self.watch.as_mut() {
+            watch(Moment::Poll);
+        }
         let stopped = self
             .stop
             .as_ref()

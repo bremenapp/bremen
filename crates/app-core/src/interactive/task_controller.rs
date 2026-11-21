@@ -497,7 +497,7 @@ impl TaskController {
                     .into(),
                 )
             } else if flow.workspace_conflict.is_some() {
-                Some("Files changed outside the saved work. Review them and choose Use current files.".into())
+                Some(flow::storage::WORKSPACE_CHANGED.into())
             } else {
                 state.status.clone().or_else(|| match task.state {
                     TaskState::Blocked => Some("Confirm that file writes have stopped".into()),
@@ -877,16 +877,33 @@ impl TaskController {
             }
             _ => {}
         }
-        if state.running && state.waiting_until.is_some() {
-            if let Action::AnswerLimit {
-                workflow_revision,
-                choice,
-                ..
-            } = action
-            {
-                // Reuse the waiting worker. The durable answer is committed
-                // before it wakes, and core admission still checks every retry.
-                store.answer_limit(self.task_id, workflow_revision, choice)?;
+        if state.running {
+            // The running worker takes these. Each is committed before the
+            // worker wakes, and core admission still checks what it starts.
+            let taken = match &action {
+                // The worker waits for the usage reset.
+                Action::AnswerLimit {
+                    workflow_revision,
+                    choice,
+                    ..
+                } if state.waiting_until.is_some() => {
+                    store.answer_limit(self.task_id, *workflow_revision, choice.clone())?;
+                    true
+                }
+                // Roles still work. The worker reads the approval's message,
+                // as it reads an answer, and starts the Lead's turn.
+                Action::ApproveTeam {
+                    workflow_revision,
+                    team,
+                    ..
+                } if !state.recovering => {
+                    let catalog = self.config.snapshot().catalog;
+                    store.approve_team(self.task_id, *workflow_revision, team, &catalog)?;
+                    true
+                }
+                _ => false,
+            };
+            if taken {
                 state.changed();
                 self.execution.shared.ready.notify_all();
                 return Ok(());

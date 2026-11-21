@@ -19,7 +19,8 @@ use serde_json::json;
 use std::fs;
 use std::process::Command;
 use support::team::{
-    call, evidence, git, request, results, script, setup, start, succeeded, Host, Models, BAD, GOOD,
+    call, evidence, git, request, results, script, setup, start, succeeded, Host, Models, Moment,
+    BAD, GOOD,
 };
 use support::{Project, Provider, PROVIDERS};
 
@@ -1290,6 +1291,220 @@ fn roles_called_together_work_in_parallel_and_the_lead_wakes_once_with_both_repo
     Ok(())
 }
 
+/// One request at a time, as the app's sheet holds it: while one is shown,
+/// another execution's request is refused. The first execution that asks
+/// never gets an answer.
+struct Sheet {
+    host: Host,
+    shown: Option<NativeApproval>,
+    asked: Vec<i64>,
+}
+impl flow::Host for Sheet {
+    fn approval_response(
+        &mut self,
+        request: &NativeApproval,
+    ) -> Result<Option<app_core::providers::ApprovalResponse>> {
+        ensure!(
+            self.shown.as_ref().is_none_or(|shown| shown == request),
+            "This approval request belongs to another execution"
+        );
+        self.shown = Some(request.clone());
+        let attempt = match request {
+            NativeApproval::Codex(r) => r.attempt_id,
+            NativeApproval::Claude(r) => r.attempt_id,
+        };
+        if !self.asked.contains(&attempt) {
+            self.asked.push(attempt);
+        }
+        Ok((self.asked[0] != attempt).then(|| codex::ApprovalDecision::Approve.into()))
+    }
+    fn approval_resolved(&mut self, request: &NativeApproval) -> Result<()> {
+        if self.shown.as_ref() == Some(request) {
+            self.shown = None;
+        }
+        Ok(())
+    }
+    fn activity(&mut self, activity: flow::Activity<'_>) {
+        self.host.activity(activity);
+    }
+    fn command_permission(
+        &mut self,
+        request: &CommandRequest,
+    ) -> Result<Option<CommandPermission>> {
+        self.host.command_permission(request)
+    }
+    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
+        self.host.command_stop(command)
+    }
+    fn agent_stop(
+        &mut self,
+        attempt: &Attempt,
+        turn_id: &str,
+        tools: &[AgentToolRun],
+    ) -> Result<Option<AgentStop>> {
+        self.host.agent_stop(attempt, turn_id, tools)
+    }
+    fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
+        self.host.cancelled(active)
+    }
+}
+
+#[test]
+fn a_role_that_dies_with_its_request_shown_leaves_the_other_role_working() -> Result<()> {
+    let which = Provider::Claude;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[
+                {"calls":[call(&p,"implementation","work"),call(&p,"verification","read_only")],
+                    "text":"Both roles are on it"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final plain response"}
+            ],
+            // Its CLI exits while the request waits and never cancels it.
+            "implementation":[{"write":{"path":"a.txt","content":"x"},"text":"Unused",
+                "exit_during_approval":0.6}],
+            "verification":[{"command":"printf ok","text":"Verification findings","delay":1.5}]
+        }),
+    )?;
+    let mut sheet = Sheet {
+        host: Host::new(),
+        shown: None,
+        asked: Vec::new(),
+    };
+    let status = models.advance(&mut p, &mut sheet)?;
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(saved.calls.len(), 2);
+    assert_eq!(
+        sheet.asked,
+        [saved.calls[0].attempt_id, saved.calls[1].attempt_id],
+        "Both roles asked, the one that died first"
+    );
+    assert!(
+        saved.calls[0]
+            .report
+            .as_deref()
+            .is_some_and(|report| report.starts_with("Role failed")),
+        "{:?}",
+        saved.calls[0].report
+    );
+    assert_eq!(
+        saved.calls[1].report.as_deref(),
+        Some("Verification findings"),
+        "The other role's request was answered"
+    );
+    assert!(sheet.shown.is_none());
+    // The role that died left nothing in the workspace: the process the scan
+    // sees there is the other role, which this app still runs.
+    assert_eq!(status, flow::Status::Completed);
+    assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
+        .attempt
+        .stop
+        .as_ref()
+        .is_some_and(StopEvidence::confirmed)));
+    Ok(())
+}
+
+#[test]
+fn a_stop_while_the_lead_is_prepared_ends_as_stopped_not_as_an_error() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[{"calls":[{"name":"team_finish","arguments":{}}],"text":"Unused"}]}),
+        )?;
+        // The app saves the Stop from its own connection before any
+        // execution exists, so it stops nothing and marks the task itself.
+        let (db, task) = (p.db.clone(), p.task.id);
+        let mut host = Host::new();
+        host.watch = Some(Box::new(move |moment| {
+            if matches!(moment, Moment::Preparing) {
+                let mut app = app_core::Store::open(&db).unwrap();
+                if app.task(task).unwrap().state != TaskState::Interrupted {
+                    app.cancel_task(task).unwrap();
+                }
+            }
+        }));
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Interrupted,
+            "{which:?}"
+        );
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+        assert_eq!(p.store.lead_stop_reason(p.task.id)?, None, "{which:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_save_while_a_role_works_lets_the_role_end_with_its_stop_confirmed() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{"calls":[call(&p,"implementation","work")],"text":"Role is on it"}],
+                "implementation":[{"write":{"path":"made.txt","content":"done"},
+                    "text":"Implementation report","delay":0.5}]
+            }),
+        )?;
+        // From here every save of the worker's copy fails as changed.
+        let (db, task) = (p.db.clone(), p.task.id);
+        let mut host = Host::new();
+        host.watch = Some(Box::new(move |moment| {
+            if matches!(moment, Moment::RoleAssigned) {
+                rusqlite::Connection::open(&db)
+                    .unwrap()
+                    .execute(
+                        "UPDATE orchestrations SET revision=revision+1 WHERE task_id=?1",
+                        [task],
+                    )
+                    .unwrap();
+            }
+        }));
+        let failed = models.advance(&mut p, &mut host);
+        assert!(
+            !matches!(failed, Ok(flow::Status::Completed)),
+            "{which:?}: {failed:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let role = report
+            .attempts
+            .iter()
+            .find(|a| a.attempt.parent_attempt.is_some())
+            .unwrap();
+        assert_eq!(
+            role.attempt.outcome,
+            Some(app_core::Outcome::Succeeded),
+            "{which:?}: the role was killed with the failed step"
+        );
+        assert!(role
+            .attempt
+            .stop
+            .as_ref()
+            .is_some_and(StopEvidence::confirmed));
+        assert_eq!(fs::read_to_string(p.workspace.join("made.txt"))?, "done");
+        assert_ne!(
+            p.store.task(p.task.id)?.state,
+            TaskState::Blocked,
+            "{which:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn work_calls_queue_behind_the_running_writer_in_call_order() -> Result<()> {
     for which in PROVIDERS {
@@ -2001,6 +2216,69 @@ fn direct_messages_continue_the_call_and_wait_for_the_lead() -> Result<()> {
             "The Lead receives the conversation once: {which:?}"
         );
         assert!(flow::direct_exchanges(&p.store.workflow(p.task.id)?.unwrap()).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn two_direct_messages_sent_together_each_get_their_own_answer() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead finished"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead applied it"}],
+                "implementation":[
+                    {"text":"Original role report"},
+                    {"text":"First answer","record_input":true},
+                    {"text":"Second answer","record_input":true}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let original = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
+        p.store
+            .send_message_to(p.task.id, "first", "Use ink", original)?;
+        p.store
+            .send_message_to(p.task.id, "second", "Then add a border", original)?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        assert_eq!(p.store.pending_messages(p.task.id)?, 0, "{which:?}");
+        let page = p.store.thread_open(p.task.id, 100)?;
+        let replies = &role_branch(&page, original).unwrap().replies;
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| r.question.as_str())
+                .collect::<Vec<_>>(),
+            ["Use ink", "Then add a border"],
+            "{which:?}"
+        );
+        let answers = serde_json::to_string(replies)?;
+        assert!(
+            answers.contains("First answer") && answers.contains("Second answer"),
+            "Each message gets its own turn: {which:?}: {answers}"
+        );
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Use ink") && inputs.contains("Then add a border"),
+            "{which:?}: {inputs}"
+        );
     }
     Ok(())
 }
@@ -3278,5 +3556,166 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
         .unwrap()
         .iter()
         .any(|m| m["role_id"] == design.id));
+    Ok(())
+}
+
+#[test]
+fn an_addition_approved_while_a_role_works_starts_the_lead_beside_it() -> Result<()> {
+    approve_addition_while_coding_works(false)
+}
+
+#[test]
+fn a_stop_right_after_an_addition_is_approved_keeps_the_team_for_resume() -> Result<()> {
+    approve_addition_while_coding_works(true)
+}
+
+/// The Lead proposes Design while Coding works and the user approves at once.
+/// With `stop`, the user also stops the task before the worker has read the
+/// approval, then resumes it.
+fn approve_addition_while_coding_works(stop: bool) -> Result<()> {
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let model = models.catalog[0].model.clone();
+    let effort = Effort::Level("high".into());
+    for role in p.store.roles()? {
+        let mut definition = role.definition;
+        definition.model = Some(model.clone());
+        definition.effort = Some(effort.clone());
+        p.store
+            .update_role(role.reference, definition, &models.catalog)?;
+    }
+    let design = p
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Design")
+        .unwrap()
+        .reference;
+    let saved = p
+        .store
+        .saved_crews()?
+        .into_iter()
+        .find(|c| c.config.name == "Bug fix")
+        .unwrap();
+    let workspace = p.root.path().join("saved");
+    fs::create_dir(&workspace)?;
+    p.task = p.store.create_task_with_crew(
+        "Fix the cart, and the empty state looks off too",
+        &workspace,
+        &app_core::CrewSelection::Saved {
+            crew: saved.reference,
+        },
+    )?;
+    p.workspace = workspace;
+    let crew = p.store.task_crew_revision(p.task.id)?;
+    let lead_id = crew.config.orchestrator.clone().unwrap();
+    let coding_id = crew
+        .config
+        .roles
+        .iter()
+        .find(|r| r.name == "Coding")
+        .unwrap()
+        .id
+        .clone();
+    p.store.start_workflow(
+        p.task.id,
+        flow::ModelRequest::configured(&crew, &lead_id, None, "Go".into(), "User request".into())?,
+    )?;
+    let team_call = |role: &str, purpose: &str| json!({"name":"team_call","arguments":{"role":role,"instructions":"Do your part","purpose":purpose}});
+    script(
+        &p,
+        which,
+        json!({
+            lead_id.clone(): [
+                {"calls":[team_call("Coding","work"),
+                    {"name":"team_propose","arguments":{"roles":[{"role_id":design.id,"reason":"The empty state needs design"}]}}],
+                    "text":"Proposed"},
+                {"calls":[team_call("Design","read_only")],"record_input":true,"text":"Designing"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
+            ],
+            coding_id.clone(): [{"text":"Coded","delay":3}],
+            format!("role-{}", design.id): [{"text":"Designed"}]
+        }),
+    )?;
+    // The user approves from the app's own connection once the proposal
+    // shows, while Coding still works.
+    let approved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (db, task, catalog) = (p.db.clone(), p.task.id, models.catalog.clone());
+    let approval: flow::TeamApproval = serde_json::from_value(json!({"roles":[
+        {"proposed":0,"model":model,"effort":effort}]}))?;
+    let mut host = Host::new();
+    let seen = approved.clone();
+    host.watch = Some(Box::new(move |moment| {
+        if !matches!(moment, Moment::Poll) || matches!(*seen.borrow(), Some(Ok(_))) {
+            return;
+        }
+        let mut app = app_core::Store::open(&db).unwrap();
+        let saved = app.workflow(task).unwrap().unwrap();
+        if saved.team_proposal.is_some() && app.pending_messages(task).unwrap() == 0 {
+            let state = app.task(task).unwrap().state;
+            let result = app
+                .approve_team(task, saved.revision, &approval, &catalog)
+                .map(|()| state)
+                .map_err(|error| format!("{error:#}"));
+            if stop && result.is_ok() {
+                app.cancel_task(task).unwrap();
+            }
+            *seen.borrow_mut() = Some(result);
+        }
+    }));
+    let status = models.advance(&mut p, &mut host)?;
+    assert_eq!(
+        *approved.borrow(),
+        Some(Ok(TaskState::Running)),
+        "The proposal can be approved while the role works"
+    );
+    let inputs = |p: &Project| evidence(p, which, "crew-inputs");
+    if stop {
+        // The Stop cancelled the approval's message with the roles. The task
+        // keeps the approved team, and the resumed Lead starts under it.
+        assert_eq!(status, flow::Status::Interrupted);
+        let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+        p.store.resume_workflow(p.task.id, revision)?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let inputs = inputs(&p)?;
+        assert!(
+            inputs.contains("Team roster") && inputs.contains("Design"),
+            "{inputs}"
+        );
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        assert_eq!(Some(saved.crew), p.store.task(p.task.id)?.crew);
+        return Ok(());
+    }
+    assert_eq!(status, flow::Status::Completed);
+    let inputs = inputs(&p)?;
+    assert!(
+        inputs.contains("Added to the team: Design") && inputs.contains("Team roster"),
+        "{inputs}"
+    );
+    let report = p.store.report(p.task.id)?;
+    let ended = |role: &str| {
+        report
+            .attempts
+            .iter()
+            .find(|a| a.attempt.assignment.role == role)
+            .and_then(|a| a.attempt.ended_ms)
+            .unwrap()
+    };
+    let second_lead = report
+        .attempts
+        .iter()
+        .filter(|a| a.attempt.assignment.role == lead_id)
+        .nth(1)
+        .unwrap();
+    assert!(
+        second_lead.attempt.started_ms < ended(&coding_id),
+        "The Lead read the approval beside the working role"
+    );
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(Some(saved.crew), p.store.task(p.task.id)?.crew);
     Ok(())
 }

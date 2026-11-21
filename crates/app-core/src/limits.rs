@@ -254,7 +254,7 @@ pub(crate) fn answer_in(
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
         LimitChoice::Stop => {
-            saved.active = Some(flow::ActiveStep::Cancelled);
+            saved.stop();
             store::state(db, task_id, TaskState::Interrupted)?;
             crate::messages::cancel_outstanding(db, task_id)?;
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;

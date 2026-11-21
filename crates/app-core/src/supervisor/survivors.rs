@@ -6,7 +6,14 @@
 //! such a candidate. Processes started earlier, such as the user's own shell or
 //! editor in a current-folder task, are not, and neither is the app itself.
 //! A process that writes only outside the workspace is not seen here.
-use super::{list_pids, observe};
+//!
+//! What still descends from this app is not a candidate either: the task's
+//! other running executions, the user's terminal and their children. A
+//! process the stopped run started cannot be among them. Its ancestors were
+//! that run's own processes, and when one of those exits the kernel hands its
+//! children to launchd, so the path from such a process up to this app ended
+//! with the run's leader. Scan only after the run's group has stopped.
+use super::{list_pids, observe, Observed};
 use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::mem::{self, MaybeUninit};
@@ -46,7 +53,7 @@ pub fn scan(workspace: &Path, since_ms: i64) -> Result<Scan> {
     let found = survivors(workspace, since_ms)?;
     Ok(if found.is_empty() {
         Scan::Clear(format!(
-            "After the process group stopped, no process started since {since_ms} had its working directory or an open file under {}. Work outside the workspace and remote provider work are not covered.",
+            "After the process group stopped, no process started since {since_ms}, other than this app's own running executions and terminals, had its working directory or an open file under {}. Work outside the workspace and remote provider work are not covered.",
             workspace.display()
         ))
     } else {
@@ -74,9 +81,8 @@ pub fn survivors(workspace: &Path, since_ms: i64) -> Result<Vec<Survivor>> {
         let Ok(Some(seen)) = observe(pid) else {
             continue;
         };
-        let started_ms = seen.identity.started_seconds as i64 * 1000
-            + seen.identity.started_microseconds as i64 / 1000;
-        if seen.zombie || started_ms < since_ms {
+        let started_ms = started_micros(&seen) / 1000;
+        if seen.zombie || started_ms < since_ms || descends_from(seen, own) {
             continue;
         }
         let Some(path) = used_path(pid, &workspace) else {
@@ -92,6 +98,32 @@ pub fn survivors(workspace: &Path, since_ms: i64) -> Result<Vec<Survivor>> {
         });
     }
     Ok(found)
+}
+
+fn started_micros(seen: &Observed) -> i64 {
+    seen.identity.started_seconds as i64 * 1_000_000 + seen.identity.started_microseconds as i64
+}
+
+/// Whether a chain of live parents leads from this process up to `ancestor`.
+fn descends_from(mut seen: Observed, ancestor: i32) -> bool {
+    // A parent started before its child. A PID reused during the walk fails
+    // that, and the walk then answers no, which keeps the candidate.
+    for _ in 0..64 {
+        if seen.parent == ancestor {
+            return true;
+        }
+        if seen.parent <= 1 {
+            return false;
+        }
+        let Ok(Some(parent)) = observe(seen.parent) else {
+            return false;
+        };
+        if started_micros(&parent) > started_micros(&seen) {
+            return false;
+        }
+        seen = parent;
+    }
+    false
 }
 
 /// The process's working directory, else its first open file, under `root`.
@@ -217,40 +249,85 @@ pub(super) fn executable(pid: i32) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::until;
     use super::*;
+    use crate::store::now;
     use std::process::{Command, Stdio};
 
+    /// A `sleep` in `workspace` whose parent has exited, as a process that
+    /// left a stopped run's group. Killed when dropped.
+    struct Detached(i32);
+    impl Detached {
+        fn start(workspace: &Path) -> Result<Self> {
+            let shell = Command::new("/bin/sh")
+                .args(["-c", "/bin/sleep 30 >/dev/null 2>&1 & echo $!"])
+                .current_dir(workspace)
+                .output()?;
+            let detached = Self(String::from_utf8(shell.stdout)?.trim().parse()?);
+            // The shell forks first; wait until that child has become the sleep.
+            until(|| executable(detached.0).is_some_and(|path| path.ends_with("sleep")));
+            Ok(detached)
+        }
+    }
+    impl Drop for Detached {
+        fn drop(&mut self) {
+            // SAFETY: kill takes no pointers; the PID is the sleep this test started.
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+
     #[test]
-    fn a_process_started_in_the_workspace_after_the_run_is_found_and_an_older_one_is_not(
+    fn a_detached_process_started_in_the_workspace_after_the_run_is_found_and_an_older_one_is_not(
     ) -> Result<()> {
         let workspace = tempfile::tempdir()?;
-        let before = Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(workspace.path())
-            .stdout(Stdio::null())
-            .spawn()?;
+        let before = Detached::start(workspace.path())?;
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_millis() as i64;
-        let mut after = Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(workspace.path())
-            .stdout(Stdio::null())
-            .spawn()?;
+        let since = now()?;
+        let after = Detached::start(workspace.path())?;
         let found = survivors(workspace.path(), since)?;
         let pids: Vec<_> = found.iter().map(|s| s.pid).collect();
-        assert!(pids.contains(&(after.id() as i32)), "{found:?}");
-        assert!(!pids.contains(&(before.id() as i32)), "{found:?}");
-        let survivor = found.iter().find(|s| s.pid == after.id() as i32).unwrap();
+        assert!(pids.contains(&after.0), "{found:?}");
+        assert!(!pids.contains(&before.0), "{found:?}");
+        let survivor = found.iter().find(|s| s.pid == after.0).unwrap();
         assert!(survivor.command.ends_with("sleep"), "{survivor:?}");
         assert!(survivor.path.starts_with(workspace.path().canonicalize()?));
-        after.kill()?;
-        after.wait()?;
-        let mut before = before;
-        before.kill()?;
-        before.wait()?;
+        let pid = after.0;
+        drop(after);
+        until(|| observe(pid).is_ok_and(|seen| seen.is_none_or(|seen| seen.zombie)));
         assert!(survivors(workspace.path(), since)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn what_this_app_still_runs_in_the_workspace_is_not_left_by_a_stopped_run() -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let since = now()?;
+        // Another execution or the user's terminal: a child of this process
+        // that leads its own session, and a job that child started.
+        let mut sibling = Command::new("/usr/bin/python3")
+            .args([
+                "-c",
+                "import os, subprocess, sys, time\nos.setsid()\nsubprocess.Popen(['/bin/sleep', '30'])\nprint('ready', flush=True)\ntime.sleep(30)",
+            ])
+            .current_dir(workspace.path())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut ready = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(sibling.stdout.take().unwrap()),
+            &mut ready,
+        )?;
+        let detached = Detached::start(workspace.path())?;
+        let found = survivors(workspace.path(), since);
+        // SAFETY: kill takes no pointers; the child leads the group this test started.
+        unsafe { libc::kill(-(sibling.id() as i32), libc::SIGKILL) };
+        sibling.wait()?;
+        let found = found?;
+        assert_eq!(
+            found.iter().map(|s| s.pid).collect::<Vec<_>>(),
+            [detached.0],
+            "{found:?}"
+        );
         Ok(())
     }
 }

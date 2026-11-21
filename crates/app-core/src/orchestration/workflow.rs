@@ -217,6 +217,19 @@ impl Workflow {
             super::auto_team::ADD_QUESTION
         }
     }
+    /// Mark the user's Stop of a task in which nothing runs.
+    pub(crate) fn stop(&mut self) {
+        self.active = Some(ActiveStep::Cancelled);
+        self.discard_queued();
+    }
+    /// A full Stop discards the work calls that waited for the writer.
+    /// Returns whether any waited. A saved direct turn stays: the next input
+    /// replaces it, and Resume runs it.
+    pub(super) fn discard_queued(&mut self) -> bool {
+        let waited = !self.queued.is_empty();
+        self.queued.clear();
+        waited
+    }
     /// The open question's detail for the conversation history.
     pub(super) fn question_detail(&self) -> String {
         self.team_proposal.as_ref().map_or_else(
@@ -226,7 +239,7 @@ impl Workflow {
     }
 }
 
-pub(super) fn question_choices_text(options: &[QuestionOption]) -> String {
+pub(crate) fn question_choices_text(options: &[QuestionOption]) -> String {
     options
         .iter()
         .map(|option| format!("- {}: {}", option.label, option.description))
@@ -788,6 +801,7 @@ impl<H: Host> Runner<'_, H> {
         let superseded = if store.attempt(id)?.stop_requested.is_some() {
             Some("The user stopped this run. Do not continue or finish it.")
         } else if live.attempt.parent_attempt.is_none()
+            && live.attempt.question_for.is_none()
             && store.pending_messages(live.attempt.task_id)? != 0
         {
             // The pool decides a finish; any other call waits for the message.
@@ -821,7 +835,8 @@ impl<H: Host> Runner<'_, H> {
         live: &mut Live,
         result: Result<RunResult>,
     ) -> Result<RunResult> {
-        let response = match result {
+        let retired = live.session.retire_approval(self.host);
+        let response = match result.and_then(|response| retired.map(|()| response)) {
             Ok(response) => response,
             Err(error) => return Err(self.abort(store, flow, live, error)),
         };

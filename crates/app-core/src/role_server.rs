@@ -88,7 +88,7 @@ pub(crate) fn listeners(pid: i32) -> Result<Vec<ServerEndpoint>> {
 impl Store {
     /// Live TCP listeners in CLI process groups owned by this task. Detached and
     /// remote processes cannot be attributed and are outside this list.
-    pub fn role_servers(&mut self, task_id: i64) -> Result<Vec<RoleServer>> {
+    pub fn role_servers(&self, task_id: i64) -> Result<Vec<RoleServer>> {
         self.task(task_id)?;
         let ids = {
             let mut q = self.db.prepare("SELECT id FROM attempts WHERE task_id=?1 AND json_extract(data,'$.ended_ms') IS NULL ORDER BY id")?;
