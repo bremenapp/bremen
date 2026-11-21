@@ -586,6 +586,9 @@
 .turn-files { display: flex; gap: 6px; min-width: 0; }
 .turn-file-names { color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-rewound { white-space: nowrap; }
+/* Product decision: a turn's Rewind files is as quiet as the line it ends, and takes ink under the pointer. */
+.turn-rewind { height: 22px; padding: 0 6px; font-size: 12px; font-weight: 500; color: var(--quiet); white-space: nowrap; }
+.turn-rewind:hover, .turn-rewind:focus-visible { color: var(--ink); }
 
 /* A new attachment grows in from where the text would have gone, so a long
    paste that became a file is seen to arrive. */

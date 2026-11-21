@@ -2,6 +2,7 @@
 // projection, retention window or interpretation of provider text lives here.
 // The items are many, so they stay here rather than in the task's store.
 import { capitalized, counted } from "./format";
+import { taskTitle } from "./text";
 import { type ApprovalOutcome, type FileTouch, type ThreadBatch, type ThreadItem, type TrunkBlock, type TrunkBranch, type TrunkItem, type WorkspaceRestoreStatus } from "../native/types";
 
 export interface TrunkEntry {
@@ -249,20 +250,36 @@ function runOf(value: TrunkItem): { attemptID: number; startedMs?: number | null
   return "lead" in value ? value.lead._0 : "branch" in value ? value.branch._0 : null;
 }
 
-// What sits under a finished Lead turn: how long it took, its words as
-// Markdown, the files it changed, and how many of its changed files a rewind
-// took back. A turn runs from a user message to the next. Only facts the core
+// What sits under a finished Lead turn: its first run, how long it took, its
+// words as Markdown, the files it changed, and how many of its changed files a
+// rewind took back. A turn runs from a user message to the next. Only facts the core
 // recorded are used: the time is null unless every Lead and role run in the
 // turn has both its start and its end.
 export interface TurnFacts {
+  // Where one role working alone rewinds the turn's files to: the first run
+  // that started for the turn. A message sent while a run works is kept where
+  // it arrived, so that run's later part shows under it; such a run began an
+  // earlier turn and never counts. Null when no run started for the turn, when
+  // the loaded items do not hold the turn's message, or when earlier items are
+  // not loaded and no run before the message shows which run was in flight.
+  readonly attempt: number | null;
+  // The first line of the message that opened the turn; null without one.
+  readonly asked: string | null;
   readonly ms: number | null;
   readonly markdown: string;
   readonly files: readonly FileTouch[];
   readonly rewound: number;
 }
-export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind: Rewind | null = null): Map<string, TurnFacts> {
+// `partial`: items before the first one given exist but are not loaded.
+export function turnFacts(
+  items: readonly TrunkEntry[], running: boolean, rewind: Rewind | null = null, partial = false,
+): Map<string, TurnFacts> {
   const facts = new Map<string, TurnFacts>();
   let turn: TrunkEntry[] = [];
+  let asked: string | null = null;
+  // The runs shown before the turn's message, and whether they are all known.
+  const earlier = new Set<number>();
+  let known = !partial;
   const close = (finished: boolean) => {
     const last = turn[turn.length - 1];
     const words: string[] = [];
@@ -270,6 +287,8 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
     let end = -Infinity;
     let timed = true;
     let spoke = false;
+    let first: number | null = null;
+    const runs = new Set<number>();
     const files = new Map<string, FileTouch>();
     const taken = new Set<string>();
     for (const entry of turn) {
@@ -280,6 +299,8 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
         words.push(...leadWords(value));
       }
       if (run) {
+        runs.add(run.attemptID);
+        if (asked !== null && known && !earlier.has(run.attemptID)) first ??= run.attemptID;
         if (run.startedMs == null || run.endedMs == null) timed = false;
         else {
           start = Math.min(start, run.startedMs);
@@ -298,16 +319,20 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean, rewind
     }
     if (finished && spoke && last) {
       facts.set(last.id, {
+        attempt: first, asked,
         ms: timed && end >= start ? end - start : null, markdown: words.join("\n\n"), files: [...files.values()],
         // A file an earlier run of the turn changed is still changed.
         rewound: [...taken].filter((path) => !files.has(path)).length,
       });
     }
+    for (const id of runs) earlier.add(id);
+    known ||= runs.size > 0;
     turn = [];
   };
   for (const entry of items) {
     if ("user" in entry.value) {
       close(true);
+      asked = taskTitle(entry.value.user.text);
       continue;
     }
     turn.push(entry);

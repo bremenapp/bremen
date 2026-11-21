@@ -1,21 +1,26 @@
 // The panel on the right: the plan, what changed and the tokens each role used.
 // A changed file opens its diff, or the file itself when it is a page, picture,
-// Markdown or patch.
-import type { ComponentChildren } from "preact";
+// Markdown or patch. A row of the plan and a line of a diff each take comments,
+// which one bar under the Plan and Changes tabs sends to the Lead together.
+import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { basename, dirname } from "../../app/format";
+import { basename, counted, dirname } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
 import { showPaneTab, toggleTerminal, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
-import { removeComments, reviewMessage, reviews, type ReviewBasis } from "../../app/review";
+import {
+  addPlanComment, decisionTarget, editComment, looseLabel, loosePlanComments, removeComments, reviewMessage, reviews, samePlanItem,
+  todoTarget, type PlanTarget, type ReviewBasis,
+} from "../../app/review";
 import { useStore } from "../../app/store";
 import { isViewed, marksFor, setViewed, viewed } from "../../app/viewed";
 import { native } from "../../native/host";
-import type { FileChange, TaskPlanData } from "../../native/types";
+import type { FileChange } from "../../native/types";
 import { DiffView } from "../../ui/DiffView";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { FilePreview } from "../../ui/FilePreview";
+import { CommentCard, CommentEditor } from "../../ui/Comments";
 import { RoleTile } from "../../ui/RoleTile";
 import { Segments } from "../../ui/Segments";
 import { Button, Copyable, CopyButton, Glyph, Icon, Spinner } from "../../ui/common";
@@ -102,7 +107,7 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
       {panel ? (
         <div class={`panel-part${terminal ? " above" : ""}`}>
           {body}
-          {tab === "changes" ? <ReviewBar view={view} /> : null}
+          {tab !== "record" ? <ReviewBar view={view} /> : null}
         </div>
       ) : null}
       {terminal ? <TerminalView view={view} below={panel} /> : null}
@@ -110,48 +115,67 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
   );
 }
 
+// The plan is the Lead's own; the user answers a to-do or a decision with a
+// comment under it, which waits there until the bar below sends it.
 function PlanPanel({ view }: { view: TaskView }) {
   const plan = useStore(view.store, (s) => s.taskPlan);
   const request = useStore(view.app.store, (s) => view.app.taskRow(view.id, s)?.request ?? "");
   useEffect(() => view.refreshPlan(), []);
   const goal = plan?.goal ? plan.goal : request;
-  const decisions = (plan?.decisions ?? []).map((d) => typeof d === "string" ? { text: d, source_role: null } : d);
+  const todos = useMemo(() => (plan?.items ?? []).map(todoTarget), [plan]);
+  const decisions = useMemo(() => (plan?.decisions ?? []).map(decisionTarget), [plan]);
+  const all = useStore(reviews, (r) => r.plan);
+  const mine = useMemo(() => all.filter((c) => c.task === view.id), [all, view.id]);
+  // The row a new comment is being written under, or the comment being edited.
+  const [writing, setWriting] = useState<PlanTarget | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const card = (comment: (typeof mine)[number], label: string) => editing === comment.id
+    ? <CommentEditor key={comment.id} initial={comment.text} label={label} cancel={() => setEditing(null)}
+        save={(text) => { editComment(comment.id, text); setEditing(null); }} />
+    : <CommentCard key={comment.id} label={label} text={comment.text}
+        edit={() => { setWriting(null); setEditing(comment.id); }} remove={() => removeComments([comment.id])} />;
+  // `notes`: whether the row carries its comments. A decision has only its
+  // text, so the first of two that read the same carries them for both.
+  const row = (target: PlanTarget, key: string, notes = true) => (
+    <Fragment key={key}>
+      <div class="plan-item copy-host">
+        {target.kind === "todo" ? (
+          <span class="plan-mark">
+            {target.state === "done" ? <span class="plan-done"><Icon name="checkmark" size={8} /></span>
+              : target.state === "in progress" ? <Spinner size={14} /> : <span class="plan-open" />}
+          </span>
+        ) : null}
+        <span class={`plan-text${target.state === "done" ? " done" : target.state === "in progress" ? " running" : ""}`}>{target.text}</span>
+        {target.role ? <RoleTile symbol={target.role.symbol} size={22} /> : null}
+        <Button tactile="ghost" class="copy-button reveal corner plan-comment-button" tip="Comment for the Lead"
+          aria-label={`Comment on ${target.kind === "todo" ? "to-do" : "decision"}: ${target.text}`}
+          onClick={() => { setEditing(null); setWriting(target); }}>
+          <Icon name="plus" size={12} />
+        </Button>
+        <CopyButton text={() => target.text} reveal corner />
+      </div>
+      {notes ? mine.filter((c) => samePlanItem(c.item, target)).map((c) => card(c, "Your comment")) : null}
+      {notes && writing && samePlanItem(writing, target) ? (
+        <CommentEditor label="Your comment" cancel={() => setWriting(null)}
+          save={(text) => { addPlanComment({ task: view.id, item: target, text }); setWriting(null); }} />
+      ) : null}
+    </Fragment>
+  );
   return (
     <div class="panel-scroll plan selectable">
+      {/* A comment whose row the Lead has since taken out of the plan names the row it was on. */}
+      {loosePlanComments([...todos, ...decisions], mine).map((c) => card(c, looseLabel(c.item, plan !== null)))}
       <div class="panel-label">Goal</div>
       <Copyable class="plan-goal" text={goal} />
-      {plan && plan.items.length > 0 ? (
-        <>
-          <div class="panel-label">To-do</div>
-          {plan.items.map((item) => <PlanItem key={item.id} item={item} />)}
-        </>
-      ) : null}
-      {decisions.length > 0 ? (
-        <>
-          <div class="panel-label">Decisions</div>
-          {decisions.map((decision, index) => (
-            <div key={index} class="plan-item copy-host">
-              <span class="plan-text">{decision.text}</span>
-              {decision.source_role ? <RoleTile symbol={decision.source_role.symbol} size={22} /> : null}
-              <CopyButton text={() => decision.text} reveal corner />
-            </div>
-          ))}
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-function PlanItem({ item }: { item: TaskPlanData["items"][number] }) {
-  return (
-    <div class="plan-item copy-host">
-      <span class="plan-mark">
-        {item.done ? <span class="plan-done"><Icon name="checkmark" size={8} /></span>
-          : item.running === true ? <Spinner size={14} /> : <span class="plan-open" />}
-      </span>
-      <span class={`plan-text${item.done ? " done" : ""}${item.running === true ? " running" : ""}`}>{item.text}</span>
-      {item.role ? <RoleTile symbol={item.role.symbol} size={22} /> : null}
-      <CopyButton text={() => item.text} reveal corner />
+      {todos.length > 0 ? <div class="panel-label">To-do</div> : null}
+      {todos.map((target) => row(target, target.id!))}
+      {decisions.length > 0 ? <div class="panel-label">Decisions</div> : null}
+      {decisions.map((target, index) => {
+        // Keyed by its text and which of that text it is, so a comment being
+        // written stays with its decision when the plan is saved again.
+        const nth = decisions.slice(0, index).filter((other) => samePlanItem(other, target)).length;
+        return row(target, `${nth}:${target.text}`, nth === 0);
+      })}
     </div>
   );
 }
@@ -320,20 +344,21 @@ function TextView({ root, path, line }: { root: string; path: string; line: numb
   );
 }
 
-// The task's unsent diff comments, sent together to the Lead as one message.
-// While a sheet waits for an answer, the answer comes first.
+// The task's unsent comments, on its diffs and its plan, sent together to the
+// Lead as one message. While a sheet waits for an answer, the answer comes first.
 function ReviewBar({ view }: { view: TaskView }) {
-  const all = useStore(reviews, (r) => r.comments);
-  const comments = all.filter((c) => c.task === view.id);
-  const ids = comments.map((c) => c.id);
+  const all = useStore(reviews, (r) => r);
+  const comments = all.comments.filter((c) => c.task === view.id);
+  const plan = all.plan.filter((c) => c.task === view.id);
+  const ids = [...plan, ...comments].map((c) => c.id);
   const ready = useStore(view.store, (s) => view.canSendReview(s));
   const waits = useStore(view.store, (s) => view.asksInSheet(s));
   useCanAct(view);
-  if (comments.length === 0) return null;
-  const send = () => view.sendReview(reviewMessage(comments), () => removeComments(ids));
+  if (ids.length === 0) return null;
+  const send = () => view.sendReview(reviewMessage(comments, plan), () => removeComments(ids));
   return (
     <div class="review-bar">
-      <span>{comments.length === 1 ? "1 comment" : `${comments.length} comments`}</span>
+      <span>{counted(ids.length, "comment")}</span>
       <span class="spacer" />
       <Button tactile="ghost" class="review-discard" onClick={() => removeComments(ids)}>Discard</Button>
       <Button tactile="plain" class="dialog-button primary" disabled={!ready} onClick={send}

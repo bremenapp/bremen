@@ -16,7 +16,7 @@ import { call, native } from "../../native/host";
 import { requests } from "../../native/requests";
 import { FindBar, FindMatches } from "./FindBar";
 import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
-import { TurnFooter } from "./TurnFooter";
+import { RewindTurn, TurnFooter } from "./TurnFooter";
 import { QueuedView, Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
 import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, tabNext, tabSpan, union, type Span } from "./window";
@@ -82,7 +82,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
     }
     return hidden.size === 0 ? all : all.filter((e) => !hidden.has(e.id));
   }, [all, caught, loops]);
-  const turns = useMemo(() => turnFacts(items, running, rewind), [items, running, rewind]);
+  const turns = useMemo(() => turnFacts(items, running, rewind, thread.hasEarlier), [items, running, rewind, thread.hasEarlier]);
   const lastTurn = items[items.length - 1]?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
   const live = useMemo(() => livePart(items), [items]);
@@ -571,7 +571,9 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
               <Fragment key={entry.id}>
                 {row}
                 {/* The finished task's own card lists its changed files; the last turn leaves them to it. */}
-                <TurnFooter facts={doneShown && entry.id === lastTurn ? { ...facts, files: [] } : facts} card={card} />
+                <TurnFooter facts={doneShown && entry.id === lastTurn ? { ...facts, files: [] } : facts} card={card}>
+                  {alone && facts.attempt !== null ? <RewindTurn task={task} attempt={facts.attempt} role={alone.name} asked={facts.asked} /> : null}
+                </TurnFooter>
               </Fragment>
             );
           })}

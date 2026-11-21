@@ -66,6 +66,10 @@
 .plan-text { flex: 1; min-width: 0; font-size: 14px; }
 .plan-text.done { color: var(--fog); }
 .plan-text.running { font-weight: 500; }
+/* Product decision: a row's comment button sits left of its copy button, and
+   a comment starts under the row's text, past the 16pt mark and its gap. */
+.copy-button.corner.plan-comment-button { right: 30px; }
+.plan .comment-card { margin: 8px 0 8px 26px; }
 
 .panel-changes { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 2px 22px 0; }
 .changes-branch { flex: none; height: 42px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--hair); color: var(--quiet); font-size: 12px; }

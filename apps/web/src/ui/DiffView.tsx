@@ -10,7 +10,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { chunkHeight, diffLines, hangColumns, wordRuns, type DiffLine, type DiffMetrics } from "../app/diff";
 import { addComment, editComment, lineRange, removeComments, reviews, type ReviewBasis, type ReviewComment } from "../app/review";
 import { useStore } from "../app/store";
-import { sendsOnReturn } from "./sendsOnReturn";
+import { CommentCard, CommentEditor } from "./Comments";
 
 export interface DiffReview {
   readonly task: number;
@@ -61,11 +61,12 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
     setRange(extend && range ? { from: Math.min(range.from, index), to: Math.max(range.from, index) } : { from: index, to: index });
   };
   act.current.card = (comment) => editing === comment.id
-    ? <CommentEditor key={comment.id} initial={comment.text} lines={comment.lines} cancel={() => setEditing(null)}
+    ? <CommentEditor key={comment.id} initial={comment.text} label={lineRange(comment.lines)} cancel={() => setEditing(null)}
         save={(text) => { editComment(comment.id, text); setEditing(null); }} />
-    : <CommentCard key={comment.id} comment={comment} edit={() => { setRange(null); setEditing(comment.id); }} />;
+    : <CommentCard key={comment.id} label={lineRange(comment.lines)} text={comment.text}
+        edit={() => { setRange(null); setEditing(comment.id); }} remove={() => removeComments([comment.id])} />;
   act.current.editor = () => (review ? (
-    <CommentEditor lines={picked} cancel={() => setRange(null)}
+    <CommentEditor label={lineRange(picked)} cancel={() => setRange(null)}
       save={(text) => { addComment({ ...review, lines: picked, text }); setRange(null); }} />
   ) : null);
   // Lines go in chunks the browser lays out only near the view, so a large
@@ -194,52 +195,4 @@ const CHUNK = 100;
 // A wrapped line's later rows start past its indent (app/diff.ts hangColumns).
 function hang(text: string) {
   return { "--hang": `${hangColumns(text)}ch` };
-}
-
-function CommentCard({ comment, edit }: { comment: ReviewComment; edit: () => void }) {
-  return (
-    <div class="diff-comment">
-      <div class="diff-comment-head">
-        <span>{lineRange(comment.lines)}</span>
-        <span class="spacer" />
-        <button type="button" class="diff-comment-action" onClick={edit}>Edit</button>
-        <button type="button" class="diff-comment-action" onClick={() => removeComments([comment.id])}>Delete</button>
-      </div>
-      <div class="diff-comment-text">{comment.text}</div>
-    </div>
-  );
-}
-
-// Return adds the comment, Shift-Return starts a new line and Escape cancels.
-function CommentEditor({ initial = "", lines, save, cancel }: {
-  initial?: string; lines: readonly DiffLine[]; save: (text: string) => void; cancel: () => void;
-}) {
-  const [text, setText] = useState(initial);
-  const field = useRef<HTMLTextAreaElement>(null);
-  const ready = text.trim() !== "";
-  // Reads the field itself: a Hangul syllable committed by Return is not in `text` yet.
-  const submit = () => {
-    const value = field.current?.value.trim() ?? "";
-    if (value) save(value);
-  };
-  const latest = useRef(submit);
-  latest.current = submit;
-  useEffect(() => {
-    const element = field.current;
-    if (!element) return;
-    element.focus();
-    return sendsOnReturn(element, () => latest.current());
-  }, []);
-  return (
-    <div class="diff-comment editing">
-      <div class="diff-comment-head"><span>{lineRange(lines)}</span></div>
-      <textarea ref={field} class="text-field diff-comment-field" rows={2} value={text} placeholder="Comment for the Lead"
-        onInput={(event) => setText(event.currentTarget.value)}
-        onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }} />
-      <div class="dialog-buttons">
-        <button type="button" class="dialog-button secondary" onClick={cancel}>Cancel</button>
-        <button type="button" class="dialog-button primary" disabled={!ready} onClick={submit}>{initial ? "Save" : "Add Comment"}</button>
-      </div>
-    </div>
-  );
 }
