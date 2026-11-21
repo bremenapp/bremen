@@ -4,8 +4,8 @@
 //! allowance, only `codex` product buckets, and no explicit block.
 use crate::policy;
 use crate::{
-    Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaLimitReached,
-    QuotaObservation, Usage, UsageWindow,
+    Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaObservation, Usage,
+    UsageWindow,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,8 @@ impl CodexQuota {
                 .is_err_and(|error| error.is::<policy::QuotaRefreshRequired>())
     }
 
-    /// Check billing and mapping evidence, then every reported quota window.
+    /// Check billing and mapping evidence, then Codex's own refusal, then every
+    /// reported quota window. A refused product admits only a spent window.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
         self.check_usage()?;
         ensure!(
@@ -89,17 +90,10 @@ impl CodexQuota {
         if blocked {
             // The provider rejection remains a denial. Only a fully validated
             // exhausted window can expose wait/switch/stop to the user.
-            let exhausted = admission.as_ref().err().is_some_and(|error| {
-                error
-                    .downcast_ref::<QuotaLimitReached>()
-                    .is_some_and(|limit| {
-                        !limit.can_continue
-                            && self
-                                .observations
-                                .iter()
-                                .any(|o| o.bucket.window == limit.window && o.used_percent == 100.0)
-                    })
-            });
+            let exhausted = admission
+                .as_ref()
+                .err()
+                .is_some_and(|error| policy::refuses_a_spent_window(error, &self.observations));
             ensure!(exhausted, "Codex provider quota is blocked");
         }
         admission?;

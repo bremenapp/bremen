@@ -2721,3 +2721,33 @@ fn a_rejection_without_a_spent_window_holds_until_its_expiry() {
     };
     assert!(!read.merge(Some(without_expiry), read_at).blocked);
 }
+
+#[test]
+fn billing_checks_come_before_a_generic_usage_block() {
+    let p = Project::new();
+    let at = super::now().unwrap();
+    let blocked = ClaudeQuota {
+        blocked: true,
+        block_reason: Some("a Claude rate limit event reported status unknown".into()),
+        overage: Some(protocol::OverageEvidence {
+            disabled: false,
+            observed_ms: at,
+        }),
+        ..p.discovery.quota.clone()
+    };
+    let error = blocked
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Claude additional billing is enabled");
+    let billing_off = ClaudeQuota {
+        overage: p.discovery.quota.overage.clone(),
+        ..blocked
+    };
+    let error = billing_off
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap_err();
+    assert!(
+        error.to_string().starts_with("Claude usage is blocked"),
+        "{error}"
+    );
+}

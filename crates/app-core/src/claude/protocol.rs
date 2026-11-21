@@ -4,10 +4,7 @@
 //! verified model mapping blocks admission.
 use crate::policy;
 use crate::providers::Refusal;
-use crate::{
-    Assignment, Bucket, Cost, CostBasis, Policy, QuotaLimitReached, QuotaObservation, Usage,
-    UsageWindow,
-};
+use crate::{Assignment, Bucket, Cost, CostBasis, Policy, QuotaObservation, Usage, UsageWindow};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -237,7 +234,8 @@ impl ClaudeQuota {
                 .is_err_and(|error| error.is::<policy::QuotaRefreshRequired>())
     }
 
-    /// Check billing, mapping and rejection evidence, then configured windows.
+    /// Check mapping and billing evidence, then Claude's own refusal, then the
+    /// configured windows. A refused account admits only a spent window.
     pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
             a.model.provider == "anthropic" && a.model.product == "claude-code",
@@ -247,13 +245,6 @@ impl ClaudeQuota {
             self.unsupported.is_empty(),
             "The model-to-quota mapping for these Claude limits is unverified: {}",
             self.unsupported.join(", ")
-        );
-        ensure!(
-            !self.blocked || self.exhaustion_only,
-            "Claude usage is blocked: {}",
-            self.block_reason
-                .as_deref()
-                .unwrap_or("reason not recorded")
         );
         ensure!(
             self.observations
@@ -305,19 +296,19 @@ impl ClaudeQuota {
         } else {
             &self.observations
         };
+        ensure!(
+            !self.blocked || self.exhaustion_only,
+            "Claude usage is blocked: {}",
+            self.block_reason
+                .as_deref()
+                .unwrap_or("reason not recorded")
+        );
         let admission = policy::authorize(p, a, observations, now);
         if self.blocked {
-            let exhausted = admission.as_ref().err().is_some_and(|error| {
-                error
-                    .downcast_ref::<QuotaLimitReached>()
-                    .is_some_and(|limit| {
-                        !limit.can_continue
-                            && self
-                                .observations
-                                .iter()
-                                .any(|o| o.bucket.window == limit.window && o.used_percent == 100.0)
-                    })
-            });
+            let exhausted = admission
+                .as_ref()
+                .err()
+                .is_some_and(|error| policy::refuses_a_spent_window(error, &self.observations));
             ensure!(
                 exhausted,
                 "Claude usage is blocked or a usage window could not be interpreted"
