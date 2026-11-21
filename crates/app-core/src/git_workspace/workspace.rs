@@ -936,6 +936,26 @@ pub(super) fn resolve_link(
     }
     Ok(normalized)
 }
+// Product decision: a checkout that writes the working tree uses four
+// workers unless the repository chose its own count. More workers gained
+// little on a large repository.
+const CHECKOUT_WORKERS: &str = "checkout.workers=4";
+/// Parallel checkout for a command that writes many working-tree files. A
+/// repository without the setting, or one Git cannot read, gets the default.
+pub(super) fn parallel_checkout(lock: &Lock, root: &Path) -> Vec<OsString> {
+    let chosen = metadata(
+        lock,
+        root,
+        true,
+        &["config", "--get-all", "checkout.workers"],
+    )
+    .is_ok_and(|value| !value.is_empty());
+    if chosen {
+        Vec::new()
+    } else {
+        args(&["-c", CHECKOUT_WORKERS])
+    }
+}
 // Disable every configured filter, including process and required filters. Git
 // still handles built-in attributes (EOL/encoding) consistently on checkout/add.
 pub(super) fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec<OsString>> {
@@ -1571,6 +1591,7 @@ impl Store {
             control.phase(GitCreationPhase::CheckingOut)?;
         }
         let mut checkout = without_filters(lock, &value.directory, true)?;
+        checkout.extend(parallel_checkout(lock, &value.directory));
         checkout.extend(args(&["read-tree", "--reset", "-u", &commit]));
         git(lock, &value.directory, true, &checkout, None, None, 1024)?;
         if let Some(control) = &lock.creation {
@@ -1832,6 +1853,7 @@ impl Store {
         value.retired = false;
         save(&self.db, &value)?;
         let mut checkout = without_filters(&lock, &value.directory, true)?;
+        checkout.extend(parallel_checkout(&lock, &value.directory));
         checkout.extend(args(&["read-tree", "--reset", "-u", &commit]));
         git(&lock, &value.directory, true, &checkout, None, None, 1024)?;
         let paths = paths(&lock, &value.directory, true)?;

@@ -415,6 +415,7 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
             records.push(0);
         }
         let mut values = overrides.clone();
+        values.extend(super::workspace::parallel_checkout(lock, root));
         values.extend(args(&["checkout-index", "--force", "-z", "--stdin"]));
         git(lock, root, true, &values, Some(&records), files, 1024)?;
     }

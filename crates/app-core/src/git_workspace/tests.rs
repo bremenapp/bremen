@@ -2686,3 +2686,22 @@ fn execution_waits_for_a_git_read_on_another_thread_but_not_for_another_process(
     p.store.continue_git_workspace(task.id)?;
     Ok(())
 }
+
+#[test]
+fn checkouts_use_parallel_workers_unless_the_repository_chose_a_count() {
+    let mut p = Project::new();
+    let task = p.create();
+    let lock = Lock::acquire(&p.store).unwrap();
+    assert_eq!(
+        super::workspace::parallel_checkout(&lock, &task.workspace),
+        super::args(&["-c", "checkout.workers=4"])
+    );
+    super::metadata(
+        &lock,
+        &task.workspace,
+        true,
+        &["config", "checkout.workers", "1"],
+    )
+    .unwrap();
+    assert!(super::workspace::parallel_checkout(&lock, &task.workspace).is_empty());
+}
