@@ -1831,16 +1831,20 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
     Ok(())
 }
 
-/// The user stops one role while its Codex turn only waits in `clock.sleep`,
-/// as after `request_user_input_async`. Stop reaches the turn through
-/// `turn/interrupt` and the Lead keeps working. When Codex ignores the
-/// interrupt, the run's stop deadline stops the process group.
+/// The user stops one role while its turn only waits, as a Codex role does in
+/// `clock.sleep` after `request_user_input_async`. Stop reaches the turn
+/// through the provider's interrupt and the Lead keeps working. When Codex
+/// ignores the interrupt, the run's stop deadline stops the process group.
 #[test]
 fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> Result<()> {
     use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
     use std::time::{Duration, Instant};
-    let which = Provider::Codex;
-    for ignored in [false, true] {
+    let cases = [
+        (Provider::Codex, false),
+        (Provider::Codex, true),
+        (Provider::Claude, false),
+    ];
+    for (which, ignored) in cases {
         let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
@@ -1855,6 +1859,10 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
             }),
         )?;
         let peer = p.root.path().join(which.name());
+        let state = models.clients[0]
+            .profile
+            .clone()
+            .unwrap_or_else(|| peer.clone());
         if ignored {
             fs::write(peer.join("ignore-interrupt"), "")?;
         }
@@ -1890,11 +1898,18 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
             // Past the stop deadline: 20 seconds, a fifth with short waits.
             ensure!(
                 stopped_at.elapsed() < Duration::from_secs(30),
-                "ignored={ignored}: Stop did not reach the role"
+                "{which:?} ignored={ignored}: Stop did not reach the role"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(evidence(&p, which, "cancel-observed")?, "Cancelled");
+        if which == Provider::Codex {
+            assert_eq!(evidence(&p, which, "cancel-observed")?, "Cancelled");
+        } else {
+            assert_eq!(
+                fs::read_to_string(state.join("stop-before-interrupt"))?,
+                "True"
+            );
+        }
         let attempt = p.store.attempt(role)?;
         let stop = attempt.stop.as_ref().unwrap();
         assert!(stop.confirmed(), "ignored={ignored}: {stop:?}");
