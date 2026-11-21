@@ -990,7 +990,6 @@ impl ClaudeAttempt {
                 external_writers_possible: false,
                 queue_cleared: false,
                 settled_turn: None,
-                deferred_turns: Vec::new(),
                 session_persisted,
                 conversation_usage: Vec::new(),
                 resumed: previous.is_some(),
@@ -1188,14 +1187,7 @@ impl ClaudeAttempt {
             "Could not start the Claude turn"
         );
         ensure!(
-            self.state.turns_started == 0
-                || self.state.settled_turn == self.state.turn_id
-                || (self
-                    .state
-                    .turn_id
-                    .as_ref()
-                    .is_some_and(|t| self.state.deferred_turns.contains(t))
-                    && self.native_turn_quiet()),
+            self.state.turns_started == 0 || self.state.settled_turn == self.state.turn_id,
             "Confirm that the previous Claude turn has stopped writing first"
         );
         self.refresh(store)?;
@@ -1940,8 +1932,7 @@ impl ClaudeAttempt {
         // and application effects are outside this receipt.
         let writers_settled = self.state.isolation_verified
             && !self.state.external_writers_possible
-            && (self.state.turns_started == 0 || self.state.settled_turn == self.state.turn_id)
-            && self.state.deferred_turns.is_empty();
+            && (self.state.turns_started == 0 || self.state.settled_turn == self.state.turn_id);
         let provider = ProviderStop {
             scope: StopScope::OwnedProcesses,
             attempt_id: Some(self.state.attempt_id),
@@ -1981,7 +1972,6 @@ impl ClaudeAttempt {
         // or launched a provider task. Killing its local startup is sufficient.
         let before_input = self.state.turns_started == 0
             && !self.state.external_writers_possible
-            && self.state.deferred_turns.is_empty()
             && self.native.tools.is_empty()
             && self.native.children.is_empty()
             && self.native.unlinked_tasks.is_empty()

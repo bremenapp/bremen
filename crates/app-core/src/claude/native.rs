@@ -1189,28 +1189,9 @@ impl ClaudeAttempt {
                 .context("The Claude turn number is missing")?,
         )
     }
-    /// A settled or deferred turn accepts no further tool activity.
+    /// A settled turn accepts no further tool activity.
     fn turn_closed(&self) -> bool {
         self.state.settled_turn.is_some()
-            || self
-                .state
-                .turn_id
-                .as_ref()
-                .is_some_and(|t| self.state.deferred_turns.contains(t))
-    }
-
-    /// The terminal-turn checks of `confirm_native_stop`, without the receipt.
-    pub(super) fn native_turn_quiet(&self) -> bool {
-        self.state.queue_cleared
-            && self.state.turn_status.is_some()
-            && self.state.turn_status != Some(TurnStatus::Running)
-            && !self.state.protocol_failed
-            && !self.state.external_writers_possible
-            && self.native.approvals.is_empty()
-            && self.native.tools.is_empty()
-            && self.native.children.is_empty()
-            && self.native.unlinked_tasks.is_empty()
-            && self.native.stop_requests.is_empty()
     }
 
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
@@ -1232,7 +1213,6 @@ impl ClaudeAttempt {
             "Could not confirm that Claude external writes have stopped"
         );
         self.state.settled_turn = self.state.turn_id.clone();
-        self.state.deferred_turns.clear();
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
 }

@@ -11,7 +11,7 @@ pub(super) struct Session {
     answer: Option<(NativeApproval, ApprovalResponse)>,
     handoff_requested: bool,
     message_handoff_requested: bool,
-    cleanup: Option<(String, Vec<String>)>,
+    cleanup: Option<String>,
     pending_terminal: Option<Terminal>,
     waiting_for_message_boundary: bool,
     role_calls_ready: bool,
@@ -270,11 +270,7 @@ impl Session {
             .turn_id()
             .context("missing native turn")?
             .to_owned();
-        let mut turns = self.run.deferred_turns().to_vec();
-        if !turns.contains(&turn) {
-            turns.push(turn.clone());
-        }
-        self.cleanup = Some((turn, turns));
+        self.cleanup = Some(turn);
         Ok(())
     }
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
@@ -290,15 +286,13 @@ impl Session {
         Ok(())
     }
     pub fn close(&mut self, store: &mut Store, _host: &mut impl Host) -> Result<StopEvidence> {
-        let Some((turn, turns)) = self.cleanup.as_ref() else {
+        let Some(turn) = self.cleanup.as_ref() else {
             return self.run.close(store);
         };
         let id = self.run.attempt_id();
         self.run.close_observed(store, &mut |store, process| {
-            for turn in turns {
-                ensure!(store.agent_turn_tools(id, turn)?.iter().all(|run| run.status != AgentToolStatus::Running),
-                    "A provider tool is still active");
-            }
+            ensure!(store.agent_turn_tools(id, turn)?.iter().all(|run| run.status != AgentToolStatus::Running),
+                "A provider tool is still active");
             ensure!(process.cleanup_owned(store)?, "app-owned processes are still active");
             Ok(AgentStop { scope: StopScope::OwnedProcesses, attempt_id: id, turn_id: turn.clone(), external_writers_stopped: false,
                 detail: "Provider execution is terminal and app-owned processes stopped. External service and application effects are not covered by this receipt.".into() })

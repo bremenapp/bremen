@@ -1017,10 +1017,6 @@ pub struct ClaudeState {
     pub queue_cleared: bool,
     #[serde(default)]
     pub settled_turn: Option<String>,
-    /// Terminal turns of this connection whose external-writer receipt waits
-    /// for the handoff. Only `confirm_native_stop` clears them.
-    #[serde(default)]
-    pub deferred_turns: Vec<String>,
     /// Old native attempts did not save transcripts and cannot be resumed.
     #[serde(default)]
     pub session_persisted: bool,

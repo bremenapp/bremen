@@ -786,7 +786,6 @@ impl CodexAttempt {
                 turns_started: 0,
                 isolation_verified: false,
                 settled_turn: None,
-                deferred_turns: Vec::new(),
                 resumed: previous_thread.is_some(),
                 usage_baseline: previous_thread
                     .as_ref()
@@ -1048,14 +1047,7 @@ impl CodexAttempt {
             "Codex turn cannot start"
         );
         ensure!(
-            self.state.turn_id.is_none()
-                || self.state.settled_turn == self.state.turn_id
-                || (self
-                    .state
-                    .turn_id
-                    .as_ref()
-                    .is_some_and(|t| self.state.deferred_turns.contains(t))
-                    && self.native_turn_quiet()),
+            self.state.turn_id.is_none() || self.state.settled_turn == self.state.turn_id,
             "previous native Codex turn requires confirmed writer termination"
         );
         let attempt = store.attempt(self.state.attempt_id)?;
@@ -1897,8 +1889,7 @@ impl CodexAttempt {
                     && !self.state.external_writers_possible
                     && (self.state.turns_started == 0
                         || (self.state.turn_id.is_some()
-                            && self.state.settled_turn == self.state.turn_id))
-                    && self.state.deferred_turns.is_empty();
+                            && self.state.settled_turn == self.state.turn_id));
                 let provider = ProviderStop {
                     scope: StopScope::OwnedProcesses,
                     attempt_id: Some(self.state.attempt_id),

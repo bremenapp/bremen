@@ -2680,3 +2680,15 @@ fn recorded_approval_wait_snapshot_keeps_disabled_billing_after_cached_usage() {
         .authorize(&p.attempt.assignment, &p.policy, event_at + 22)
         .unwrap();
 }
+
+#[test]
+fn state_saved_with_deferred_turns_still_reads() -> Result<()> {
+    let mut p = Project::new();
+    let mut session = p.connect();
+    let mut saved = serde_json::to_value(session.state())?;
+    saved["deferred_turns"] = json!(["earlier-turn"]);
+    let state: crate::claude::ClaudeState = serde_json::from_value(saved)?;
+    assert_eq!(state.attempt_id, p.attempt.id);
+    session.abort(&mut p.store, Outcome::Cancelled)?;
+    Ok(())
+}

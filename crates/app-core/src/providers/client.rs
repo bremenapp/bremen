@@ -956,12 +956,6 @@ impl NativeSession {
             Self::Claude(s, _) => s.state().turn_id.as_deref(),
         }
     }
-    pub fn deferred_turns(&self) -> &[String] {
-        match self {
-            Self::Codex(s, _) => &s.state().deferred_turns,
-            Self::Claude(s, _) => &s.state().deferred_turns,
-        }
-    }
     pub fn attempt_id(&self) -> i64 {
         match self {
             Self::Codex(s, _) => s.state().attempt_id,

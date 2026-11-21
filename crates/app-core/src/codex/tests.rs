@@ -3118,3 +3118,15 @@ fn captured_accounts_are_classified_by_their_fields() {
         assert_eq!(FailureCause::of(&error), expected, "{name}");
     }
 }
+
+#[test]
+fn state_saved_with_deferred_turns_still_reads() -> Result<()> {
+    let mut p = Project::new("");
+    let mut session = p.connect();
+    let mut saved = serde_json::to_value(session.state())?;
+    saved["deferred_turns"] = json!(["earlier-turn"]);
+    let state: crate::codex::CodexState = serde_json::from_value(saved)?;
+    assert_eq!(state.attempt_id, p.attempt.id);
+    session.abort(&mut p.store, Outcome::Cancelled)?;
+    Ok(())
+}
