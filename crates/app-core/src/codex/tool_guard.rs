@@ -59,15 +59,17 @@ const GUARDS: [Guard; 2] = [
     },
 ];
 const TIMEOUT_SECONDS: u64 = 10;
+/// Lets `request_user_input` run outside Plan mode.
+const QUESTION_FEATURE: &str = "default_mode_request_user_input";
 
 fn key(group: usize) -> String {
     format!("/<session-flags>/config.toml:pre_tool_use:{group}:0")
 }
 
-/// Adds the hooks, their trust state and the question feature. `hooks.state` is an inline table
-/// because Codex splits a dotted `-c` key at every dot, including the dots in
-/// the keys. Codex merges hook state per key across layers, so the user's own
-/// entries remain.
+/// Adds the hooks, their trust state and the question feature. `hooks.state`
+/// is an inline table because Codex splits a dotted `-c` key at every dot,
+/// including the dots in the keys. Codex merges hook state per key across
+/// layers, so the user's own entries remain.
 pub(super) fn apply(spec: &mut ProcessCommand) {
     let mut groups = Vec::new();
     let mut state = Vec::new();
@@ -92,20 +94,15 @@ pub(super) fn apply(spec: &mut ProcessCommand) {
     ]);
 }
 
-const QUESTION_FEATURE: &str = "default_mode_request_user_input";
-
 /// The effective configuration must keep hooks on, carry the declared hooks,
 /// and offer the blocking question tool the refusal points to.
 pub(super) fn verify_config(config: &Value) -> Result<()> {
     ensure!(
-        config
-            .pointer(&format!("/features/{QUESTION_FEATURE}"))
-            .and_then(Value::as_bool)
-            == Some(true),
+        super::runtime::feature_on(config, QUESTION_FEATURE),
         "Codex did not turn on {QUESTION_FEATURE}, so a role's questions could not reach the user"
     );
     ensure!(
-        config.pointer("/features/hooks").and_then(Value::as_bool) != Some(false),
+        !super::runtime::feature_off(config, "hooks"),
         "Codex hooks are off (features.hooks = false). Bremen needs hooks to block resume_agent, which can open and delete conversations outside this task, and request_user_input_async, whose questions Bremen cannot show. Turn Codex hooks on, then try again."
     );
     for (group, g) in GUARDS.iter().enumerate() {

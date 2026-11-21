@@ -150,9 +150,10 @@ class AppServer:
         return self.request('thread/start', {'cwd': str(workspace), 'model': model,
             'modelProvider': 'fixture'})['thread']['id']
 
-    def turn(self, thread, text, answer={}):
+    def turn(self, thread, text, answer=None):
         """Runs one turn, answering the server requests named in `answer`,
         and returns those requests."""
+        answer = answer or {}
         self.request('turn/start', {'threadId': thread, 'input': [{'type': 'text', 'text': text}]})
         deadline = time.monotonic() + 60
         answered = []
