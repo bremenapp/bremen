@@ -620,6 +620,37 @@ fn one_connection_handles_multiple_turns_without_double_counting() {
 }
 
 #[test]
+fn a_final_answer_past_the_display_bound_completes_the_turn_whole() {
+    let mut p = Project::new("long-answer");
+    let mut session = p.connect();
+    session
+        .start_turn(&mut p.store, "write a long report")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut answer = None;
+    // The turn's status changes before its queued events are read.
+    while answer.is_none() {
+        assert!(Instant::now() < deadline);
+        if let Some(CodexEvent::Message {
+            text,
+            complete: true,
+            final_answer: true,
+            ..
+        }) = session
+            .next_event(&mut p.store, Duration::from_millis(20))
+            .unwrap()
+        {
+            answer = Some(text);
+        }
+    }
+    // The Lead pages through the whole report; only its display copy is cut.
+    assert_eq!(answer.map(|text| text.len()), Some(100 * 1024));
+    finished(&mut session, &mut p.store);
+    assert_eq!(session.state.turn_status, Some(TurnStatus::Completed));
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
 fn missing_last_turn_usage_is_not_promoted_to_a_complete_total() {
     let mut p = Project::new("");
     let mut session = p.connect();

@@ -1752,11 +1752,9 @@ impl ClaudeAttempt {
             self.state.usage_turn_id = None;
         }
         if !failed && stop.is_none() {
+            // The display copy is bounded where it is shown; the Lead reads
+            // a long report in pages through `team_history`.
             if let Some(text) = v.get("result").and_then(Value::as_str) {
-                ensure!(
-                    text.len() <= 64 * 1024,
-                    "Claude final answer exceeds size limit"
-                );
                 self.emit(ClaudeEvent::FinalAnswer { text: text.into() });
             }
         }

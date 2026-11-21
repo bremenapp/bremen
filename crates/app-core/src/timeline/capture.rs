@@ -9,17 +9,22 @@ use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-/// At most one 8 KiB stream chunk is pending. There is no subscriber queue and
-/// no background thread; the execution pump flushes on time, size and boundaries.
+/// Each open stream has at most one 8 KiB chunk pending, and at most
+/// `PENDING_STREAMS` streams wait at once. The Lead and its roles stream into
+/// one store, so one shared chunk would commit every delta of interleaved
+/// streams on its own. There is no subscriber queue and no background thread;
+/// the execution pump flushes every pending chunk together, in arrival order,
+/// on time, size and boundaries.
+const PENDING_STREAMS: usize = 16;
 pub(crate) struct Capture {
-    pending: Option<(i64, String, TimelineEntry)>,
+    pending: Vec<(i64, String, TimelineEntry)>,
     pub(super) since: Instant,
     active: BTreeMap<String, (i64, TimelineEntry)>,
 }
 impl Default for Capture {
     fn default() -> Self {
         Self {
-            pending: None,
+            pending: Vec::new(),
             since: Instant::now(),
             active: BTreeMap::new(),
         }
@@ -110,11 +115,13 @@ impl Store {
         Ok(())
     }
     pub(crate) fn flush_timeline(&mut self) -> Result<()> {
-        if let Some((task_id, _, entry)) = &self.capture.pending {
+        if !self.capture.pending.is_empty() {
             let tx = self.db.transaction()?;
-            super::append(&tx, *task_id, entry.clone())?;
+            for (task_id, _, entry) in &self.capture.pending {
+                super::append(&tx, *task_id, entry.clone())?;
+            }
             tx.commit()?;
-            self.capture.pending = None;
+            self.capture.pending.clear();
         }
         self.capture.since = Instant::now();
         Ok(())
@@ -136,13 +143,17 @@ impl Store {
         mut text: &str,
     ) -> Result<()> {
         while !text.is_empty() {
-            let same = self.capture.pending.as_ref().is_some_and(|(task, k, e)| {
+            let open = self.capture.pending.iter().position(|(task, k, e)| {
                 *task == a.task_id
                     && k == &key
                     && e.source.as_ref().is_some_and(|s| s.attempt_id == a.id)
             });
-            if !same {
-                self.flush_timeline()?;
+            let index = if let Some(index) = open {
+                index
+            } else {
+                if self.capture.pending.len() >= PENDING_STREAMS {
+                    self.flush_timeline()?;
+                }
                 let mut e = super::entry(kind, "".into());
                 e.stream = Some(stream.clone());
                 e.source = Some(TimelineSource {
@@ -153,13 +164,10 @@ impl Store {
                     model: a.assignment.model.model.clone(),
                 });
                 e.at_ms = store::now()?;
-                self.capture.pending = Some((a.task_id, key.clone(), e));
-            }
-            let (_, _, pending) = self
-                .capture
-                .pending
-                .as_mut()
-                .expect("The pending capture was initialized for this content block");
+                self.capture.pending.push((a.task_id, key.clone(), e));
+                self.capture.pending.len() - 1
+            };
+            let (_, _, pending) = &mut self.capture.pending[index];
             pending.truncated |= truncated;
             let (part, more) = super::clip(text, TEXT_LIMIT - pending.text.len());
             text = &text[part.len()..];
