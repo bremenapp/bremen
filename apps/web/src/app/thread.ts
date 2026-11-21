@@ -2,6 +2,7 @@
 // projection, retention window or interpretation of provider text lives here.
 // The items are many, so they stay here rather than in the task's store.
 import { capitalized, counted } from "./format";
+import { taskTitle } from "./text";
 import { type ApprovalOutcome, type FileTouch, type ThreadBatch, type ThreadItem, type TrunkBlock, type TrunkBranch, type TrunkItem, type WorkspaceRestoreStatus } from "../native/types";
 
 export interface TrunkEntry {
@@ -331,7 +332,7 @@ export function turnFacts(
   for (const entry of items) {
     if ("user" in entry.value) {
       close(true);
-      asked = entry.value.user.text.split("\n", 1)[0]!.trim();
+      asked = taskTitle(entry.value.user.text);
       continue;
     }
     turn.push(entry);
