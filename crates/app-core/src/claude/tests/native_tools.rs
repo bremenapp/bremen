@@ -211,21 +211,30 @@ fn runtime_session(name: &str) -> String {
 }
 
 #[test]
-fn a_leftover_runtime_directory_is_replaced_with_a_fresh_private_one() {
+fn a_runtime_directory_another_process_created_again_is_taken_over() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let session = runtime_session("leftover");
+    let session = runtime_session("recreated");
     let first = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
     let path = first.path().to_owned();
     drop(first);
     assert!(!path.exists());
-    // A detached process the run left creates it again, without an owner.
+    // A detached process the run left creates it again, without an owner,
+    // and may still be using what it put there.
     fs::DirBuilder::new().mode(0o755).create(&path).unwrap();
     fs::create_dir(path.join("cc-socks")).unwrap();
     let resumed = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
     assert_eq!(resumed.path(), path);
-    assert!(!path.join("cc-socks").exists());
+    assert!(path.join("cc-socks").is_dir());
     let mode = fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
+    drop(resumed);
+    assert!(!path.exists());
+    // One that others can write to is not used.
+    fs::DirBuilder::new().mode(0o777).create(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o777)).unwrap();
+    let open = claude::runtime_directory::RuntimeDirectory::claim(&session).unwrap();
+    assert_ne!(open.path(), path);
+    fs::remove_dir(&path).unwrap();
 }
 
 #[test]

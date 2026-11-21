@@ -3,9 +3,8 @@ Messages API, so its real sandbox and permission handling execute tool calls
 without a subscription or model.
 
 stdin: {"program", "args", "env", "remove", "cwd", "config", "calls": [tool_use input...], "session"?: {"id", "resume"}}
-stdout: {"dialog", "rules", "permissions", "results", "init_tools", "api_tools", "sandbox_notices"}; only Write requests
-for paths in "approve" receive an approval. Every other request is denied. A "session" is saved, and resumed when
-"resume" is set; "sandbox_notices" counts the sandbox notices in the last request's messages.
+stdout: {"dialog", "rules", "permissions", "results", "init_tools", "api_tools"}; only Write requests for paths in
+"approve" receive an approval. Every other request is denied. A "session" is saved, and resumed when "resume" is set.
 """
 import http.server, json, os, signal, socketserver, subprocess, sys, tempfile, threading, uuid
 
@@ -16,7 +15,6 @@ lock = threading.Lock()
 results = {}
 init_tools = []
 api_tools = set()
-last_messages = []
 
 
 def events(blocks, stop):
@@ -49,7 +47,6 @@ class Api(http.server.BaseHTTPRequestHandler):
             main = any(t.get("name") == "Read" for t in body.get("tools") or [])
             if main:
                 api_tools.update(t["name"] for t in body["tools"] if "name" in t)
-                last_messages[:] = body.get("messages", [])
             if main and calls:
                 call = calls.pop(0)
                 blocks, stop = [{"type": "tool_use", "id": call["id"], "name": call["name"], "input": call["input"]}], "tool_use"
@@ -136,7 +133,7 @@ try:
     send({"type": "user", "message": {"role": "user", "content": "run the fixture calls"}})
     assert finished.wait(120), 'The offline Claude turn did not finish'
     assert not calls and set(results) == expected_results, {"unsubmitted": calls, "results": results}
-    json.dump({"dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results, "init_tools": init_tools, "api_tools": sorted(api_tools), "sandbox_notices": sum(json.dumps(m).count("## Bash command sandbox") for m in last_messages)}, sys.stdout)
+    json.dump({"dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results, "init_tools": init_tools, "api_tools": sorted(api_tools)}, sys.stdout)
 except BaseException:
     stderr.seek(0)
     sys.stderr.write(stderr.read())
