@@ -260,6 +260,7 @@ for line in sys.stdin:
   if mode().startswith('native-child'):
    args=json.loads((root/'child-input').read_text()) if (root/'child-input').exists() else {'subagent_type':'app-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'}
    native_tool('Agent',args);continue
+  if mode()=='long-answer':final_answer='a'*(100*1024);complete();continue
   if mode()=='native-skill':native_tool('Skill',{'skill':'app-fixture-skill'});continue
   if mode()=='native-foreground-shell':native_tool('Bash',{'command':'printf fixed'});continue
   if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue

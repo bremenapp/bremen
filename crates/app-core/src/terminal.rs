@@ -421,6 +421,7 @@ impl Terminal {
             .env("SHELL", shell)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
+            .envs(crate::login_shell::character_locale())
             .stdin(Stdio::from(slave.try_clone()?))
             .stdout(Stdio::from(slave.try_clone()?))
             .stderr(Stdio::from(slave));

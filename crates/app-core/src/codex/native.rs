@@ -76,10 +76,11 @@ pub(super) fn tool(
     };
     let tool = match protocol::text(item, "type")? {
         "commandExecution" => {
-            let command = protocol::text(item, "command")?;
+            // The record keeps the start of a long command; Codex ran all of it.
+            let command = bounded(protocol::text(item, "command")?, 64 * 1024);
             let directory = protocol::text(item, "cwd")?;
             ensure!(
-                command.len() <= 64 * 1024 && directory.len() <= 8192,
+                directory.len() <= 8192,
                 "Codex command metadata is too large"
             );
             let exit_code = item
@@ -100,7 +101,7 @@ pub(super) fn tool(
             }
             let output = item.get("aggregatedOutput").and_then(Value::as_str);
             AgentTool::Command {
-                command: command.into(),
+                command,
                 directory: directory.into(),
                 exit_code,
                 output: output.map(|s| bounded(s, 16 * 1024)),

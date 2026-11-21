@@ -1074,3 +1074,67 @@ fn chat_completion_keeps_the_audit_event_without_a_task_complete_entry() {
         .iter()
         .any(|entry| entry.text == "Task complete"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn concurrent_streams_are_batched_per_stream() {
+    use crate::content::{ContentEvent, ContentKind, ContentOperation};
+    use crate::orchestration::Activity;
+    use std::fmt::Write as _;
+    let (_root, mut store, task) = project();
+    // The Lead and a role stream into one store, as the execution pool polls them.
+    let lead = observed_attempt(task.id);
+    let mut role = observed_attempt(task.id);
+    role.id = 43;
+    let before = store.timeline(task.id, None, 10).unwrap().cursor;
+    // Control the time boundary so this checks interleaving, not machine speed.
+    store.capture.since = std::time::Instant::now() + Duration::from_secs(60);
+    for index in 0..100 {
+        for attempt in [&lead, &role] {
+            let event = crate::providers::Event::content(ContentEvent::new(
+                "turn".into(),
+                "output".into(),
+                ContentKind::Output,
+                ContentOperation::Append,
+                format!("{}{index};", attempt.id),
+            ));
+            store
+                .capture_activity(&Activity::Provider {
+                    attempt,
+                    event: event.as_ref(),
+                })
+                .unwrap();
+        }
+    }
+    let rows = |store: &Store| -> i64 {
+        store
+            .db
+            .query_row(
+                "SELECT count(*) FROM timeline_entries WHERE task_id=?1 AND seq>?2",
+                params![task.id, before],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(rows(&store), 0);
+    store.flush_timeline().unwrap();
+    assert_eq!(rows(&store), 2);
+    let page = store.timeline(task.id, Some(&before), 10).unwrap();
+    for attempt in [&lead, &role] {
+        let text: String = page
+            .entries
+            .iter()
+            .filter(|e| {
+                e.source
+                    .as_ref()
+                    .is_some_and(|s| s.attempt_id == attempt.id)
+            })
+            .map(|e| e.text.as_str())
+            .collect();
+        let mut expected = String::new();
+        for index in 0..100 {
+            write!(expected, "{}{index};", attempt.id).unwrap();
+        }
+        assert_eq!(text, expected);
+    }
+}

@@ -547,8 +547,11 @@ impl ClaudeAttempt {
                 .get("input")
                 .filter(|v| v.is_object())
                 .context("Claude tool arguments are missing")?;
+            // Kept until the tool ends, to match its approval. A Write of a
+            // large generated file must not end the turn, so the bound sits
+            // above what one model reply can hold.
             ensure!(
-                serde_json::to_vec(input)?.len() <= 256 * 1024,
+                serde_json::to_vec(input)?.len() <= 1024 * 1024,
                 "Claude tool arguments are too large"
             );
             ensure!(
@@ -562,13 +565,12 @@ impl ClaudeAttempt {
                 .workspace;
             let tool = match name {
                 "Bash" => {
-                    let command = protocol::text(input, "command")?;
-                    ensure!(
-                        command.len() <= 64 * 1024,
-                        "The Claude command is too large"
-                    );
+                    // The record keeps the start of a long command, such as
+                    // a heredoc that writes a file; the CLI runs all of it.
+                    let (command, _) =
+                        crate::timeline::clip(protocol::text(input, "command")?, 64 * 1024);
                     Some(AgentTool::Command {
-                        command: command.into(),
+                        command,
                         directory: workspace.to_string_lossy().into(),
                         exit_code: None,
                         output: None,

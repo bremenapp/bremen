@@ -1486,7 +1486,6 @@ impl CodexAttempt {
                     if delta.is_empty() {
                         return Ok(());
                     }
-                    ensure!(delta.len() <= 64 * 1024, "Codex message exceeds size limit");
                     let item_id = protocol::text(params, "itemId")?;
                     if self.commentary_items.contains(item_id) {
                         self.emit(CodexEvent::Content(crate::content::ContentEvent::new(
@@ -1650,10 +1649,6 @@ impl CodexAttempt {
                                 .get("text")
                                 .and_then(Value::as_str)
                                 .context("missing Codex message")?;
-                            ensure!(
-                                message.len() <= 64 * 1024,
-                                "Codex message exceeds size limit"
-                            );
                             self.commentary_items.remove(id);
                             if item.get("phase").and_then(Value::as_str) == Some("commentary") {
                                 self.emit(CodexEvent::Content(crate::content::ContentEvent::new(
