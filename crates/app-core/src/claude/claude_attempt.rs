@@ -10,6 +10,7 @@ use super::display;
 use super::native;
 use super::protocol;
 use super::protocol::{ClaudeEvent, ClaudeModel, ClaudeQuota, ClaudeState, TurnStatus};
+use super::runtime_directory::RuntimeDirectory;
 use super::sandbox;
 use super::session;
 use super::wire;
@@ -179,25 +180,6 @@ pub(super) fn command(
     s.env_remove.retain(|key| !s.env.contains_key(key));
     Ok(s)
 }
-/// This run's temporary directory. Claude Code lists it in the sandbox notice
-/// it adds to the conversation and adds the whole notice again when a resumed
-/// session's directory differs, so the name comes from the session. A short
-/// name keeps Claude's socket below macOS's length limit; a name already
-/// taken, by a leftover or by another user, falls back to a random one.
-pub(super) fn runtime_directory(session: &str) -> Result<tempfile::TempDir> {
-    let name = format!("sc-{}", &format!("{:x}", Sha256::digest(session))[..6]);
-    match tempfile::Builder::new()
-        .prefix(&name)
-        .rand_bytes(0)
-        .tempdir_in("/tmp")
-    {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(tempfile::Builder::new().prefix("sc-").tempdir_in("/tmp")?)
-        }
-        directory => Ok(directory?),
-    }
-}
-
 pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
     let profile = profile
         .map(Path::to_path_buf)
@@ -1044,7 +1026,7 @@ pub struct ClaudeAttempt {
     inherit_extensions: bool,
     /// Until this process's first turn reports `system/init`: when it must.
     pub(super) first_turn_start: Option<Instant>,
-    pub(super) _runtime: tempfile::TempDir,
+    pub(super) _runtime: RuntimeDirectory,
 }
 impl ClaudeAttempt {
     pub(crate) fn tool_result(&mut self, receipt: &Value, text: &str, success: bool) -> Result<()> {
@@ -1160,7 +1142,7 @@ impl ClaudeAttempt {
         }
         crate::task_port::environment(&mut spec, attempt.task_id);
         let workspace = store.task(attempt.task_id)?.workspace;
-        let runtime = runtime_directory(&session)?;
+        let runtime = RuntimeDirectory::claim(&session)?;
         let forced = sandbox::apply(
             &mut spec,
             &workspace,
