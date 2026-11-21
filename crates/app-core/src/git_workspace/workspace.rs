@@ -9,9 +9,8 @@ use super::tests;
 use crate::store;
 use crate::store::{Store, WorkspaceRead};
 use crate::{
-    CrewRef, CrewSelection, FileChange, FileChangeStatus, FileIdentity, GitBranch, GitDiff,
-    GitSourceSummary, GitWorkspace, GitWorkspacePhase, GitWorktree, Progress, RoleRef, Task,
-    TaskState,
+    CrewRef, FileChange, FileChangeStatus, FileIdentity, GitBranch, GitDiff, GitSourceSummary,
+    GitWorkspace, GitWorkspacePhase, GitWorktree, Progress, Task, TaskState,
 };
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -1287,13 +1286,14 @@ impl Store {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Pin ad-hoc roles while creating the same managed Git worktree as a crew task.
     pub fn create_git_task_with_roles(
         &mut self,
         request: &str,
         source: &Path,
         base: &str,
-        roles: &[RoleRef],
+        roles: &[crate::RoleRef],
         planner: Option<i64>,
     ) -> Result<Task> {
         self.create_git_task_with_configuration(request, source, base, None, None, |db| {
@@ -1301,23 +1301,6 @@ impl Store {
                 crate::roles::snapshot(db, roles, planner)?,
                 crate::TaskSettings::default(),
                 false,
-            ))
-        })
-    }
-
-    /// Use the same crew selection and pinned execution contract as a current-folder task.
-    pub fn create_git_task_with_crew(
-        &mut self,
-        request: &str,
-        source: &Path,
-        base: &str,
-        crew: &CrewSelection,
-    ) -> Result<Task> {
-        self.create_git_task_with_configuration(request, source, base, None, None, |db| {
-            Ok((
-                crate::crews::select(db, crew)?,
-                crate::TaskSettings::default(),
-                crew.alone(),
             ))
         })
     }

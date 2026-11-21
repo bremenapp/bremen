@@ -280,6 +280,7 @@ impl TaskRuntime {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Replace the usage policy without restarting workers. Running tasks admit
     /// their next model call or command under the new limits; a call already in
     /// progress keeps the policy it was admitted with.

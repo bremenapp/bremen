@@ -12,7 +12,7 @@ use crate::store::Store;
 use crate::{
     Assignment, CompositionKind, Effort, ExecutionPreferences, ExecutionSelection,
     ModelCapabilities, ModelId, Preference, RoleDefinition, RoleRef, RoleRevision, RoleSymbol,
-    Speed, Task, TaskState,
+    Speed, Task,
 };
 use anyhow::{bail, ensure, Context, Result};
 #[cfg(target_os = "macos")]
@@ -802,6 +802,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Bind only legacy tasks that predate crew snapshots. A task with a saved
     /// configuration cannot change crews, including while idle or interrupted.
     pub fn select_task_crew(&mut self, id: i64, team_id: i64) -> Result<Task> {
@@ -816,7 +817,7 @@ impl Store {
         ensure!(
             matches!(
                 value.state,
-                TaskState::Ready | TaskState::Waiting | TaskState::Interrupted
+                crate::TaskState::Ready | crate::TaskState::Waiting | crate::TaskState::Interrupted
             ),
             "stop and reconcile before binding a legacy task"
         );

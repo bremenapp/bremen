@@ -1117,6 +1117,7 @@ impl CodexAttempt {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<CodexEvent>> {
         Ok(self.poll_event(store, wait, false)?.0)
     }

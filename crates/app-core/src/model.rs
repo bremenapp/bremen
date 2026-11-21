@@ -585,6 +585,7 @@ pub struct TaskSummary {
     pub tokens_incomplete: bool,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Handoff {
     pub task: Task,
@@ -595,6 +596,7 @@ pub struct Handoff {
     pub crew: Option<crate::CrewRevision>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Event {
     pub id: i64,

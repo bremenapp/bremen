@@ -185,6 +185,8 @@ pub(crate) enum Request {
         task_id: i64,
         attempt_id: i64,
     },
+    /// Synchronous connection for host tests; the page uses `BeginConnection`.
+    #[cfg(test)]
     Connect {
         client: Client,
         /// Optional: discovery runs in an empty app directory without a project.
@@ -821,6 +823,7 @@ impl AppHost {
         }))
     }
 
+    #[cfg(test)]
     pub(super) fn connect(
         &mut self,
         mut client: Client,
@@ -2025,6 +2028,7 @@ impl AppHost {
                 "ordinal": self.store.thread_call(task_id, attempt_id)?,
             })),
 
+            #[cfg(test)]
             Request::Connect {
                 client,
                 workspace,

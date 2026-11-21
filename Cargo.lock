@@ -52,6 +52,7 @@ name = "app-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-core",
  "libc",
  "rusqlite",
  "serde",

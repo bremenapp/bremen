@@ -1253,6 +1253,7 @@ impl ClaudeAttempt {
     pub(super) fn emit(&mut self, e: ClaudeEvent) {
         self.events.push_back(e);
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<ClaudeEvent>> {
         Ok(self.poll_event(store, wait, false)?.0)
     }

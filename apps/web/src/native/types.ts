@@ -1295,14 +1295,6 @@ export const TaskViewReply = obj({
 });
 export type TaskViewReply = Infer<typeof TaskViewReply>;
 
-export const StateReply = obj({
-  report: nullable(TaskUsageReport),
-  report_revision: optional(int),
-  control: ControlSnapshot,
-  storage: StorageStatus,
-});
-export type StateReply = Infer<typeof StateReply>;
-
 export const ActionReply = obj({ control: ControlSnapshot });
 
 // Where a new worktree started. source: refreshed (latest remote), local_only
@@ -1342,7 +1334,6 @@ export const TaskCreation = obj({
 });
 export type TaskCreation = Infer<typeof TaskCreation>;
 
-export const ConnectionReply = obj({ home: HomeReply });
 // The host acknowledges a finished shutdown; anything else is a failure.
 export const ShutdownReply = obj({ stopped: isTrue });
 export const DetachReply = obj({ detached: bool });
