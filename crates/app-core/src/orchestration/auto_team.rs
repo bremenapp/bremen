@@ -60,9 +60,8 @@ pub struct ProposedRole {
     pub name: String,
     pub instructions: String,
     pub symbol: RoleSymbol,
-    /// The model the card starts from: a saved role's own or the connected
-    /// model the Lead gave it, or the library model the Lead gave a new role;
-    /// None leaves the choice to the user.
+    /// The model the card starts from: a saved role's own, or the connected
+    /// model the Lead gave the role; None leaves the choice to the user.
     pub model: Option<ModelId>,
     pub effort: Option<Effort>,
     pub reason: String,
@@ -144,7 +143,13 @@ impl Propose {
                     item.name.is_none() && item.instructions.is_none() && item.symbol.is_none(),
                     "Give role for a saved role, or name and instructions for a new one"
                 );
-                let (model, effort) = saved_run(&role.definition, model, effort, catalog)?;
+                let (model, effort) = card_run(
+                    &role.definition.name,
+                    Some(&role.definition),
+                    model,
+                    effort,
+                    catalog,
+                )?;
                 ProposedRole {
                     role: Some(role.reference),
                     name: role.definition.name.clone(),
@@ -161,17 +166,7 @@ impl Propose {
                     !name.is_empty() && !instructions.is_empty(),
                     "A new role needs a name and instructions"
                 );
-                let model = model
-                    .map(|wanted| library_model(library, &wanted))
-                    .transpose()?;
-                let effort = effort
-                    .map(|level| {
-                        let model = model
-                            .as_ref()
-                            .context("Give effort only together with a model")?;
-                        supported_effort(catalog, model, level)
-                    })
-                    .transpose()?;
+                let (model, effort) = card_run(&name, None, model, effort, catalog)?;
                 ProposedRole {
                     role: None,
                     name,
@@ -307,25 +302,30 @@ fn run_text(model: Option<&ModelId>, effort: Option<&Effort>) -> String {
     }
 }
 
-/// Product decision: the Lead may give a saved role another model or effort,
-/// as the user could on the proposal card. The card starts from them, the user
-/// may still change them, and an approval keeps them as this team's own, so
-/// the saved role keeps its values. What the card cannot hold is refused, so
-/// the Lead can tell the user in the same turn.
-fn saved_run(
-    role: &RoleDefinition,
+/// Product decision: the Lead may give any proposed role a connected model
+/// and an effort it offers, as the user could on the proposal card. The card
+/// starts from them and the user may still change them. An approval keeps a
+/// saved role's own values and saves a new role on the approved ones. What
+/// the card cannot hold is refused, so the Lead can tell the user in the same
+/// turn. `saved` is None for a new role, which the approval saves with no
+/// model, effort or speed of its own.
+fn card_run(
+    name: &str,
+    saved: Option<&RoleDefinition>,
     model: Option<String>,
     effort: Option<String>,
     catalog: &[ModelCapabilities],
 ) -> Result<(Option<ModelId>, Option<Effort>)> {
+    let own_model = saved.and_then(|r| r.model.as_ref());
+    let own_effort = saved.and_then(|r| r.effort.as_ref());
+    let speed = saved.map(|r| r.speed).unwrap_or_default();
     if model.is_none() && effort.is_none() {
-        return Ok((role.model.clone(), role.effort.clone()));
+        return Ok((own_model.cloned(), own_effort.cloned()));
     }
-    let name = &role.name;
     let chosen = match model {
-        Some(wanted) => connected_model(catalog, &wanted, role.model.as_ref())?,
-        None => role.model.clone().with_context(|| {
-            format!("{name} has no saved model. Give a model with the effort, or omit effort and the user picks both on the proposal card.")
+        Some(wanted) => connected_model(catalog, &wanted, own_model)?,
+        None => own_model.cloned().with_context(|| {
+            format!("{name} has no model yet. Give a model with the effort, or omit effort and the user picks both on the proposal card.")
         })?,
     };
     let capability = catalog
@@ -338,18 +338,18 @@ fn saved_run(
             )
         })?;
     ensure!(
-        capability.validate_speed(role.speed).is_ok(),
-        "{} does not offer the speed {name} is saved with. Omit model, and tell the user they can pick another model on the proposal card.",
+        capability.validate_speed(speed).is_ok(),
+        "{} does not offer the speed {name} runs at. Omit model, and tell the user they can pick another model on the proposal card.",
         chosen.model
     );
     let effort = match effort {
         Some(level) => Some(offered_effort(capability, level)?),
-        None if role.model.as_ref() == Some(&chosen) => role.effort.clone(),
+        None if own_model == Some(&chosen) => own_effort.cloned(),
         // As the card's effortForModel keeps when the user picks this model.
         None => capability.default_effort.clone().or_else(|| {
-            role.effort
-                .clone()
-                .filter(|saved| crate::recommendations::supported(capability, saved))
+            own_effort
+                .cloned()
+                .filter(|level| crate::recommendations::supported(capability, level))
         }),
     };
     // The approval's own check, so a card the Lead fills can be approved.
@@ -357,7 +357,7 @@ fn saved_run(
         model_execution(
             &chosen,
             &ExecutionPreferences {
-                speed: role.speed,
+                speed,
                 model: Preference::Fixed(chosen.clone()),
                 effort: Preference::Fixed(effort.clone()),
             },
@@ -405,38 +405,12 @@ fn connected_model(
     }
 }
 
-/// Product decision: a new role names only a model the role library uses;
-/// the user picks any other on the proposal card.
-fn library_model(library: &[RoleRevision], wanted: &str) -> Result<ModelId> {
-    let models = library.iter().filter_map(|r| r.definition.model.as_ref());
-    if let Some(model) = models.clone().find(|m| m.model == wanted) {
-        return Ok(model.clone());
-    }
-    bail!(
-        "{wanted} is not a model the role library uses. Give one of: {}; or omit model and the user picks one on the proposal card.",
-        model_names(models)
-    )
-}
-
 /// Model names once each, sorted, for a refusal the Lead reads.
 fn model_names<'a>(models: impl Iterator<Item = &'a ModelId>) -> String {
     let mut names: Vec<_> = models.map(|m| m.model.as_str()).collect();
     names.sort_unstable();
     names.dedup();
     names.join(", ")
-}
-
-/// An effort the connected catalog offers for the model. A model missing
-/// from the catalog is left to the approval, which checks it again.
-fn supported_effort(
-    catalog: &[ModelCapabilities],
-    model: &ModelId,
-    level: String,
-) -> Result<Effort> {
-    match catalog.iter().find(|c| &c.model == model) {
-        Some(capability) => offered_effort(capability, level),
-        None => Ok(Effort::Level(level)),
-    }
 }
 
 fn offered_effort(capability: &ModelCapabilities, level: String) -> Result<Effort> {
@@ -515,7 +489,7 @@ pub(super) fn addable_roster(library: &[RoleRevision], team: &CrewConfig) -> Opt
     })
 }
 
-/// Saved roles an Auto Lead can propose, with the models new roles may use.
+/// Saved roles an Auto Lead can propose, with the model and effort each runs on.
 pub(super) fn library_roster(library: &[RoleRevision]) -> String {
     let lines: Vec<_> = library
         .iter()
@@ -931,7 +905,7 @@ mod tests {
         );
         assert!(text.contains("low, medium"), "{text}");
         let text = refused(&catalog, "Review", json!({"effort": "low"}));
-        assert!(text.starts_with("Review has no saved model"), "{text}");
+        assert!(text.starts_with("Review has no model yet"), "{text}");
         let text = refused(&catalog, "Research", json!({"model": "claude-sonnet-5-5"}));
         assert!(text.contains("speed"), "{text}");
 
@@ -982,36 +956,71 @@ mod tests {
     }
 
     #[test]
-    fn a_new_role_takes_a_library_model_and_an_effort_it_supports() {
+    fn a_new_role_takes_a_connected_model_and_an_effort_it_offers() {
         let (_root, mut roles, team) = library();
-        let catalog = with_models(&mut roles);
+        let mut catalog = with_models(&mut roles);
         let team = lead_alone(team);
-        let motion = |extra: serde_json::Value| {
+        let motion = |catalog: &[ModelCapabilities], extra: serde_json::Value| {
             let mut role =
                 json!({"name": "Motion", "instructions": "Tune timing", "reason": "Owns timing"});
             role.as_object_mut()
                 .expect("an object")
                 .extend(extra.as_object().expect("an object").clone());
-            propose(json!({"roles": [role]})).proposal(&roles, &team, &catalog)
+            propose(json!({"roles": [role]})).proposal(&roles, &team, catalog)
         };
-        let error = motion(json!({"model": "gpt-unknown"})).expect_err("not a library model");
-        assert!(error.to_string().contains("claude-haiku-5-5"), "{error}");
-        let error = motion(json!({"effort": "low"})).expect_err("an effort needs a model");
-        assert!(error.to_string().contains("model"), "{error}");
-        let error = motion(json!({"model": "claude-haiku-5-5", "effort": "high"}))
-            .expect_err("Haiku does not offer high");
+        let error =
+            motion(&catalog, json!({"model": "gpt-unknown"})).expect_err("not a connected model");
+        assert!(error.to_string().contains("claude-sonnet-5-5"), "{error}");
+        let error =
+            motion(&catalog, json!({"effort": "low"})).expect_err("an effort needs a model");
+        assert!(
+            error.to_string().starts_with("Motion has no model"),
+            "{error}"
+        );
+        let error = motion(
+            &catalog,
+            json!({"model": "claude-haiku-5-5", "effort": "high"}),
+        )
+        .expect_err("Haiku does not offer high");
         assert!(error.to_string().contains("low, medium"), "{error}");
 
-        let chosen = motion(json!({"model": "claude-haiku-5-5", "effort": "low"}))
-            .expect("a library model and a supported effort");
-        assert_eq!(chosen.roles[0].model, Some(model("claude-haiku-5-5")));
-        assert_eq!(chosen.roles[0].effort, Some(Effort::Level("low".into())));
-        let open = motion(json!({})).expect("the user picks the model");
+        // No saved role runs on Sonnet; a new role still starts there.
+        let chosen = motion(
+            &catalog,
+            json!({"model": "claude-sonnet-5-5", "effort": "max"}),
+        )
+        .expect("a connected model and an effort it offers");
+        assert_eq!(chosen.roles[0].model, Some(model("claude-sonnet-5-5")));
+        assert_eq!(chosen.roles[0].effort, Some(Effort::Level("max".into())));
+        assert!(
+            chosen
+                .settings()
+                .contains("- Motion (new): claude-sonnet-5-5, max"),
+            "{}",
+            chosen.settings()
+        );
+        let open = motion(&catalog, json!({})).expect("the user picks the model");
         assert_eq!(open.roles[0].model, None);
         assert!(
             open.settings().contains("Motion (new): no model"),
             "{}",
             open.settings()
+        );
+
+        // A new role has no account of its own: a model two accounts offer
+        // is left to the user, as for a saved role without a model.
+        let other = ModelId {
+            account: "other".into(),
+            ..model("claude-sonnet-5-5")
+        };
+        catalog.push(capability(other, &["low"]));
+        let error = motion(&catalog, json!({"model": "claude-sonnet-5-5"}))
+            .expect_err("two accounts offer Sonnet");
+        assert!(
+            error
+                .to_string()
+                .contains("More than one connected account"),
+            "{error}"
         );
     }
 
