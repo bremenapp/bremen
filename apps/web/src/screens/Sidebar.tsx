@@ -246,8 +246,11 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
       { title: "Move to Trash", run: trash },
     ]);
   };
+  // A task opened from a key, a notification or the menu bar scrolls its row into view.
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (selected) wrap.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
   return (
-    <div class="task-row-wrap" onContextMenu={menu}>
+    <div class="task-row-wrap" ref={wrap} onContextMenu={menu}>
       <Button
         class={`task-row${selected ? " selected" : ""}${shown ? " shown" : ""}${unread ? " unread" : ""}${task.title === null ? " provisional" : ""}`}
         disabled={disabled}
