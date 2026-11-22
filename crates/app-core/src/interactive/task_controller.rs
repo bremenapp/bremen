@@ -417,10 +417,14 @@ impl TaskController {
         #[cfg(test)]
         tests::after_task_read();
         let pending_messages = store.pending_messages(self.task_id)?;
-        let outstanding_messages = store.outstanding_messages(self.task_id)?;
         let flow = store
             .workflow(self.task_id)?
             .context("The task execution record was not found")?;
+        let outstanding_messages = crate::messages::outstanding_after(
+            &store.db,
+            self.task_id,
+            flow.consumed_user_message.unwrap_or(0),
+        )?;
         let owner = recovery::owner(store, self.task_id)?;
         let idle = !state.closed
             && owner.is_none()

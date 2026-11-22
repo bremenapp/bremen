@@ -1,6 +1,7 @@
 //! The provider commands still running in a task, with the role running each.
 use crate::{store, AgentTool, AgentToolRun, RoleIdentity, Store};
 use anyhow::Result;
+use rusqlite::Connection;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
@@ -15,9 +16,15 @@ pub struct RunningCommand {
     /// First observed start; missing in historical records.
     pub started_ms: Option<i64>,
 }
+/// The task view reads running commands on every refresh. The query names this
+/// index for the same reason as the thread queries (thread/storage.rs).
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE INDEX IF NOT EXISTS agent_tools_running ON agent_tools(task_id,id) WHERE json_extract(data,'$.status')='Running';")?;
+    Ok(())
+}
 impl Store {
     pub fn running_commands(&self, task_id: i64) -> Result<Vec<RunningCommand>> {
-        let mut q = self.db.prepare("SELECT t.id,t.data FROM agent_tools t JOIN attempts a ON a.id=t.attempt_id WHERE t.task_id=?1 AND json_extract(t.data,'$.status')='Running' AND json_extract(a.data,'$.ended_ms') IS NULL ORDER BY t.id")?;
+        let mut q = self.db.prepare("SELECT t.id,t.data FROM agent_tools t INDEXED BY agent_tools_running JOIN attempts a ON a.id=t.attempt_id WHERE t.task_id=?1 AND json_extract(t.data,'$.status')='Running' AND json_extract(a.data,'$.ended_ms') IS NULL ORDER BY t.id")?;
         let commands = q
             .query_map([task_id], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))

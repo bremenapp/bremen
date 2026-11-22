@@ -103,24 +103,27 @@ fn pending_to_lead(db: &Connection, task_id: i64) -> Result<usize> {
 }
 
 fn consumed(db: &Connection, task_id: i64) -> Result<i64> {
-    let data: Option<String> = db
+    Ok(db
         .query_row(
-            "SELECT data FROM orchestrations WHERE task_id=?1",
+            "SELECT json_extract(data,'$.consumed_user_message') FROM orchestrations WHERE task_id=?1",
             [task_id],
-            |r| r.get(0),
+            |r| r.get::<_, Option<i64>>(0),
         )
-        .optional()?;
-    let flow: serde_json::Value = data
-        .map(|data| serde_json::from_str(&data))
-        .transpose()?
-        .unwrap_or_default();
-    Ok(flow["consumed_user_message"].as_i64().unwrap_or(0))
+        .optional()?
+        .flatten()
+        .unwrap_or(0))
 }
 
 pub(crate) fn outstanding(db: &Connection, task_id: i64) -> Result<usize> {
+    outstanding_after(db, task_id, consumed(db, task_id)?)
+}
+
+/// `outstanding` for a caller that already decoded the workflow; reading
+/// `consumed_user_message` scans the whole row, even in SQLite.
+pub(crate) fn outstanding_after(db: &Connection, task_id: i64, consumed: i64) -> Result<usize> {
     Ok(db.query_row(
         "SELECT (SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending') + (SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='applied' AND context_bytes>0 AND id>?2)",
-        params![task_id, consumed(db, task_id)?],
+        params![task_id, consumed],
         |r| r.get::<_, i64>(0),
     )?.try_into()?)
 }

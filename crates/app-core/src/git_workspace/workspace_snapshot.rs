@@ -675,11 +675,17 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
     Ok(())
 }
 
+/// The task view reads the latest restore on every refresh, and most tasks
+/// have none; this index keeps that read from decoding every checkpoint.
+pub(crate) fn install(db: &rusqlite::Connection) -> Result<()> {
+    db.execute_batch("CREATE INDEX IF NOT EXISTS checkpoints_restore ON checkpoints(task_id,id) WHERE json_extract(data,'$.workspace_snapshot.restore') IS NOT NULL;")?;
+    Ok(())
+}
 impl Store {
     pub fn workspace_restore_status(&self, task_id: i64) -> Result<Option<WorkspaceRestoreStatus>> {
         self.task(task_id)?;
         let raw: Option<String> = self.db.query_row(
-            "SELECT data FROM checkpoints WHERE task_id=?1 AND json_extract(data,'$.workspace_snapshot.restore') IS NOT NULL ORDER BY id DESC LIMIT 1",
+            "SELECT data FROM checkpoints INDEXED BY checkpoints_restore WHERE task_id=?1 AND json_extract(data,'$.workspace_snapshot.restore') IS NOT NULL ORDER BY id DESC LIMIT 1",
             [task_id], |r| r.get(0),
         ).optional()?;
         let Some(raw) = raw else { return Ok(None) };
