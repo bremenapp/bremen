@@ -1,7 +1,7 @@
 // Sent message parts, clocks, token counts, model and task titles.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, modelTitle, serverEndpoints, tokenCount } from "../src/app/format";
+import { clock, countdown, duration, modelTitle, serverEndpoints, tokenCount } from "../src/app/format";
 import { taskTitle } from "../src/app/text";
 import { attachedMessage } from "../src/screens/thread/rows";
 
@@ -18,6 +18,11 @@ test("clocks, token counts and model names read as people say them", () => {
   assert.equal(clock(42_000), "0:42");
   assert.equal(clock(72_000), "1:12");
   assert.equal(clock(4_320_000), "1h 12m");
+  assert.equal(clock(3_600_000), "1h");
+  assert.equal(duration(700_000), "11m 40s");
+  assert.equal(duration(1_500_000), "25m");
+  assert.equal(countdown(2 * 86_400_000, 0), "2d");
+  assert.equal(countdown(90 * 60_000, 0), "1h 30m");
   assert.equal(tokenCount(246_000), "246k");
   assert.equal(tokenCount(900), "900");
   assert.equal(tokenCount(1_500_000), "1.5M");
