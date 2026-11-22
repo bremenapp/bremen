@@ -12,9 +12,9 @@ test("the first look never notifies; a change to waiting, done or an error does"
   const alerts = new TaskAlerts();
   assert.deepEqual(alerts.update([row(1, { kind: "running" })], prefs, [], true), []);
   const asked = alerts.update([row(1, { kind: "response_needed", reason: "approval" })], prefs, [], true);
-  assert.deepEqual(asked, [{ task: 1, title: "Ship 1", body: "Waiting for your approval", sound: true }]);
+  assert.deepEqual(asked, [{ task: 1, title: "Ship 1", body: "Waiting for your approval", sound: "turn" }]);
   const done = alerts.update([row(1, { kind: "done", reason: "completed" })], prefs, [], true);
-  assert.deepEqual(done.map((a) => [a.body, a.sound]), [["Finished", false]]);
+  assert.deepEqual(done.map((a) => [a.body, a.sound]), [["Finished", null]]);
 });
 
 test("a task shown to an active app is heard, not notified, and a muted category stays quiet", () => {
@@ -24,7 +24,7 @@ test("a task shown to an active app is heard, not notified, and a muted category
   assert.deepEqual(alerts.update([row(1, { kind: "response_needed", reason: "question" })], prefs, [1], true), []);
   alerts.update([row(1, { kind: "running" })], prefs, [1], true);
   assert.deepEqual(alerts.update([row(1, { kind: "done" })], { ...prefs, completed: "off" }, [1], true),
-    [{ task: 1, title: "Ship 1", body: "Finished", sound: false, shown: true }]);
+    [{ task: 1, title: "Ship 1", body: "Finished", sound: null, shown: true }]);
   const muted = { ...prefs, failed: "off" as const };
   alerts.update([row(2, { kind: "running" })], muted, [], true);
   assert.deepEqual(alerts.update([row(2, { kind: "stopped", reason: "error" })], muted, [], true), []);
@@ -58,17 +58,17 @@ test("the oldest task still alerts once beside 54 newer rows, and only once", ()
   const newer = Array.from({ length: 54 }, (_, i) => named(i + 2, running));
   assert.deepEqual(alerts.update([named(1, running), ...newer], prefs, [], false), []);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false),
-    [{ task: 1, title: "Task 1", body: "Question: Keep the label?", sound: true }]);
+    [{ task: 1, title: "Task 1", body: "Question: Keep the label?", sound: "turn" }]);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false), []);
   // The task shown to an active app is heard; another finished task notifies.
   assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [1], true), [
-    { task: 1, title: "Task 1", body: "Finished", sound: false, shown: true },
-    { task: 2, title: "Task 2", body: "Finished", sound: false },
+    { task: 1, title: "Task 1", body: "Finished", sound: null, shown: true },
+    { task: 2, title: "Task 2", body: "Finished", sound: null },
   ]);
   assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [], false), []);
 });
 
-test("every category takes every delivery mode, and a muted change is consumed", () => {
+test("every category takes every delivery mode, a finish rings done and the rest turn, and a muted change is consumed", () => {
   const alerts = new TaskAlerts();
   for (const mode of ["off", "silent", "sound"] as const) {
     const states: Status[] = [question, done, failed];
@@ -76,7 +76,7 @@ test("every category takes every delivery mode, and a muted change is consumed",
       alerts.update([named(1, running)], modes(mode), [], false);
       const result: Alert[] = alerts.update([named(1, state)], modes(mode), [], false);
       assert.equal(result.length, mode === "off" ? 0 : 1);
-      if (result[0]) assert.equal(result[0].sound, mode === "sound");
+      if (result[0]) assert.equal(result[0].sound, mode !== "sound" ? null : state === done ? "done" : "turn");
       assert.deepEqual(alerts.update([named(1, state)], prefs, [], false), []);
     }
   }
@@ -88,7 +88,7 @@ test("turning off completions keeps questions and errors", () => {
   alerts.update([named(1, running), named(2, running), named(3, running)], mixed, [], false);
   const result = alerts.update([named(1, question), named(2, done), named(3, failed)], mixed, [], false);
   assert.deepEqual(result.map((a) => a.task), [1, 3]);
-  assert.deepEqual(result.map((a) => a.sound), [true, false]);
+  assert.deepEqual(result.map((a) => a.sound), ["turn", null]);
 });
 
 test("enabling a category consumes a change whose muted Home update was coalesced", () => {

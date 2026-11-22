@@ -279,7 +279,7 @@ pub fn show_menu(
 
 /// Posts a task notification; a newer one for the same task replaces it.
 #[tauri::command]
-pub fn notify(task: i64, title: String, body: String, sound: bool) {
+pub fn notify(task: i64, title: String, body: String, sound: Option<native::notifications::Sound>) {
     native::notifications::post(task, &title, &body, sound);
 }
 

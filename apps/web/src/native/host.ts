@@ -127,7 +127,8 @@ export const native = {
   pickFiles: async () => (await command<string[]>("pick_files")) ?? [],
   // A native menu at a point; the pick arrives through onContextMenu.
   menu: (items: readonly MenuItem[], x: number, y: number) => command<void>("show_menu", { items, x, y }),
-  notify: (task: number, title: string, body: string, sound: boolean) => command<void>("notify", { task, title, body, sound }),
+  // "turn" rings for a task that needs the user, "done" for a finished one.
+  notify: (task: number, title: string, body: string, sound: Sound | null) => command<void>("notify", { task, title, body, sound }),
   // The task shown to an active app clears its notification; ask requests
   // permission once there is work to hear about.
   notificationsSeen: (tasks: readonly number[], ask: boolean) => command<void>("notifications_seen", { tasks, ask }),
@@ -143,6 +144,8 @@ export const native = {
   openPrivacySettings: () => command<void>("open_privacy_settings"),
   log: (text: string) => command<void>("log", { text }),
 };
+
+export type Sound = "turn" | "done";
 
 // What the shell tells the page.
 export interface ShellEvents {

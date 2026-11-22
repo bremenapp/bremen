@@ -4,14 +4,14 @@
 // hear, and its questions are left to the sheet that asks them. The first look
 // at a task never notifies.
 import type { HomeReply, NotificationPreferences, TaskNotificationState, TaskStatus } from "../native/types";
-import type { MenuBarTask, MenuBarTasks } from "../native/host";
+import type { MenuBarTask, MenuBarTasks, Sound } from "../native/host";
 import { rowTitle } from "./text";
 
 export interface Alert {
   readonly task: number;
   readonly title: string;
   readonly body: string;
-  readonly sound: boolean;
+  readonly sound: Sound | null;
   readonly shown?: true;
 }
 type Delivery = NotificationPreferences["completed"];
@@ -34,7 +34,7 @@ export class TaskAlerts {
       const body = TaskAlerts.body(status) ?? TaskAlerts.resumed(before, status);
       if (body === null) continue;
       if (active && showing.includes(row.id)) {
-        if (status.kind !== "response_needed") alerts.push({ task: row.id, title: rowTitle(row), body, sound: false, shown: true });
+        if (status.kind !== "response_needed") alerts.push({ task: row.id, title: rowTitle(row), body, sound: null, shown: true });
         continue;
       }
       const delivery = TaskAlerts.delivery(status, preferences);
@@ -42,7 +42,7 @@ export class TaskAlerts {
       // may have happened while muted before the previous Home refresh reached us.
       if (delivery === "off") continue;
       if (this.previousPreferences && TaskAlerts.delivery(status, this.previousPreferences) === "off") continue;
-      alerts.push({ task: row.id, title: rowTitle(row), body, sound: delivery === "sound" });
+      alerts.push({ task: row.id, title: rowTitle(row), body, sound: TaskAlerts.sound(status, delivery) });
     }
     // Only trash/removal drops a task; restoring it establishes a fresh baseline.
     this.seen = next;
@@ -56,6 +56,12 @@ export class TaskAlerts {
       case "done": return preferences.completed;
       default: return preferences.failed;
     }
+  }
+
+  // A finish rings done; a task that needs the user, its error included, turn.
+  private static sound(status: TaskStatus, delivery: Delivery): Sound | null {
+    if (delivery !== "sound") return null;
+    return status.kind === "done" ? "done" : "turn";
   }
 
   static body(status: TaskStatus): string | null {

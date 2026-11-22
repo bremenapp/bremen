@@ -56,6 +56,8 @@ Path(sys.argv[1]).write_bytes(plistlib.dumps(info, sort_keys=False))
 PY
 # The shell embeds the page and its fonts.
 cp apps/shell/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+# Notifications ring these by name from Resources (apps/shell/sounds/make.py).
+cp apps/shell/sounds/bremen-turn.wav apps/shell/sounds/bremen-done.wav "$app/Contents/Resources/"
 # CARGO_TARGET_DIR or build.target-dir can move Cargo's output out of target/.
 built=$(cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 cp "$built/$profile/DesktopApp" "$app/Contents/MacOS/DesktopApp"
