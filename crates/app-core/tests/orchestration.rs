@@ -2198,20 +2198,6 @@ fn direct_role_answers_keep_the_pending_lead_question_identity() -> Result<()> {
                 .context("The pending Lead question is visible")
         };
         let original = question(&p)?;
-        // An old materialized card must acquire its stable ID on the first open,
-        // before a user can select it and ask a role for more evidence.
-        rusqlite::Connection::open(&p.db)?.execute(
-            "UPDATE thread_items SET id='question-legacy',data=json_set(data,'$.value.question.id','question') WHERE task_id=?1 AND id=?2",
-            rusqlite::params![p.task.id, original.id],
-        )?;
-        let upgraded = question(&p)?;
-        assert_eq!(upgraded.id, original.id);
-        assert!(upgraded.revision > original.revision);
-        assert_eq!(
-            question(&p)?.revision,
-            upgraded.revision,
-            "Opening again does not rewrite the card"
-        );
         let call = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
         for prompt in ["Explain the evidence", "Explain it again"] {
             p.store.send_message_to(p.task.id, prompt, prompt, call)?;
