@@ -805,7 +805,10 @@ fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Resul
     );
     p.mode(FixtureProvider::Claude, "")?;
     let turns = p.root.path().join("claude/account-turns");
-    wait(&host, |_| turns.exists())?;
+    // The fixture appends each line after creating the file.
+    wait(&host, |_| {
+        fs::read_to_string(&turns).is_ok_and(|text| text.ends_with('\n'))
+    })?;
     assert_eq!(
         fs::read_to_string(p.root.path().join("claude/stalled-starts"))?
             .lines()
