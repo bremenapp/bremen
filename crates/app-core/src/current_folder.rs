@@ -105,8 +105,9 @@ pub(crate) fn observe_file(
     root: &Path,
     path: &Path,
 ) -> Result<Option<crate::workspace::FileState>> {
-    Ok(read(root, path, false)?.map(|(file, _)| file_state(&file)))
+    Ok(read(&root.canonicalize()?, path, false)?.map(|(file, _)| file_state(&file)))
 }
+/// `root` must be canonical: the open refuses a link anywhere in the path.
 fn read(
     root: &Path,
     path: &Path,
@@ -146,7 +147,9 @@ fn read(
         );
         let mut file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            // No link anywhere in the path, so a parent swapped for one after
+            // the checks above cannot lead the open outside the folder.
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
             .open(&absolute)?;
         ensure!(
             file.metadata()?.is_file(),
@@ -205,8 +208,9 @@ fn scan(
         selected.insert(relative(&path)?);
     }
     let mut entries = BTreeMap::new();
+    let real = root.canonicalize()?;
     for path in selected {
-        if let Some((info, text)) = read(root, &path, true)? {
+        if let Some((info, text)) = read(&real, &path, true)? {
             let raw = path.as_os_str().as_bytes().to_vec();
             visit(&raw, &info, text)?;
             entries.insert(raw, info);
@@ -869,6 +873,22 @@ mod tests {
             params![task.workspace.to_str(), task.id, command],
         )?;
         assert!(store.current_folder_changes(task.id).is_err());
+        Ok(())
+    }
+    #[test]
+    fn a_parent_swapped_for_a_link_is_never_read_through() -> Result<()> {
+        // The state a swap between the parent checks and the open leaves.
+        let temp = tempfile::tempdir()?;
+        let (root, outside) = (temp.path().join("root"), temp.path().join("outside"));
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&outside)?;
+        fs::write(outside.join("secret"), "")?;
+        std::os::unix::fs::symlink(&outside, root.join("swapped"))?;
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+            .open(root.canonicalize()?.join("swapped/secret"));
+        assert!(opened.is_err());
         Ok(())
     }
     #[test]
