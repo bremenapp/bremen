@@ -5,7 +5,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Store, useStore } from "../app/store";
-import { controlsIn } from "./focus";
+import { controlsIn, useLayerFocus } from "./focus";
 import { ProductBadge } from "./ProductMark";
 import { composingKey } from "./sendsOnReturn";
 
@@ -114,17 +114,7 @@ export function ModalHost() {
   const card = useStore(modal, (s) => s.card);
   const layer = useRef<HTMLDivElement>(null);
   const shown = card !== null;
-  useLayoutEffect(() => {
-    const host = layer.current;
-    if (!shown || !host) return;
-    const opener = modal.state.opener;
-    const under = [...(host.parentElement?.children ?? [])].filter((e): e is HTMLElement => e !== host && e instanceof HTMLElement);
-    for (const element of under) element.inert = true;
-    return () => {
-      for (const element of under) element.inert = false;
-      if (opener?.isConnected) opener.focus();
-    };
-  }, [shown]);
+  useLayerFocus(layer, shown, () => modal.state.opener);
   // Each card, a replacing one too, takes the focus unless it took it itself.
   useLayoutEffect(() => {
     const host = layer.current;
