@@ -47,9 +47,27 @@ interface Open {
   readonly sections: readonly ChoiceSection[];
   readonly filterPrompt: string;
   readonly emptyMessage: string;
+  // The filter shows however short the list is.
+  readonly filter?: boolean;
 }
 const popover = new Store<{ open: Open | null }>({ open: null });
 const close = () => popover.set({ open: null });
+
+type Show = { width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean };
+function show(anchor: DOMRect, o: Show): void {
+  popover.set({
+    open: {
+      anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter,
+      filterPrompt: o.filterPrompt ?? "Filter", emptyMessage: o.emptyMessage ?? "No options available",
+    },
+  });
+}
+
+// Product decision: without a button, as ⌘K opens it, the chooser hangs 46pt
+// from the window's top, centred, just under the screen bar's title.
+export function openChooser(o: Show & { width: number }): void {
+  show(new DOMRect(Math.max(8, (window.innerWidth - o.width) / 2), 46, o.width, 0), o);
+}
 
 // A button that opens the chooser under itself.
 export function Chooser(props: {
@@ -71,13 +89,7 @@ export function Chooser(props: {
       aria-label={props.label}
       aria-haspopup="listbox"
       onClick={(event) => {
-        const anchor = (event.currentTarget as HTMLElement).getBoundingClientRect();
-        popover.set({
-          open: {
-            anchor, width: props.width ?? 260, sections: props.sections(),
-            filterPrompt: props.filterPrompt ?? "Filter", emptyMessage: props.emptyMessage ?? "No options available",
-          },
-        });
+        show((event.currentTarget as HTMLElement).getBoundingClientRect(), { ...props, sections: props.sections() });
       }}
     >
       {props.children}
@@ -130,7 +142,7 @@ export function ChooserHost() {
 
 function ChoiceList({ open }: { open: Open }) {
   const [query, setQuery] = useState("");
-  const filters = open.sections.reduce((n, s) => n + s.choices.length, 0) >= FILTER_FROM;
+  const filters = open.filter === true || open.sections.reduce((n, s) => n + s.choices.length, 0) >= FILTER_FROM;
   const shown = useMemo(() => {
     const words = query.trim().toLowerCase();
     if (!words) return open.sections;

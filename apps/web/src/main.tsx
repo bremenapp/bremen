@@ -3,7 +3,7 @@ import { render } from "preact";
 import { counted } from "./app/format";
 import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
-import { loadSidebarChoices, nextTaskNeedingYou, openShownTask, stepTask } from "./screens/Sidebar";
+import { goToTask, loadSidebarChoices, nextTaskNeedingYou, openShownTask, stepTask } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
 import { prefetchXterm } from "./screens/panel/Terminal";
 import { showPaneTab, togglePane, toggleTerminal } from "./app/pane";
@@ -58,6 +58,7 @@ on("command", (name) => {
     case "previousTask": stepTask(model, -1); break;
     case "nextTask": stepTask(model, 1); break;
     case "nextTaskNeedingYou": nextTaskNeedingYou(model); break;
+    case "goToTask": goToTask(model); break;
   }
 });
 on("open-shown-task", (n) => openShownTask(model, n - 1));
