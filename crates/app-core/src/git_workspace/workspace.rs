@@ -809,7 +809,6 @@ pub(super) fn relative(bytes: &[u8]) -> Result<PathBuf> {
 pub(super) struct PreviewPaths {
     pub(super) selected: BTreeSet<PathBuf>,
     pub(super) index_entries: Vec<u8>,
-    pub(super) include_baseline: bool,
 }
 pub(super) fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths> {
     let entries = metadata(lock, root, own, &["ls-files", "--stage", "-z"])?;
@@ -853,7 +852,6 @@ pub(super) fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths>
     Ok(PreviewPaths {
         selected: paths,
         index_entries: entries,
-        include_baseline: true,
     })
 }
 // Index/baseline paths may now name directories or have a file or a link in
@@ -982,6 +980,12 @@ pub(super) fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec
     Ok(values)
 }
 
+/// Stages the listed paths, ignored ones included, hashing only those whose
+/// stat data differs from their entry. `git add` with the same list as a
+/// pathspec matches every entry against every path, which grows with the
+/// square of the file count.
+pub(super) const STAGE_PATHS: [&str; 5] = ["update-index", "--add", "--replace", "-z", "--stdin"];
+
 // Native staging replaces repeated hash-object calls. Neither the real
 // index nor the shared object database receives preview state.
 pub(super) fn tree(
@@ -1003,14 +1007,7 @@ pub(super) fn tree(
         lock,
         root,
         true,
-        &with_overrides(&[
-            "read-tree",
-            if paths.include_baseline {
-                &workspace.source_head
-            } else {
-                "--empty"
-            },
-        ]),
+        &with_overrides(&["read-tree", &workspace.source_head]),
         None,
         files,
         1024,
@@ -1054,14 +1051,15 @@ pub(super) fn tree(
         )?;
     }
     if !records.is_empty() {
-        let mut values = overrides.to_vec();
-        values.extend(args(&[
-            "add",
-            "--force",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ]));
-        git(lock, root, true, &values, Some(&records), files, 1024)?;
+        git(
+            lock,
+            root,
+            true,
+            &with_overrides(&STAGE_PATHS),
+            Some(&records),
+            files,
+            1024,
+        )?;
     }
     oid(&git(
         lock,
@@ -2366,6 +2364,11 @@ impl Store {
         mut worktree: GitWorktree,
         tip: Option<String>,
     ) -> Result<bool> {
+        // The kept snapshot index belonged to the checkout that is gone.
+        super::workspace_snapshot::remove_kept_index(&super::workspace_snapshot::snapshot_index(
+            &self.path,
+            &value.directory,
+        )?)?;
         worktree.retired_commit = tip;
         value.worktree = Some(worktree);
         value.retired = true;
