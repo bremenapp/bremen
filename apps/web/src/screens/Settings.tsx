@@ -34,36 +34,47 @@ export function SettingsScreen({ model }: { model: AppModel }) {
       <div class="page-scroll">
         <div class="page settings-page">
           <h1 class="page-title">Settings</h1>
-          <div class="settings-heading">Accounts</div>
-          {/* Product decision: switches have no descriptions. Only Claude
-              inherits CLI extensions, so its switch sits in Claude's box. */}
-          <AccountRow model={model} provider="claude">
-            <label class="settings-switch">
-              <span>Use my Claude Code plugins, skills and MCP</span>
-              <input type="checkbox" {...{ switch: true }} checked={inherit} disabled={switchOff}
-                onChange={(event) => model.setTaskExtensions(event.currentTarget.checked)} />
-            </label>
-          </AccountRow>
-          <AccountRow model={model} provider="codex" />
-          <label class="settings-switch group-box settings-general">
-            <span>Show in Menu Bar</span>
-            <input type="checkbox" {...{ switch: true }} checked={menuBar}
-              onChange={(event) => {
-                const shown = event.currentTarget.checked;
-                setMenuBar(shown);
-                void native.setMenuBarShown(shown);
-              }} />
-          </label>
-          <div class="settings-lists">
-            <Segments width={126} value={list} choose={setList} options={[["archive", "Archive"], ["trash", "Trash"]]} />
-            <span class="spacer" />
-            {list === "trash" && trashFull ? (
-              <Button tactile="ghost" class="settings-action" onClick={() => confirm("Empty Trash?", `${REMOVED} ${KEPT}`, "Empty Trash", () => model.deleteTrashed())}>
-                Empty Trash
-              </Button>
-            ) : null}
-          </div>
-          <div class="group-box settings-list">{list === "trash" ? <Trash model={model} /> : <Archive model={model} />}</div>
+          <section class="settings-section">
+            <h2 class="settings-heading">Accounts</h2>
+            <div class="settings-group">
+              {/* Product decision: switches have no descriptions. Only Claude
+                  inherits CLI extensions, so its switch sits under Claude's row. */}
+              <AccountRow model={model} provider="claude">
+                <label class="settings-switch">
+                  <span>Use my Claude Code plugins, skills and MCP</span>
+                  <input type="checkbox" {...{ switch: true }} checked={inherit} disabled={switchOff}
+                    onChange={(event) => model.setTaskExtensions(event.currentTarget.checked)} />
+                </label>
+              </AccountRow>
+              <AccountRow model={model} provider="codex" />
+            </div>
+          </section>
+          <section class="settings-section">
+            <h2 class="settings-heading">General</h2>
+            <div class="settings-group">
+              <label class="settings-switch settings-general">
+                <span>Show in Menu Bar</span>
+                <input type="checkbox" {...{ switch: true }} checked={menuBar}
+                  onChange={(event) => {
+                    const shown = event.currentTarget.checked;
+                    setMenuBar(shown);
+                    void native.setMenuBarShown(shown);
+                  }} />
+              </label>
+            </div>
+          </section>
+          <section class="settings-section">
+            <div class="settings-lists">
+              <Segments width={126} value={list} choose={setList} options={[["archive", "Archive"], ["trash", "Trash"]]} />
+              <span class="spacer" />
+              {list === "trash" && trashFull ? (
+                <Button tactile="ghost" class="settings-action" onClick={() => confirm("Empty Trash?", `${REMOVED} ${KEPT}`, "Empty Trash", () => model.deleteTrashed())}>
+                  Empty Trash
+                </Button>
+              ) : null}
+            </div>
+            <div class="settings-list">{list === "trash" ? <Trash model={model} /> : <Archive model={model} />}</div>
+          </section>
           <div class="settings-error"><ErrorLine model={model} /></div>
         </div>
       </div>
@@ -116,7 +127,7 @@ function AccountRow({ model, provider, children }: { model: AppModel; provider: 
     end = connect;
   }
   return (
-    <div class="account group-box">
+    <div class="account">
       <div class="account-row">
         <ProviderMark provider={usageID} size={7} />
         <span class="account-name">{name}</span>
@@ -143,7 +154,6 @@ function Archive({ model }: { model: AppModel }) {
   if (tasks.length === 0) return <div class="settings-empty">Archive is empty</div>;
   return (
     <>
-      <div class="settings-columns">Task</div>
       {tasks.map((task) => (
         <div key={task.id} class="settings-row">
           <span class="settings-row-title">{rowTitle(task)}</span>
@@ -167,7 +177,7 @@ function Trash({ model }: { model: AppModel }) {
   if (trash === null) {
     body = <div class="settings-loading"><Spinner size={12} /></div>;
   } else if (rows.length === 0) {
-    body = <div class="settings-empty small">Trash is empty</div>;
+    body = <div class="settings-empty">Trash is empty</div>;
   } else {
     const last = rows[rows.length - 1]!;
     body = (
