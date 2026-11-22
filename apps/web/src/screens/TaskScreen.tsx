@@ -37,7 +37,7 @@ export function TaskPanes({ model }: { model: AppModel }) {
         return (
           <div key={pane.serial} class={`task-pane${split && index === focus ? " focused" : ""}`} data-pane={index}
             style={{ order: index }} onFocusIn={() => model.focusPane(index)} onPointerDown={() => model.focusPane(index)}>
-            <Caught title="Couldn't show this task">
+            <Caught screen title="Couldn't show this task">
               <TaskScreen task={pane} close={split ? () => model.closePane(index) : null} />
             </Caught>
           </div>

@@ -36,7 +36,7 @@ export function App({ model }: { model: AppModel }) {
     <div class="window">
       <Caught title="Couldn't show the sidebar"><Sidebar model={model} /></Caught>
       <main class="screens">
-        <Caught key={place} title="Couldn't show this screen">{content}</Caught>
+        <Caught key={place} screen title="Couldn't show this screen">{content}</Caught>
       </main>
       <ChooserHost />
       <ModalHost />
