@@ -5,6 +5,7 @@ import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
 import { loadSidebarChoices, openShownTask } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
+import { prefetchXterm } from "./screens/panel/Terminal";
 import { showPaneTab, togglePane, toggleTerminal } from "./app/pane";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
@@ -150,4 +151,5 @@ if (root) render(<App model={model} />, root);
 requestAnimationFrame(() => void native.ready().then((task) => {
   if (task !== null) model.openNotificationTask(task);
 }));
+prefetchXterm();
 void model.open();
