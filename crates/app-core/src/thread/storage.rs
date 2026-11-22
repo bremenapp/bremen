@@ -14,9 +14,8 @@ use serde::de::DeserializeOwned;
 
 // Derived tables have no independent schema version or data migration. A task
 // without a head is populated once from its preserved journal when opened.
-// Without planner statistics, SQLite treats the primary key of these WITHOUT
-// ROWID tables as covering and reads every row of the task instead of using
-// `thread_rows_streaming` or `thread_items_unit`. Queries name those indexes
+// Without planner statistics, SQLite may decode every row of a task or attempt
+// instead of using a partial or secondary index, so queries name their index
 // with INDEXED BY; statistics could flip other plans when the store is small.
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("
@@ -25,10 +24,12 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS thread_rows_order ON thread_rows(task_id,ordinal);
         CREATE INDEX IF NOT EXISTS thread_rows_attempt ON thread_rows(task_id,attempt_id,ordinal);
         CREATE INDEX IF NOT EXISTS thread_rows_streaming ON thread_rows(task_id,attempt_id) WHERE json_extract(data,'$.status')='streaming';
+        CREATE INDEX IF NOT EXISTS thread_rows_questions ON thread_rows(task_id,attempt_id,ordinal) WHERE json_extract(data,'$.payload.kind')='role_question';
         CREATE TABLE IF NOT EXISTS thread_facts(task_id INTEGER NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,id INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,kind,id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS thread_chapter_roles ON thread_facts(task_id,json_extract(data,'$.source.role'),json_extract(data,'$.started_ms'),id) WHERE kind='chapter';
         CREATE INDEX IF NOT EXISTS thread_conversations ON thread_facts(task_id) WHERE kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation';
         CREATE INDEX IF NOT EXISTS thread_check_attempts ON thread_facts(task_id,json_extract(data,'$.after_attempt_id')) WHERE kind='check';
+        CREATE INDEX IF NOT EXISTS thread_question_replies ON thread_facts(task_id,json_extract(data,'$.question_for')) WHERE kind='chapter';
         CREATE TABLE IF NOT EXISTS thread_items(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,revision INTEGER NOT NULL,unit TEXT NOT NULL,data TEXT,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS thread_items_order ON thread_items(task_id,ordinal) WHERE data IS NOT NULL;
         CREATE INDEX IF NOT EXISTS thread_items_revision ON thread_items(task_id,revision);
@@ -434,7 +435,7 @@ fn project_chapter(update: &mut Update<'_>, input: &Input, attempt: i64) -> Resu
         values.push((ordinal, input.section(chapter, &[], true, true)));
     }
     if let Some((_, Item::Branch { branch })) = values.first_mut() {
-        let mut questions = update.db.prepare("SELECT data FROM thread_rows WHERE task_id=?1 AND attempt_id=?2 AND json_extract(data,'$.payload.kind')='role_question' ORDER BY ordinal")?;
+        let mut questions = update.db.prepare("SELECT data FROM thread_rows INDEXED BY thread_rows_questions WHERE task_id=?1 AND attempt_id=?2 AND json_extract(data,'$.payload.kind')='role_question' ORDER BY ordinal")?;
         for raw in questions.query_map(params![update.task, attempt], |r| r.get::<_, String>(0))? {
             let row: Row = store::decode(raw?)?;
             if let Some(TimelinePayload::RoleQuestion { id, question }) = row.payload {
@@ -445,7 +446,7 @@ fn project_chapter(update: &mut Update<'_>, input: &Input, attempt: i64) -> Resu
                 });
             }
         }
-        let mut query = update.db.prepare("SELECT data FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.question_for')=?2 ORDER BY id")?;
+        let mut query = update.db.prepare("SELECT data FROM thread_facts INDEXED BY thread_question_replies WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.question_for')=?2 ORDER BY id")?;
         let replies = query
             .query_map(params![update.task, attempt], |r| r.get::<_, String>(0))?
             .map(|r| store::decode::<AttemptChapter>(r?))
