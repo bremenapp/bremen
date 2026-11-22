@@ -202,13 +202,14 @@ pub struct MessageDelivery {
     pub to_attempt: Option<i64>,
 }
 
-pub(super) fn assigned(db: &Connection, task: i64, role: &str) -> Result<Option<String>> {
+/// The instructions of the role call that this attempt runs. A Lead attempt
+/// has no role call.
+pub(super) fn assigned(db: &Connection, task: i64, attempt: i64) -> Result<Option<String>> {
     Ok(
         crate::orchestration::storage::read(db, task)?.and_then(|flow| {
             flow.calls
                 .into_iter()
-                .rev()
-                .find(|call| call.role == role)
+                .find(|call| call.attempt_id == attempt)
                 .map(|call| call.instructions)
         }),
     )

@@ -284,13 +284,13 @@ pub(crate) fn audit(
     }
     if let Some(s) = &e.source {
         if kind == "admitted" {
-            e.payload = Some(TimelinePayload::Assignment {
-                instructions: presentation::assigned(db, task_id, &s.role)?,
-            });
+            // The role call is saved after its attempt is admitted, so its
+            // instructions arrive with "Role session started".
+            e.payload = Some(TimelinePayload::Assignment { instructions: None });
         } else if kind == "quota_stop" {
             e.payload = Some(TimelinePayload::Transition {
                 end_reason: AttemptEndReason::AwaitingResponse,
-                instructions: presentation::assigned(db, task_id, &s.role)?,
+                instructions: presentation::assigned(db, task_id, s.attempt_id)?,
             });
         }
     }

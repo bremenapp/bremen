@@ -19,8 +19,8 @@ use serde_json::json;
 use std::fs;
 use std::process::Command;
 use support::team::{
-    call, evidence, git, request, results, script, setup, start, succeeded, Host, Models, Moment,
-    BAD, GOOD,
+    call, call_with, evidence, git, request, results, script, setup, start, succeeded, Host,
+    Models, Moment, BAD, GOOD,
 };
 use support::{Project, Provider, PROVIDERS};
 
@@ -842,6 +842,8 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
         start(&mut p, first, &[])?;
         // The same role works and reviews at once; the second work call
         // resumes the first one's session after the Lead reads its report.
+        // Its own instructions tell the timeline's calls apart.
+        const FIX: &str = "Plain fix instruction for implementation";
         script(
             &p,
             which,
@@ -849,7 +851,7 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
                 "orchestrator":[
                     {"calls":[call(&p,"implementation","work"),call(&p,"implementation","review"),
                         call(&p,"verification","review")],"text":"Dispatched"},
-                    {"calls":[call(&p,"implementation","work"),{"name":"team_finish","arguments":{}}],
+                    {"calls":[call_with(&p,"implementation","work",FIX),{"name":"team_finish","arguments":{}}],
                         "text":"Asked for a fix"},
                     {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final plain response"}],
                 "implementation":[{"write":{"path":"api.py","content":GOOD},"text":"Plain implementation report"}],
@@ -942,6 +944,26 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
             e.payload,
             Some(app_core::timeline::TimelinePayload::RoleCall { .. })
         )));
+        assert_eq!(workflow.calls[3].instructions, FIX);
+        // Each call's timeline entries show only that call's instructions.
+        for call in &workflow.calls {
+            let shown: Vec<_> = page
+                .entries
+                .iter()
+                .filter(|e| e.source.as_ref().map(|s| s.attempt_id) == Some(call.attempt_id))
+                .filter_map(|e| match &e.payload {
+                    Some(app_core::timeline::TimelinePayload::Assignment { instructions })
+                    | Some(app_core::timeline::TimelinePayload::Transition {
+                        instructions, ..
+                    }) => instructions.as_deref(),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                !shown.is_empty() && shown.iter().all(|i| *i == call.instructions),
+                "{which:?}: {shown:?} for {call:?}"
+            );
+        }
     }
     Ok(())
 }

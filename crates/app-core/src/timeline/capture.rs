@@ -379,11 +379,7 @@ impl Store {
                 let mut e = super::entry(TimelineKind::Task, "Role session started".into());
                 e.source = Some(super::source(&self.db, attempt.id)?);
                 e.payload = Some(TimelinePayload::Assignment {
-                    instructions: presentation::assigned(
-                        &self.db,
-                        attempt.task_id,
-                        &attempt.assignment.role,
-                    )?,
+                    instructions: presentation::assigned(&self.db, attempt.task_id, attempt.id)?,
                 });
                 self.observe_timeline(attempt.task_id, e)?;
             }
