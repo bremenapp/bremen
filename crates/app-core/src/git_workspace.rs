@@ -15,6 +15,7 @@ pub use creation::*;
 pub use git_setup::GitSetup;
 pub(crate) use workspace_retry::install as install_retries;
 pub use workspace_retry::{WorkspaceRetry, WorkspaceRetryInfo};
+pub(crate) use workspace_snapshot::install as install_restores;
 #[cfg(test)]
 mod tests;
 mod workspace;
