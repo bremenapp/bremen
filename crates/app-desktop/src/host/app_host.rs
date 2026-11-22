@@ -4,7 +4,9 @@
 //! the window hides.
 use super::notifications::NotificationPreferences;
 use anyhow::{bail, ensure, Context, Result};
-use app_core::interactive::{self, RuntimeConfig, TaskController, TaskListItem, TaskRuntime};
+use app_core::interactive::{
+    self, RuntimeConfig, TaskController, TaskListItem, TaskRuntime, TaskStatusKind,
+};
 use app_core::orchestration::{self as flow, Client, Provider};
 use app_core::timeline::{TimelineReader, TimelineReference};
 use app_core::{
@@ -715,9 +717,40 @@ impl AppHost {
         (page, next_before)
     }
 
+    // The role calls at work in each running team task on the page, oldest
+    // first, for the sidebar's lines under the task; a task with none is left
+    // out. Only running team tasks are looked up: the status check skips
+    // queries that would come back empty, and a role alone has no calls.
+    fn working_roles(
+        &self,
+        tasks: &[TaskListItem],
+    ) -> Result<BTreeMap<i64, Vec<app_core::RunningRole>>> {
+        let mut working = BTreeMap::new();
+        for task in tasks {
+            let running = task
+                .status
+                .as_ref()
+                .is_some_and(|status| status.kind == TaskStatusKind::Running);
+            if !running || task.alone.is_some() {
+                continue;
+            }
+            let roles = self.store.running_roles(task.id)?;
+            if !roles.is_empty() {
+                working.insert(task.id, roles);
+            }
+        }
+        Ok(working)
+    }
+
     pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
         let mut overview = self.runtime.overview(before, 51)?;
         let (tasks, next_before) = self.page(std::mem::take(&mut overview.tasks));
+        // Older pages are read for their rows alone.
+        let working_roles = if before.is_none() {
+            self.working_roles(&tasks)?
+        } else {
+            BTreeMap::new()
+        };
         let projects: Vec<_> = self
             .settings
             .projects
@@ -735,7 +768,7 @@ impl AppHost {
         let mut policy = serde_json::to_value(&current_policy)?;
         policy["windows"] = serde_json::to_value(current_policy.windows())?;
         Ok(
-            json!({ "tasks": tasks, "next_before": next_before, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
+            json!({ "tasks": tasks, "next_before": next_before, "working_roles": working_roles, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
             "new_task_defaults": {"who": self.settings.new_task_defaults.who(), "project": self.settings.new_task_defaults.project},

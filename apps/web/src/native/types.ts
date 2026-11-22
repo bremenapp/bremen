@@ -959,6 +959,9 @@ export const HomeReply = obj({
   usage_failures: optional(arr(UsageReadFailure)),
   // Newest first, whoever works and wherever.
   tasks: arr(TaskRow),
+  // The role calls at work in each running team task of this page, by task
+  // id, oldest first; a task with none is absent. Under the sidebar's row.
+  working_roles: optional(record(arr(RunningRoleData))),
   // Cursor past the page's last task; the page has older entries only when set.
   next_before: nullable(int),
   teams: arr(TeamRow),
