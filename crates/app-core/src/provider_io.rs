@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_QUEUED: usize = 1024;
-pub(crate) const RPC_WAIT: Duration = Duration::from_secs(20);
+/// How long the CLI has to answer one request. Test builds scale it like every
+/// other fixture deadline.
+pub(crate) const RPC_WAIT: Duration = test_scaled(Duration::from_secs(20));
 /// The CLI's latest stderr bytes kept for one diagnostics line when it stops
 /// answering or exits. Nothing else reads them.
 const STDERR_TAIL: usize = 2 * 1024;

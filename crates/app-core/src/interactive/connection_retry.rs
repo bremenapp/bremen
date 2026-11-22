@@ -7,6 +7,16 @@ use super::{flow, Arc, Context, Path, Result, RuntimeSettings, Shared, Store, Ta
 use crate::LeadStopReason;
 use std::time::Duration;
 
+/// The first wait before account metadata is read again. Each failed read
+/// doubles the wait, up to `MAX_RETRY_DELAY`.
+pub(super) const FIRST_RETRY_DELAY: Duration =
+    crate::provider_io::test_scaled(Duration::from_secs(1));
+const MAX_RETRY_DELAY: Duration = crate::provider_io::test_scaled(Duration::from_secs(30));
+
+fn next_delay(delay: Duration) -> Duration {
+    (delay * 2).min(MAX_RETRY_DELAY)
+}
+
 struct RetryState(Arc<Shared>);
 impl Drop for RetryState {
     fn drop(&mut self) {
@@ -58,7 +68,7 @@ pub(super) fn wait(
 ) -> Result<Option<i64>> {
     let mut store = Store::open(path)?;
     if !eligible(&store, task_id)? {
-        *retry_delay = Duration::from_secs(1);
+        *retry_delay = FIRST_RETRY_DELAY;
         return Ok(None);
     }
     store.connections = config.connections.clone();
@@ -69,7 +79,7 @@ pub(super) fn wait(
     let mut reason = store
         .lead_stop_reason(task_id)?
         .unwrap_or(LeadStopReason::Disconnected);
-    *retry_delay = (*retry_delay * 2).min(Duration::from_secs(30));
+    *retry_delay = next_delay(*retry_delay);
     loop {
         {
             let mut state = shared.lock();
@@ -133,7 +143,7 @@ pub(super) fn wait(
                 }
             }
         }
-        delay = (delay * 2).min(Duration::from_secs(30));
+        delay = next_delay(delay);
         *retry_delay = delay;
     }
 }

@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 // Product decision: give screen usage reads a 45s budget. Recovery and execution
 // RPCs keep their existing budget; shutdown never joins screen reads.
-const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
+const SCREEN_USAGE_WAIT: Duration = crate::provider_io::test_scaled(Duration::from_secs(45));
 // Product decision: a process's first turn must report system/init within 90s.
 // Claude Code 2.1.325 sometimes accepted the turn and then sat idle for minutes
 // without starting it. The CLI reports init only after the user's
@@ -64,11 +64,11 @@ pub(crate) fn read_usage(
     let usage = wire.call_with_timeout(
         "get_usage",
         json!({}),
-        crate::provider_io::test_scaled(if for_screen {
+        if for_screen {
             SCREEN_USAGE_WAIT
         } else {
             RPC_WAIT
-        }),
+        },
         wire::metadata,
     )?;
     // Screen read failures preserve the entire last snapshot, including display-only windows.
