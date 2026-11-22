@@ -27,6 +27,8 @@ mod native;
 #[cfg(target_os = "macos")]
 mod preview;
 #[cfg(target_os = "macos")]
+mod signals;
+#[cfg(target_os = "macos")]
 mod tray;
 #[cfg(target_os = "macos")]
 mod window;
