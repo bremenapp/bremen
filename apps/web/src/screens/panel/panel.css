@@ -29,6 +29,16 @@
 .panel-tab.on { color: var(--ink); font-weight: 500; box-shadow: inset 0 -1.5px var(--ink); }
 .panel-tab-count { font-size: 12px; font-weight: 400; color: var(--fog); }
 .panel-bar .column-buttons { margin-bottom: 11px; }
+/* A role's conversation as the last tab: its tile and name, then a close mark
+   that shows on the open tab or under the pointer. */
+.role-tab { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
+.role-tab .panel-tab { align-items: center; }
+.role-tab .panel-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-tab .icon-action { width: 20px; height: 20px; margin-bottom: 13px; color: var(--fog); opacity: 0; transition: opacity var(--quick); }
+.role-tab:hover .icon-action, .role-tab:focus-within .icon-action, .role-tab:has(.on) .icon-action { opacity: 1; }
+/* The tab's conversation fills the panel over the box that writes to the role. */
+.panel-role { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+.panel-role-bottom { flex: none; padding: 6px 18px 12px; }
 .pane-button {
   position: relative;
   width: 30px;
