@@ -3220,10 +3220,20 @@ fn codex_rereads_usage_only_when_admission_asks_for_it() {
         ..quota.clone()
     };
     assert!(unread.refresh_required(assignment, policy, at));
-    // A refusal that a new read cannot change does not start one.
+    // A refusal that a new read cannot change does not start one, even when
+    // the observations are old.
+    let stale = at + 3_600_001;
     let denied = protocol::CodexQuota {
         ordinary_usage_allowed: Some(false),
-        ..quota
+        ..quota.clone()
     };
-    assert!(!denied.refresh_required(assignment, policy, at + 3_600_001));
+    assert!(!denied.refresh_required(assignment, policy, stale));
+    let mut fast = assignment.clone();
+    fast.selection.as_mut().unwrap().preferences.speed = Speed::Fast;
+    assert!(!quota.refresh_required(&fast, policy, stale));
+    let mut unmapped = quota;
+    let mut other = unmapped.observations[0].clone();
+    other.bucket.product = "codex_other".into();
+    unmapped.observations.push(other);
+    assert!(!unmapped.refresh_required(assignment, policy, stale));
 }
