@@ -23,6 +23,7 @@ import { FilePreview } from "../../ui/FilePreview";
 import { CommentCard, CommentEditor } from "../../ui/Comments";
 import { RoleTile } from "../../ui/RoleTile";
 import { Segments } from "../../ui/Segments";
+import { Caught } from "../../ui/Caught";
 import { Button, Copyable, CopyButton, Glyph, Icon, Spinner } from "../../ui/common";
 import { showMenu } from "../../ui/menu";
 import { RecordPanel } from "./Record";
@@ -106,13 +107,20 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
       </header>
       {panel ? (
         <div class={`panel-part${terminal ? " above" : ""}`}>
-          {body}
+          {/* The tabs and column buttons stay usable when a tab fails to draw. */}
+          <Caught key={`${tab}:${shownPath(file)}`} title="Couldn't show the panel">{body}</Caught>
           {tab !== "record" ? <ReviewBar view={view} /> : null}
         </div>
       ) : null}
-      {terminal ? <TerminalView view={view} below={panel} /> : null}
+      {terminal ? <Caught title="Couldn't show the terminal"><TerminalView view={view} below={panel} /></Caught> : null}
     </aside>
   );
+}
+
+// The open file's path, so opening another file draws the panel again.
+function shownPath(file: PanelFile): string {
+  if (!file) return "";
+  return "call" in file ? file.call.display_path : "path" in file ? file.path : file.view;
 }
 
 // The plan is the Lead's own; the user answers a to-do or a decision with a

@@ -36,10 +36,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.startup-failure { padding: 32px; gap: 16px; }
-.startup-failure h1 { margin: 0; font-size: 24px; font-weight: 600; }
-.startup-failure p { margin: 0; }
-.startup-failure button { align-self: flex-start; }
+/* A screen, task or panel that failed to draw, and the app data that failed to open. */
+.caught { display: flex; flex-direction: column; padding: 32px; gap: 16px; }
+.caught h1 { margin: 0; font-size: 24px; font-weight: 600; }
+.caught p { margin: 0; }
+.caught button { align-self: flex-start; }
+/* In the sidebar's place: its width, under the window buttons. */
+.window > .caught { width: 232px; flex: none; padding: 44px 20px 0; }
+.window > .caught h1 { font-size: 16px; }
 .text-field {
   width: 100%;
   height: 30px;
