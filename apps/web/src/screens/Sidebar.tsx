@@ -11,6 +11,7 @@ import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
+import { openChooser, type Choice, type ChoiceSection } from "../ui/Chooser";
 import { followRowDrag, type Side } from "./rowDrag";
 import { confirm, dismiss, present } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
@@ -81,6 +82,43 @@ export function nextTaskNeedingYou(model: AppModel): void {
   if (task && task.id !== current) openTask(model, task);
 }
 
+// ⌘K: any loaded task by name; the ones that need the user first, then each
+// folder in the sidebar's order.
+export function goToTask(model: AppModel): void {
+  const state = model.store.state;
+  const current = state.screen === "work" ? state.selected : null;
+  const choice = (task: TaskRow, where?: string): Choice => ({
+    id: String(task.id), title: rowTitle(task), detail: where, selected: task.id === current,
+    leading: <TaskTile task={task} size={16} />, trailing: <span class="status-icon"><StatusIcon status={task.status} /></span>,
+    pick: () => openTask(model, task),
+  });
+  const needed: Choice[] = [];
+  const folders: ChoiceSection[] = [];
+  for (const g of sidebarGroups(model.taskRows())) {
+    const name = folderName(model, g.project);
+    const rest: Choice[] = [];
+    for (const task of g.members) {
+      if (waits(task.status)) needed.push(choice(task, name));
+      else rest.push(choice(task));
+    }
+    if (rest.length > 0) folders.push({ title: name, choices: rest });
+  }
+  openChooser({
+    width: 480, filter: true, filterPrompt: "Go to task", emptyMessage: "No tasks",
+    sections: needed.length > 0 ? [{ title: "Needs you", choices: needed }, ...folders] : folders,
+  });
+}
+
+// A group's name: its folder's, or No folder.
+function folderName(model: AppModel, project: string | null): string {
+  return project === null ? "No folder" : model.projectName(project);
+}
+
+// Who works on a task: a role's tile when it works alone, else the team glyph.
+function TaskTile({ task, size }: { task: TaskRow; size: number }) {
+  return task.alone ? <RoleTile symbol={task.alone.symbol} size={size} /> : <TeamTile size={size} />;
+}
+
 // The tasks open in the window's panes, which a folded group still shows.
 // Unlike AppModel.showing, a hidden window keeps them, so ⌘1–9 hold still.
 function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
@@ -94,7 +132,7 @@ const SIDEBAR_KEYS = [
   "workspaceRetry", "usageAsked",
 ] as const;
 
-// Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search.
+// Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search field (⌘K finds a task).
 export function Sidebar({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
   const { seen, folded } = useStore(remembered, (state) => state);
@@ -153,11 +191,11 @@ export function Sidebar({ model }: { model: AppModel }) {
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       <div class="sidebar-list">
         {groups.map(({ id, project, members }) => project === null
-          ? group("No folder", id, "New task with no folder", () => {
+          ? group(folderName(model, project), id, "New task with no folder", () => {
             model.startNewTask();
             model.selectNoFolder();
           }, members)
-          : group(model.projectName(project), id, `New task in ${model.projectName(project)}`,
+          : group(folderName(model, project), id, `New task in ${folderName(model, project)}`,
             () => { model.startNewTask(); model.selectProject(project); }, members))}
         {/* Older tasks load once the end of the list comes into view. */}
         {(s.older.pages === 0 && s.home?.next_before != null) || s.older.more
@@ -261,7 +299,7 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
         tip={waits(task.status) ? statusLabel(task.status) : undefined}
         aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
       >
-        {task.alone ? <RoleTile symbol={task.alone.symbol} size={18} /> : <TeamTile size={18} />}
+        <TaskTile task={task} size={18} />
         {/* A request line stands in, faded, until Lead names the task. */}
         <span class="task-name">{name}</span>
         <span class="status-icon"><StatusIcon status={task.status} /></span>
