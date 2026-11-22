@@ -64,6 +64,12 @@ test("the approval sheet shows the core's description of the request, not the pr
   assert.equal(tool.title, "Allow this action?");
   assert.deepEqual(tool.rows, [{ label: "mcp__docs__read", text: "", clamp: false }, { label: "", text: "{\n  \"id\": 7\n}", clamp: true }]);
   assert.equal(tool.copy, "mcp__docs__read\n{\n  \"id\": 7\n}");
+
+  // A request the screen cannot read still asks, showing what came.
+  const unread = approvalView({ params: { command: "ls" }, choices: [] });
+  assert.equal(unread.title, "Allow this action?");
+  assert.equal(unread.copy, JSON.stringify({ command: "ls" }, null, 2));
+  assert.deepEqual(unread.rows, [{ label: "", text: unread.copy, clamp: true }]);
 });
 
 test("an approval sends the user's words with the plain decline, else the chosen choice, else plain allow or deny", async () => {

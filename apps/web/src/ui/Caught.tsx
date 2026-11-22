@@ -9,12 +9,13 @@ import { message } from "../app/model";
 import { native } from "../native/host";
 import { Copyable } from "./common";
 
-export function Caught({ title, children }: { title: string; children: ComponentChildren }) {
+// `screen`: it stands in for a whole screen, so it takes the screen's sheet.
+export function Caught({ title, screen = false, children }: { title: string; screen?: boolean; children: ComponentChildren }) {
   const [error, retry] = useErrorBoundary((caught: unknown) => {
     console.error(caught);
     void native.log(`render ${title}: ${caught instanceof Error ? caught.stack : String(caught)}`);
   });
-  return error ? <Failure title={title} text={message(error)} retry={retry} /> : <>{children}</>;
+  return error ? <Failure title={title} text={message(error)} retry={retry} screen={screen} /> : <>{children}</>;
 }
 
 // What failed and a Try again; `screen` fills a screen's sheet.

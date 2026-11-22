@@ -3,7 +3,7 @@
 import type { LimitPick } from "./effort";
 import { basename } from "./format";
 import type { TaskActionName } from "./model";
-import { validate, type JSONValue } from "../native/schema";
+import { ContractError, validate, type JSONValue } from "../native/schema";
 import type { TeamApproval } from "../native/requests";
 import { ApprovalRequest, type ControlSnapshot, type Effort, type ModelIdentity, type QuestionOption, type RoleReference, type RoleSymbol, type TeamProposal } from "../native/types";
 
@@ -20,8 +20,17 @@ export const flag = (value: JSONValue | undefined): boolean => value === true;
 export type ApprovalRow = { label: string; text: string; clamp: boolean };
 export type ApprovalView = { title: string; reason: string | null; rows: ApprovalRow[]; copy: string };
 const approvalTitles = { command: "Run a command", file: "Change a file", access: "Allow access", tool: "Allow this action?" };
+// A request the screen cannot read still asks: the provider's params as they
+// came (else the whole detail), so the user can read them and allow or deny.
 export function approvalView(detail: JSONValue): ApprovalView {
-  const request = validate(ApprovalRequest, at(detail, "request"));
+  let request: ApprovalRequest;
+  try {
+    request = validate(ApprovalRequest, at(detail, "request"));
+  } catch (error) {
+    if (!(error instanceof ContractError)) throw error;
+    const raw = JSON.stringify(at(detail, "params") ?? detail, null, 2);
+    return { title: approvalTitles.tool, reason: null, rows: [{ label: "", text: raw, clamp: true }], copy: raw };
+  }
   const said = (line: { kind: string; target: string }) => [line.kind, line.target].filter(Boolean).join(" ");
   if (request.kind === "command") {
     const folder = basename(request.cwd ?? "");
