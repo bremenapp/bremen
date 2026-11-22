@@ -13,7 +13,7 @@ import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, providerCol
 import { showMenu } from "../ui/menu";
 import { openChooser, type Choice, type ChoiceSection } from "../ui/Chooser";
 import { followRowDrag, type Side } from "./rowDrag";
-import { confirm, dismiss, present } from "../ui/Modal";
+import { confirm } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { TeamTile } from "../ui/Who";
 import { composingKey } from "../ui/sendsOnReturn";
@@ -273,13 +273,14 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
   open: (split: boolean) => void; drop: (side: Side) => void; rename: (title: string) => void; archive: () => void; trash: () => void;
 }) {
   const name = rowTitle(task);
+  const [renaming, setRenaming] = useState(false);
   // The row's actions, in one system menu on right-click or the end of the row.
   const menu = (event: MouseEvent) => {
     event.stopPropagation();
     showMenu(event, [
       { title: "Open in Split View", run: () => open(true) },
       "separator",
-      { title: "Rename", run: () => askRename(name, rename) },
+      { title: "Rename", run: () => setRenaming(true) },
       { title: "Archive", run: archive },
       { title: "Move to Trash", run: trash },
     ]);
@@ -287,6 +288,16 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
   // A task opened from a key, a notification or the menu bar scrolls its row into view.
   const wrap = useRef<HTMLDivElement>(null);
   useEffect(() => { if (selected) wrap.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
+  if (renaming) {
+    return (
+      <div class="task-row-wrap" ref={wrap}>
+        <div class="task-row selected">
+          <TaskTile task={task} size={18} />
+          <RenameField current={name} done={(title) => { setRenaming(false); if (title !== null) rename(title); }} />
+        </div>
+      </div>
+    );
+  }
   return (
     <div class="task-row-wrap" ref={wrap} onContextMenu={menu}>
       <Button
@@ -358,29 +369,30 @@ export function statusLabel(status: TaskStatus | null): string {
   }
 }
 
-function askRename(current: string, save: (title: string) => void): void {
-  let value = current;
-  present(
-    <div class="dialog" role="dialog" aria-label="Rename task">
-      <div class="dialog-title">Rename task</div>
-      <input
-        class="text-field"
-        aria-label="Name"
-        value={current}
-        ref={(field) => field?.select()}
-        onInput={(event) => { value = event.currentTarget.value; }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !composingKey(event)) {
-            dismiss();
-            save(value);
-          }
-        }}
-      />
-      <div class="dialog-buttons">
-        <button type="button" class="dialog-button secondary" onClick={dismiss}>Cancel</button>
-        <button type="button" class="dialog-button primary" onClick={() => { dismiss(); save(value); }}>Save</button>
-      </div>
-    </div>,
+// The name in place of the row's, as Finder renames: Return or a click
+// elsewhere saves, Escape cancels, and an empty or unchanged name keeps the old.
+function RenameField({ current, done }: { current: string; done: (title: string | null) => void }) {
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => { field.current?.focus(); field.current?.select(); }, []);
+  // Return saves and the field goes away, which blurs it; save only once.
+  const finished = useRef(false);
+  const finish = (title: string | null) => {
+    if (finished.current) return;
+    finished.current = true;
+    done(title === null || title.trim() === "" || title.trim() === current ? null : title.trim());
+  };
+  return (
+    <input
+      class="task-rename"
+      aria-label="Task name"
+      value={current}
+      ref={field}
+      onBlur={(event) => finish(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !composingKey(event)) finish(event.currentTarget.value);
+        else if (event.key === "Escape") { event.stopPropagation(); finish(null); }
+      }}
+    />
   );
 }
 
