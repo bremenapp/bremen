@@ -609,16 +609,43 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
     {
         dirty.extend(input.turn_dependents());
     }
-    // The latest/first Lead and conversation attribution can change when a
-    // chapter is admitted. These are metadata dependencies, not raw-row scans.
+    // An admitted Lead chapter changes other Leads only through the last Lead
+    // (final-answer form), the role's first chapter (plan form) and, for a
+    // conversation chapter, the last Lead's attribution. Redo counts depend
+    // only on chapters that started earlier. An admitted child changes no Lead.
     if matches!(entry.payload, Some(TimelinePayload::Assignment { .. })) {
-        dirty.extend(
-            input
-                .chapters
-                .values()
-                .filter(|c| input.is_lead(c))
-                .map(|c| c.attempt_id),
-        );
+        if let Some(admitted) = entry
+            .source
+            .as_ref()
+            .and_then(|s| input.chapters.get(&s.attempt_id))
+            .filter(|c| input.is_lead(c))
+        {
+            let id = admitted.attempt_id;
+            let role = &admitted.source.role;
+            if input.last_lead() == Some(id) {
+                dirty.extend(
+                    input
+                        .chapters
+                        .range(..id)
+                        .rev()
+                        .find(|(_, c)| input.is_lead(c))
+                        .map(|(id, _)| *id),
+                );
+            }
+            if input.first(role) == Some(id) {
+                dirty.extend(
+                    input
+                        .chapters
+                        .values()
+                        .filter(|c| c.attempt_id != id && &c.source.role == role)
+                        .min_by_key(|c| (c.started_ms, c.attempt_id))
+                        .map(|c| c.attempt_id),
+                );
+            }
+            if admitted.source.function.as_deref() == Some("__lead_conversation") {
+                dirty.extend(input.last_lead());
+            }
+        }
     }
     for attempt in dirty {
         project_chapter(&mut update, &input, attempt)?;

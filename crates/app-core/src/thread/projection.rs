@@ -197,7 +197,7 @@ impl Input {
             .map(|c| c.attempt_id)
             .collect()
     }
-    fn last_lead(&self) -> Option<i64> {
+    pub fn last_lead(&self) -> Option<i64> {
         if let Some(summary) = &self.summary {
             return summary.last_lead;
         }
@@ -207,7 +207,7 @@ impl Input {
             .map(|c| c.attempt_id)
             .max()
     }
-    fn first(&self, role: &str) -> Option<i64> {
+    pub fn first(&self, role: &str) -> Option<i64> {
         if let Some(summary) = &self.summary {
             return summary.first;
         }
