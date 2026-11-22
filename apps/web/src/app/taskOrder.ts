@@ -18,7 +18,13 @@ export function sidebarGroups(rows: readonly TaskRow[]): { id: string; project: 
   return groups;
 }
 
-// The tasks in the order the sidebar shows them; a folded group shows none.
-export function shownTasks(rows: readonly TaskRow[], folded: readonly string[]): TaskRow[] {
-  return sidebarGroups(rows).filter((g) => !folded.includes(g.id)).flatMap((g) => g.members);
+// A group's rows the sidebar shows: all, or folded, only the tasks open in a
+// pane, so folding never hides where the user is.
+export function groupRows(members: readonly TaskRow[], folded: boolean, open: readonly number[]): readonly TaskRow[] {
+  return folded ? members.filter((task) => open.includes(task.id)) : members;
+}
+
+// The tasks in the order the sidebar shows them.
+export function shownTasks(rows: readonly TaskRow[], folded: readonly string[], open: readonly number[]): TaskRow[] {
+  return sidebarGroups(rows).flatMap((g) => groupRows(g.members, folded.includes(g.id), open));
 }
