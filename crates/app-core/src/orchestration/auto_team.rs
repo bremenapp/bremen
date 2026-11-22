@@ -60,8 +60,9 @@ pub struct ProposedRole {
     pub name: String,
     pub instructions: String,
     pub symbol: RoleSymbol,
-    /// A saved role's own model, or the library model the Lead gave a new
-    /// role; None leaves the choice to the user.
+    /// The model the card starts from: a saved role's own or the connected
+    /// model the Lead gave it, or the library model the Lead gave a new role;
+    /// None leaves the choice to the user.
     pub model: Option<ModelId>,
     pub effort: Option<Effort>,
     pub reason: String,
@@ -143,21 +144,14 @@ impl Propose {
                     item.name.is_none() && item.instructions.is_none() && item.symbol.is_none(),
                     "Give role for a saved role, or name and instructions for a new one"
                 );
-                // Product decision: only the user changes a saved role's model
-                // and effort, on the proposal card. Refusing the Lead's values
-                // keeps its word to the user in line with the card.
-                ensure!(
-                    model.is_none() && effort.is_none(),
-                    "{} Propose it without model and effort; only the user changes them, on the proposal card. If the user asked for another model or effort, tell them so.",
-                    saved_run_text(&role.definition),
-                );
+                let (model, effort) = saved_run(&role.definition, model, effort, catalog)?;
                 ProposedRole {
                     role: Some(role.reference),
                     name: role.definition.name.clone(),
                     instructions: role.definition.instructions.clone(),
                     symbol: role.definition.symbol,
-                    model: role.definition.model.clone(),
-                    effort: role.definition.effort.clone(),
+                    model,
+                    effort,
                     reason,
                 }
             } else {
@@ -313,21 +307,100 @@ fn run_text(model: Option<&ModelId>, effort: Option<&Effort>) -> String {
     }
 }
 
-/// What a saved role runs on, as one sentence for the Lead.
-fn saved_run_text(role: &RoleDefinition) -> String {
+/// Product decision: the Lead may give a saved role another model or effort,
+/// as the user could on the proposal card. The card starts from them, the user
+/// may still change them, and an approval keeps them as this team's own, so
+/// the saved role keeps its values. What the card cannot hold is refused, so
+/// the Lead can tell the user in the same turn.
+fn saved_run(
+    role: &RoleDefinition,
+    model: Option<String>,
+    effort: Option<String>,
+    catalog: &[ModelCapabilities],
+) -> Result<(Option<ModelId>, Option<Effort>)> {
+    if model.is_none() && effort.is_none() {
+        return Ok((role.model.clone(), role.effort.clone()));
+    }
     let name = &role.name;
-    match (&role.model, &role.effort) {
-        (Some(model), Some(effort)) => format!(
-            "{name} is a saved role and runs on its saved model and effort, {}, {}.",
-            model.model,
-            effort_name(effort)
+    let chosen = match model {
+        Some(wanted) => connected_model(catalog, &wanted, role.model.as_ref())?,
+        None => role.model.clone().with_context(|| {
+            format!("{name} has no saved model. Give a model with the effort, or omit effort and the user picks both on the proposal card.")
+        })?,
+    };
+    let capability = catalog
+        .iter()
+        .find(|c| c.model == chosen)
+        .with_context(|| {
+            format!(
+                "{name}'s saved model {} is not connected. Give a connected model, or omit effort and the user picks one on the proposal card.",
+                chosen.model
+            )
+        })?;
+    ensure!(
+        capability.validate_speed(role.speed).is_ok(),
+        "{} does not offer the speed {name} is saved with. Omit model, and tell the user they can pick another model on the proposal card.",
+        chosen.model
+    );
+    let effort = match effort {
+        Some(level) => Some(offered_effort(capability, level)?),
+        None if role.model.as_ref() == Some(&chosen) => role.effort.clone(),
+        // As the card's effortForModel keeps when the user picks this model.
+        None => capability.default_effort.clone().or_else(|| {
+            role.effort
+                .clone()
+                .filter(|saved| crate::recommendations::supported(capability, saved))
+        }),
+    };
+    // The approval's own check, so a card the Lead fills can be approved.
+    if let Some(effort) = &effort {
+        model_execution(
+            &chosen,
+            &ExecutionPreferences {
+                speed: role.speed,
+                model: Preference::Fixed(chosen.clone()),
+                effort: Preference::Fixed(effort.clone()),
+            },
+            catalog,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "{name} cannot run on {}, {}: {error:#}. Omit model and effort, and tell the user.",
+                chosen.model,
+                effort_name(effort)
+            )
+        })?;
+    }
+    Ok((Some(chosen), effort))
+}
+
+/// A connected model by name, as the proposal card offers it. When several
+/// accounts offer the name, the one the role already runs on wins; with none
+/// of its own, the Lead leaves the pick to the user.
+fn connected_model(
+    catalog: &[ModelCapabilities],
+    wanted: &str,
+    own: Option<&ModelId>,
+) -> Result<ModelId> {
+    let mut offered: Vec<&ModelId> = Vec::new();
+    for model in catalog.iter().map(|c| &c.model) {
+        if model.model == wanted && !offered.contains(&model) {
+            offered.push(model);
+        }
+    }
+    let same_account =
+        |m: &&ModelId| own.is_some_and(|o| o.provider == m.provider && o.account == m.account);
+    if let Some(model) = offered.iter().copied().find(same_account) {
+        return Ok(model.clone());
+    }
+    match offered.as_slice() {
+        [model] => Ok((*model).clone()),
+        [] => bail!(
+            "{wanted} is not a model the connected accounts offer. Give one of: {}; or omit model.",
+            model_names(catalog.iter().map(|c| &c.model))
         ),
-        (Some(model), None) => format!(
-            "{name} is a saved role on {} with no saved effort; the user picks one on the proposal card.",
-            model.model
-        ),
-        (None, _) => format!(
-            "{name} is a saved role with no saved model; the user picks one on the proposal card."
+        _ => bail!(
+            "More than one connected account offers {wanted}. Omit model, and tell the user to pick the account on the proposal card."
         ),
     }
 }
@@ -339,13 +412,18 @@ fn library_model(library: &[RoleRevision], wanted: &str) -> Result<ModelId> {
     if let Some(model) = models.clone().find(|m| m.model == wanted) {
         return Ok(model.clone());
     }
+    bail!(
+        "{wanted} is not a model the role library uses. Give one of: {}; or omit model and the user picks one on the proposal card.",
+        model_names(models)
+    )
+}
+
+/// Model names once each, sorted, for a refusal the Lead reads.
+fn model_names<'a>(models: impl Iterator<Item = &'a ModelId>) -> String {
     let mut names: Vec<_> = models.map(|m| m.model.as_str()).collect();
     names.sort_unstable();
     names.dedup();
-    bail!(
-        "{wanted} is not a model the role library uses. Give one of: {}; or omit model and the user picks one on the proposal card.",
-        names.join(", ")
-    )
+    names.join(", ")
 }
 
 /// An effort the connected catalog offers for the model. A model missing
@@ -355,9 +433,14 @@ fn supported_effort(
     model: &ModelId,
     level: String,
 ) -> Result<Effort> {
-    let Some(capability) = catalog.iter().find(|c| &c.model == model) else {
-        return Ok(Effort::Level(level));
-    };
+    match catalog.iter().find(|c| &c.model == model) {
+        Some(capability) => offered_effort(capability, level),
+        None => Ok(Effort::Level(level)),
+    }
+}
+
+fn offered_effort(capability: &ModelCapabilities, level: String) -> Result<Effort> {
+    let model = &capability.model;
     let offered = capability.offered_efforts();
     ensure!(
         !offered.is_empty(),
@@ -719,8 +802,19 @@ mod tests {
         }
     }
 
-    // Coding runs on Opus at high and Design on Haiku at low; the catalog
-    // lists the efforts each model supports.
+    fn capability(model: ModelId, levels: &[&str]) -> ModelCapabilities {
+        ModelCapabilities {
+            model,
+            effort: EffortSupport::Levels(levels.iter().map(|l| (*l).to_owned()).collect()),
+            default_effort: None,
+            unavailable_efforts: vec![],
+            speeds: vec![],
+            unavailable_speeds: vec![],
+        }
+    }
+
+    // Coding runs on Opus at high and Design on Haiku at low; no role runs
+    // on Sonnet. The catalog lists the efforts each model supports.
     fn with_models(roles: &mut [crate::RoleRevision]) -> Vec<ModelCapabilities> {
         for role in roles.iter_mut() {
             let (name, effort) = match role.definition.name.as_str() {
@@ -734,81 +828,135 @@ mod tests {
         [
             ("claude-opus-5-5", &["low", "medium", "high"][..]),
             ("claude-haiku-5-5", &["low", "medium"][..]),
+            ("claude-sonnet-5-5", &["low", "medium", "high", "max"][..]),
         ]
         .into_iter()
-        .map(|(name, levels)| ModelCapabilities {
-            model: model(name),
-            effort: EffortSupport::Levels(levels.iter().map(|l| (*l).to_owned()).collect()),
-            default_effort: None,
-            unavailable_efforts: vec![],
-            speeds: vec![],
-            unavailable_speeds: vec![],
-        })
+        .map(|(name, levels)| capability(model(name), levels))
         .collect()
     }
 
+    fn propose_saved(
+        roles: &[crate::RoleRevision],
+        team: &crate::CrewConfig,
+        catalog: &[ModelCapabilities],
+        name: &str,
+        run: serde_json::Value,
+    ) -> anyhow::Result<super::TeamProposal> {
+        let mut role = json!({"role": name, "reason": "Builds it"});
+        role.as_object_mut()
+            .expect("an object")
+            .extend(run.as_object().expect("an object").clone());
+        propose(json!({"roles": [role]})).proposal(roles, team, catalog)
+    }
+
     #[test]
-    fn a_saved_role_keeps_its_saved_model_and_effort() {
+    fn the_card_starts_a_saved_role_on_the_model_and_effort_the_lead_gave() {
         let (_root, mut roles, team) = library();
         let catalog = with_models(&mut roles);
         let team = lead_alone(team);
-        for asked in [
-            json!({"role": "Coding", "model": "claude-haiku-5-5", "effort": "low", "reason": "Cheap"}),
-            json!({"role": "Coding", "effort": "low", "reason": "Cheap"}),
-        ] {
-            let error = propose(json!({"roles": [asked]}))
-                .proposal(&roles, &team, &catalog)
-                .expect_err("only the user changes a saved role's model");
-            let text = error.to_string();
-            assert!(
-                text.contains("claude-opus-5-5") && text.contains("high"),
-                "{text}"
-            );
-        }
-        let proposal = propose(json!({"roles": [{"role": "Coding", "reason": "Builds it"}]}))
-            .proposal(&roles, &team, &catalog)
-            .expect("a saved role as saved");
-        assert_eq!(proposal.roles[0].model, Some(model("claude-opus-5-5")));
+        let card = |run: serde_json::Value| {
+            let proposal =
+                propose_saved(&roles, &team, &catalog, "Coding", run).expect("a card value");
+            let role = &proposal.roles[0];
+            (
+                role.model.as_ref().map(|m| m.model.clone()),
+                role.effort.clone(),
+                proposal.settings(),
+            )
+        };
+        let level = |l: &str| Some(Effort::Level(l.into()));
+        // No saved role runs on Sonnet; the card still starts there.
+        let (model, effort, settings) =
+            card(json!({"model": "claude-sonnet-5-5", "effort": "low"}));
+        assert_eq!(
+            (model.as_deref(), effort),
+            (Some("claude-sonnet-5-5"), level("low"))
+        );
         assert!(
-            proposal
-                .settings()
-                .contains("Coding: claude-opus-5-5, high"),
-            "{}",
-            proposal.settings()
+            settings.contains("- Coding: claude-sonnet-5-5, low"),
+            "{settings}"
+        );
+        // An effort alone keeps the saved model.
+        let (model, effort, _) = card(json!({"effort": "low"}));
+        assert_eq!(
+            (model.as_deref(), effort),
+            (Some("claude-opus-5-5"), level("low"))
+        );
+        // A model alone takes the effort the card would on that pick: the
+        // saved one when the model offers it, else none yet.
+        let (model, effort, _) = card(json!({"model": "claude-sonnet-5-5"}));
+        assert_eq!(
+            (model.as_deref(), effort),
+            (Some("claude-sonnet-5-5"), level("high"))
+        );
+        let (model, effort, settings) = card(json!({"model": "claude-haiku-5-5"}));
+        assert_eq!((model.as_deref(), effort), (Some("claude-haiku-5-5"), None));
+        assert!(
+            settings.contains("- Coding: claude-haiku-5-5, no effort yet"),
+            "{settings}"
+        );
+        let (model, effort, _) = card(json!({}));
+        assert_eq!(
+            (model.as_deref(), effort),
+            (Some("claude-opus-5-5"), level("high"))
         );
     }
 
     #[test]
-    fn a_saved_role_refusal_reads_as_a_sentence_without_a_saved_model_or_effort() {
+    fn a_saved_role_refuses_what_the_card_cannot_hold() {
         let (_root, mut roles, team) = library();
         let team = lead_alone(team);
+        let mut catalog = with_models(&mut roles);
         for role in roles.iter_mut() {
             match role.definition.name.as_str() {
-                "Research" => {
-                    role.definition.model = Some(model("claude-opus-5-5"));
-                    role.definition.effort = None;
-                }
                 "Review" => {
                     role.definition.model = None;
                     role.definition.effort = None;
                 }
+                "Research" => role.definition.speed = crate::Speed::Fast,
                 _ => {}
             }
         }
-        for (name, expected) in [
-            (
-                "Research",
-                "Research is a saved role on claude-opus-5-5 with no saved effort;",
-            ),
-            ("Review", "Review is a saved role with no saved model;"),
-        ] {
-            let error = propose(
-                json!({"roles": [{"role": name, "model": "claude-haiku-5-5", "reason": "Cheap"}]}),
-            )
-            .proposal(&roles, &team, &[])
-            .expect_err("only the user changes a saved role's model");
-            assert!(error.to_string().starts_with(expected), "{error}");
-        }
+        let refused = |catalog: &[ModelCapabilities], name: &str, run: serde_json::Value| {
+            propose_saved(&roles, &team, catalog, name, run)
+                .expect_err("the card cannot hold it")
+                .to_string()
+        };
+        let text = refused(&catalog, "Coding", json!({"model": "gpt-unknown"}));
+        assert!(text.contains("claude-sonnet-5-5"), "{text}");
+        let text = refused(
+            &catalog,
+            "Coding",
+            json!({"model": "claude-haiku-5-5", "effort": "high"}),
+        );
+        assert!(text.contains("low, medium"), "{text}");
+        let text = refused(&catalog, "Review", json!({"effort": "low"}));
+        assert!(text.starts_with("Review has no saved model"), "{text}");
+        let text = refused(&catalog, "Research", json!({"model": "claude-sonnet-5-5"}));
+        assert!(text.contains("speed"), "{text}");
+
+        // Sonnet on a second account: Coding stays on its own account, and a
+        // role with no account of its own leaves the pick to the user.
+        let other = ModelId {
+            account: "other".into(),
+            ..model("claude-sonnet-5-5")
+        };
+        catalog.push(capability(other, &["low"]));
+        let proposal = propose_saved(
+            &roles,
+            &team,
+            &catalog,
+            "Coding",
+            json!({"model": "claude-sonnet-5-5"}),
+        )
+        .expect("the role's own account");
+        assert_eq!(proposal.roles[0].model, Some(model("claude-sonnet-5-5")));
+        let text = refused(
+            &catalog,
+            "Review",
+            json!({"model": "claude-sonnet-5-5", "effort": "low"}),
+        );
+        assert!(text.contains("More than one connected account"), "{text}");
     }
 
     #[test]
