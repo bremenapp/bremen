@@ -9,7 +9,7 @@ import { showPaneTab, togglePane, toggleTerminal } from "./app/pane";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { dropTarget, focusMessageBox, markDropTarget } from "./ui/dropTarget";
-import { watchAnnouncements } from "./ui/announce";
+import { announce, watchAnnouncements } from "./ui/announce";
 import { watchTips } from "./ui/tips";
 import { watchTitleBar } from "./ui/titleBar";
 import "./ui/theme.css";
@@ -35,7 +35,7 @@ if (__VALIDATE__) {
   window.addEventListener("unhandledrejection", (event) => void native.log(`rejection ${String(event.reason)}`));
 }
 
-const model = new AppModel();
+const model = new AppModel(announce);
 on("core-changed", (change) => model.changed(change));
 on("visibility", ({ visible, active }) => model.visibility(visible, active));
 on("find", find);

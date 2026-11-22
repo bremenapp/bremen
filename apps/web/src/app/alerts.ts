@@ -1,6 +1,8 @@
 // Which task changes deserve a macOS notification: the task now waits for the
 // user, has finished, or stopped on an error. A task the window is showing to
-// an active app is left alone, and the first look at a task never notifies.
+// an active app posts none; its finish or error is `shown`, for VoiceOver to
+// hear, and its questions are left to the sheet that asks them. The first look
+// at a task never notifies.
 import type { HomeReply, NotificationPreferences, TaskNotificationState, TaskStatus } from "../native/types";
 import type { MenuBarTask, MenuBarTasks } from "../native/host";
 import { rowTitle } from "./text";
@@ -10,6 +12,7 @@ export interface Alert {
   readonly title: string;
   readonly body: string;
   readonly sound: boolean;
+  readonly shown?: true;
 }
 type Delivery = NotificationPreferences["completed"];
 
@@ -29,7 +32,11 @@ export class TaskAlerts {
       const status = row.status;
       if (before === undefined || before === key || !status) continue;
       const body = TaskAlerts.body(status) ?? TaskAlerts.resumed(before, status);
-      if (body === null || (active && showing.includes(row.id))) continue;
+      if (body === null) continue;
+      if (active && showing.includes(row.id)) {
+        if (status.kind !== "response_needed") alerts.push({ task: row.id, title: rowTitle(row), body, sound: false, shown: true });
+        continue;
+      }
       const delivery = TaskAlerts.delivery(status, preferences);
       // Advance the baseline while muted and when enabling a category. A change
       // may have happened while muted before the previous Home refresh reached us.

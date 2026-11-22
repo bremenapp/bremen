@@ -17,10 +17,14 @@ test("the first look never notifies; a change to waiting, done or an error does"
   assert.deepEqual(done.map((a) => [a.body, a.sound]), [["Finished", false]]);
 });
 
-test("a task shown to an active app and a muted category stay quiet", () => {
+test("a task shown to an active app is heard, not notified, and a muted category stays quiet", () => {
   const alerts = new TaskAlerts();
-  alerts.update([row(1, { kind: "running" })], prefs, [], true);
-  assert.deepEqual(alerts.update([row(1, { kind: "done" })], prefs, [1], true), []);
+  alerts.update([row(1, { kind: "running" })], prefs, [1], true);
+  // Its question is the sheet's to announce.
+  assert.deepEqual(alerts.update([row(1, { kind: "response_needed", reason: "question" })], prefs, [1], true), []);
+  alerts.update([row(1, { kind: "running" })], prefs, [1], true);
+  assert.deepEqual(alerts.update([row(1, { kind: "done" })], { ...prefs, completed: "off" }, [1], true),
+    [{ task: 1, title: "Ship 1", body: "Finished", sound: false, shown: true }]);
   const muted = { ...prefs, failed: "off" as const };
   alerts.update([row(2, { kind: "running" })], muted, [], true);
   assert.deepEqual(alerts.update([row(2, { kind: "stopped", reason: "error" })], muted, [], true), []);
@@ -56,9 +60,11 @@ test("the oldest task still alerts once beside 54 newer rows, and only once", ()
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false),
     [{ task: 1, title: "Task 1", body: "Question: Keep the label?", sound: true }]);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false), []);
-  // The task shown to an active app stays quiet; another finished task does not.
-  assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [1], true),
-    [{ task: 2, title: "Task 2", body: "Finished", sound: false }]);
+  // The task shown to an active app is heard; another finished task notifies.
+  assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [1], true), [
+    { task: 1, title: "Task 1", body: "Finished", sound: false, shown: true },
+    { task: 2, title: "Task 2", body: "Finished", sound: false },
+  ]);
   assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [], false), []);
 });
 

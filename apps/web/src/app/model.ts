@@ -210,6 +210,8 @@ export function answersInCard(kind: string): boolean {
 }
 
 export class AppModel {
+  // `announce` reads text to VoiceOver; the page passes it, as the model draws nothing.
+  constructor(private readonly announce: (text: string) => void = () => {}) {}
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
@@ -570,11 +572,13 @@ export class AppModel {
     void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home));
     this.notify(home);
   }
-  // A task that starts waiting, finishes or fails posts a notification.
+  // A task that starts waiting, finishes or fails posts a notification; one
+  // on screen is read out instead.
   private notify(home: HomeReply): void {
     this.notificationsSeen(home);
     for (const alert of this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active)) {
-      void native.notify(alert.task, alert.title, alert.body, alert.sound);
+      if (alert.shown) this.announce(`${alert.title}: ${alert.body}`);
+      else void native.notify(alert.task, alert.title, alert.body, alert.sound);
     }
   }
   refreshHome(): void {
