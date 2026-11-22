@@ -119,6 +119,34 @@ function TaskTile({ task, size }: { task: TaskRow; size: number }) {
   return task.alone ? <RoleTile symbol={task.alone.symbol} size={size} /> : <TeamTile size={size} />;
 }
 
+// Product decision: holding ⌘ alone for 400ms puts ⌘1–9 at the end of the
+// rows they open, in the status mark's place; any other key, letting go or
+// leaving the window takes them away, so shortcuts like ⌘C never flash them.
+const HOLD_MS = 400;
+const keyName = (at: number) => at >= 0 ? `⌘${at + 1}` : undefined;
+function useCommandHeld(): boolean {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clear = () => { clearTimeout(timer); setHeld(false); };
+    const down = (event: KeyboardEvent) => {
+      if (event.key !== "Meta" || event.shiftKey || event.altKey || event.ctrlKey) return clear();
+      clearTimeout(timer);
+      timer = setTimeout(() => setHeld(true), HOLD_MS);
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", clear);
+    window.addEventListener("blur", clear);
+    return () => {
+      clear();
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", clear);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
+  return held;
+}
+
 // The tasks open in the window's panes, which a folded group still shows.
 // Unlike AppModel.showing, a hidden window keeps them, so ⌘1–9 hold still.
 function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
@@ -140,7 +168,9 @@ export function Sidebar({ model }: { model: AppModel }) {
   // The Go menu names ⌘1–9 after the tasks shown here, told again only on a change.
   const open = openTasks(s);
   const rows = (id: string, members: readonly TaskRow[]) => groupRows(members, folded.includes(id), open);
-  const keyed = JSON.stringify(groups.flatMap((g) => rows(g.id, g.members)).slice(0, TASK_KEYS).map(rowTitle));
+  const keys = groups.flatMap((g) => rows(g.id, g.members)).slice(0, TASK_KEYS);
+  const keyed = JSON.stringify(keys.map(rowTitle));
+  const held = useCommandHeld();
   useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
   const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
   // In split view both tasks look selected; the focused pane's row is stronger.
@@ -160,6 +190,7 @@ export function Sidebar({ model }: { model: AppModel }) {
             task={task}
             selected={s.screen === "work" && s.selected === task.id}
             shown={s.screen === "work" && s.selected !== task.id && shown.has(task.id)}
+            shortcut={held ? keyName(keys.indexOf(task)) : undefined}
             unread={unread(task)}
             disabled={s.closing || s.busy}
             open={(split) => openTask(model, task, split)}
@@ -268,8 +299,8 @@ function GroupHeader({ name, folded, mark, newLabel, add, fold }: {
 // One line: who works, the task's name and its one mark. The group glyph on a
 // tile means a team or Auto, as on the who chip; a role's tile, the Lead's B
 // included, means that role works alone. Bold means an unread finish.
-function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rename, archive, trash }: {
-  task: TaskRow; selected: boolean; shown: boolean; unread: boolean; disabled: boolean;
+function TaskRowView({ task, selected, shown, shortcut, unread, disabled, open, drop, rename, archive, trash }: {
+  task: TaskRow; selected: boolean; shown: boolean; shortcut?: string; unread: boolean; disabled: boolean;
   open: (split: boolean) => void; drop: (side: Side) => void; rename: (title: string) => void; archive: () => void; trash: () => void;
 }) {
   const name = rowTitle(task);
@@ -313,7 +344,7 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
         <TaskTile task={task} size={18} />
         {/* A request line stands in, faded, until Lead names the task. */}
         <span class="task-name">{name}</span>
-        <span class="status-icon"><StatusIcon status={task.status} /></span>
+        {shortcut ? <span class="nav-key">{shortcut}</span> : <span class="status-icon"><StatusIcon status={task.status} /></span>}
       </Button>
       <Button tactile="ghost" class="task-menu" aria-label={`${name} menu`} onClick={menu}>
         <Icon name="ellipsis" size={11} />
