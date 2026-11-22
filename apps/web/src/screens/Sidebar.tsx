@@ -3,9 +3,9 @@
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { capitalized, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, providers } from "../app/model";
+import { AppModel, providers, type AppState } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
-import { shownTasks, sidebarGroups, TASK_KEYS } from "../app/taskOrder";
+import { groupRows, shownTasks, sidebarGroups, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
@@ -59,8 +59,14 @@ function dropTask(model: AppModel, task: TaskRow, side: Side): void {
 }
 // ⌘1–9: the nth task the sidebar shows.
 export function openShownTask(model: AppModel, index: number): void {
-  const task = shownTasks(model.taskRows(), remembered.state.folded)[index];
+  const task = shownTasks(model.taskRows(), remembered.state.folded, openTasks(model.store.state))[index];
   if (task) openTask(model, task);
+}
+
+// The tasks open in the window's panes, which a folded group still shows.
+// Unlike AppModel.showing, a hidden window keeps them, so ⌘1–9 hold still.
+function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
+  return state.screen === "work" ? state.panes.map((pane) => pane.id) : [];
 }
 
 // What the sidebar and the model helpers it calls (taskRows,
@@ -76,7 +82,9 @@ export function Sidebar({ model }: { model: AppModel }) {
   const { seen, folded } = useStore(remembered, (state) => state);
   const groups = sidebarGroups(model.taskRows(s));
   // The Go menu names ⌘1–9 after the tasks shown here, told again only on a change.
-  const keyed = JSON.stringify(shownTasks(model.taskRows(s), folded).slice(0, TASK_KEYS).map(rowTitle));
+  const open = openTasks(s);
+  const rows = (id: string, members: readonly TaskRow[]) => groupRows(members, folded.includes(id), open);
+  const keyed = JSON.stringify(groups.flatMap((g) => rows(g.id, g.members)).slice(0, TASK_KEYS).map(rowTitle));
   useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
   const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
   // In split view both tasks look selected; the focused pane's row is stronger.
@@ -85,10 +93,12 @@ export function Sidebar({ model }: { model: AppModel }) {
     && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
   const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[]) => {
     const closed = folded.includes(id);
+    const visible = rows(id, members);
     return (
       <div key={id}>
-        <GroupHeader name={name} folded={closed} newLabel={label} add={add} fold={() => toggleFold(id)} />
-        {closed ? null : members.map((task) => (
+        <GroupHeader name={name} folded={closed} mark={closed ? urgent(members.filter((task) => !visible.includes(task))) : null}
+          newLabel={label} add={add} fold={() => toggleFold(id)} />
+        {visible.map((task) => (
           <TaskRowView
             key={task.id}
             task={task}
@@ -171,19 +181,30 @@ function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
   );
 }
 
-// A folder or No folder: fold its rows, or start another task in it.
-function GroupHeader({ name, folded, newLabel, add, fold }: {
-  name: string; folded: boolean; newLabel: string; add: () => void; fold: () => void;
+// A folded group's most urgent mark: the dot if a task waits for the user,
+// else the arc if one runs, so folding never hides a question.
+function urgent(members: readonly TaskRow[]): TaskStatus | null {
+  return members.find((task) => waits(task.status))?.status ?? members.find((task) => runs(task.status))?.status ?? null;
+}
+
+// A folder or No folder: fold its rows, or start another task in it. Folded,
+// it carries its rows' most urgent mark where a row's mark sits.
+function GroupHeader({ name, folded, mark, newLabel, add, fold }: {
+  name: string; folded: boolean; mark: TaskStatus | null; newLabel: string; add: () => void; fold: () => void;
 }) {
   return (
     <div class="group-header">
-      <button type="button" class="group-fold" onClick={fold} aria-label={`${name}, ${folded ? "collapsed" : "expanded"}`}>
+      <button type="button" class="group-fold" onClick={fold}
+        aria-label={`${name}, ${folded ? "collapsed" : "expanded"}${mark ? `, ${statusLabel(mark)}` : ""}`}>
         <span class={`group-chevron${folded ? " folded" : ""}`}><Icon name="chevronDown" size={8} /></span>
         <span class="group-name">{name}</span>
       </button>
-      <Button tactile="ghost" class="group-add" tip={newLabel} aria-label={newLabel} onClick={add}>
-        <Icon name="plus" size={11} />
-      </Button>
+      <span class="group-end">
+        {mark ? <span class="status-icon"><StatusIcon status={mark} /></span> : null}
+        <Button tactile="ghost" class="group-add" tip={newLabel} aria-label={newLabel} onClick={add}>
+          <Icon name="plus" size={11} />
+        </Button>
+      </span>
     </div>
   );
 }
@@ -235,13 +256,13 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
 // whether a question, an approval, a failure or a stop, and nothing otherwise.
 // A state change swaps the mark with a short spring; the first render does not.
 export function StatusIcon({ status }: { status: TaskStatus | null }) {
-  switch (status?.kind) {
-    case "running":
-    case "stopping":
-      return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
-    default:
-      return waits(status) ? <span class="mark-in" key="dot"><TurnDot /></span> : null;
-  }
+  if (runs(status)) return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
+  return waits(status) ? <span class="mark-in" key="dot"><TurnDot /></span> : null;
+}
+
+// The states that show the arc: work moves.
+function runs(status: TaskStatus | null): boolean {
+  return status?.kind === "running" || status?.kind === "stopping";
 }
 
 // The states that show the dot: the task waits for the user.

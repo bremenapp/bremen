@@ -80,13 +80,17 @@
 .nav-title { font-size: 14px; }
 .nav-key { font-size: 12px; color: var(--fog); }
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; scrollbar-width: none; }
-.group-header { display: flex; align-items: center; gap: 5px; padding: 12px 4px 3px 10px; }
+/* Product decision: the add button and a folded group's mark share the end,
+   centred 16pt in like a row's mark; hover swaps the mark for the button. */
+.group-header { display: flex; align-items: center; gap: 5px; padding: 12px 5px 3px 10px; }
 .group-fold { all: unset; flex: 1; min-width: 0; height: 22px; display: flex; align-items: center; gap: 5px; }
 .group-chevron { display: inline-flex; color: var(--fog); transition: transform var(--quick) ease-out; }
 .group-chevron.folded { transform: rotate(-90deg); }
 .group-name { font-size: 12px; font-weight: 500; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .group-add { width: 22px; height: 22px; display: grid; place-items: center; color: var(--fog); opacity: 0; }
 .group-header:hover .group-add, .group-add:focus-visible { opacity: 1; }
+.group-end { display: grid; place-items: center; }
+.group-end > * { grid-area: 1 / 1; }
 .task-row-wrap { position: relative; }
 .task-row {
   width: 100%;
@@ -110,8 +114,9 @@
 .task-row.provisional .task-name { color: var(--fog); }
 .task-menu { position: absolute; right: 6px; top: 4px; width: 22px; height: 22px; display: grid; place-items: center; color: var(--fog); opacity: 0; }
 .task-row-wrap:hover .task-menu, .task-menu:focus-visible { opacity: 1; }
-/* The row's menu takes the status mark's place at the end while hovered or focused. */
-.task-row-wrap:hover .task-row .status-icon, .task-row-wrap:has(.task-menu:focus-visible) .task-row .status-icon { opacity: 0; }
+/* The row's menu, or a folded group's add button, takes the status mark's place at the end while hovered or focused. */
+.task-row-wrap:hover .task-row .status-icon, .task-row-wrap:has(.task-menu:focus-visible) .task-row .status-icon,
+.group-header:hover .status-icon, .group-end:has(.group-add:focus-visible) .status-icon { opacity: 0; }
 .task-row-wrap:hover .task-name { padding-right: 6px; }
 .older-loader { min-height: 24px; display: grid; place-items: center; }
 
