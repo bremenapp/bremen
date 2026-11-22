@@ -3625,7 +3625,7 @@ fn an_auto_lead_runs_a_saved_role_on_another_model_for_this_task_only() -> Resul
         &p,
         which,
         json!({
-            lead_id.clone(): [
+            lead_id: [
                 {"calls":[{"name":"team_propose","arguments":{"roles":[
                     {"role":"Coding","model":"new-model","effort":"low","reason":"The user asked for the cheaper model"}]}}],
                     "text":"Proposed"},
