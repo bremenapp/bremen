@@ -343,16 +343,34 @@ fn saved_run(
         chosen.model
     );
     let effort = match effort {
-        Some(level) => Some(supported_effort(catalog, &chosen, level)?),
+        Some(level) => Some(offered_effort(capability, level)?),
         None if role.model.as_ref() == Some(&chosen) => role.effort.clone(),
-        // The effort the card keeps when the user picks this model.
+        // As the card's effortForModel keeps when the user picks this model.
         None => capability.default_effort.clone().or_else(|| {
-            role.effort.clone().filter(|saved| match saved {
-                Effort::Level(level) => capability.offered_efforts().contains(&level.as_str()),
-                Effort::ModelDefined => capability.offered_efforts().is_empty(),
-            })
+            role.effort
+                .clone()
+                .filter(|saved| crate::recommendations::supported(capability, saved))
         }),
     };
+    // The approval's own check, so a card the Lead fills can be approved.
+    if let Some(effort) = &effort {
+        model_execution(
+            &chosen,
+            &ExecutionPreferences {
+                speed: role.speed,
+                model: Preference::Fixed(chosen.clone()),
+                effort: Preference::Fixed(effort.clone()),
+            },
+            catalog,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "{name} cannot run on {}, {}: {error:#}. Omit model and effort, and tell the user.",
+                chosen.model,
+                effort_name(effort)
+            )
+        })?;
+    }
     Ok((Some(chosen), effort))
 }
 
@@ -377,15 +395,10 @@ fn connected_model(
     }
     match offered.as_slice() {
         [model] => Ok((*model).clone()),
-        [] => {
-            let mut names: Vec<_> = catalog.iter().map(|c| c.model.model.as_str()).collect();
-            names.sort_unstable();
-            names.dedup();
-            bail!(
-                "{wanted} is not a model the connected accounts offer. Give one of: {}; or omit model.",
-                names.join(", ")
-            )
-        }
+        [] => bail!(
+            "{wanted} is not a model the connected accounts offer. Give one of: {}; or omit model.",
+            model_names(catalog.iter().map(|c| &c.model))
+        ),
         _ => bail!(
             "More than one connected account offers {wanted}. Omit model, and tell the user to pick the account on the proposal card."
         ),
@@ -399,13 +412,18 @@ fn library_model(library: &[RoleRevision], wanted: &str) -> Result<ModelId> {
     if let Some(model) = models.clone().find(|m| m.model == wanted) {
         return Ok(model.clone());
     }
+    bail!(
+        "{wanted} is not a model the role library uses. Give one of: {}; or omit model and the user picks one on the proposal card.",
+        model_names(models)
+    )
+}
+
+/// Model names once each, sorted, for a refusal the Lead reads.
+fn model_names<'a>(models: impl Iterator<Item = &'a ModelId>) -> String {
     let mut names: Vec<_> = models.map(|m| m.model.as_str()).collect();
     names.sort_unstable();
     names.dedup();
-    bail!(
-        "{wanted} is not a model the role library uses. Give one of: {}; or omit model and the user picks one on the proposal card.",
-        names.join(", ")
-    )
+    names.join(", ")
 }
 
 /// An effort the connected catalog offers for the model. A model missing
@@ -415,9 +433,14 @@ fn supported_effort(
     model: &ModelId,
     level: String,
 ) -> Result<Effort> {
-    let Some(capability) = catalog.iter().find(|c| &c.model == model) else {
-        return Ok(Effort::Level(level));
-    };
+    match catalog.iter().find(|c| &c.model == model) {
+        Some(capability) => offered_effort(capability, level),
+        None => Ok(Effort::Level(level)),
+    }
+}
+
+fn offered_effort(capability: &ModelCapabilities, level: String) -> Result<Effort> {
+    let model = &capability.model;
     let offered = capability.offered_efforts();
     ensure!(
         !offered.is_empty(),

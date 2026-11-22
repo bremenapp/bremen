@@ -3346,11 +3346,6 @@ fn auto_team_approval(which: Provider) -> Result<()> {
         "team_call waits for approval, the Lead cannot be proposed, and models the card cannot hold are refused rather than dropped: {replies:?}"
     );
     // The Lead learns which models it can give instead.
-    let saved_run = format!(
-        "{}, {}",
-        model.model,
-        levels.iter().find(|l| *l != "high").unwrap()
-    );
     assert!(
         replies[2].to_string().contains("cheaper") && replies[2].to_string().contains(&model.model),
         "{}",
@@ -3360,6 +3355,11 @@ fn auto_team_approval(which: Provider) -> Result<()> {
         replies[3].to_string().contains(&model.model),
         "{}",
         replies[3]
+    );
+    let saved_run = format!(
+        "{}, {}",
+        model.model,
+        levels.iter().find(|l| *l != "high").unwrap()
     );
     assert!(
         replies[4]

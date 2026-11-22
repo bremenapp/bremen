@@ -117,7 +117,8 @@ impl Recommendations {
         role.candidates.get(role.selected?)
     }
 }
-fn supported(cap: &ModelCapabilities, effort: &Effort) -> bool {
+/// Whether the model offers the effort, as the role card checks a kept one.
+pub(crate) fn supported(cap: &ModelCapabilities, effort: &Effort) -> bool {
     match (&cap.effort, effort) {
         (EffortSupport::ModelDefined, Effort::ModelDefined) => true,
         (EffortSupport::Levels(_), Effort::Level(v)) => cap.offered_efforts().contains(&v.as_str()),
