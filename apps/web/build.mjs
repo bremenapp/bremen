@@ -1,7 +1,8 @@
 // Usage: node build.mjs [--debug] | --tests | --contract
 //
-// Bundles the page into target/web (index.html, app.js, app.css, fonts and
-// licenses.txt), which apps/shell embeds when it builds. --debug keeps names
+// Bundles the page into target/web (index.html, app.js, app.css, the chunks
+// app.js imports on first use, fonts and licenses.txt), which apps/shell
+// embeds when it builds. --debug keeps names
 // readable and validates every host reply against the Native schemas. --tests
 // bundles tests/*.test.ts into target/web-tests for `node --test`, and
 // --contract bundles the Native contract checker into target/web-contract.
@@ -48,7 +49,11 @@ if (args.has("--tests")) {
     entryPoints: { app: join(here, "src/main.tsx") },
     outdir: out,
     write: false,
-    format: "iife",
+    // Modules, so code a screen needs only when opened (the terminal's
+    // xterm.js) loads then instead of at start.
+    format: "esm",
+    splitting: true,
+    chunkNames: "[name]-[hash]",
     // WebKit on macOS 26.
     target: "safari26",
     minify: !debug,

@@ -1,8 +1,10 @@
 // The terminal under the panel: the task's own shell in its work folder, drawn
 // by xterm.js. Only the user reads and types here; nothing reaches the Lead or
 // a role. The screen remounts per task and redraws what the core kept.
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal, type ITheme } from "@xterm/xterm";
+// xterm.js is not in the page's first script: `loadXterm` fetches it once,
+// soon after start or when a terminal opens first. Its small stylesheet stays
+// in the page's own.
+import type { Terminal, ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { TaskView } from "../../app/taskView";
@@ -10,6 +12,19 @@ import { useStore } from "../../app/store";
 import { TerminalLink } from "../../app/terminal";
 import type { TerminalState } from "../../native/types";
 import { Button, CopyButton } from "../../ui/common";
+
+let xterm: Promise<[typeof import("@xterm/xterm"), typeof import("@xterm/addon-fit")]> | null = null;
+function loadXterm() {
+  // A failed load is tried again next time.
+  xterm ??= Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit")]).catch((error) => { xterm = null; throw error; });
+  return xterm;
+}
+
+// Product decision: xterm.js loads two seconds after the page starts, off the
+// path to its first frame, so a terminal opened later does not wait for it.
+export function prefetchXterm(): void {
+  setTimeout(() => void loadXterm().catch(() => {}), 2000);
+}
 
 const encoder = new TextEncoder();
 const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
@@ -72,7 +87,7 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
     void (async () => {
       const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
       // xterm measures its cell once, so the font must be ready first.
-      await document.fonts.load(`12px ${mono}`).catch(() => []);
+      const [[{ Terminal }, { FitAddon }]] = await Promise.all([loadXterm(), document.fonts.load(`12px ${mono}`).catch(() => [])]);
       if (gone) return;
       term = new Terminal({
         // Shell prompts draw their icons from a Nerd Font. The user's own one
