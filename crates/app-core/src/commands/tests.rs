@@ -1,9 +1,11 @@
 use super::*;
+use crate::supervisor::tests::HostGuard;
 use crate::workspace;
 use crate::Progress;
 use crate::Task;
 use crate::TaskState;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 use std::{fs, thread};
 use tempfile::TempDir;
@@ -352,35 +354,31 @@ fn crash_host() {
     }
 }
 
+/// Run `crash_host` in its own process: it starts `WRITER` for `task`, then
+/// writes the command ID to `ready` and waits to be killed.
+pub(crate) fn command_host(db: &Path, task: i64, ready: &Path) -> Child {
+    Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "commands::tests::crash_host",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("APP_COMMAND_HOST_DB", db)
+        .env("APP_COMMAND_HOST_TASK", task.to_string())
+        .env("APP_COMMAND_HOST_READY", ready)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap()
+}
+
 #[test]
 fn killed_host_retains_logs_and_recovers_without_replay_or_passing_evidence() {
-    use std::process::{Child, Command, Stdio};
-    struct Host(Child);
-    impl Drop for Host {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let mut p = Project::new();
     let ready = p._root.path().join("ready");
-    let mut host = Host(
-        Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "commands::tests::crash_host",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("APP_COMMAND_HOST_DB", &p.store.path)
-            .env("APP_COMMAND_HOST_TASK", p.task.id.to_string())
-            .env("APP_COMMAND_HOST_READY", &ready)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap(),
-    );
+    let mut host = HostGuard(command_host(&p.store.path, p.task.id, &ready));
     until(|| ready.exists());
     let id = fs::read_to_string(ready).unwrap().parse().unwrap();
     assert!(super::recover(&mut p.store, id, local_only(id)).is_err());

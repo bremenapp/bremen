@@ -287,4 +287,4 @@ pub fn recover(store: &mut Store, id: i64, external: CommandStop) -> Result<Comm
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
