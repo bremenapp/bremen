@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Wry};
 //   ⌘K a loaded task by name
 //   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⌥⌘3 Record · ⌃` Terminal · ⇧⌘B Browser
 //   ⌥⌘↓ and ⌥⌘↑ the next and previous changed file
-//   ⌘F Find · ⌘G and ⇧⌘G next and previous · ⌘E use selection
+//   ⌘F Find, in the terminal while it has the keyboard · ⌘G and ⇧⌘G next and previous · ⌘E use selection
 // None takes a key that macOS or WebKit text editing uses, and menu keys act
 // before the input method, so Korean composing keeps its own keys.
 
