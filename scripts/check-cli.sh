@@ -11,7 +11,7 @@ set -eu
 # The explicit --ignored list excludes subscription and account-metadata tests.
 # Node.js and npm are required. Update tools/test-cli through the Dependabot PRs.
 # --prepare only installs and compares the CLI text; --tests only runs the
-# tests. check.sh --all runs --tests under its test lock and --prepare before it.
+# tests. check.sh --all runs --prepare before its other tests and --tests after.
 
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Run CLI sandbox checks on macOS.' >&2; exit 1; }
@@ -62,10 +62,5 @@ claude::tests::conformance::claude_resumed_session_reclaims_a_runtime_directory_
 git_protection::tests::codex_preserves_other_git_state
 git_protection::tests::codex_current_folder_keeps_local_git_writable_and_remote_hook
 git_protection::tests::codex_current_folder_hooks_do_not_persist_into_terminal_git'
-set -- $tests
-# Select the workspace, as check.sh does, so Cargo reuses its test binary
-# instead of building app-core again with fewer features.
-listed=$(cargo test --workspace --all-targets --locked -q -- --ignored --exact --list "$@")
-[ "$(printf '%s\n' "$listed" | grep -c ': test$')" = "$#" ] ||
-  { printf '%s\n' 'An offline CLI test is missing or no longer marked ignored.'; exit 1; }
-cargo test --workspace --all-targets --locked -- --ignored --exact --test-threads=1 "$@"
+# scripts/run-tests.py fails when a listed test is missing or no longer ignored.
+./scripts/run-tests.py --ignored --exact "app-core/app_core=$(printf '%s\n' $tests | paste -sd, -)"

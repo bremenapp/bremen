@@ -6,24 +6,25 @@ set -eu
 # Both modes first run scripts/check-docs.sh, which reads only text files.
 # Without --all, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
-# build of the core and host, without test-support) and the unit tests
-# of the changed modules plus changed integration test files; desktop host
-# edits also run the Native contract check; Tauri shell edits run the Rust
-# lints; web page edits type-check and test the page, and edits to its Native
-# contract also run the contract check. --all runs every check, also builds
-# the debug app bundle, and lets Cargo run test
-# binaries in sequence with at most four cases at once. Short process-readiness
-# cases run separately; concurrent CLI and Git checks inside each case stay enabled.
-# It builds everything first at lower CPU priority, then runs the test steps
-# (rust-tests, serial-tests, cli-compatibility) under a lock shared by every
-# checkout on this Mac, so timing-sensitive process tests do not compete with
-# another checkout's tests. Waiters take the lock in arrival order and print
-# which checkout holds it and how many runs wait ahead.
+# build of the core and host, without test-support) and the tests of the
+# changed modules plus changed integration test files; desktop host edits also
+# run the host tests and the Native contract check; Tauri shell edits run the
+# Rust lints; web page edits type-check and test the page, and edits to its
+# Native contract also run the contract check. --all runs every check and also
+# builds the debug app bundle.
+#
+# Tests run through scripts/run-tests.py: one workspace test build, then each
+# test in its own process in one pool. Every checkout runs its checks at once;
+# none waits for another, and the tests do not depend on an idle Mac.
 # Ordinary Rust tests use fixture CLIs. --all also runs scripts/check-cli.sh
-# with the locked Codex and Claude CLIs: cli-prepare installs them before the
-# lock, and cli-compatibility runs their tests under it.
+# with the locked Codex and Claude CLIs: cli-prepare installs them and
+# cli-compatibility runs their tests.
 # That script needs Node.js and npm; it records versions and uses only isolated
 # homes and loopback APIs. Run it directly when editing provider boundaries.
+#
+# A linked worktree without target/ starts from an APFS clone of the main
+# checkout's target/, so it builds only the workspace crates. The clone shares
+# no files with the original after the first write to them.
 #
 # A passing --all on a clean working tree records its tree and toolchain in
 # the Git common directory, shared by every checkout. A later --all on the same
@@ -31,9 +32,9 @@ set -eu
 # "already passed" and stops. CHECK_AGAIN=1 runs it anyway.
 #
 # Each step prints one line; a failed step prints its log tail locally and its
-# full log in GitHub Actions, including failures before later test binaries.
-# Full logs are in target/check/, one file per step. Tests that use a real
-# subscription are ignored by default; their annotations name the environment they need.
+# full log in GitHub Actions. Full logs are in target/check/, one file per
+# step. Tests that use a real subscription are ignored by default; their
+# annotations name the environment they need.
 
 cd "$(dirname "$0")/.."
 
@@ -70,6 +71,13 @@ if [ -n "$all" ]; then
   if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
 fi
 
+# Clone before anything writes target/. cp -c makes copy-on-write clones on
+# APFS and fails elsewhere, leaving an ordinary cold build.
+main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+if [ ! -e target ] && [ "$main" != "$(pwd -P)" ] && [ -d "$main/target" ]; then
+  cp -c -R "$main/target" target 2> /dev/null || rm -rf target
+fi
+
 export MACOSX_DEPLOYMENT_TARGET=26.0
 logs=target/check
 rm -rf "$logs"
@@ -93,100 +101,21 @@ step() {
   fi
 }
 
-# Keep short fixture startup/cleanup checks in a separate serial pass.
-serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure
-git_workspace::tests::creation::cancel_hanging_fetch_stops_the_transfer_and_does_not_start_locally
-git_workspace::tests::killed_checkout_host_never_replays_or_exposes_partial_files
-interactive::tests::blocked_tasks::application_recovery_survives_view_detach_and_shutdown_keeps_unconfirmed_input
-interactive::tests::blocked_tasks::killed_runtime_restores_the_task_without_replaying_its_command
-interactive::tests::blocked_tasks::recovery_rejects_a_live_supervisor_and_stale_owner_or_workflow
-interactive::runtime::tests::terminals_are_lazy_survive_switches_restart_and_close_before_task_or_app_cleanup
-terminal::tests::hidden_output_drains_with_a_bound_and_never_enters_agent_history'
-skip=
-for name in $serial; do skip="$skip --skip $name"; done
-serial_tests() {
-  set -- $serial
-  [ "$(cargo test --workspace --all-targets --locked -q -- --exact --list "$@" | grep -c ': test$')" = $# ] ||
-    { printf '%s\n' 'A serial test name in scripts/check.sh no longer matches a test.'; return 1; }
-  cargo test --workspace --all-targets --locked -- --exact --test-threads=1 "$@"
-}
-
-# Keep a single Cargo runner. Launching every binary at once multiplies their
-# test thread pools and CLI children, delaying connection and cleanup checks.
-# Cap the full-suite pool because fixtures launch their own CLI/Git processes
-# and may re-exec this large test binary. Keep readiness deadlines and each
-# case's own concurrency checks intact.
-pids=
-# Background jobs ignore SIGINT, so an interrupted run stops them itself.
-stop_tests() {
-  for pid in $pids; do
-    pkill -TERM -P "$pid" 2> /dev/null || :
-    kill "$pid" 2> /dev/null || :
-  done
-}
-rust_tests() {
-  # Still run the remaining binaries after a failure, and return Cargo's status.
-  cargo test --workspace --all-targets --locked --no-fail-fast -- --exact --test-threads=4 $skip &
-  pids=$!
-  test_status=0
-  wait "$pids" || test_status=$?
-  pids=
-  return "$test_status"
-}
-
 if [ -n "$all" ]; then
-  # Builds and short checks run before the lock, at lower CPU priority so they
-  # yield to the checkout whose tests hold it. Each checkout has its own target/.
   step docs ./scripts/check-docs.sh
   step task-records python3 scripts/analyze-task.py --self-test
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
-  step clippy nice cargo clippy --workspace --all-targets --locked -- -D warnings
-  step clippy-app nice cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
-  # The same selection as rust_tests, so the locked steps compile nothing.
-  step test-build nice cargo test --workspace --all-targets --locked --no-run
-  step web nice ./scripts/build-web.sh --check
-  step contract nice ./scripts/check-contract.sh
-  step app nice ./scripts/build-macos.sh --debug
+  step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+  step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
+  # The selection scripts/run-tests.py builds, so the test steps compile nothing.
+  step test-build cargo test --workspace --all-targets --locked --no-run
+  step web ./scripts/build-web.sh --check
+  step contract ./scripts/check-contract.sh
+  step app ./scripts/build-macos.sh --debug
   step cli-prepare ./scripts/check-cli.sh --prepare
-
-  # Waiters take the lock in arrival order. Tickets of dead runs are dropped,
-  # and a lock whose owner died is removed.
-  common=$(git rev-parse --git-common-dir)
-  lock="$common/app-check.lock" queue="$common/app-check.queue"
-  mkdir -p "$queue"
-  ticket="$queue/$(date +%s).$$"
-  : > "$ticket"
-  trap 'stop_tests; rm -f "$ticket"' EXIT
-  trap 'exit 130' INT TERM
-  shown=
-  while :; do
-    ahead=0
-    # Ten-digit epochs sort by arrival in glob order.
-    for t in "$queue"/*; do
-      [ "$t" != "$ticket" ] || break
-      if kill -0 "${t##*.}" 2> /dev/null; then ahead=$((ahead + 1)); else rm -f "$t"; fi
-    done
-    if [ "$ahead" -eq 0 ] && mkdir "$lock" 2> /dev/null; then break; fi
-    owner=$(cat "$lock/pid" 2> /dev/null || :)
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2> /dev/null; then rm -rf "$lock"; continue; fi
-    holder=$(cat "$lock/dir" 2> /dev/null || :)
-    state="$holder runs the tests; $ahead more waiting ahead"
-    [ -z "$holder" ] || [ "$state" = "$shown" ] || { shown=$state; printf '%s\n' "Waiting: $state"; }
-    sleep 5
-  done
-  printf '%s\n' $$ > "$lock/pid"
-  pwd > "$lock/dir"
-  rm -f "$ticket"
-  trap 'stop_tests; rm -rf "$lock"' EXIT
-  # Another checkout may have passed the same tree while this one waited.
-  if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
-
-  step rust-tests rust_tests
-  step serial-tests serial_tests
+  step rust-tests ./scripts/run-tests.py
   step cli-compatibility ./scripts/check-cli.sh --tests
-  rm -rf "$lock"
-  trap - EXIT
   # Record the pass only if no file changed during the run.
   if [ -n "$key" ] && [ "$(pass_key)" = "$key" ]; then
     { tail -n 99 "$passes" 2> /dev/null || :; printf '%s\n' "$key"; } > "$passes.new"
@@ -233,7 +162,7 @@ for path in $changed; do
       web=1 contract=1 ;;
     apps/web/* | scripts/build-web.sh) web=1 ;;
     tools/rust-style/*) rust=1 ;;
-    scripts/check.sh | .github/workflows/core.yml) rust=1 contract=1 ;;
+    scripts/check.sh | scripts/run-tests.py | .github/workflows/core.yml) rust=1 contract=1 ;;
     *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
   esac
 done
@@ -247,27 +176,25 @@ fi
 if [ -n "$rust" ]; then
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
-  step style-tests cargo test -p rust-style --locked
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
   # Test builds turn on app-core's test-support; lint the app build without it.
   step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
 fi
+# Selections for scripts/run-tests.py, which builds the same workspace tests as
+# --all whatever it runs.
+specs=
+[ -z "$rust" ] || specs=rust-style
 if [ "$core_lib" = all ]; then
-  step core-unit cargo test -p app-core --lib --locked -- $skip
+  specs="$specs app-core/app_core"
 elif [ -n "$core_lib" ]; then
-  step core-unit cargo test -p app-core --lib --locked -- $skip $core_lib
+  specs="$specs app-core/app_core=$(printf '%s\n' $core_lib | sort -u | paste -sd, -)"
 fi
 for name in $(printf '%s\n' $core_tests | sort -u); do
   # Deleted integration test files no longer define Cargo targets.
   [ -f "crates/app-core/tests/$name.rs" ] || continue
-  step "core-$name" cargo test -p app-core --test "$name" --locked
+  specs="$specs app-core/$name"
 done
-# A changed module runs the serial tests whose names it prefixes.
-for filter in $core_lib; do
-  for name in $serial; do
-    case $name in "${filter%all}"*) step serial-tests serial_tests; break 2 ;; esac
-  done
-done
-[ -z "$desktop" ] || step desktop-tests cargo test -p app-desktop --all-targets --locked
+[ -z "$desktop" ] || specs="$specs app-desktop"
+[ -z "$specs" ] || step rust-tests ./scripts/run-tests.py $specs
 [ -z "$web" ] || step web ./scripts/build-web.sh --check
 [ -z "$contract" ] || step contract ./scripts/check-contract.sh
