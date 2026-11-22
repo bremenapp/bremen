@@ -108,7 +108,7 @@ export const native = {
   setSplit: (split: boolean) => command<void>("set_split", { split }),
   // Links from the page open in the browser; nothing else is opened from text.
   openURL: (url: string) => command<void>("open_url", { url }),
-  // Opens a file or folder in Finder, the default source editor or Terminal.
+  // Shows a file or folder in Finder, or opens a folder (never a file) in the default source editor or Terminal.
   openPath: (path: string, using: "finder" | "editor" | "terminal") => command<void>("open_path", { path, with: using }),
   // Opens a role's preview file after the shell checks it again (apps/shell/src/preview.rs).
   openPreview: (token: string, path: string) => command<void>("open_preview", { token, path }),
