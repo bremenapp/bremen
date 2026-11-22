@@ -310,6 +310,9 @@ export const ControlSnapshot = obj({
   // uncertain input delivery, sign-out or unconfirmed cleanup.
   retrying_connection: optional(bool),
   connection_retry_at_ms: optional(int),
+  // A live run sends a turn that Codex rejected as overloaded again at this
+  // time. Only Codex reports overload; null once it is sent or the run ends.
+  overload_retry_at_ms: optional(int),
   cancelling: bool,
   recovering: bool,
   recovery: nullable(ProcessOwner),

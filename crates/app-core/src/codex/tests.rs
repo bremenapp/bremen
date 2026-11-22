@@ -28,6 +28,8 @@ static SERVER: std::sync::LazyLock<String> =
 mod cleanup_tests;
 #[path = "tests/conformance.rs"]
 mod conformance;
+#[path = "tests/overload.rs"]
+mod overload_tests;
 use crate::test_support::{codex_runtime as runtime_fixture, fixture_cache};
 
 #[test]

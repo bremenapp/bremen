@@ -1,7 +1,9 @@
 //! One Codex app-server execution, from discovery and spawn to confirmed stop.
 //! A new or resumed thread gets developer instructions that keep the
 //! configured ones first, then the task rules and the `request_permissions`
-//! guidance of the role's permission profile.
+//! guidance of the role's permission profile. A turn Codex rejects as
+//! overloaded before any item of its own is sent again on the same thread
+//! after a bounded wait, which Stop, quit or new input ends.
 use super::compatibility;
 use super::isolation;
 use super::native;
@@ -583,6 +585,27 @@ impl CodexDiscovery {
     }
 }
 
+/// Product decision: resend an overloaded turn after 2, 5, then 15 seconds, then fail.
+/// Known limit: the rejected input likely stays in thread history; each resend
+/// adds a copy, at most `OVERLOAD_WAITS.len()`.
+const OVERLOAD_WAITS: [Duration; 3] = [
+    crate::provider_io::test_scaled(Duration::from_secs(2)),
+    crate::provider_io::test_scaled(Duration::from_secs(5)),
+    crate::provider_io::test_scaled(Duration::from_secs(15)),
+];
+
+/// The app's latest turn input, kept to send again after an overload rejection.
+#[derive(Default)]
+struct OverloadRetry {
+    /// Held only while a resend is possible: dropped once the turn produces an
+    /// item other than the user's input, or ends without a resend.
+    input: Option<String>,
+    /// Sends of `input` after an overload rejection.
+    sent: usize,
+    /// The next send while waiting.
+    due: Option<Instant>,
+}
+
 pub struct CodexAttempt {
     pub(super) running: Option<RunningProcess>,
     // The thread-idle receipt remains valid while retrying persistence after EOF.
@@ -602,6 +625,7 @@ pub struct CodexAttempt {
     pub(super) platform_inflight: HashSet<String>,
     /// Open `clock.sleep` items. Their turn's end also ends them.
     waits: HashSet<String>,
+    overload: OverloadRetry,
     pub(super) owned_children: BTreeMap<String, String>,
     pub(super) message_background_items: HashSet<String>,
     pub(super) commentary_items: HashSet<String>,
@@ -740,6 +764,7 @@ impl CodexAttempt {
             denied_items: HashSet::new(),
             platform_inflight: HashSet::new(),
             waits: HashSet::new(),
+            overload: OverloadRetry::default(),
             owned_children: BTreeMap::new(),
             message_background_items: HashSet::new(),
             commentary_items: HashSet::new(),
@@ -987,6 +1012,21 @@ impl CodexAttempt {
             self.state.turn_id.is_none() || self.state.settled_turn == self.state.turn_id,
             "previous native Codex turn requires confirmed writer termination"
         );
+        self.overload = OverloadRetry {
+            input: Some(input.into()),
+            ..OverloadRetry::default()
+        };
+        let turns = self
+            .state
+            .turns_started
+            .checked_add(1)
+            .context("Codex turn count overflow")?;
+        self.send_turn(store, input, turns)
+    }
+
+    /// Admits and sends one provider turn, recording `turns` as the turns the
+    /// app started.
+    fn send_turn(&mut self, store: &mut Store, input: &str, turns: u64) -> Result<String> {
         let attempt = store.attempt(self.state.attempt_id)?;
         ensure!(
             attempt.ended_ms.is_none() && attempt.stop_requested.is_none(),
@@ -1000,11 +1040,7 @@ impl CodexAttempt {
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.background_cleaned = false;
         self.state.settled_turn = None;
-        self.state.turns_started = self
-            .state
-            .turns_started
-            .checked_add(1)
-            .context("Codex turn count overflow")?;
+        self.state.turns_started = turns;
         let mut params = json!({"threadId":self.state.thread_id, "approvalPolicy":"on-request",
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
             "effort":self.effort, "summary":"auto", "serviceTierForTurn":self.assignment.selection.as_ref().context("missing speed selection")?.preferences.speed.codex_tier()});
@@ -1079,11 +1115,17 @@ impl CodexAttempt {
             if let Some(event) = self.events.pop_front() {
                 return Ok((Some(event), false));
             }
+            if self.overload.due.is_some_and(|due| due <= Instant::now()) {
+                self.resend_overloaded(store)?;
+                continue;
+            }
+            let until = self.overload.due.map_or(deadline, |due| due.min(deadline));
             let value = match self
                 .wire
-                .next(deadline.saturating_duration_since(Instant::now()))
+                .next(until.saturating_duration_since(Instant::now()))
             {
                 Ok(Some(value)) => value,
+                Ok(None) if until < deadline => continue,
                 Ok(None) => {
                     return Ok((
                         None,
@@ -1115,7 +1157,81 @@ impl CodexAttempt {
         self.events.push_back(event);
     }
 
+    /// Holds a failed turn as running when Codex rejected it as overloaded
+    /// before producing anything, and a send of the same input remains.
+    fn wait_overloaded(&mut self, store: &Store, turn: &Value) -> Result<bool> {
+        let Some(&wait) = OVERLOAD_WAITS.get(self.overload.sent) else {
+            return Ok(false);
+        };
+        if self.overload.input.is_none()
+            || !turn.get("error").is_some_and(protocol::overloaded)
+            || self.state.protocol_failed
+            || self.interrupt_id.is_some()
+            || store
+                .attempt(self.state.attempt_id)?
+                .stop_requested
+                .is_some()
+        {
+            return Ok(false);
+        }
+        self.overload.sent += 1;
+        self.overload.due = Some(Instant::now() + wait);
+        crate::diagnostic!(
+            "protocol",
+            "Codex rejected turn {} as overloaded; sending it again in {}s",
+            self.state.turn_id.as_deref().unwrap_or_default(),
+            wait.as_secs_f32()
+        );
+        self.emit(CodexEvent::OverloadRetry {
+            at_ms: Some(now()?.saturating_add(wait.as_millis() as i64)),
+        });
+        Ok(true)
+    }
+
+    fn resend_overloaded(&mut self, store: &mut Store) -> Result<()> {
+        let attempt = store.attempt(self.state.attempt_id)?;
+        if attempt.stop_requested.is_some() {
+            return self.end_overload_wait(store);
+        }
+        if store.blocking_messages(&attempt)? != 0 {
+            // The run ends here so the next turn can carry the new input.
+            store.request_stop(attempt.id, Outcome::Fallback)?;
+            return self.end_overload_wait(store);
+        }
+        self.stop_waiting();
+        let input = self.overload.input.clone().context("missing Codex input")?;
+        // A resend is the same app turn, so the turn count stays.
+        self.send_turn(store, &input, self.state.turns_started)
+            .map(drop)
+    }
+
+    /// Ends the wait and its notice.
+    fn stop_waiting(&mut self) {
+        if self.overload.due.take().is_some() {
+            self.emit(CodexEvent::OverloadRetry { at_ms: None });
+        }
+    }
+
+    /// Nothing runs while waiting, so the held turn ends here as interrupted.
+    fn end_overload_wait(&mut self, store: &mut Store) -> Result<()> {
+        self.stop_waiting();
+        self.overload.input = None;
+        self.state.turn_status = Some(TurnStatus::Interrupted);
+        store.save_provider_state(self.state.attempt_id, &self.state)?;
+        let id = self.state.turn_id.clone().context("missing Codex turn")?;
+        self.emit(CodexEvent::Turn {
+            id,
+            status: TurnStatus::Interrupted,
+        });
+        Ok(())
+    }
+
     pub(super) fn handle(&mut self, store: &mut Store, value: Value) -> Result<()> {
+        if let Some(method) = value.get("method").and_then(Value::as_str) {
+            if protocol::turn_work(method, &value["params"]) {
+                self.overload.input = None;
+            }
+        }
         if value
             .get("method")
             .and_then(Value::as_str)
@@ -1317,6 +1433,12 @@ impl CodexAttempt {
                         (method == "turn/started") == (status == TurnStatus::Running),
                         "inconsistent Codex turn event"
                     );
+                    if status == TurnStatus::Failed && self.wait_overloaded(store, turn)? {
+                        return Ok(());
+                    }
+                    if method == "turn/completed" {
+                        self.overload.input = None;
+                    }
                     self.state.turn_status = Some(status);
                     if status == TurnStatus::Failed {
                         if let Some(error) = turn.get("error") {
@@ -1727,6 +1849,9 @@ impl CodexAttempt {
     /// The acknowledgement is not completion; continue pumping to turn/completed.
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         store.request_stop(self.state.attempt_id, outcome)?;
+        if self.overload.due.is_some() {
+            return self.end_overload_wait(store);
+        }
         // turn/start can acknowledge a queued turn before it actually starts.
         // Persist the stop now; turn/started sends its interrupt when addressable.
         if self.turn_started

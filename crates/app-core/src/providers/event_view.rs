@@ -38,6 +38,11 @@ pub(crate) enum EventView<'a> {
         item_id: &'a str,
         text: &'a str,
     },
+    /// The provider rejected the turn as overloaded and resends it at `at_ms`;
+    /// None once the wait ended.
+    OverloadRetry {
+        at_ms: Option<i64>,
+    },
     /// Nothing to record yet: partial text whose complete form comes in another
     /// event, or a turn that is still running.
     Pending,
@@ -100,6 +105,7 @@ fn codex_view(event: &CodexEvent) -> EventView<'_> {
         | CodexEvent::Usage(_)
         | CodexEvent::Quota(_)
         | CodexEvent::RequestDenied { .. } => EventView::Other,
+        CodexEvent::OverloadRetry { at_ms } => EventView::OverloadRetry { at_ms: *at_ms },
     }
 }
 
