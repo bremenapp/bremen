@@ -1,4 +1,5 @@
 use super::*;
+use crate::supervisor::tests::written;
 use std::fs;
 use std::time::Instant;
 
@@ -76,14 +77,9 @@ fn foreground_background_and_stopped_jobs_are_owned_beyond_the_shell_group() -> 
         &terminal,
         b"print -r -- $$ > shell; /bin/sleep 30 & print -r -- $! > background\n",
     )?;
-    until(|| Ok(task.workspace.join("background").exists()))?;
+    let background: i32 = written(&task.workspace.join("background"));
     until(|| terminal.has_work())?;
-    let background: i32 = fs::read_to_string(task.workspace.join("background"))?
-        .trim()
-        .parse()?;
-    let shell: i32 = fs::read_to_string(task.workspace.join("shell"))?
-        .trim()
-        .parse()?;
+    let shell: i32 = written(&task.workspace.join("shell"));
     // SAFETY: getpgid/getsid inspect PIDs and do not retain memory.
     assert_ne!(unsafe { libc::getpgid(background) }, shell);
     // SAFETY: getsid takes only the fixture PID.
@@ -110,10 +106,7 @@ fn shell_exit_cleans_background_jobs_and_reports_exit_status() -> Result<()> {
         &terminal,
         b"unsetopt HUP CHECK_JOBS; /bin/sleep 30 & print -r -- $! > child; exit 7\n",
     )?;
-    until(|| Ok(task.workspace.join("child").exists()))?;
-    let child: i32 = fs::read_to_string(task.workspace.join("child"))?
-        .trim()
-        .parse()?;
+    let child: i32 = written(&task.workspace.join("child"));
     until(|| Ok(!terminal.state()?.running))?;
     assert_eq!(terminal.state()?.exit_code, Some(7));
     assert!(!terminal.state()?.foreground_job);
@@ -129,8 +122,7 @@ fn terminal_servers_have_an_owner_and_reject_stale_process_identities() -> Resul
     fs::write(task.workspace.join("server.py"), "import socket,time\ns=socket.socket();s.bind(('127.0.0.1',0));s.listen()\nopen('port','w').write(str(s.getsockname()[1]))\nwhile True: time.sleep(.05)\n")?;
     let mut terminal = shell(&mut store, task.id)?;
     send(&terminal, b"/usr/bin/python3 server.py &\n")?;
-    until(|| Ok(task.workspace.join("port").exists()))?;
-    let port: u16 = fs::read_to_string(task.workspace.join("port"))?.parse()?;
+    let port: u16 = written(&task.workspace.join("port"));
     let servers = terminal.servers()?;
     let server = servers
         .iter()
@@ -210,15 +202,12 @@ fn exec_replacement_is_foreground_work_without_a_new_pid_or_group() -> Result<()
     let (_root, mut store, task) = fixture()?;
     let mut terminal = shell(&mut store, task.id)?;
     send(&terminal, b"print -r -- $$ > pid; exec /bin/sleep 30\n")?;
-    until(|| Ok(task.workspace.join("pid").exists()))?;
+    let pid: i32 = written(&task.workspace.join("pid"));
     until(|| Ok(terminal.state()?.foreground_job))?;
     assert!(
         terminal.has_work()?,
         "exec replacement must ask for quit confirmation"
     );
-    let pid: i32 = fs::read_to_string(task.workspace.join("pid"))?
-        .trim()
-        .parse()?;
     // SAFETY: both functions inspect the fixture's retained, unreaped PID.
     assert_eq!(unsafe { libc::getpgid(pid) }, pid);
     // SAFETY: getsid only inspects the fixture PID.
@@ -314,9 +303,7 @@ fn a_helper_detached_from_the_shell_is_idle_but_still_stopped() -> Result<()> {
         b"( /bin/sleep 30 & print -r -- $! > helper ); print -r -- done > ready\n",
     )?;
     until(|| Ok(task.workspace.join("ready").exists()))?;
-    let helper: i32 = fs::read_to_string(task.workspace.join("helper"))?
-        .trim()
-        .parse()?;
+    let helper: i32 = written(&task.workspace.join("helper"));
     until(|| Ok(!terminal.state()?.foreground_job))?;
     assert!(!terminal.has_work()?);
     terminal.close()?;

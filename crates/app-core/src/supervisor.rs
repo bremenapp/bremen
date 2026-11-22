@@ -389,6 +389,10 @@ pub(crate) fn stop_terminal(
     child: &mut Child,
     mut drain: impl FnMut() -> Result<()>,
 ) -> Result<()> {
+    // getsid stops reporting a member once it begins exiting, while its files
+    // and ports stay open until it becomes a zombie. Wait for every member
+    // ever seen, as group cleanup does, so a restart finds its port free.
+    let mut seen: Vec<ProcessIdentity> = Vec::new();
     // Interactive shells commonly ignore SIGTERM while awaiting input. HUP is
     // the terminal's normal hangup signal; give it a short graceful first pass.
     for (signal, wait) in [
@@ -400,7 +404,12 @@ pub(crate) fn stop_terminal(
         loop {
             drain()?;
             let members = terminal_members(child)?;
-            if members.is_empty() && peek_exit(child)?.is_some() {
+            for member in &members {
+                if !seen.contains(member) {
+                    seen.push(member.clone());
+                }
+            }
+            if members.is_empty() && peek_exit(child)?.is_some() && all_exited(&seen)? {
                 // A second enumeration rejects a fork that raced the first.
                 if terminal_members(child)?.is_empty() {
                     child.wait().context("Could not reap the terminal shell")?;
@@ -442,6 +451,15 @@ pub(crate) fn stop_terminal(
     bail!("Could not confirm that the terminal processes stopped")
 }
 
+/// Whether each process is gone, replaced, or an unreaped zombie.
+fn all_exited(identities: &[ProcessIdentity]) -> Result<bool> {
+    for identity in identities {
+        if observe(identity.pid)?.is_some_and(|p| p.identity == *identity && !p.zombie) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 fn group_stopped(pgid: i32, observed: &[Observed], pinned_terminal: Option<i32>) -> Result<bool> {
     if observed.iter().any(|p| !p.zombie) {
         return Ok(false);

@@ -256,6 +256,18 @@ pub(crate) fn until(mut condition: impl FnMut() -> bool) {
         thread::sleep(Duration::from_millis(10));
     }
 }
+/// The value a fixture command wrote to `path`. A shell redirect creates the
+/// file before it writes, so wait for a value, not for the file.
+pub(crate) fn written<T: std::str::FromStr>(path: &std::path::Path) -> T {
+    let mut value = None;
+    until(|| {
+        value = fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        value.is_some()
+    });
+    value.expect("until returns only once the value parsed")
+}
 const WRITERS: &str = r#"
 import os, signal, time
 from pathlib import Path

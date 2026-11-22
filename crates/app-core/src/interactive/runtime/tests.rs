@@ -346,8 +346,7 @@ fn terminals_are_lazy_survive_switches_restart_and_close_before_task_or_app_clea
     app.terminals.insert(first, terminal);
     app.write_terminal(first, &id, b"print -r -- $$ > terminal-pid\n".to_vec())?;
     let pid_path = workspace.join("terminal-pid");
-    crate::supervisor::tests::until(|| pid_path.exists());
-    let pid: i32 = std::fs::read_to_string(&pid_path)?.trim().parse()?;
+    let pid: i32 = crate::supervisor::tests::written(&pid_path);
     drop(view);
     drop(app.open_task(other.id)?);
     let mut current = app.open_task(first)?;
