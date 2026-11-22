@@ -3687,6 +3687,124 @@ fn an_auto_lead_runs_a_saved_role_on_another_model_for_this_task_only() -> Resul
 }
 
 #[test]
+fn an_auto_lead_gives_a_new_role_a_connected_model_no_saved_role_uses() -> Result<()> {
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    // The connected catalog offers a second model that no saved role uses.
+    p.fixture(which)?;
+    p.mode(which, "new-models")?;
+    let models = setup(&mut p, &[which])?;
+    p.mode(which, "handoff")?;
+    let offered = |name: &str| {
+        models
+            .catalog
+            .iter()
+            .find(|c| c.model.model == name)
+            .unwrap()
+            .model
+            .clone()
+    };
+    let (saved, other) = (offered("fixture-model"), offered("new-model"));
+    let (high, low) = (Effort::Level("high".into()), Effort::Level("low".into()));
+    for role in p.store.roles()? {
+        let mut definition = role.definition;
+        definition.model = Some(saved.clone());
+        definition.effort = Some(high.clone());
+        p.store
+            .update_role(role.reference, definition, &models.catalog)?;
+    }
+    let lead = p
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap()
+        .reference;
+    let workspace = p.root.path().join("auto");
+    fs::create_dir(&workspace)?;
+    p.task = p.store.create_task_with_crew(
+        "Tune the motion cheaply",
+        &workspace,
+        &app_core::CrewSelection::Auto { lead },
+    )?;
+    p.workspace = workspace;
+    let crew = p.store.task_crew_revision(p.task.id)?;
+    let lead_id = crew.config.orchestrator.clone().unwrap();
+    p.store.start_workflow(
+        p.task.id,
+        flow::ModelRequest::configured(&crew, &lead_id, None, "Go".into(), "User request".into())?,
+    )?;
+    let lead_steps = json!([
+        {"calls":[{"name":"team_propose","arguments":{"roles":[
+            {"name":"Motion","instructions":"Tune how screens enter","model":"new-model","effort":"low","reason":"The user asked for the cheaper model"}]}}],
+            "text":"Proposed"},
+        {"calls":[{"name":"team_call","arguments":{"role":"Motion","instructions":"Tune it","purpose":"work"}}],"text":"Tuning"},
+        {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
+    ]);
+    script(&p, which, json!({lead_id.clone(): lead_steps}))?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput("Team for this task".into())
+    );
+    // The Lead hears the values the card starts from.
+    let replies = results(&p, which)?;
+    assert!(
+        succeeded(which, &replies[0])
+            && replies[0]
+                .to_string()
+                .contains("- Motion (new): new-model, low"),
+        "{replies:?}"
+    );
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    let card = &flow.team_proposal.as_ref().unwrap().roles[0];
+    assert_eq!(
+        (card.role, card.model.as_ref(), card.effort.as_ref()),
+        (None, Some(&other), Some(&low))
+    );
+    // Approve sends the card's values unchanged; the new role is saved on them.
+    let approval: flow::TeamApproval = serde_json::from_value(
+        json!({"roles":[{"proposed":0,"model":card.model,"effort":card.effort}]}),
+    )?;
+    p.store
+        .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
+    let library = p.store.roles()?;
+    let motion = library
+        .iter()
+        .find(|r| r.definition.name == "Motion")
+        .expect("the approval saves the new role");
+    assert_eq!(
+        (
+            motion.definition.model.as_ref(),
+            motion.definition.effort.as_ref()
+        ),
+        (Some(&other), Some(&low))
+    );
+    let motion_id = format!("role-{}", motion.reference.id);
+    script(
+        &p,
+        which,
+        json!({lead_id: lead_steps, motion_id.clone(): [{"text":"Tuned"}]}),
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    // Motion ran on the Lead's model and effort.
+    let report = p.store.report(p.task.id)?;
+    let run = report
+        .attempts
+        .iter()
+        .find(|run| run.attempt.assignment.role == motion_id)
+        .expect("Motion ran");
+    assert_eq!(run.attempt.assignment.model, other);
+    assert_eq!(
+        run.attempt.assignment.selection.as_ref().map(|s| &s.effort),
+        Some(&low)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Result<()> {
     let which = Provider::Codex;
     let mut p = Project::try_new()?;
