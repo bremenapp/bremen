@@ -108,10 +108,12 @@ export const native = {
   setSplit: (split: boolean) => command<void>("set_split", { split }),
   // Links from the page open in the browser; nothing else is opened from text.
   openURL: (url: string) => command<void>("open_url", { url }),
-  // Opens a file or folder in Finder, the default source editor, Terminal or its default app.
-  openPath: (path: string, using?: "finder" | "editor" | "terminal") => command<void>("open_path", { path, with: using }),
-  // The number preview addresses use for a workspace folder (app/preview.ts).
-  allowPreview: (root: string) => command<number>("allow_preview", { root }),
+  // Opens a file or folder in Finder, the default source editor or Terminal.
+  openPath: (path: string, using: "finder" | "editor" | "terminal") => command<void>("open_path", { path, with: using }),
+  // Opens a role's preview file after the shell checks it again (apps/shell/src/preview.rs).
+  openPreview: (token: string, path: string) => command<void>("open_preview", { token, path }),
+  // The token preview addresses use for a workspace folder (app/preview.ts).
+  allowPreview: (root: string) => command<string>("allow_preview", { root }),
   copy: (text: string) => command<void>("copy_text", { text }),
   // The window only hides; remember marks the first close's notice as seen.
   hideWindow: (remember: boolean) => command<void>("hide_window", { remember }),

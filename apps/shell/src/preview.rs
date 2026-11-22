@@ -1,9 +1,10 @@
 //! Workspace files as the page previews them: a role's draft page, picture,
-//! Markdown or patch. The page asks `allow_preview` for a folder's number,
-//! then loads `preview://localhost/<number>/<relative path>`, a page inside a
+//! Markdown or patch. The page asks `allow_preview` for a folder's token,
+//! then loads `preview://localhost/<token>/<relative path>`, a page inside a
 //! sandboxed frame and the rest as plain reads. Only folders the main frame
-//! registered are served, so a previewed page cannot name another folder, and
-//! a file outside its folder after links are followed is refused.
+//! registered are served, and each token is random, so a previewed page cannot
+//! guess another task's folder. A file outside its folder after links are
+//! followed is refused.
 //!
 //! A previewed page is the role's, not Bremen's. Its frame has no access to
 //! the window (no same-origin sandbox flag), the shell never gives frames the
@@ -19,8 +20,8 @@ use tauri::{UriSchemeContext, UriSchemeResponder};
 
 pub const SCHEME: &str = "preview";
 
-// Registered folders, by number. A handful per session; never removed.
-static ROOTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+// Registered folders and their tokens. A handful per session; never removed.
+static ROOTS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 
 // A previewed page may load its own files and web resources, but nothing on
 // the IPC addresses.
@@ -35,8 +36,8 @@ addEventListener("submit",e=>e.preventDefault(),true);
 addEventListener("load",()=>parent.postMessage({bremenPreviewWidth:document.documentElement.scrollWidth},"*"));
 })()</script>"#;
 
-/// The number for a workspace folder, for the page's preview addresses.
-pub fn allow(root: &str) -> Result<usize, String> {
+/// The token for a workspace folder, for the page's preview addresses.
+pub fn allow(root: &str) -> Result<String, String> {
     let root = Path::new(root)
         .canonicalize()
         .map_err(|error| error.to_string())?;
@@ -46,11 +47,29 @@ pub fn allow(root: &str) -> Result<usize, String> {
     let mut roots = ROOTS
         .lock()
         .map_err(|_| "Previews are unavailable".to_string())?;
-    if let Some(index) = roots.iter().position(|known| known == &root) {
-        return Ok(index);
+    if let Some((token, _)) = roots.iter().find(|(_, known)| known == &root) {
+        return Ok(token.clone());
     }
-    roots.push(root);
-    Ok(roots.len() - 1)
+    let token = app_desktop::identity::fresh().map_err(|error| error.to_string())?;
+    roots.push((token.clone(), root));
+    Ok(token)
+}
+
+/// Open on a role's preview, checked when the user clicks, as the role may
+/// have swapped the file for a link or another kind since it asked: the real
+/// file in the folder `token` names, and whether it is a page. A browser would
+/// run a page's scripts outside both sandboxes, so pages go to the editor.
+pub fn to_open(token: &str, relative: &str) -> Result<(PathBuf, bool), String> {
+    let root = root(token).ok_or("Unknown preview folder")?;
+    let file = app_desktop::preview::resolve(&root, relative).map_err(|error| error.to_string())?;
+    let page = app_desktop::preview::has_extension(&file, app_desktop::preview::PAGES);
+    Ok((file, page))
+}
+
+fn root(token: &str) -> Option<PathBuf> {
+    let roots = ROOTS.lock().ok()?;
+    let (_, root) = roots.iter().find(|(known, _)| known == token)?;
+    Some(root.clone())
 }
 
 pub fn serve(
@@ -95,21 +114,15 @@ fn read(path: &str, page: bool) -> Response<Vec<u8>> {
         .unwrap_or_else(|_| refused(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-// `/<number>/<relative path>` to a file inside that registered folder.
+// `/<token>/<relative path>` to a file inside that registered folder.
 fn resolve(path: &str) -> Option<PathBuf> {
-    let (number, relative) = path.trim_start_matches('/').split_once('/')?;
-    let root = ROOTS
-        .lock()
-        .ok()?
-        .get(number.parse::<usize>().ok()?)?
-        .clone();
-    inside(&root, relative)
+    let (token, relative) = path.trim_start_matches('/').split_once('/')?;
+    inside(&root(token)?, relative)
 }
 
 fn inside(root: &Path, relative: &str) -> Option<PathBuf> {
     let decoded = percent_decode_str(relative).decode_utf8().ok()?;
-    let file = root.join(decoded.as_ref()).canonicalize().ok()?;
-    (file.starts_with(root) && file.is_file()).then_some(file)
+    app_desktop::preview::inside(root, Path::new(decoded.as_ref()))
 }
 
 // A preview's own kinds, then the pictures attachments also serve.
@@ -161,11 +174,48 @@ mod tests {
     #[test]
     fn only_registered_folders_are_served() {
         let temp = tempfile::tempdir().expect("temp dir");
+        let other = tempfile::tempdir().expect("temp dir");
         std::fs::write(temp.path().join("a.md"), "# A").expect("file");
-        let number = allow(&temp.path().display().to_string()).expect("folder");
-        assert_eq!(allow(&temp.path().display().to_string()), Ok(number));
-        assert!(resolve(&format!("/{number}/a.md")).is_some());
-        assert_eq!(resolve(&format!("/{}/a.md", number + 1)), None);
+        let token = allow(&temp.path().display().to_string()).expect("folder");
+        assert_eq!(allow(&temp.path().display().to_string()), Ok(token.clone()));
+        let second = allow(&other.path().display().to_string()).expect("folder");
+        // Tokens are random, not a count another page could guess.
+        assert_eq!(token.len(), 64);
+        assert_ne!(token, second);
+        assert!(resolve(&format!("/{token}/a.md")).is_some());
+        assert_eq!(resolve("/0/a.md"), None);
         assert_eq!(resolve("/a.md"), None);
+    }
+
+    #[test]
+    fn open_checks_the_preview_again() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let work = temp.path().join("work");
+        std::fs::create_dir_all(&work).expect("folder");
+        std::fs::write(work.join("draft.html"), "<p>").expect("file");
+        std::fs::write(work.join("choice.command"), "#!/bin/sh").expect("file");
+        std::fs::write(temp.path().join("elsewhere.html"), "<p>").expect("file");
+        std::os::unix::fs::symlink(
+            temp.path().join("elsewhere.html"),
+            work.join("swapped.html"),
+        )
+        .expect("link");
+        std::fs::write(work.join("shot.png"), "x").expect("file");
+        let token = allow(&work.display().to_string()).expect("folder");
+        let real = work.canonicalize().expect("real path");
+        // A page goes to the editor; a picture to its default app.
+        assert_eq!(
+            to_open(&token, "draft.html"),
+            Ok((real.join("draft.html"), true))
+        );
+        assert_eq!(
+            to_open(&token, "shot.png"),
+            Ok((real.join("shot.png"), false))
+        );
+        // A kind that would run, a link swapped in to a file outside, or a
+        // folder the page did not register: refused.
+        assert!(to_open(&token, "choice.command").is_err());
+        assert!(to_open(&token, "swapped.html").is_err());
+        assert!(to_open("0", "draft.html").is_err());
     }
 }

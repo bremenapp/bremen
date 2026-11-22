@@ -3,8 +3,7 @@
 // sheet's draft both use it.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { basename } from "../app/format";
-import { previewKind, previewURL } from "../app/preview";
-import { native } from "../native/host";
+import { openPreview, previewKind, previewURL } from "../app/preview";
 import { DiffView } from "./DiffView";
 import { Copyable, Icon } from "./common";
 import { Markdown } from "./Markdown";
@@ -66,8 +65,7 @@ function Missing() {
 // or wider when it asks for more, then shrinks to the preview. A narrow
 // preview otherwise shows a responsive page as its phone layout. The viewport
 // is at least 16:10, a desktop window's shape, so a preview wider than that
-// shows it smaller and centered. Links stay put: the preview shows one file,
-// and Open gives the full page.
+// shows it smaller and centered. Links stay put: the preview shows one file.
 const LAYOUT_WIDTH = 1200;
 const LAYOUT_SHAPE = 10 / 16;
 
@@ -114,7 +112,8 @@ function PageFrame({ url }: { url: string }) {
 
 // A draft on the question sheet. Product decision: after the question and choices
 // have room, it grows to 260pt. Only a shortage shrinks it, down to 40pt for Open
-// and its padding. Open shows the full file in the Mac's own app.
+// and its padding. Open shows the full file in its Mac app, a page's source in
+// the editor.
 export function DraftPreview({ root, path }: { root: string; path: string }) {
   const name = basename(path);
   return (
@@ -122,7 +121,7 @@ export function DraftPreview({ root, path }: { root: string; path: string }) {
       <FilePreview key={path} root={root} path={path} />
       {/* On its own card, so it reads over whatever the page puts in that corner. */}
       <button type="button" class="tactile row draft-open" aria-label={`Open ${name}`} {...tipped(`Open ${name} in its app`)}
-        onClick={() => void native.openPath(`${root.replace(/\/$/, "")}/${path}`)}>
+        onClick={() => void openPreview(root, path)}>
         <Icon name="external" size={12} />
       </button>
     </div>

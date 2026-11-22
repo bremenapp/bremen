@@ -13,6 +13,7 @@ macro_rules! app_commands {
             set_split,
             open_url,
             open_path,
+            open_preview,
             allow_preview,
             copy_text,
             hide_window,

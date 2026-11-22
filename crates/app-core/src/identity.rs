@@ -3,7 +3,7 @@ use anyhow::Result;
 use std::fs::File;
 use std::io::Read;
 
-pub(crate) fn fresh() -> Result<String> {
+pub fn fresh() -> Result<String> {
     use std::fmt::Write as _;
     let mut bytes = [0u8; 32];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
