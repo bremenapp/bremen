@@ -53,6 +53,15 @@ impl Store {
             })
             .collect()
     }
+    /// Whether the user stopped this role call alone. A primary-key lookup,
+    /// since a running execution asks on every poll.
+    pub(crate) fn role_stop_requested(&self, attempt_id: i64) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM role_stop_requests WHERE attempt_id=?1)",
+            [attempt_id],
+            |r| r.get(0),
+        )?)
+    }
     /// Stop one running role call. The others and the Lead keep working.
     pub fn stop_role(&mut self, task_id: i64, attempt_id: i64) -> Result<()> {
         let tx = self

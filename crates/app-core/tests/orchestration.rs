@@ -1831,6 +1831,117 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
     Ok(())
 }
 
+/// The user stops one role while its turn only waits, as a Codex role does in
+/// `clock.sleep` after `request_user_input_async`. Stop reaches the turn
+/// through the provider's interrupt and the Lead keeps working. When Codex
+/// ignores the interrupt, the run's stop deadline stops the process group.
+#[test]
+fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> Result<()> {
+    use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
+    use std::time::{Duration, Instant};
+    let cases = [
+        (Provider::Codex, false),
+        (Provider::Codex, true),
+        (Provider::Claude, false),
+    ];
+    for (which, ignored) in cases {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{"calls":[call(&p,"implementation","work")],"text":"Role is on it"},
+                    {"text":"The role was stopped"}],
+                "implementation":[{"sleep":true,"text":"unreachable"}]
+            }),
+        )?;
+        let peer = p.root.path().join(which.name());
+        let state = models.clients[0]
+            .profile
+            .clone()
+            .unwrap_or_else(|| peer.clone());
+        if ignored {
+            fs::write(peer.join("ignore-interrupt"), "")?;
+        }
+        let mut runtime = TaskRuntime::try_new(
+            &p.db,
+            RuntimeConfig {
+                clients: models.clients,
+                catalog: models.catalog,
+                policy: models.policy,
+            },
+        )?;
+        let mut controller = runtime.open_task(p.task.id)?;
+        let snapshot = controller.snapshot()?;
+        controller.apply(Action::Run {
+            session: snapshot.session,
+            revision: snapshot.revision,
+            workflow_revision: snapshot.workflow_revision,
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !peer.join("sleeping").exists() {
+            ensure!(Instant::now() < deadline, "The role did not start waiting");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let role = p.store.running_roles(p.task.id)?[0].attempt_id;
+        let snapshot = controller.snapshot()?;
+        let stopped_at = Instant::now();
+        controller.apply(Action::StopRole {
+            session: snapshot.session,
+            revision: snapshot.revision,
+            attempt_id: role,
+        })?;
+        while p.store.attempt(role)?.ended_ms.is_none() {
+            // Past the stop deadline: 20 seconds, a fifth with short waits.
+            ensure!(
+                stopped_at.elapsed() < Duration::from_secs(30),
+                "{which:?} ignored={ignored}: Stop did not reach the role"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ended = stopped_at.elapsed();
+        // The process-group stop is confirmed after the attempt ends.
+        while controller.snapshot()?.running {
+            ensure!(Instant::now() < deadline, "The Lead did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if which == Provider::Codex {
+            assert_eq!(evidence(&p, which, "cancel-observed")?, "Cancelled");
+        } else {
+            assert_eq!(
+                fs::read_to_string(state.join("stop-before-interrupt"))?,
+                "True"
+            );
+        }
+        let attempt = p.store.attempt(role)?;
+        let stop = attempt.stop.as_ref().unwrap();
+        assert!(stop.confirmed(), "ignored={ignored}: {stop:?}");
+        assert_eq!(attempt.outcome, Some(app_core::Outcome::Cancelled));
+        // The Lead hears that the role stopped, not that it failed.
+        let flow = p.store.workflow(p.task.id)?.unwrap();
+        let call = flow.calls.iter().find(|c| c.attempt_id == role).unwrap();
+        assert_eq!(call.report, None, "ignored={ignored}");
+        if !ignored {
+            assert!(stop.provider_finished, "{stop:?}");
+            assert!(ended < Duration::from_secs(3));
+        }
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+        let lead = p.store.report(p.task.id)?.attempts;
+        assert_eq!(
+            lead.iter()
+                .filter(|a| a.attempt.parent_attempt.is_none())
+                .count(),
+            2,
+            "ignored={ignored}: the Lead did not continue after the role stopped"
+        );
+        runtime.shutdown()?;
+    }
+    Ok(())
+}
+
 #[test]
 fn stopping_claude_before_input_needs_no_recovery_or_error() -> Result<()> {
     use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};

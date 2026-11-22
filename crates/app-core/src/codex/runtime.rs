@@ -257,11 +257,18 @@ fn read_frame_bytes(
 #[cfg(test)]
 mod tests;
 
-fn feature_off(config: &Value, feature: &str) -> bool {
+pub(super) fn feature_off(config: &Value, feature: &str) -> bool {
     config
         .pointer(&format!("/features/{feature}"))
         .and_then(Value::as_bool)
         == Some(false)
+}
+
+pub(super) fn feature_on(config: &Value, feature: &str) -> bool {
+    config
+        .pointer(&format!("/features/{feature}"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// Metadata discovery has no thread and cannot execute configured MCP tools.

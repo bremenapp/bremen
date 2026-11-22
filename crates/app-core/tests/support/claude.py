@@ -281,6 +281,8 @@ for line in sys.stdin:
     else:next_crew_call()
    elif plan.get('write'):native_tool('Write',{'file_path':str(Path(plan['write']['path']).absolute()),'content':plan['write']['content']})
    elif plan.get('command'):native_tool('Bash',{'command':plan['command']})
+   # The model keeps the turn open, as while it waits for an answer.
+   elif plan.get('sleep'):(root/'sleeping').touch()
    else:complete()
    continue
   if mode()=='workflow':

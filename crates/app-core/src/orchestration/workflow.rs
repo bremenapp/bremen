@@ -747,6 +747,12 @@ impl<H: Host> Runner<'_, H> {
         Ok(())
     }
 
+    /// The user stopped the task, which the host reports, or only this role
+    /// call, which is saved with the task.
+    fn stop_asked(&mut self, store: &Store, id: i64) -> Result<bool> {
+        Ok(self.host.cancelled(Active::Model(id))? || store.role_stop_requested(id)?)
+    }
+
     /// Poll one execution for up to `wait`. Browser calls are answered here;
     /// team tool calls go back to the caller, which owns the other executions.
     pub(super) fn poll(
@@ -757,7 +763,7 @@ impl<H: Host> Runner<'_, H> {
         approvals: bool,
     ) -> Result<Polled> {
         let id = live.attempt.id;
-        if (!live.stopping || live.question.is_some()) && self.host.cancelled(Active::Model(id))? {
+        if (!live.stopping || live.question.is_some()) && self.stop_asked(store, id)? {
             live.question = None;
             live.session.interrupt(store)?;
             live.stopping = true;
@@ -815,9 +821,9 @@ impl<H: Host> Runner<'_, H> {
         }
         if call.name == crate::browser::TOOL {
             let output = match browser_request(store, &live.attempt, call.arguments) {
-                Ok(request) => crate::browser::run(request, &mut || {
-                    self.host.cancelled(Active::Model(id)).unwrap_or(true)
-                }),
+                Ok(request) => {
+                    crate::browser::run(request, &mut || self.stop_asked(store, id).unwrap_or(true))
+                }
                 Err(error) => crate::browser::Output::failed(error.to_string()),
             };
             live.session.browser_result(&call.receipt, output)?;

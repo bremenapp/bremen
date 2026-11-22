@@ -122,7 +122,7 @@ fn subagent_fixture(
     if lead {
         crate::codex::runtime::restrict_lead(&mut spec);
     } else {
-        crate::codex::resume_guard::apply(&mut spec);
+        crate::codex::tool_guard::apply(&mut spec);
     }
     let args: Vec<_> = spec
         .args
@@ -134,7 +134,7 @@ fn subagent_fixture(
         .args([
             "-B",
             "-c",
-            include_str!("../../../tests/support/codex_resume_guard.py"),
+            include_str!("../../../tests/support/codex_tool_guard.py"),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -154,17 +154,22 @@ fn subagent_fixture(
     Ok(status)
 }
 
-/// The installed app-server runs the session-flag `resume_agent` hook as
-/// trusted with Bremen's arguments alone. The same configuration and hook list
-/// pass the checks an execution runs before any thread starts.
+/// The installed app-server runs the session-flag hooks as trusted with
+/// Bremen's arguments alone: one blocks `resume_agent`, the other
+/// `request_user_input_async`. The same configuration and hook list pass the
+/// checks an execution runs before any thread starts.
 #[test]
 #[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
-fn codex_resume_agent_hook_blocks_other_conversations() -> Result<()> {
+fn codex_tool_hooks_block_other_conversations_and_async_questions() -> Result<()> {
     let status = subagent_fixture(false, |read| {
-        crate::codex::resume_guard::verify_config(&read["config"])?;
-        crate::codex::resume_guard::verify_list(&read["hooks"])
+        crate::codex::tool_guard::verify_config(&read["config"])?;
+        crate::codex::tool_guard::verify_list(&read["hooks"])
     })?;
-    ensure!(status.contains("blocks resume_agent"), "{status}");
+    ensure!(
+        status.contains("blocks resume_agent")
+            && status.contains("request_user_input reaches the client"),
+        "{status}"
+    );
     Ok(())
 }
 

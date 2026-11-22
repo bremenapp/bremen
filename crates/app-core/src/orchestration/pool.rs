@@ -430,11 +430,19 @@ impl<'a, H: Host> Pool<'a, H> {
             .context("Missing role call")?;
         call.undelivered = true;
         if let Err(error) = concluded {
-            call.report = Some(format!("Role failed: {error:#}"));
-            if error.is::<crate::policy::QuotaLimitReached>() {
+            let quota = error.is::<crate::policy::QuotaLimitReached>();
+            // Cleanup is unconfirmed: the workspace stays held.
+            let held = !quota && store::holds(&store.db, id, flow.task_id)?;
+            // A role the user stopped reads as stopped, as when its provider
+            // ends the turn, even if its process group had to be stopped.
+            let stopped =
+                !quota && !held && store.attempt(id)?.outcome == Some(crate::Outcome::Cancelled);
+            if !stopped {
+                call.report = Some(format!("Role failed: {error:#}"));
+            }
+            if quota {
                 self.limit(error, live.request.clone());
-            } else if store::holds(&store.db, id, flow.task_id)? {
-                // Cleanup is unconfirmed: the workspace stays held.
+            } else if held {
                 self.error.get_or_insert((error, None));
             }
         }

@@ -600,6 +600,8 @@ pub struct CodexAttempt {
     pub(super) native_inflight: HashSet<String>,
     pub(super) denied_items: HashSet<String>,
     pub(super) platform_inflight: HashSet<String>,
+    /// Open `clock.sleep` items. Their turn's end also ends them.
+    waits: HashSet<String>,
     pub(super) owned_children: BTreeMap<String, String>,
     pub(super) message_background_items: HashSet<String>,
     pub(super) commentary_items: HashSet<String>,
@@ -666,7 +668,7 @@ impl CodexAttempt {
         if tools.lead {
             runtime::restrict_lead(&mut spec);
         } else {
-            super::resume_guard::apply(&mut spec);
+            super::tool_guard::apply(&mut spec);
         }
         let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
         if let Some(git) = &git {
@@ -737,6 +739,7 @@ impl CodexAttempt {
             native_inflight: HashSet::new(),
             denied_items: HashSet::new(),
             platform_inflight: HashSet::new(),
+            waits: HashSet::new(),
             owned_children: BTreeMap::new(),
             message_background_items: HashSet::new(),
             commentary_items: HashSet::new(),
@@ -765,9 +768,9 @@ impl CodexAttempt {
         if this.tools.lead {
             runtime::lead_settings(config)?;
         } else {
-            super::resume_guard::verify_config(config)?;
+            super::tool_guard::verify_config(config)?;
             let hooks = this.rpc(store, "hooks/list", json!({"cwds":[&workspace]}))?;
-            super::resume_guard::verify_list(&hooks)?;
+            super::tool_guard::verify_list(&hooks)?;
         }
         this.state.storage = Some(super::cleanup::Storage::capture(
             &discovery.executable,
@@ -1326,6 +1329,21 @@ impl CodexAttempt {
                             }
                         }
                     }
+                    // `clock.sleep` only waits, and Codex 0.169.0 ends an
+                    // interrupted turn without completing its item.
+                    if method == "turn/completed" {
+                        for wait in std::mem::take(&mut self.waits) {
+                            self.platform_inflight.remove(&wait);
+                            store.observe_native_tool(
+                                self.state.attempt_id,
+                                id,
+                                &wait,
+                                "sleep",
+                                &Value::Null,
+                                AgentToolStatus::Interrupted,
+                            )?;
+                        }
+                    }
                     state_changed = true;
                     self.emit(CodexEvent::Turn {
                         id: id.into(),
@@ -1674,8 +1692,12 @@ impl CodexAttempt {
                             );
                             if completed {
                                 self.platform_inflight.remove(id);
+                                self.waits.remove(id);
                             } else {
                                 self.platform_inflight.insert(id.into());
+                                if kind == "sleep" {
+                                    self.waits.insert(id.into());
+                                }
                             }
                             store.observe_native_tool(
                                 self.state.attempt_id,

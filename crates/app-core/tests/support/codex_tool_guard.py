@@ -6,7 +6,8 @@ to an execution. One
 app-server stores a conversation and exits. A second app-server, started with
 those arguments in the same isolated CODEX_HOME, reports its configuration and
 hooks, then runs one turn whose mock model tries to reopen the first
-conversation and uses the subagent tools Bremen keeps. No provider account,
+conversation and uses the subagent tools Bremen keeps, and one gpt-6 turn whose
+mock model calls request_user_input_async and then request_user_input. No provider account,
 real model, or external endpoint is used.
 """
 import http.server
@@ -130,10 +131,10 @@ class AppServer:
         self.child.stdin.write(json.dumps(value) + '\n')
         self.child.stdin.flush()
 
-    def receive(self):
+    def receive(self, expected=()):
         value = self.messages.get(timeout=30)
         assert value is not None, (root / 'stderr.log').read_text()
-        assert not ('id' in value and value.get('method')), value
+        assert not ('id' in value and value.get('method') and value['method'] not in expected), value
         return value
 
     def request(self, method, params):
@@ -149,15 +150,23 @@ class AppServer:
         return self.request('thread/start', {'cwd': str(workspace), 'model': model,
             'modelProvider': 'fixture'})['thread']['id']
 
-    def turn(self, thread, text):
+    def turn(self, thread, text, answer=None):
+        """Runs one turn, answering the server requests named in `answer`,
+        and returns those requests."""
+        answer = answer or {}
         self.request('turn/start', {'threadId': thread, 'input': [{'type': 'text', 'text': text}]})
         deadline = time.monotonic() + 60
+        answered = []
         while True:
             assert time.monotonic() < deadline, 'offline turn did not end'
-            value = self.receive()
+            value = self.receive(answer)
+            if value.get('method') in answer and 'id' in value:
+                answered.append(value)
+                self.send({'id': value['id'], 'result': answer[value['method']]})
+                continue
             if value.get('method') == 'turn/completed' and value['params']['threadId'] == thread:
                 assert value['params']['turn']['status'] == 'completed', value
-                return
+                return answered
 
     def stop(self):
         if self.child.poll() is None:
@@ -246,6 +255,21 @@ try:
         ]
         guarded.turn(task, TASK)
         loaded = guarded.request('thread/loaded/list', {})['data']
+        # A gpt-6 model is offered request_user_input_async; the hook refuses
+        # it, and the blocking request_user_input it points to reaches the
+        # client as a server request in Default mode.
+        first = len(requests)
+        plan[:] = [
+            lambda _: {'type': 'function_call', 'name': 'request_user_input_async',
+                'arguments': json.dumps({'questions': [{'title': 'Pick red or blue.', 'options': ['Red', 'Blue']}]})},
+            lambda _: {'type': 'function_call', 'name': 'request_user_input',
+                'arguments': json.dumps({'questions': [{'id': 'pick', 'header': 'Color', 'question': 'Pick red or blue.',
+                    'options': [{'label': 'Red', 'description': 'Red'}, {'label': 'Blue', 'description': 'Blue'}]}]})},
+        ]
+        questions = guarded.turn(guarded.thread('gpt-6.1-sol'), TASK,
+            answer={'item/tool/requestUserInput': {'answers': {'pick': {'answers': ['Red']}}}})
+        asked = requests[first:]
+        del requests[first:]
     finally:
         guarded.stop()
     outputs = {}
@@ -260,10 +284,17 @@ try:
     agent = thread_id(outputs['c2'])
     assert agent in outputs['c3'] and 'not found' not in outputs['c4'], outputs
     assert foreign not in loaded, loaded
+    # gpt-6 models receive their tools in an additional_tools input item.
+    assert '"name": "request_user_input_async"' in json.dumps(asked[0]), 'Codex no longer offers request_user_input_async'
+    outputs = {item['call_id']: json.dumps(item.get('output')) for request in asked
+        for item in request.get('input', []) if item.get('type') == 'function_call_output'}
+    assert 'blocked by PreToolUse hook' in outputs['c0'] and 'Ask with request_user_input' in outputs['c0'], outputs
+    assert [q['params']['questions'][0]['id'] for q in questions] == ['pick'], (questions, outputs)
+    assert 'Red' in outputs['c1'], outputs
     database = next(home.glob('state_*.sqlite'))
     edges = sqlite3.connect(database).execute('select parent_thread_id, child_thread_id from thread_spawn_edges').fetchall()
     assert (task, agent) in edges and all(child != foreign for _, child in edges), edges
-    print(json.dumps({'status': 'Official app-server: the trusted session-flag hook blocks resume_agent, directly and through exec, without loading or reparenting another conversation; spawn_agent, wait_agent and close_agent still run.'}))
+    print(json.dumps({'status': 'Official app-server: the trusted session-flag hook blocks resume_agent, directly and through exec, without loading or reparenting another conversation; spawn_agent, wait_agent and close_agent still run. The second hook refuses request_user_input_async, and request_user_input reaches the client.'}))
 finally:
     server.shutdown()
     shutil.rmtree(root, ignore_errors=True)
