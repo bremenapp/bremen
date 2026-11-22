@@ -539,6 +539,7 @@ export function Thread({ task, alone, openRole, result, covered = false }: {
   const spacer = (height: number) => Math.max(height - now.current.gap, 0);
   return (
     <div class={`thread${covered ? " covered" : ""}`} inert={covered}>
+      {thread.opened ? null : <Opening task={task} />}
       <FindBar task={task} matches={finds} focused={() => task.app.focused() === task && !coveredNow.current} reveal={reveal} repaint={repaint} />
       <div class="thread-scroll" ref={scroller} onScroll={scrolled} onKeyDown={tab}
         // The reader's own scroll ends a smooth move's claim on the view.
@@ -628,7 +629,23 @@ function placeOf(row: HTMLElement, element: HTMLElement): number {
   return row.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop;
 }
 
+// A task whose first page is slow to arrive shows one spinner where its
+// conversation will be; a quick one shows nothing, so it never flickers.
+// A failed read stops it.
+// Product decision: the spinner waits 400 ms.
+function Opening({ task }: { task: TaskView }) {
+  const failed = useStore(task.store, (s) => s.error !== null);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), 400);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!late || failed) return null;
+  return <div class="thread-opening" role="status" aria-label="Loading conversation"><Spinner size={12} color="var(--fog)" /></div>;
+}
+
 // Where the reader is in the history, for VoiceOver.
+
 function scrollStatus({ opened, count, total, loading, atEnd, atStart, earlier }: {
   opened: boolean; count: number; total: number; loading: boolean; atEnd: boolean; atStart: boolean; earlier: boolean;
 }): string {

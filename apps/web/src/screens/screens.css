@@ -208,6 +208,7 @@
 }
 
 .thread-loading { min-height: 28px; display: grid; place-items: center; }
+.thread-opening { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .entry { min-width: 0; }
 .author-row { display: flex; gap: 12px; align-items: flex-start; }
 .author-row.pulled { margin-bottom: -16px; }
