@@ -1,37 +1,18 @@
-//! One maintenance worker per app; no work is tied to an open view.
+//! One maintenance worker per app; no work is tied to an open view. Every five
+//! minutes, or at once after a Trash delete, the store's cleanup pass removes
+//! tasks whose time in Trash ran out and the files they left, and this worker
+//! reports what it could not remove.
 use anyhow::Result;
 use app_core::Store;
 use serde::Serialize;
-use std::collections::HashSet;
-use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const MANAGED_PATHS: [&str; 14] = [
-    "settings.json",
-    "diagnostics.log",
-    "diagnostics.log.1",
-    "desktop.lock",
-    "tasks.sqlite",
-    "tasks.sqlite-wal",
-    "tasks.sqlite-shm",
-    "tasks.sqlite.gemini",
-    "tasks.workspaces",
-    "tasks.snapshot-indexes",
-    "tasks.git-lock",
-    "tasks.process-locks",
-    "chats",
-    "conversations",
-];
+use std::time::Duration;
 
 #[derive(Clone, Default, Serialize)]
 pub(super) struct Status {
-    bytes: Option<u64>,
-    measured_ms: Option<u128>,
     error: Option<String>,
 }
 
@@ -60,34 +41,25 @@ impl Maintenance {
                 {
                     break;
                 }
-                let result = (|| -> Result<(u64, Vec<String>)> {
+                let result = (|| -> Result<Vec<String>> {
                     let mut store = Store::open(&directory.join("tasks.sqlite"))?;
                     let clients = crate::host::cleanup_clients(&directory)?;
-                    let errors = store.purge_expired_tasks_while(&clients, || {
+                    store.purge_expired_tasks_while(&clients, || {
                         !*signal
                             .0
                             .lock()
                             .expect("Storage worker state must not be poisoned")
-                    })?;
-                    let roots = MANAGED_PATHS.map(|name| directory.join(name));
-                    let bytes = measure(&roots, &signal)?;
-                    Ok((bytes, errors))
+                    })
                 })();
-                let mut value = shared
+                let error = match result {
+                    Ok(errors) => (!errors.is_empty()).then(|| errors.join("\n")),
+                    Err(e) => Some(format!("Storage cleanup: {e:#}")),
+                };
+                shared
                     .lock()
-                    .expect("Storage worker state must not be poisoned");
-                match result {
-                    Ok((bytes, errors)) => {
-                        value.bytes = Some(bytes);
-                        value.measured_ms = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .ok()
-                            .map(|d| d.as_millis());
-                        value.error = (!errors.is_empty()).then(|| errors.join("\n"));
-                    }
-                    Err(e) => value.error = Some(format!("Storage inspection: {e:#}")),
-                }
-                drop(value);
+                    .expect("Storage worker state must not be poisoned")
+                    .error = error;
+                // Every pass, as the page refreshes Trash rows still being removed then.
                 changed();
                 let (stopped, _) = signal
                     .1
@@ -142,85 +114,5 @@ impl Drop for Maintenance {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-    }
-}
-
-fn measure(roots: &[PathBuf], stop: &(Mutex<bool>, Condvar)) -> Result<u64> {
-    let mut paths = roots.to_vec();
-    let mut seen = HashSet::new();
-    let mut total = 0u64;
-    while let Some(path) = paths.pop() {
-        anyhow::ensure!(
-            !*stop
-                .0
-                .lock()
-                .expect("Storage stop state must not be poisoned"),
-            "Storage measurement stopped"
-        );
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(value) => value,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.into()),
-        };
-        if !seen.insert((metadata.dev(), metadata.ino())) {
-            continue;
-        }
-        total = total
-            .checked_add(metadata.blocks().saturating_mul(512))
-            .ok_or_else(|| anyhow::anyhow!("The storage total is too large"))?;
-        // Links account for their own bytes, never for external project contents.
-        if metadata.is_dir() && !metadata.file_type().is_symlink() {
-            for entry in fs::read_dir(&path)? {
-                paths.push(entry?.path());
-            }
-        }
-    }
-    Ok(total)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn managed_measurement_includes_chat_files() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let mut expected = 0;
-        for directory in ["chats/task-one", "conversations/chat-one"] {
-            let workspace = root.path().join(directory);
-            fs::create_dir_all(&workspace)?;
-            let file = workspace.join("artifact");
-            fs::write(&file, vec![1; 64 * 1024])?;
-            expected += fs::metadata(file)?.blocks() * 512;
-        }
-        let roots = MANAGED_PATHS.map(|name| root.path().join(name));
-        let bytes = super::measure(&roots, &(Mutex::new(false), Condvar::new()))?;
-        assert!(bytes >= expected);
-        assert!(bytes > 0);
-        Ok(())
-    }
-    #[test]
-    fn measurement_does_not_follow_links_or_double_count_hardlinks() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let external = tempfile::tempdir()?;
-        fs::write(root.path().join("file"), vec![1; 8192])?;
-        fs::write(external.path().join("external"), vec![1; 1024 * 1024])?;
-        std::os::unix::fs::symlink(external.path(), root.path().join("link"))?;
-        fs::hard_link(root.path().join("file"), root.path().join("duplicate"))?;
-        let expected = [
-            root.path().to_path_buf(),
-            root.path().join("file"),
-            root.path().join("link"),
-        ]
-        .iter()
-        .map(|p| fs::symlink_metadata(p).unwrap().blocks() * 512)
-        .sum::<u64>();
-        assert_eq!(
-            super::measure(
-                &[root.path().to_path_buf()],
-                &(Mutex::new(false), Condvar::new())
-            )?,
-            expected
-        );
-        Ok(())
     }
 }

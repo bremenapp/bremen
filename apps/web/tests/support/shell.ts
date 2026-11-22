@@ -72,7 +72,7 @@ export function home(extra: Record<string, unknown> = {}): Record<string, unknow
     projects: [],
     project_preferences: {},
     policy: { revision: "1", models: [], windows: [] },
-    storage: { bytes: null, measured_ms: null, error: null },
+    storage: { error: null },
     ...extra,
   };
 }
@@ -97,7 +97,7 @@ export function view(items: unknown[] = [], extra: Record<string, unknown> = {})
     workspace: { mode: "git_worktree", project: "/projects/demo", path: "/projects/demo/.wt", branch: "bremen/1" },
     control: control(),
     thread: { items, deleted: [], total: items.length, head_revision: items.length, has_earlier: false, queued: [], changes_revision: 0 },
-    storage: { bytes: null, measured_ms: null, error: null },
+    storage: { error: null },
     blocking_problems: [],
     ...extra,
   };
@@ -195,5 +195,5 @@ export function execution(name = "T", roles: { id: string; name: string }[] = []
   };
 }
 export function storage(): Record<string, unknown> {
-  return { bytes: null, measured_ms: null, error: null };
+  return { error: null };
 }
