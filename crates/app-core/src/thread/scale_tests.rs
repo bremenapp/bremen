@@ -8,13 +8,8 @@ use std::time::Instant;
 
 const CHECKPOINTS: [usize; 4] = [25, 50, 100, 200];
 const REPS: usize = 7;
-// Role calls per Lead attempt; BREMEN_SCALE_CALLS_PER_LEAD overrides it.
-fn calls_per_lead() -> usize {
-    std::env::var("BREMEN_SCALE_CALLS_PER_LEAD")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5)
-}
+// Role calls per Lead attempt.
+const CALLS_PER_LEAD: usize = 5;
 
 fn attempt_json(id: i64, task: i64, role: &str, parent: Option<i64>, ended: bool) -> String {
     serde_json::json!({
@@ -240,7 +235,7 @@ fn thread_projection_scale() {
     let mut built = Instant::now();
     for k in 1..=*CHECKPOINTS.last().unwrap() {
         let measure = CHECKPOINTS.contains(&k);
-        if (k - 1) % calls_per_lead() == 0 {
+        if (k - 1) % CALLS_PER_LEAD == 0 {
             sim.start_lead();
         }
         let lead = sim.lead();
@@ -400,7 +395,8 @@ fn thread_projection_scale() {
                                 .query_map([task], |r| r.get::<_, String>(0))
                                 .unwrap()
                                 .map(|raw| crate::store::decode::<AttemptChapter>(raw.unwrap()).unwrap())
-                                .count();
+                                .collect::<Vec<_>>()
+                                .len();
                             assert_eq!(n as i64, chapters);
                             start.elapsed().as_secs_f64() * 1e3
                         })
@@ -439,4 +435,57 @@ fn built_from(k: usize) -> usize {
         .find(|c| **c < k)
         .copied()
         .unwrap_or(0)
+}
+
+// A running flag or question change projects only `Input::turn_dependents`;
+// the result must equal projecting everything again.
+#[test]
+fn a_turn_flip_projects_what_a_whole_reprojection_would() {
+    let mut sim = Sim::new();
+    for k in 1..=4 {
+        if k % 2 == 1 {
+            sim.start_lead();
+        }
+        let lead = sim.lead();
+        sim.stream(lead, &format!("lead-answer-{k}"), 3);
+        let e = sim.role_call(lead);
+        sim.commit(e);
+        let child = sim.insert_attempt("coding", Some(lead));
+        let e = sim.admitted(child);
+        sim.commit(e);
+        let e = sim.session_started(child);
+        sim.commit(e);
+        sim.stream(child, &format!("answer-{k}"), 3);
+        // The last role call stays running.
+        if k < 4 {
+            sim.end_attempt(child, "coding", Some(lead));
+        }
+    }
+    let items = |store: &Store| -> Vec<(String, String)> {
+        store
+            .db
+            .prepare("SELECT id,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL ORDER BY id")
+            .unwrap()
+            .query_map([sim.task], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    for (running, question) in [
+        (false, None),
+        (true, Some("Which approach?")),
+        (false, Some("Which approach?")),
+        (true, None),
+    ] {
+        sim.store
+            .thread_runtime(sim.task, running, question)
+            .unwrap();
+        let narrow = items(&sim.store);
+        storage::reproject_all(&sim.store.db, sim.task).unwrap();
+        assert_eq!(
+            narrow,
+            items(&sim.store),
+            "running={running} question={question:?}"
+        );
+    }
 }

@@ -505,7 +505,7 @@ fn refresh_facts(
     task: i64,
     entries: &[TimelineEntry],
     context: &mut ContextFacts,
-) -> Result<BTreeSet<i64>> {
+) -> Result<Refreshed> {
     let (chapters, checks, messages) = crate::timeline::page_facts(db, task, entries)?;
     let mut dirty = BTreeSet::new();
     for chapter in chapters {
@@ -548,10 +548,21 @@ fn refresh_facts(
             dirty.extend(check.after_attempt_id);
         }
     }
+    let mut messages_changed = false;
     for message in messages {
-        save_fact(db, task, "message", message.message_id, &message)?;
+        messages_changed |= save_fact(db, task, "message", message.message_id, &message)?;
     }
-    Ok(dirty)
+    Ok(Refreshed {
+        chapters: dirty,
+        messages_changed,
+    })
+}
+/// What new facts change: chapters to project again, and whether a message
+/// fact changed, which root rows show.
+#[derive(Default)]
+struct Refreshed {
+    chapters: BTreeSet<i64>,
+    messages_changed: bool,
 }
 
 /// Invoked by `timeline::append` inside its caller's transaction. Existing tasks
@@ -574,11 +585,12 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
         )?;
     }
     append_row(db, task, entry)?;
-    let mut dirty = if entry.stream.is_none() || fresh {
+    let refreshed = if entry.stream.is_none() || fresh {
         refresh_facts(db, task, std::slice::from_ref(entry), &mut next)?
     } else {
-        BTreeSet::new()
+        Refreshed::default()
     };
+    let mut dirty = refreshed.chapters;
     dirty.extend(entry.source.as_ref().map(|s| s.attempt_id));
     let mut input = match (&entry.stream, &entry.source) {
         (Some(_), Some(source)) if !fresh => stream_input(db, task, &next, source.attempt_id)?,
@@ -586,13 +598,16 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
     };
     let mut update = Update::try_new(db, task)?;
     if fresh
-        || before.as_ref().is_some_and(|c| {
-            c.lead_role != next.lead_role
-                || c.running != next.running
-                || c.question != next.question
-        })
+        || before
+            .as_ref()
+            .is_some_and(|c| c.lead_role != next.lead_role)
     {
         dirty.extend(input.chapters.keys());
+    } else if before
+        .as_ref()
+        .is_some_and(|c| c.running != next.running || c.question != next.question)
+    {
+        dirty.extend(input.turn_dependents());
     }
     // The latest/first Lead and conversation attribution can change when a
     // chapter is admitted. These are metadata dependencies, not raw-row scans.
@@ -609,6 +624,7 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
         project_chapter(&mut update, &input, attempt)?;
     }
     let refresh_opening = fresh
+        || refreshed.messages_changed
         || matches!(entry.payload, Some(TimelinePayload::MessageDelivery { .. }))
         || before
             .as_ref()
@@ -691,12 +707,27 @@ pub(crate) fn command_output(db: &Connection, task: i64, command: i64) -> Result
     update.finish(&context, false)
 }
 fn recontext(db: &Connection, task: i64, next: ContextFacts) -> Result<()> {
+    reproject(db, task, next, true)
+}
+/// Projects the question card and, with `whole`, every chapter and root row;
+/// otherwise only the chapters a new running flag or question changes.
+fn reproject(db: &Connection, task: i64, next: ContextFacts, whole: bool) -> Result<()> {
     let mut input = input(db, task, &next)?;
     let mut update = Update::try_new(db, task)?;
-    for attempt in input.chapters.keys().copied().collect::<Vec<_>>() {
+    let chapters = if whole {
+        input.chapters.keys().copied().collect()
+    } else {
+        input.turn_dependents()
+    };
+    for attempt in chapters {
         project_chapter(&mut update, &input, attempt)?;
     }
-    for (ordinal, _, row) in rows(db, task, None, i64::MAX as usize)? {
+    let roots = if whole {
+        rows(db, task, None, i64::MAX as usize)?
+    } else {
+        Vec::new()
+    };
+    for (ordinal, _, row) in roots {
         update.unit(
             &format!("row-{}", row.id),
             input
@@ -791,6 +822,27 @@ fn initialize(db: &Connection, task: i64) -> Result<()> {
     Ok(())
 }
 
+/// Projects every chapter and root row again from the saved facts.
+#[cfg(test)]
+pub(super) fn reproject_all(db: &Connection, task: i64) -> Result<()> {
+    let context = saved_context(db, task)?.context("missing thread context")?;
+    recontext(db, task, context)
+}
+/// Saves a changed chapter fact and projects that chapter, as an appended
+/// entry does through `refresh_facts`.
+#[cfg(test)]
+pub(super) fn update_chapter_fixture(
+    db: &Connection,
+    task: i64,
+    chapter: &AttemptChapter,
+) -> Result<()> {
+    save_fact(db, task, "chapter", chapter.attempt_id, chapter)?;
+    let context = saved_context(db, task)?.context("missing thread context")?;
+    let input = input(db, task, &context)?;
+    let mut update = Update::try_new(db, task)?;
+    project_chapter(&mut update, &input, chapter.attempt_id)?;
+    update.finish(&context, false)
+}
 #[cfg(test)]
 pub(super) fn replay_fixture(
     db: &Connection,
@@ -1120,7 +1172,7 @@ impl Store {
         if next.running != running || next.question.as_deref() != question {
             next.running = running;
             next.question = question.map(str::to_owned);
-            recontext(&tx, task_id, next)?;
+            reproject(&tx, task_id, next, false)?;
         }
         tx.commit()?;
         Ok(())
