@@ -1,23 +1,29 @@
 // How times, counts and names read on screen.
 import type { ModelIdentity, ProviderUsage } from "../native/types";
 
+// `total` small units as "1h 4m", or "1h" when the small unit is zero.
+function twoUnits(total: number, perBig: number, bigUnit: string, smallUnit: string): string {
+  const big = `${Math.floor(total / perBig)}${bigUnit}`, small = total % perBig;
+  return small === 0 ? big : `${big} ${small}${smallUnit}`;
+}
+
 // "3:07" for a running clock, "1h 4m" past an hour.
 export function clock(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 3600) return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  return twoUnits(Math.floor(seconds / 60), 60, "h", "m");
 }
 
 // "4d 13h", "1h 48m", "12m": how long until a window resets.
 export function countdown(ms: number, now = Date.now()): string {
   const minutes = Math.max(0, Math.floor((ms - now) / 60000));
-  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
-  if (minutes >= 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  if (minutes >= 1440) return twoUnits(Math.floor(minutes / 60), 24, "d", "h");
+  if (minutes >= 60) return twoUnits(minutes, 60, "h", "m");
   return minutes > 0 ? `${minutes}m` : "<1m";
 }
 
 export function seconds(value: number): string {
-  return value < 60 ? `${value}s` : `${Math.floor(value / 60)}m ${value % 60}s`;
+  return value < 60 ? `${value}s` : twoUnits(value, 60, "m", "s");
 }
 
 // "1 call", "3 calls".
