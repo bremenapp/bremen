@@ -3,11 +3,8 @@
 //! display facts; an explicit refusal or a model-scoped window without a
 //! verified model mapping blocks admission.
 use crate::policy;
-use crate::providers::Refusal;
-use crate::{
-    Assignment, Bucket, Cost, CostBasis, Policy, QuotaLimitReached, QuotaObservation, Usage,
-    UsageWindow,
-};
+use crate::providers::{quota_hold, Refusal};
+use crate::{Assignment, Bucket, Cost, CostBasis, Policy, QuotaObservation, Usage, UsageWindow};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -237,7 +234,8 @@ impl ClaudeQuota {
                 .is_err_and(|error| error.is::<policy::QuotaRefreshRequired>())
     }
 
-    /// Check billing, mapping and rejection evidence, then configured windows.
+    /// Check mapping and billing evidence, then Claude's own refusal, then the
+    /// configured windows. A refused account admits only a spent window.
     pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
             a.model.provider == "anthropic" && a.model.product == "claude-code",
@@ -247,13 +245,6 @@ impl ClaudeQuota {
             self.unsupported.is_empty(),
             "The model-to-quota mapping for these Claude limits is unverified: {}",
             self.unsupported.join(", ")
-        );
-        ensure!(
-            !self.blocked || self.exhaustion_only,
-            "Claude usage is blocked: {}",
-            self.block_reason
-                .as_deref()
-                .unwrap_or("reason not recorded")
         );
         ensure!(
             self.observations
@@ -305,19 +296,19 @@ impl ClaudeQuota {
         } else {
             &self.observations
         };
+        ensure!(
+            !self.blocked || self.exhaustion_only,
+            "Claude usage is blocked: {}",
+            self.block_reason
+                .as_deref()
+                .unwrap_or("reason not recorded")
+        );
         let admission = policy::authorize(p, a, observations, now);
         if self.blocked {
-            let exhausted = admission.as_ref().err().is_some_and(|error| {
-                error
-                    .downcast_ref::<QuotaLimitReached>()
-                    .is_some_and(|limit| {
-                        !limit.can_continue
-                            && self
-                                .observations
-                                .iter()
-                                .any(|o| o.bucket.window == limit.window && o.used_percent == 100.0)
-                    })
-            });
+            let exhausted = admission
+                .as_ref()
+                .err()
+                .is_some_and(|error| policy::refuses_a_spent_window(error, &self.observations));
             ensure!(
                 exhausted,
                 "Claude usage is blocked or a usage window could not be interpreted"
@@ -344,6 +335,8 @@ impl ClaudeQuota {
     /// until new evidence replaces it. Exhaustion holds until its reset, so a
     /// cached read cannot restart work Claude just refused, unless the read
     /// shows that window replaced by a new one (a plan change resets usage).
+    /// Claude's refusal names its spent window and carries no other expiry, so
+    /// a refusal without a spent window does not outlive its read.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         let mut rejection_expiry = self.rejection_expiry();
         if let Some(old) = previous {
@@ -363,22 +356,13 @@ impl ClaudeQuota {
                 &old.observations,
             );
             if old.rejection_expiry().is_some_and(|end| end > now) {
-                // Each spent window holds until it resets or this read shows a
-                // new window in its place below the limit.
-                let spent: Vec<_> = old
+                let full: Vec<_> = old
                     .observations
                     .iter()
-                    .filter(|exhausted| {
-                        exhausted.used_percent == 100.0
-                            && exhausted.resets_ms > now
-                            && !self.observations.iter().any(|o| {
-                                o.bucket == exhausted.bucket
-                                    && o.resets_ms.abs_diff(exhausted.resets_ms) > 1000
-                                    && o.used_percent < 100.0
-                            })
-                    })
-                    .cloned()
+                    .filter(|o| o.used_percent == 100.0)
                     .collect();
+                let spent =
+                    quota_hold::held_windows(&full, &self.observations, now).unwrap_or_default();
                 if let Some(until) = spent.iter().map(|o| o.resets_ms).max() {
                     if !self.blocked {
                         self.exhaustion_only = true;
@@ -386,26 +370,7 @@ impl ClaudeQuota {
                     }
                     self.blocked = true;
                     rejection_expiry = rejection_expiry.max(Some(until));
-                    // This read saw the same window, so the refusal is current.
-                    for mut exhausted in spent {
-                        // A read that reports the window spent itself is newer.
-                        if self
-                            .observations
-                            .iter()
-                            .any(|o| o.bucket == exhausted.bucket && o.used_percent == 100.0)
-                        {
-                            continue;
-                        }
-                        if let Some(seen) = self
-                            .observations
-                            .iter()
-                            .find(|o| o.bucket == exhausted.bucket)
-                        {
-                            exhausted.observed_ms = seen.observed_ms;
-                        }
-                        self.observations.retain(|o| o.bucket != exhausted.bucket);
-                        self.observations.push(exhausted);
-                    }
+                    quota_hold::keep_spent(&mut self.observations, spent);
                 }
             }
             let unexpired_observations = old.observations.into_iter().filter(|p| p.resets_ms > now);

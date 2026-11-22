@@ -295,6 +295,23 @@ pub fn authorize(
     Ok(())
 }
 
+/// Whether an admission refusal is a spent window the provider also reports
+/// at 100%. A provider that refused the account admits only this refusal, so
+/// the user can wait, switch or stop; any other refusal stays a denial.
+pub(crate) fn refuses_a_spent_window(
+    error: &anyhow::Error,
+    observations: &[QuotaObservation],
+) -> bool {
+    error
+        .downcast_ref::<QuotaLimitReached>()
+        .is_some_and(|limit| {
+            !limit.can_continue
+                && observations
+                    .iter()
+                    .any(|o| o.bucket.window == limit.window && o.used_percent == 100.0)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,9 +3,10 @@
 //! real limit windows. Admission also needs the account's ordinary-usage
 //! allowance, only `codex` product buckets, and no explicit block.
 use crate::policy;
+use crate::providers::quota_hold;
 use crate::{
-    Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaLimitReached,
-    QuotaObservation, Usage, UsageWindow,
+    Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaObservation, Usage,
+    UsageWindow,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -43,42 +44,23 @@ pub struct CodexQuota {
     /// Only ordinary quota exhaustion; absent in historical rejection records.
     #[serde(default)]
     pub exhausted_products: Vec<String>,
-    /// Fixed expiry for rejection evidence; absent expiry stays blocked.
+    /// Fixed expiry for rejection evidence. A block without one does not carry
+    /// over to the next read.
     #[serde(default)]
     pub rejection_expires_ms: Option<i64>,
 }
 impl CodexQuota {
-    /// Refresh expired observations even above a cap, unless the provider reports a denial.
+    /// Re-read usage only when admission asks for it: an expired or missing
+    /// observation, even above a cap. Provider and billing denials do not retry.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
-        if self.ordinary_usage_allowed != Some(true) || !self.blocked_products.is_empty() {
-            return false;
-        }
-        let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
-            return false;
-        };
-        let mut stale = false;
-        for observation in &self.observations {
-            let bucket = &observation.bucket;
-            if bucket.provider != a.model.provider
-                || bucket.account != a.model.account
-                || bucket.product != a.model.product
-            {
-                continue;
-            }
-            let max_age_ms = rule
-                .limits
-                .iter()
-                .find(|limit| limit.window == bucket.window)
-                .map_or(policy::DEFAULT_QUOTA_MAX_AGE_MS, |limit| limit.max_age_ms);
-            stale |= (observation.observed_ms >= 0
-                && observation.observed_ms <= now
-                && now - observation.observed_ms > max_age_ms)
-                || (observation.resets_ms > 0 && observation.resets_ms <= now);
-        }
-        stale
+        self.blocked_products.is_empty()
+            && self
+                .authorize(a, p, now)
+                .is_err_and(|error| error.is::<policy::QuotaRefreshRequired>())
     }
 
-    /// Check billing and mapping evidence, then every reported quota window.
+    /// Check billing and mapping evidence, then Codex's own refusal, then every
+    /// reported quota window. A refused product admits only a spent window.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
         self.check_usage()?;
         ensure!(
@@ -110,17 +92,10 @@ impl CodexQuota {
         if blocked {
             // The provider rejection remains a denial. Only a fully validated
             // exhausted window can expose wait/switch/stop to the user.
-            let exhausted = admission.as_ref().err().is_some_and(|error| {
-                error
-                    .downcast_ref::<QuotaLimitReached>()
-                    .is_some_and(|limit| {
-                        !limit.can_continue
-                            && self
-                                .observations
-                                .iter()
-                                .any(|o| o.bucket.window == limit.window && o.used_percent == 100.0)
-                    })
-            });
+            let exhausted = admission
+                .as_ref()
+                .err()
+                .is_some_and(|error| policy::refuses_a_spent_window(error, &self.observations));
             ensure!(exhausted, "Codex provider quota is blocked");
         }
         admission?;
@@ -210,37 +185,13 @@ impl CodexQuota {
                         .iter()
                         .filter(|o| &o.bucket.product == product && o.used_percent == 100.0)
                         .collect();
-                    // Each spent window holds until it resets or this read shows
-                    // a new window in its place below the limit.
-                    let spent: Vec<_> = full
-                        .iter()
-                        .filter(|exhausted| {
-                            exhausted.resets_ms > now
-                                && !self.observations.iter().any(|o| {
-                                    o.bucket == exhausted.bucket
-                                        && o.resets_ms.abs_diff(exhausted.resets_ms) > 1000
-                                        && o.used_percent < 100.0
-                                })
-                        })
-                        .map(|o| (*o).clone())
-                        .collect();
-                    if !full.is_empty() && spent.is_empty() {
+                    let Some(spent) = quota_hold::held_windows(&full, &self.observations, now)
+                    else {
                         continue;
-                    }
+                    };
                     let until = spent.iter().map(|o| o.resets_ms).max().unwrap_or(expires);
                     self.exhaust(product, Some(until));
-                    // This read saw the same window, so the refusal is current.
-                    for mut exhausted in spent {
-                        if let Some(seen) = self
-                            .observations
-                            .iter()
-                            .find(|o| o.bucket == exhausted.bucket)
-                        {
-                            exhausted.observed_ms = seen.observed_ms;
-                        }
-                        self.observations.retain(|o| o.bucket != exhausted.bucket);
-                        self.observations.push(exhausted);
-                    }
+                    quota_hold::keep_spent(&mut self.observations, spent);
                 }
             }
             let unexpired_observations = old.observations.into_iter().filter(|o| o.resets_ms > now);
