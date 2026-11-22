@@ -3,7 +3,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -246,15 +245,16 @@ fn git_revision(
             field(hash, b"missing");
             continue;
         }
-        match fs::symlink_metadata(workspace.join(&path)) {
+        let file = workspace.join(&path);
+        match fs::symlink_metadata(&file) {
             Ok(meta) if meta.is_dir() => {
                 ensure!(
-                    !workspace.join(&path).join(".git").try_exists()?,
+                    !file.join(".git").try_exists()?,
                     "nested Git repositories and submodules are outside the artifact scope"
                 );
                 field(hash, b"directory-replacement");
             }
-            Ok(meta) => hash_file(&workspace.join(path), &meta, hash, reader)?,
+            Ok(meta) => hash_file(&path, &file, &meta, hash, reader)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 field(hash, b"missing");
             }
@@ -264,43 +264,15 @@ fn git_revision(
     Ok(())
 }
 
-/// A file's identity and times, to the nanosecond.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    device: u64,
-    inode: u64,
-    size: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-impl Stamp {
-    fn of(meta: &fs::Metadata) -> Self {
-        Self {
-            device: meta.dev(),
-            inode: meta.ino(),
-            size: meta.size(),
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-        }
-    }
-    /// A write in the same clock tick could leave every field as it is.
-    fn settled(&self) -> bool {
-        let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-            return false;
-        };
-        let changed = Duration::new(
-            u64::try_from(self.changed.0).unwrap_or(u64::MAX),
-            u32::try_from(self.changed.1).unwrap_or(0),
-        );
-        now.checked_sub(changed).is_some_and(|age| age >= SETTLED)
-    }
-}
+/// What a kept digest is checked against. A role cannot set a file's change
+/// time, so any rewrite changes the identity; the size is a cheap extra guard.
+type Stamp = (FileIdentity, u64);
 type Digests = HashMap<PathBuf, (Stamp, [u8; 32])>;
-/// Digests of the files fingerprints read, by workspace, the most recently
-/// fingerprinted last. A role cannot reach the app's memory, and a role
-/// cannot set a file's change time, so a digest is reused while the file's
-/// stamp is unchanged. A file that changed during its read or within the last
-/// second is read again next time.
+/// Digests of the files fingerprints read, by workspace and path within it,
+/// the most recently fingerprinted workspace last. A role cannot reach the
+/// app's memory, so a digest is reused while its file keeps its stamp. A file
+/// that changed during its read or within the last second is read again next
+/// time, since a write in the same clock tick could leave the stamp as it is.
 static DIGESTS: Mutex<Vec<(PathBuf, Digests)>> = Mutex::new(Vec::new());
 // Product decision: keep the digests of at most 100,000 files, the most Git
 // paths a task workspace may hold; the least recently fingerprinted
@@ -313,45 +285,47 @@ const SETTLED: Duration = Duration::from_secs(1);
 struct Reader {
     previous: Digests,
     next: Digests,
-    // Reused scratch space; only bytes actually read enter a digest.
-    buffer: Box<[u8; 64 * 1024]>,
+    /// Files changed at or after this, in seconds since the epoch, are not kept.
+    settled_before: i64,
 }
 impl Reader {
     fn new(workspace: &Path) -> Self {
-        let mut kept = DIGESTS
-            .lock()
-            .expect("Fingerprint digests must not be poisoned");
-        let previous = kept
-            .iter()
-            .position(|(path, _)| path == workspace)
-            .map(|index| kept.remove(index).1)
-            .unwrap_or_default();
+        let previous = {
+            let mut kept = DIGESTS
+                .lock()
+                .expect("Fingerprint digests must not be poisoned");
+            kept.iter()
+                .position(|(path, _)| path == workspace)
+                .map(|index| kept.remove(index).1)
+                .unwrap_or_default()
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |now| now.as_secs());
         Self {
+            next: HashMap::with_capacity(previous.len()),
             previous,
-            next: HashMap::new(),
-            buffer: Box::new([0; 64 * 1024]),
+            settled_before: i64::try_from(now.saturating_sub(SETTLED.as_secs()))
+                .unwrap_or(i64::MAX),
         }
     }
-    fn digest(&mut self, path: &Path, meta: &fs::Metadata) -> Result<[u8; 32]> {
-        let stamp = Stamp::of(meta);
-        if let Some((saved, digest)) = self.previous.remove(path) {
+    /// `relative` names the file within the workspace, `path` on disk.
+    fn digest(&mut self, relative: &Path, path: &Path, meta: &fs::Metadata) -> Result<[u8; 32]> {
+        let stamp = (FileIdentity::from_metadata(meta), meta.size());
+        if let Some((key, (saved, digest))) = self.previous.remove_entry(relative) {
             if saved == stamp {
-                self.next.insert(path.to_path_buf(), (stamp, digest));
+                self.next.insert(key, (stamp, digest));
                 return Ok(digest);
             }
         }
-        let mut file_hash = Sha256::new();
         let mut file = fs::File::open(path)?;
-        loop {
-            let count = file.read(&mut self.buffer[..])?;
-            if count == 0 {
-                break;
-            }
-            file_hash.update(&self.buffer[..count]);
-        }
+        let mut file_hash = Sha256::new();
+        std::io::copy(&mut file, &mut file_hash)?;
         let digest: [u8; 32] = file_hash.finalize().into();
-        if Stamp::of(&file.metadata()?) == stamp && stamp.settled() {
-            self.next.insert(path.to_path_buf(), (stamp, digest));
+        if stamp.0.changed_seconds < self.settled_before
+            && (FileIdentity::from_metadata(&file.metadata()?), stamp.1) == stamp
+        {
+            self.next.insert(relative.to_path_buf(), (stamp, digest));
         }
         Ok(digest)
     }
@@ -359,6 +333,7 @@ impl Reader {
         let mut kept = DIGESTS
             .lock()
             .expect("Fingerprint digests must not be poisoned");
+        // Another fingerprint of this workspace may have finished meanwhile.
         kept.retain(|(path, _)| path != workspace);
         kept.push((workspace.to_path_buf(), self.next));
         let mut total: usize = kept.iter().map(|(_, digests)| digests.len()).sum();
@@ -369,6 +344,7 @@ impl Reader {
 }
 
 fn hash_file(
+    relative: &Path,
     path: &Path,
     meta: &fs::Metadata,
     hash: &mut Sha256,
@@ -382,7 +358,7 @@ fn hash_file(
         field(hash, bytes);
     } else if meta.is_file() {
         field(hash, b"file");
-        field(hash, &reader.digest(path, meta)?);
+        field(hash, &reader.digest(relative, path, meta)?);
     } else {
         bail!("unsupported workspace entry: {}", path.display());
     }
@@ -404,7 +380,7 @@ fn walk(root: &Path, relative: &Path, hash: &mut Sha256, reader: &mut Reader) ->
             field(hash, b"directory");
             walk(root, &path, hash, reader)?;
         } else {
-            hash_file(&entry.path(), &meta, hash, reader)?;
+            hash_file(&path, &entry.path(), &meta, hash, reader)?;
         }
     }
     Ok(())
@@ -444,8 +420,8 @@ mod tests {
         let path = root.path().join("file");
         fs::write(&path, "one").unwrap();
         fs::write(root.path().join("other"), "two").unwrap();
-        // Only files whose change time has settled are kept.
-        std::thread::sleep(SETTLED + Duration::from_millis(100));
+        // Only files whose change time has settled, in whole seconds, are kept.
+        std::thread::sleep(2 * SETTLED + Duration::from_millis(100));
         let first = workspace_revision(root.path()).unwrap();
         assert!(DIGESTS
             .lock()
