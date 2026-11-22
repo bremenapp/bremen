@@ -311,11 +311,13 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
   );
 }
 
-// Three states: an arc while work moves, one dot when the task needs the user,
-// whether a question, an approval, a failure or a stop, and nothing otherwise.
-// A state change swaps the mark with a short spring; the first render does not.
+// Four states: an arc while work moves; the red triangle every error shows when
+// the task stopped on one; one dot when it otherwise needs the user, whether a
+// question, an approval or a stop; and nothing otherwise. A state change swaps
+// the mark with a short spring; the first render does not.
 export function StatusIcon({ status }: { status: TaskStatus | null }) {
   if (runs(status)) return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
+  if (failed(status)) return <span class="mark-in" key="error"><ProblemMark size={10} /></span>;
   return waits(status) ? <span class="mark-in" key="dot"><TurnDot /></span> : null;
 }
 
@@ -324,7 +326,13 @@ function runs(status: TaskStatus | null): boolean {
   return status?.kind === "running" || status?.kind === "stopping";
 }
 
-// The states that show the dot: the task waits for the user.
+// The state that shows the triangle: the task stopped on an error.
+function failed(status: TaskStatus | null): boolean {
+  return status?.kind === "stopped" && status.reason === "error";
+}
+
+// The states that need the user: the dot, or the triangle for an error, which
+// StatusIcon checks first. ⌥⌘], tips and folded groups count both.
 function waits(status: TaskStatus | null): boolean {
   return status?.kind === "response_needed" || status?.kind === "stopped" || status?.kind === "waiting";
 }
