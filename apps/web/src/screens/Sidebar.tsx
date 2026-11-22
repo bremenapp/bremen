@@ -2,13 +2,13 @@
 // list by folder with No folder last, and the usage gauges at the bottom.
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { capitalized, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
+import { capitalized, clock, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers, type AppState } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
-import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
+import type { ProviderUsage, RunningRoleData, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
 import { openChooser, type Choice, type ChoiceSection } from "../ui/Chooser";
@@ -179,6 +179,7 @@ const SIDEBAR_KEYS = [
 // Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search field (⌘K finds a task).
 export function Sidebar({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
+  const working = s.home?.working_roles ?? {};
   const { seen, folded } = useStore(remembered, (state) => state);
   const groups = sidebarGroups(model.taskRows(s));
   // The Go menu names ⌘1–9 after the tasks shown here, told again only on a change.
@@ -201,22 +202,30 @@ export function Sidebar({ model }: { model: AppModel }) {
       <div key={id}>
         <GroupHeader name={name} folded={closed} mark={closed ? urgent(members.filter((task) => !visible.includes(task))) : null}
           newLabel={label} add={add} fold={() => toggleFold(id)} />
-        {visible.map((task) => (
-          <TaskRowView
-            key={task.id}
-            task={task}
-            selected={s.screen === "work" && s.selected === task.id}
-            shown={s.screen === "work" && s.selected !== task.id && shown.has(task.id)}
-            shortcut={held ? keyName(keys.indexOf(task)) : undefined}
-            unread={unread(task)}
-            disabled={s.closing || s.busy}
-            open={(split) => openTask(model, task, split)}
-            drop={(side) => dropTask(model, task, side)}
-            rename={(title) => model.renameTask(task.id, title)}
-            archive={() => { model.archiveTask(task.id); setArchived({ id: task.id, name: rowTitle(task) }); }}
-            trash={() => confirmTrash(model, task.id)}
-          />
-        ))}
+        {visible.map((task) => {
+          const roles = working[task.id];
+          return (
+            <Fragment key={task.id}>
+              <TaskRowView
+                task={task}
+                selected={s.screen === "work" && s.selected === task.id}
+                shown={s.screen === "work" && s.selected !== task.id && shown.has(task.id)}
+                shortcut={held ? keyName(keys.indexOf(task)) : undefined}
+                unread={unread(task)}
+                disabled={s.closing || s.busy}
+                open={(split) => openTask(model, task, split)}
+                drop={(side) => dropTask(model, task, side)}
+                rename={(title) => model.renameTask(task.id, title)}
+                archive={() => { model.archiveTask(task.id); setArchived({ id: task.id, name: rowTitle(task) }); }}
+                trash={() => confirmTrash(model, task.id)}
+              />
+              {roles ? (
+                <WorkingRoles model={model} roles={roles} disabled={s.closing || s.busy}
+                  open={(attempt) => model.openTaskCall(task.id, attempt)} />
+              ) : null}
+            </Fragment>
+          );
+        })}
       </div>
     );
   };
@@ -262,7 +271,7 @@ const ROW_KEYS = new Set(["ArrowDown", "ArrowUp", "Home", "End"]);
 function stepRows(event: KeyboardEvent): void {
   if (!ROW_KEYS.has(event.key) || event.altKey || event.metaKey || event.ctrlKey) return;
   const sidebar = event.currentTarget as HTMLElement;
-  const rows = [...sidebar.querySelectorAll<HTMLElement>(".nav-row:not(:disabled), .group-fold, .task-row:not(:disabled)")];
+  const rows = [...sidebar.querySelectorAll<HTMLElement>(".nav-row:not(:disabled), .group-fold, .task-row:not(:disabled), .task-role:not(:disabled)")];
   const at = rows.indexOf(document.activeElement as HTMLElement);
   if (at < 0) return;
   event.preventDefault();
@@ -369,6 +378,36 @@ function TaskRowView({ task, selected, shown, shortcut, unread, disabled, open, 
       </Button>
     </div>
   );
+}
+
+// Product decision: each role at work in a running team task shows on a 24pt
+// line under the task, starting where the task's name does: its working tile,
+// its name and how long the call has run. A press opens the task with that
+// call's tab, so the user sees who the Lead has working without opening it.
+function WorkingRoles({ model, roles, disabled, open }: {
+  model: AppModel; roles: readonly RunningRoleData[]; disabled: boolean; open: (attempt: number) => void;
+}) {
+  return (
+    <div class="task-roles">
+      {roles.map((r) => {
+        const name = r.role?.name ?? "Role";
+        return (
+          <Button key={r.attempt_id} class="task-role" disabled={disabled} onClick={() => open(r.attempt_id)}
+            aria-label={`${name}, working`}>
+            {r.role ? <RoleTile symbol={r.role.symbol} size={14} working /> : null}
+            <span class="task-role-name">{name}</span>
+            <RoleTime model={model} since={r.started_ms} />
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+// Only the time ticks, and only while the window shows.
+function RoleTime({ model, since }: { model: AppModel; since: number }) {
+  const visible = useStore(model.store, (s) => s.visible);
+  const now = useNow(1000, visible);
+  return <span class="task-role-time">{clock(now - since)}</span>;
 }
 
 // Four states: an arc while work moves; the red triangle every error shows when

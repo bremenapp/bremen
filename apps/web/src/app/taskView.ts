@@ -96,6 +96,8 @@ export class TaskView {
   // Counts thread updates, so a move that waits for its first frame never
   // publishes over a newer update.
   private flights = 0;
+  // A call to open in the role tab once the thread first loads (openCall).
+  private callOnOpen: number | null = null;
   // The last team proposal the Lead dealt in this pane, so hiding and showing
   // the sheet does not deal it again.
   dealtProposal: number | null = null;
@@ -347,6 +349,9 @@ export class TaskView {
       && !next.some((q) => q.id === this.s.queued[0]!.id);
     const before = this.thread.version;
     this.thread.apply(batch, fresh || !this.thread.opened ? "open" : "changes");
+    const call = this.callOnOpen;
+    this.callOnOpen = null;
+    if (call !== null) this.showCall(call);
     // An unchanged poll wakes no screen.
     const publish = () => this.set({
       queued: same ? this.s.queued : next,
@@ -607,6 +612,15 @@ export class TaskView {
       if (entry === null) this.restorePlace(place);
       return entry;
     });
+  }
+  // A role call by its attempt, as a sidebar line under the task names it: its
+  // tab opens once the call is found, after the thread's first items load.
+  openCall(attempt: number): void {
+    if (this.thread.opened) this.showCall(attempt);
+    else this.callOnOpen = attempt;
+  }
+  private showCall(attempt: number): void {
+    void this.callEntry(attempt).then((entry) => { if (entry !== null) this.openRole(entry); });
   }
   // A role conversation, by its thread entry, opens as the panel's role tab.
   // The tab's box is for one call: text typed for another does not carry over.

@@ -833,3 +833,18 @@ test("a cited call the loaded window does not hold puts the reader back at once"
   await host.reply("thread_around", page([userItem("r", 60, "reading")], { has_later: true }));
   assert.deepEqual(pane(model).thread.returnTo, { following: false, id: "r", ordinal: 60, offset: 4 });
 });
+
+test("a role line in the sidebar opens its task with that call's tab once the thread loads", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (items: unknown[]) =>
+    ({ items, deleted: [], total: 1, head_revision: 5, has_earlier: false, queued: [], changes_revision: 0 });
+  const call = { id: "branch-3", ordinal: 0, revision: 1, value: { branch: { _0: {
+    attemptID: 3, title: "", role: "Coding", symbol: "code", model: "m", provider: "p", state: "now", redo: 0, blocks: [] } } },
+  summary_text: null, render: { activity: [], work: {}, files: [], streaming: false } };
+  model.openTaskCall(1, 3);
+  assert.equal(pane(model).panel.state.role, null);
+  await host.reply("open_task", view([], { thread: page([call]) }));
+  await waitFor(() => pane(model).panel.state.role === "branch-3", "role tab");
+  assert.deepEqual([pane(model).panel.state.open, pane(model).panel.state.tab], [true, "role"]);
+});

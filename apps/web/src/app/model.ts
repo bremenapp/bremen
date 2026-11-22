@@ -746,6 +746,12 @@ export class AppModel {
     if (shown !== -1 && shown !== this.s.focus && this.s.screen === "work") return this.focusPane(shown);
     this.showInPane(shown !== -1 ? shown : this.s.focus, id, prepare);
   }
+  // A role line under a task in the sidebar: the task, with that call's tab.
+  openTaskCall(id: number, attempt: number): void {
+    this.openTask(id);
+    const pane = this.focused();
+    if (pane?.id === id) pane.openCall(attempt);
+  }
   // ⌥-click or Open in Split View: the task opens in the right pane.
   openInSplit(id: number, prepare = false): void {
     if (this.s.busy || this.s.closing) return;
