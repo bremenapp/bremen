@@ -22,7 +22,7 @@ impl Default for NotificationPreferences {
     fn default() -> Self {
         Self {
             response_needed: NotificationDelivery::Sound,
-            completed: NotificationDelivery::Silent,
+            completed: NotificationDelivery::Sound,
             failed: NotificationDelivery::Silent,
         }
     }

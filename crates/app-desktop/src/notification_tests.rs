@@ -69,7 +69,7 @@ fn notification_defaults_and_saved_preferences_remain_readable_without_a_mutatio
 ) -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut host = AppHost::open(root.path())?;
-    let defaults = json!({"response_needed":"sound","completed":"silent","failed":"silent"});
+    let defaults = json!({"response_needed":"sound","completed":"sound","failed":"silent"});
     assert_eq!(host.home(None)?["notifications"], defaults);
     host.save_settings(&host.settings)?;
     host.dispatch(Request::Shutdown {})?;
