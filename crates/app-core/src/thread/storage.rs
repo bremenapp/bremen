@@ -14,6 +14,10 @@ use serde::de::DeserializeOwned;
 
 // Derived tables have no independent schema version or data migration. A task
 // without a head is populated once from its preserved journal when opened.
+// Without planner statistics, SQLite treats the primary key of these WITHOUT
+// ROWID tables as covering and reads every row of the task instead of using
+// `thread_rows_streaming` or `thread_items_unit`. Queries name those indexes
+// with INDEXED BY; statistics could flip other plans when the store is small.
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("
         CREATE TABLE IF NOT EXISTS thread_heads(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,context TEXT NOT NULL);
@@ -293,7 +297,7 @@ impl<'a> Update<'a> {
         })
     }
     fn unit(&mut self, unit: &str, values: Vec<(i64, Item)>) -> Result<()> {
-        let old = self.db.prepare("SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND unit=?2 AND data IS NOT NULL")?
+        let old = self.db.prepare("SELECT id,ordinal,data FROM thread_items INDEXED BY thread_items_unit WHERE task_id=?1 AND unit=?2 AND data IS NOT NULL")?
             .query_map(params![self.task,unit], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, String>(2)?))))?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let role = if let Some(attempt) = unit.strip_prefix("chapter-") {
@@ -710,7 +714,7 @@ fn recontext(db: &Connection, task: i64, next: ContextFacts) -> Result<()> {
 // original rule using only the persisted capture boundary and terminal state.
 fn interruption_pending(db: &Connection, task: i64) -> Result<bool> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM thread_rows r JOIN timeline_heads h ON h.task_id=r.task_id JOIN tasks t ON t.id=r.task_id WHERE r.task_id=?1 AND json_extract(r.data,'$.status')='streaming' AND (h.capture_open=0 OR json_extract(t.state,'$') IN ('Blocked','Interrupted','Completed')))",
+        "SELECT EXISTS(SELECT 1 FROM thread_rows r INDEXED BY thread_rows_streaming JOIN timeline_heads h ON h.task_id=r.task_id JOIN tasks t ON t.id=r.task_id WHERE r.task_id=?1 AND json_extract(r.data,'$.status')='streaming' AND (h.capture_open=0 OR json_extract(t.state,'$') IN ('Blocked','Interrupted','Completed')))",
         [task],
         |r| r.get(0),
     ).map_err(Into::into)
@@ -719,10 +723,15 @@ fn interrupt_rows(db: &Connection, task: i64) -> Result<BTreeSet<i64>> {
     if !interruption_pending(db, task)? {
         return Ok(BTreeSet::new());
     }
-    let attempts = db.prepare("SELECT DISTINCT attempt_id FROM thread_rows WHERE task_id=?1 AND json_extract(data,'$.status')='streaming' AND attempt_id IS NOT NULL")?
-        .query_map([task], |r| r.get(0))?
+    mark_interrupted(db, task)
+}
+/// Marks the task's streaming rows interrupted and returns their attempts.
+fn mark_interrupted(db: &Connection, task: i64) -> Result<BTreeSet<i64>> {
+    // The predicate must match the partial index, or INDEXED BY fails.
+    let attempts = db.prepare("UPDATE thread_rows INDEXED BY thread_rows_streaming SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming' RETURNING attempt_id")?
+        .query_map([task], |r| r.get::<_, Option<i64>>(0))?
+        .filter_map(Result::transpose)
         .collect::<rusqlite::Result<BTreeSet<i64>>>()?;
-    db.execute("UPDATE thread_rows SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming'", [task])?;
     Ok(attempts)
 }
 fn interrupt_items(db: &Connection, task: i64) -> Result<()> {
@@ -814,7 +823,7 @@ pub(super) fn replay_fixture(
         append_row(db, task, entry)?;
     }
     if !page.capture_unfinished {
-        db.execute("UPDATE thread_rows SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming'", [task])?;
+        mark_interrupted(db, task)?;
     }
     for chapter in &page.chapters {
         save_fact(db, task, "chapter", chapter.attempt_id, chapter)?;
