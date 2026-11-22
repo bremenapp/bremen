@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Mutex;
@@ -318,7 +318,16 @@ impl Reader {
                 return Ok(digest);
             }
         }
-        let mut file = fs::File::open(path)?;
+        // The entry may have become a link or a FIFO since it was listed;
+        // neither is followed or waited on.
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        ensure!(
+            file.metadata()?.is_file(),
+            "workspace entry changed type while reading"
+        );
         let mut file_hash = Sha256::new();
         std::io::copy(&mut file, &mut file_hash)?;
         let digest: [u8; 32] = file_hash.finalize().into();
@@ -413,6 +422,30 @@ pub(crate) fn revision_with_baseline(workspace: &Path, baseline: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_replaced_by_a_fifo_or_link_is_refused_without_waiting() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        fs::write(&path, "one").unwrap();
+        let listed = fs::symlink_metadata(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a live, NUL-terminated CString for this fixture path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut reader = Reader::new(root.path());
+        assert!(
+            reader.digest(Path::new("file"), &path, &listed).is_err(),
+            "fifo"
+        );
+        fs::remove_file(&path).unwrap();
+        fs::write(root.path().join("other"), "two").unwrap();
+        std::os::unix::fs::symlink(root.path().join("other"), &path).unwrap();
+        assert!(
+            reader.digest(Path::new("file"), &path, &listed).is_err(),
+            "link"
+        );
+    }
 
     #[test]
     fn kept_digests_match_a_fresh_read_and_follow_a_rewrite_that_restores_the_times() {
