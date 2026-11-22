@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { capitalized, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers, type AppState } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
-import { groupRows, shownTasks, sidebarGroups, TASK_KEYS } from "../app/taskOrder";
+import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
@@ -61,6 +61,24 @@ function dropTask(model: AppModel, task: TaskRow, side: Side): void {
 export function openShownTask(model: AppModel, index: number): void {
   const task = shownTasks(model.taskRows(), remembered.state.folded, openTasks(model.store.state))[index];
   if (task) openTask(model, task);
+}
+
+// ⇧⌘[ and ⇧⌘]: the previous or next task the sidebar shows.
+export function stepTask(model: AppModel, step: 1 | -1): void {
+  const state = model.store.state;
+  const order = shownTasks(model.taskRows(), remembered.state.folded, openTasks(state));
+  const task = stepFrom(order, state.screen === "work" ? state.selected : null, step);
+  if (task) openTask(model, task);
+}
+
+// ⌥⌘]: the next task that shows the dot, folded groups included.
+export function nextTaskNeedingYou(model: AppModel): void {
+  const state = model.store.state;
+  const current = state.screen === "work" ? state.selected : null;
+  const order = sidebarGroups(model.taskRows()).flatMap((g) => g.members)
+    .filter((task) => waits(task.status) || task.id === current);
+  const task = stepFrom(order, current, 1);
+  if (task && task.id !== current) openTask(model, task);
 }
 
 // The tasks open in the window's panes, which a folded group still shows.

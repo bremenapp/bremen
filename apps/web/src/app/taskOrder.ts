@@ -28,3 +28,13 @@ export function groupRows(members: readonly TaskRow[], folded: boolean, open: re
 export function shownTasks(rows: readonly TaskRow[], folded: readonly string[], open: readonly number[]): TaskRow[] {
   return sidebarGroups(rows).flatMap((g) => groupRows(g.members, folded.includes(g.id), open));
 }
+
+// The task `step` away from `current` in `order`, wrapping; with no current
+// task, the first or last.
+export function stepFrom(order: readonly TaskRow[], current: number | null, step: 1 | -1): TaskRow | null {
+  const n = order.length;
+  if (n === 0) return null;
+  const found = order.findIndex((task) => task.id === current);
+  const at = found >= 0 ? found : step > 0 ? n - 1 : 0;
+  return order[(at + step + n) % n]!;
+}
