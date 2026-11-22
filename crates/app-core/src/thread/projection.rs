@@ -615,6 +615,10 @@ pub(super) fn blocks(
     let stop_confirmed = rows
         .iter()
         .any(|r| r.kind == TimelineKind::Cleanup && r.text.starts_with("Stop confirmed"));
+    // A restart note explains its stop, so the stop's own rows are not repeated.
+    let restarted = rows.iter().any(|r| {
+        r.kind == TimelineKind::Error && r.text == "Interrupted because the app restarted"
+    });
     for row in rows {
         let id = row.id.clone();
         if let Some(TimelinePayload::Tool { activity }) = &row.payload {
@@ -745,6 +749,9 @@ pub(super) fn blocks(
             }
             TimelineKind::Cleanup if text.starts_with("Stop confirmed") => {
                 tools.flush(&mut out, ended);
+                if restarted && text == "Stop confirmed by scan" {
+                    continue;
+                }
                 out.push(Block::Status {
                     id,
                     text: if text == "Stop confirmed by scan" {
@@ -757,7 +764,8 @@ pub(super) fn blocks(
             }
             TimelineKind::Error => {
                 tools.flush(&mut out, ended);
-                if stop_confirmed && text == "Write termination confirmation needed" {
+                if (stop_confirmed || restarted) && text == "Write termination confirmation needed"
+                {
                     continue;
                 }
                 out.push(Block::Error {

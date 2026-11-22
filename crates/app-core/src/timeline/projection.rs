@@ -37,6 +37,7 @@ pub(crate) fn audit(
             | "command_stop_requested"
             | "agent_tool"
             | "workspace_reconciled"
+            | "restart_stopped"
             | "pull_request_observed"
             | "limit_question"
             | "quota_stop"
@@ -136,6 +137,22 @@ pub(crate) fn audit(
             e
         }
         "workspace_reconciled" => super::entry(TimelineKind::Task, "Current files checked".into()),
+        "restart_stopped" => {
+            let mut e = super::entry(
+                TimelineKind::Error,
+                "Interrupted because the app restarted".into(),
+            );
+            // This note stands for the stop; the thread hides the stop's own rows.
+            e.detail = if raw["released"].as_bool() == Some(true) {
+                "The app closed while this run was working. Bremen stopped any CLI processes \
+                 the run left running and found nothing else using the workspace."
+            } else {
+                "The app closed while this run was working. Bremen stopped any CLI processes \
+                 the run left running. Confirm that file writes stopped before you continue."
+            }
+            .into();
+            e
+        }
         "ended" => {
             let evidence: StopEvidence = serde_json::from_value(raw[1].clone())?;
             let mut e = super::entry(

@@ -622,6 +622,12 @@ pub enum ProcessPhase {
     NeverExecuted,
     GroupStopped,
 }
+impl ProcessPhase {
+    /// The group may have executed and has not been seen stopped.
+    pub(crate) fn is_live(self) -> bool {
+        matches!(self, Self::Registered | Self::Running)
+    }
+}
 
 /// The flattened representation keeps existing attempt process records readable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

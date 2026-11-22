@@ -178,6 +178,10 @@ pub(crate) fn command(script: &str) -> ProcessCommand {
     spec.args = vec!["-c".into(), script.into()];
     spec
 }
+/// The identity the kernel reports for a live process.
+pub(crate) fn identity(pid: i32) -> ProcessIdentity {
+    super::observe(pid).unwrap().unwrap().identity
+}
 
 #[test]
 fn local_command_gate_rechecks_cancellation_and_workspace_changes() {
@@ -766,10 +770,16 @@ fn crash_host() {
     let stage = std::env::var("APP_TEST_HOST_STAGE").unwrap();
     let ready = PathBuf::from(std::env::var("APP_TEST_HOST_READY").unwrap());
     let mut store = Store::open(&PathBuf::from(path)).unwrap();
-    let script = if stage == "idle" {
-        "import time; time.sleep(600)"
-    } else {
-        WRITERS
+    let script = match stage.as_str() {
+        "idle" => "import time; time.sleep(600)",
+        // Leaves a `sleep` in the workspace outside the group, as a daemon would.
+        "leaves" => {
+            "import subprocess, time
+p = subprocess.Popen(['/bin/sleep', '30'], start_new_session=True)
+open('../survivor', 'w').write(str(p.pid))
+time.sleep(600)"
+        }
+        _ => WRITERS,
     };
     let running = RunningProcess::spawn_at_gate(&mut store, id, command(script), |_| {
         if stage == "gate" {

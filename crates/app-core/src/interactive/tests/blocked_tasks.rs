@@ -440,3 +440,129 @@ fn stop_after_a_crash_cleans_up_the_owned_run_without_replaying_input() -> Resul
     }
     Ok(())
 }
+
+/// Whether a process with this PID exists.
+fn alive(pid: i32) -> bool {
+    // SAFETY: kill takes no pointers; signal 0 only checks that the PID exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// The stop notes and problems the conversation view shows for the task.
+fn shown_notes(p: &Project) -> Result<Vec<String>> {
+    use crate::thread::{Block, Item};
+    let page = Store::open(&p.store.path)?.thread_open(p.task.id, 100)?;
+    let mut notes = Vec::new();
+    for item in page.items {
+        let blocks = match item.value {
+            Item::Lead { lead } => lead.blocks,
+            Item::Branch { branch } => branch.blocks,
+            Item::Problem { text, .. } => {
+                notes.push(text);
+                continue;
+            }
+            _ => continue,
+        };
+        notes.extend(blocks.into_iter().filter_map(|b| match b {
+            Block::Error { text, .. } | Block::Status { text, .. } => Some(text),
+            _ => None,
+        }));
+    }
+    Ok(notes)
+}
+
+/// A run whose app host died, once `ready` holds, leaving its CLI group
+/// running, and the group's leader.
+fn crashed(stage: &str, ready: impl Fn(&Project) -> bool) -> Result<(Project, i32)> {
+    let p = admitted()?;
+    let mut previous = HostGuard(host(&p, stage));
+    until(|| p.root.path().join("host-ready").exists() && ready(&p));
+    let leader = p
+        .store
+        .process(p.attempt.id)?
+        .and_then(|record| record.leader)
+        .context("the run registered its group")?
+        .pid;
+    previous.0.kill()?;
+    previous.0.wait()?;
+    assert!(alive(leader), "the group outlives the app");
+    Ok((p, leader))
+}
+
+fn launch(p: &Project) -> Result<()> {
+    let mut app = runtime(p)?;
+    app.stop_left_running()?;
+    app.finish_left_running();
+    app.shutdown()
+}
+
+#[test]
+fn app_launch_stops_a_group_the_previous_run_left_and_releases_a_clean_workspace() -> Result<()> {
+    let (p, leader) = crashed("idle", |_| true)?;
+    launch(&p)?;
+    until(|| !alive(leader));
+    let stop = p.store.attempt(p.attempt.id)?.stop.context("stop saved")?;
+    assert!(stop.confirmed(), "the scan found nothing left: {stop:?}");
+    assert_eq!(recovery::owner(&p.store, p.task.id)?, None);
+    let notes = shown_notes(&p)?;
+    assert_eq!(notes.len(), 1, "one note for one stop: {notes:?}");
+    assert!(notes[0].contains("found nothing else using the workspace"));
+
+    // A later launch finds nothing left and adds no note.
+    launch(&p)?;
+    assert_eq!(shown_notes(&p)?, notes);
+    Ok(())
+}
+
+#[test]
+fn app_launch_keeps_the_workspace_while_the_run_left_a_process_in_it() -> Result<()> {
+    let survivor = |p: &Project| {
+        std::fs::read_to_string(p.root.path().join("survivor"))
+            .ok()
+            .and_then(|pid| pid.parse().ok())
+    };
+    let (p, leader) = crashed("leaves", |p| survivor(p).is_some())?;
+    let _survivor = Survivor(survivor(&p).context("the run left a process")?);
+    launch(&p)?;
+    until(|| !alive(leader));
+    assert!(
+        alive(_survivor.0),
+        "a process outside the group is not signalled"
+    );
+    let stop = p.store.attempt(p.attempt.id)?.stop.context("stop saved")?;
+    assert!(stop.owned_processes_stopped && !stop.confirmed());
+    assert!(recovery::owner(&p.store, p.task.id)?.is_some());
+    let notes = shown_notes(&p)?;
+    assert_eq!(notes.len(), 1, "one note for one stop: {notes:?}");
+    assert!(notes[0].contains("Confirm that file writes stopped"));
+    Ok(())
+}
+
+#[test]
+fn app_launch_never_signals_a_process_whose_identity_changed() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut p = Project::new();
+    let mut unrelated = HostGuard(
+        std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()?,
+    );
+    // The saved record names this PID with another start time, as after reuse.
+    let mut stale = crate::supervisor::tests::identity(unrelated.0.id() as i32);
+    stale.started_seconds -= 1;
+    let mut record = p.store.prepare_process(p.attempt.id)?;
+    record.leader = Some(stale.clone());
+    record.members = vec![stale];
+    record.phase = crate::ProcessPhase::Running;
+    p.store.save_process(&record)?;
+
+    launch(&p)?;
+    assert!(
+        unrelated.0.try_wait()?.is_none(),
+        "the unrelated process lives"
+    );
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
+    assert!(recovery::owner(&p.store, p.task.id)?.is_some());
+    assert!(shown_notes(&p)?.is_empty());
+    Ok(())
+}

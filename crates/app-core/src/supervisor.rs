@@ -611,10 +611,7 @@ pub(crate) fn owned_members(store: &Store, attempt_id: i64) -> Result<Vec<Proces
     let Some(record) = store.process(attempt_id)? else {
         return Ok(Vec::new());
     };
-    if !matches!(
-        record.phase,
-        ProcessPhase::Running | ProcessPhase::Registered
-    ) {
+    if !record.phase.is_live() {
         return Ok(Vec::new());
     }
     let leader = record
