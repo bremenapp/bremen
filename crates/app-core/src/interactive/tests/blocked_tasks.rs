@@ -29,8 +29,12 @@ fn blocked() -> Result<(Project, Survivor)> {
 }
 
 fn runtime(p: &Project) -> Result<TaskRuntime> {
+    runtime_at(&p.store)
+}
+
+fn runtime_at(store: &Store) -> Result<TaskRuntime> {
     TaskRuntime::try_new(
-        &p.store.path,
+        &store.path,
         RuntimeConfig {
             catalog: vec![],
             clients: vec![],
@@ -448,9 +452,9 @@ fn alive(pid: i32) -> bool {
 }
 
 /// The stop notes and problems the conversation view shows for the task.
-fn shown_notes(p: &Project) -> Result<Vec<String>> {
+fn shown_notes(store: &Store, task_id: i64) -> Result<Vec<String>> {
     use crate::thread::{Block, Item};
-    let page = Store::open(&p.store.path)?.thread_open(p.task.id, 100)?;
+    let page = Store::open(&store.path)?.thread_open(task_id, 100)?;
     let mut notes = Vec::new();
     for item in page.items {
         let blocks = match item.value {
@@ -470,9 +474,19 @@ fn shown_notes(p: &Project) -> Result<Vec<String>> {
     Ok(notes)
 }
 
+/// Kills a process group the dead host left, on every exit path; the group's
+/// forked children share its ID.
+struct Group(i32);
+impl Drop for Group {
+    fn drop(&mut self) {
+        // SAFETY: killpg takes no pointers; the ID is the group this test started.
+        unsafe { libc::killpg(self.0, libc::SIGKILL) };
+    }
+}
+
 /// A run whose app host died, once `ready` holds, leaving its CLI group
 /// running, and the group's leader.
-fn crashed(stage: &str, ready: impl Fn(&Project) -> bool) -> Result<(Project, i32)> {
+fn crashed(stage: &str, ready: impl Fn(&Project) -> bool) -> Result<(Project, Group)> {
     let p = admitted()?;
     let mut previous = HostGuard(host(&p, stage));
     until(|| p.root.path().join("host-ready").exists() && ready(&p));
@@ -482,14 +496,15 @@ fn crashed(stage: &str, ready: impl Fn(&Project) -> bool) -> Result<(Project, i3
         .and_then(|record| record.leader)
         .context("the run registered its group")?
         .pid;
+    let leader = Group(leader);
     previous.0.kill()?;
     previous.0.wait()?;
-    assert!(alive(leader), "the group outlives the app");
+    assert!(alive(leader.0), "the group outlives the app");
     Ok((p, leader))
 }
 
-fn launch(p: &Project) -> Result<()> {
-    let mut app = runtime(p)?;
+fn launch(store: &Store) -> Result<()> {
+    let mut app = runtime_at(store)?;
     app.stop_left_running()?;
     app.finish_left_running();
     app.shutdown()
@@ -498,18 +513,18 @@ fn launch(p: &Project) -> Result<()> {
 #[test]
 fn app_launch_stops_a_group_the_previous_run_left_and_releases_a_clean_workspace() -> Result<()> {
     let (p, leader) = crashed("idle", |_| true)?;
-    launch(&p)?;
-    until(|| !alive(leader));
+    launch(&p.store)?;
+    until(|| !alive(leader.0));
     let stop = p.store.attempt(p.attempt.id)?.stop.context("stop saved")?;
     assert!(stop.confirmed(), "the scan found nothing left: {stop:?}");
     assert_eq!(recovery::owner(&p.store, p.task.id)?, None);
-    let notes = shown_notes(&p)?;
+    let notes = shown_notes(&p.store, p.task.id)?;
     assert_eq!(notes.len(), 1, "one note for one stop: {notes:?}");
     assert!(notes[0].contains("found nothing else using the workspace"));
 
     // A later launch finds nothing left and adds no note.
-    launch(&p)?;
-    assert_eq!(shown_notes(&p)?, notes);
+    launch(&p.store)?;
+    assert_eq!(shown_notes(&p.store, p.task.id)?, notes);
     Ok(())
 }
 
@@ -522,8 +537,8 @@ fn app_launch_keeps_the_workspace_while_the_run_left_a_process_in_it() -> Result
     };
     let (p, leader) = crashed("leaves", |p| survivor(p).is_some())?;
     let _survivor = Survivor(survivor(&p).context("the run left a process")?);
-    launch(&p)?;
-    until(|| !alive(leader));
+    launch(&p.store)?;
+    until(|| !alive(leader.0));
     assert!(
         alive(_survivor.0),
         "a process outside the group is not signalled"
@@ -531,7 +546,7 @@ fn app_launch_keeps_the_workspace_while_the_run_left_a_process_in_it() -> Result
     let stop = p.store.attempt(p.attempt.id)?.stop.context("stop saved")?;
     assert!(stop.owned_processes_stopped && !stop.confirmed());
     assert!(recovery::owner(&p.store, p.task.id)?.is_some());
-    let notes = shown_notes(&p)?;
+    let notes = shown_notes(&p.store, p.task.id)?;
     assert_eq!(notes.len(), 1, "one note for one stop: {notes:?}");
     assert!(notes[0].contains("Confirm that file writes stopped"));
     Ok(())
@@ -556,13 +571,61 @@ fn app_launch_never_signals_a_process_whose_identity_changed() -> Result<()> {
     record.phase = crate::ProcessPhase::Running;
     p.store.save_process(&record)?;
 
-    launch(&p)?;
+    launch(&p.store)?;
     assert!(
         unrelated.0.try_wait()?.is_none(),
         "the unrelated process lives"
     );
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
     assert!(recovery::owner(&p.store, p.task.id)?.is_some());
-    assert!(shown_notes(&p)?.is_empty());
+    assert!(shown_notes(&p.store, p.task.id)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn app_launch_stops_a_command_group_the_previous_run_left_and_releases_a_clean_workspace(
+) -> Result<()> {
+    // A previous app run started the user's check command, then died with the
+    // command's group still running and writing in the workspace.
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+    let task = store.create_task("run the user's check", &workspace)?;
+    let ready = root.path().join("host-ready");
+    let mut previous = HostGuard(crate::commands::tests::command_host(
+        &store.path,
+        task.id,
+        &ready,
+    ));
+    until(|| ready.exists());
+    let command_id: i64 = std::fs::read_to_string(&ready)?.parse()?;
+    let leader = store
+        .command(command_id)?
+        .process
+        .and_then(|record| record.leader)
+        .context("the command registered its group")?
+        .pid;
+    let leader = Group(leader);
+    previous.0.kill()?;
+    previous.0.wait()?;
+    assert!(alive(leader.0), "the group outlives the app");
+    assert_eq!(
+        recovery::owner(&store, task.id)?,
+        Some(ProcessOwner::Command { command_id })
+    );
+
+    launch(&store)?;
+    until(|| !alive(leader.0));
+    let stop = store.command(command_id)?.stop.context("stop saved")?;
+    assert!(stop.confirmed(), "the scan found nothing left: {stop:?}");
+    assert_eq!(recovery::owner(&store, task.id)?, None);
+    let notes = shown_notes(&store, task.id)?;
+    assert_eq!(notes.len(), 1, "one note for one stop: {notes:?}");
+    assert!(notes[0].contains("found nothing else using the workspace"));
+
+    // A later launch finds nothing left and adds no note.
+    launch(&store)?;
+    assert_eq!(shown_notes(&store, task.id)?, notes);
     Ok(())
 }
