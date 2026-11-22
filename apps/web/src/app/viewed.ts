@@ -32,6 +32,17 @@ export function hash(text: string): string {
   return (value >>> 0).toString(16) + text.length.toString(16);
 }
 
+// The file after `from` in list order not yet viewed, going round to the top:
+// what opens once `from` is marked. Null when every other file is viewed.
+export function nextUnviewed(files: readonly FileChange[], from: FileChange, marks: Marks): FileChange | null {
+  const at = files.indexOf(from);
+  for (let step = 1; step <= files.length; step++) {
+    const file = files[(at + step) % files.length]!;
+    if (file !== from && !isViewed(marks, file)) return file;
+  }
+  return null;
+}
+
 const key = (task: number) => `viewed:${task}`;
 const stored = new Map<number, Marks>();
 // A task's marks: this session's, else the saved ones, read once.

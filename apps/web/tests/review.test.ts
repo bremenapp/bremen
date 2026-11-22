@@ -6,7 +6,7 @@ import {
   addPlanComment, decisionTarget, lineRange, loosePlanComments, looseLabel, removeComments, reviewMessage, reviews, samePlanItem, todoTarget,
   type PlanComment, type ReviewComment,
 } from "../src/app/review";
-import { fileSignature, isViewed } from "../src/app/viewed";
+import { fileSignature, isViewed, nextUnviewed } from "../src/app/viewed";
 import { control, installShell, settle, task, userItem, view, home } from "./support/shell";
 
 const lines = diffLines("@@ -3,3 +3,4 @@\n one\n-two\n+two!\n+three ```x``` \n four\n");
@@ -107,6 +107,17 @@ test("a viewed mark holds until the file's diff changes", () => {
   assert.equal(isViewed(marks, { ...file, patch: "@@ -1 +1 @@\n-a\n+c\n" }), false);
   const binary = { ...file, patch: null, patch_omitted: true, additions: null, deletions: null };
   assert.equal(isViewed({ "a.rs": fileSignature(binary) }, binary), true);
+});
+
+test("marking a file viewed leads to the next file not viewed, going round, and to none when all are", () => {
+  const file = (name: string) => ({ path: [], display_path: name, status: "modified" as const, patch: `+${name}\n`, patch_omitted: false });
+  const [a, b, c] = [file("a"), file("b"), file("c")];
+  const files = [a, b, c];
+  const marked = (...seen: typeof files) => Object.fromEntries(seen.map((f) => [f.display_path, fileSignature(f)]));
+  assert.equal(nextUnviewed(files, a, marked(a)), b);
+  assert.equal(nextUnviewed(files, a, marked(a, b)), c);
+  assert.equal(nextUnviewed(files, c, marked(b, c)), a);
+  assert.equal(nextUnviewed(files, b, marked(a, b, c)), null);
 });
 
 const shell = installShell();

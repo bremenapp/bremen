@@ -14,7 +14,7 @@ import {
   todoTarget, type PlanTarget, type ReviewBasis,
 } from "../../app/review";
 import { useStore } from "../../app/store";
-import { isViewed, marksFor, setViewed, viewed } from "../../app/viewed";
+import { isViewed, marksFor, nextUnviewed, setViewed, viewed } from "../../app/viewed";
 import { native } from "../../native/host";
 import type { FileChange } from "../../native/types";
 import { DiffView } from "../../ui/DiffView";
@@ -83,7 +83,10 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
       review={review} />;
   } else if (open && file && "path" in file) {
     body = <FileDiff key={`${open.display_path}:${file.line ?? ""}`} file={open} root={root} back={() => select(null)}
-      line={file.line ?? undefined} review={review} marks />;
+      line={file.line ?? undefined} review={review} marks next={() => {
+        const next = nextUnviewed(files, open, marksFor(task));
+        select(next ? { path: next.display_path } : null);
+      }} />;
   } else if (file && "view" in file && root !== null) {
     body = <FileView key={`${file.view}:${file.line ?? ""}`} root={root} path={file.view} line={file.line ?? null} back={() => select(null)} />;
   } else {
@@ -219,11 +222,13 @@ const MODES = [["preview", "Preview"], ["diff", "Diff"]] as const;
 // A page, image, Markdown or patch still in the workspace opens as itself, with
 // its diff on the other side of a Preview | Diff switch; everything else opens
 // as its diff.
-function FileDiff({ file, root, context, back, line, review, marks }: {
+function FileDiff({ file, root, context, back, line, review, marks, next }: {
   file: FileChange; root: string | null; context?: string; back: () => void; line?: number;
   review?: { task: number; path: string; basis: ReviewBasis };
   // Whether the file takes a viewed mark; a call's file does not.
   marks?: boolean;
+  // Opens what follows a file just marked viewed.
+  next?: () => void;
 }) {
   const previewable = root !== null && file.status !== "deleted" && previewKind(file.display_path) !== null;
   // A path with a line opens on that line of the diff.
@@ -239,7 +244,11 @@ function FileDiff({ file, root, context, back, line, review, marks }: {
         ) : null}
         {marks ? (
           <label class="viewed-toggle" {...tipped("Clears when the file changes again")}>
-            <input type="checkbox" checked={seen} onChange={(event) => setViewed(task, file, event.currentTarget.checked)} />
+            <input type="checkbox" checked={seen} onChange={(event) => {
+              const on = event.currentTarget.checked;
+              setViewed(task, file, on);
+              if (on) next?.();
+            }} />
             <span class="viewed-box" aria-hidden="true"><Icon name="checkmark" size={8} /></span>
             <span class="viewed-label">Viewed</span>
           </label>
