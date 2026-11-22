@@ -313,10 +313,10 @@ pub(super) struct Capture {
 }
 #[derive(Clone, Copy)]
 pub(super) struct GitFiles<'a> {
-    pub(super) index: &'a Path,
+    pub(super) index: Option<&'a Path>,
     pub(super) objects: Option<(&'a Path, &'a Path)>,
 }
-pub(super) fn alternate_path(path: &Path) -> Result<String> {
+pub(crate) fn alternate_path(path: &Path) -> Result<String> {
     use std::fmt::Write as _;
 
     let mut quoted = String::from("\"");
@@ -402,6 +402,38 @@ pub(super) fn git_in(
     context: GitContext,
     values: &[OsString],
     input: Option<&[u8]>,
+    files: Option<GitFiles<'_>>,
+    limit: usize,
+) -> Result<Capture> {
+    let stdin = match input {
+        Some(input) => Stdio::from(input_file(input)?),
+        None => Stdio::null(),
+    };
+    git_io(lock, directory, context, values, stdin, None, files, limit)
+}
+
+/// File-backed input avoids pipe deadlocks without keeping an extra copy.
+pub(super) fn input_file(input: &[u8]) -> Result<File> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = tempfile::tempfile()?;
+    file.write_all(input)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(file)
+}
+
+/// `git_in` with any input, and with the output written to `stdout` instead
+/// of captured when it is given.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "git_in's arguments with both streams"
+)]
+pub(super) fn git_io(
+    lock: &Lock,
+    directory: &Path,
+    context: GitContext,
+    values: &[OsString],
+    stdin: Stdio,
+    stdout: Option<File>,
     files: Option<GitFiles<'_>>,
     limit: usize,
 ) -> Result<Capture> {
@@ -528,7 +560,9 @@ pub(super) fn git_in(
         command.env("XDG_CONFIG_HOME", config_directory);
     }
     if let Some(files) = files {
-        command.env("GIT_INDEX_FILE", files.index);
+        if let Some(index) = files.index {
+            command.env("GIT_INDEX_FILE", index);
+        }
         if let Some((objects, repository_objects)) = files.objects {
             command.env("GIT_OBJECT_DIRECTORY", objects).env(
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -536,15 +570,9 @@ pub(super) fn git_in(
             );
         }
     }
-    if let Some(input) = input {
-        // File-backed input avoids pipe deadlocks without keeping an extra copy.
-        use std::io::{Seek, SeekFrom};
-        let mut stdin = tempfile::tempfile()?;
-        stdin.write_all(input)?;
-        stdin.seek(SeekFrom::Start(0))?;
-        command.stdin(Stdio::from(stdin));
-    } else {
-        command.stdin(Stdio::null());
+    command.stdin(stdin);
+    if let Some(stdout) = stdout {
+        command.stdout(stdout);
     }
     command.args(values).process_group(0);
     let held = lock.file.try_clone()?;
@@ -581,10 +609,16 @@ pub(super) fn git_in(
             status,
         )
     } else {
-        let stdout = child.stdout.take().context("missing Git stdout")?;
+        let stdout = child.stdout.take();
         let stderr = child.stderr.take().context("missing Git stderr")?;
         std::thread::scope(|scope| {
-            let out = scope.spawn(|| capture(stdout, limit));
+            let out = scope.spawn(|| match stdout {
+                Some(stdout) => capture(stdout, limit),
+                None => Ok(Capture {
+                    bytes: Vec::new(),
+                    total: 0,
+                }),
+            });
             let err = scope.spawn(|| capture(stderr, 64 * 1024));
             let status = child.wait();
             (
@@ -997,7 +1031,10 @@ pub(super) fn tree(
     overrides: &[OsString],
 ) -> Result<String> {
     let root = &workspace.directory;
-    let files = Some(GitFiles { index, objects });
+    let files = Some(GitFiles {
+        index: Some(index),
+        objects,
+    });
     let with_overrides = |command: &[&str]| {
         let mut values = overrides.to_vec();
         values.extend(args(command));
@@ -1978,7 +2015,7 @@ impl Store {
             true,
             (&baseline, &current),
             Some(GitFiles {
-                index: &index,
+                index: Some(&index),
                 objects: Some((objects.path(), &repository_objects)),
             }),
             &overrides,
@@ -2266,6 +2303,13 @@ impl Store {
             }
             Ok(false)
         };
+        // The checkout's Git folder holds the task's own object store, which
+        // removal deletes. Its commits must reach the repository first.
+        if let Err(error) = super::task_objects::import(&lock, &value) {
+            let reason = format!("{error:#}");
+            store::audit(&self.db, id, None, "git_workspace_kept", &reason)?;
+            return keep();
+        }
         // Restoring recreates the branch at this commit if the user deletes
         // it meanwhile. An unreadable commit is not replaced by an older one.
         let tip = branch_commit(&lock, &worktree).ok();
@@ -2310,10 +2354,13 @@ impl Store {
                         return keep();
                     }
                     let mut status = without_filters(&lock, &value.directory, true)?;
+                    // Only emptiness matters. Rename detection would read
+                    // staged contents that only the task's store holds.
                     status.extend(args(&[
                         "status",
                         "--porcelain=v1",
                         "-z",
+                        "--no-renames",
                         "--untracked-files=all",
                     ]));
                     if !refreshed_status(&lock, &self.path, &value.directory, &status)?.is_empty() {
@@ -2760,7 +2807,7 @@ pub(super) fn refreshed_status(
     let temporary = NamedTempFile::new_in(database.parent().context("missing store directory")?)?;
     fs::remove_file(temporary.path())?;
     let files = Some(GitFiles {
-        index: temporary.path(),
+        index: Some(temporary.path()),
         objects: None,
     });
     git(

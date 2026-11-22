@@ -1,5 +1,8 @@
 //! Git grants belong to one task branch. Remote hooks are an additional guard,
-//! not a boundary against commands that explicitly bypass Git hooks.
+//! not a boundary against commands that explicitly bypass Git hooks. In an
+//! app-managed worktree a role's Git commands write new objects to the task's
+//! own object store and only read the repository's shared one; Bremen imports
+//! the task's commits (`git_workspace::task_objects`).
 use crate::supervisor::ProcessCommand;
 use crate::Store;
 use anyhow::{ensure, Context, Result};
@@ -12,7 +15,9 @@ use std::process::Command;
 
 pub(crate) struct GitProtection {
     pub metadata: Vec<PathBuf>,
-    managed: bool,
+    /// The task's own object store and the shared one it reads, for an
+    /// app-managed worktree.
+    objects: Option<(PathBuf, PathBuf)>,
     allowed: Vec<(PathBuf, bool)>,
     protected: Vec<PathBuf>,
     hooks: PathBuf,
@@ -194,8 +199,14 @@ fi
         let mut allowed = vec![
             (common.join("packed-refs.lock"), false),
             (gitdir.clone(), true),
-            (common.join("objects"), true),
         ];
+        let objects = match managed {
+            Some(_) => Some((
+                crate::git_workspace::prepare_store(&gitdir)?,
+                common.join("objects"),
+            )),
+            None => None,
+        };
         if managed.is_some() {
             for path in [
                 common.join(&state.branch),
@@ -247,7 +258,7 @@ fi
         } else {
             Vec::new()
         };
-        let protected = vec![
+        let mut protected = vec![
             common.join("objects/info"),
             gitdir.join("commondir"),
             gitdir.join("gitdir"),
@@ -255,9 +266,13 @@ fi
             gitdir.join("config.worktree.lock"),
             gitdir.join("app-owner"),
         ];
+        // An alternates file there would lend the role's Git any store.
+        if let Some((store, _)) = &objects {
+            protected.push(store.join("info"));
+        }
         Ok(Some(Self {
             metadata,
-            managed: managed.is_some(),
+            objects,
             allowed,
             protected,
             hooks,
@@ -267,6 +282,16 @@ fi
     }
 
     pub fn environment(&self, spec: &mut ProcessCommand) -> Result<()> {
+        if let Some((store, shared)) = &self.objects {
+            spec.env
+                .insert("GIT_OBJECT_DIRECTORY".into(), store.as_os_str().into());
+            spec.env.insert(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES".into(),
+                crate::git_workspace::alternate_path(shared)?.into(),
+            );
+        }
+        // gc settings join the hook only in an app-managed worktree.
+        let settings = if self.objects.is_some() { 3 } else { 1 };
         let inherited = spec
             .env
             .get(std::ffi::OsStr::new("GIT_CONFIG_COUNT"))
@@ -290,7 +315,7 @@ fi
             ("maintenance.auto", "false"),
         ]
         .into_iter()
-        .take(if self.managed { 3 } else { 1 })
+        .take(settings)
         .enumerate();
         for (index, (key, value)) in overrides {
             spec.env.insert(
@@ -304,16 +329,14 @@ fi
         }
         spec.env.insert(
             "GIT_CONFIG_COUNT".into(),
-            (count + if self.managed { 3 } else { 1 })
-                .to_string()
-                .into(),
+            (count + settings).to_string().into(),
         );
         Ok(())
     }
 
     pub fn filesystem(&self) -> BTreeMap<PathBuf, &'static str> {
         let mut paths = BTreeMap::from([(self.hooks.clone(), "read")]);
-        if self.managed {
+        if self.objects.is_some() {
             for path in &self.other_workspaces {
                 paths.insert(path.clone(), "read");
             }

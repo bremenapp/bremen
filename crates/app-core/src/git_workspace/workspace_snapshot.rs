@@ -180,7 +180,7 @@ fn kept_index_tree(
     };
     fs::create_dir_all(index.parent().context("Invalid snapshot index path")?)?;
     let files = Some(GitFiles {
-        index,
+        index: Some(index),
         objects: None,
     });
     let run = |command: &[&str], input: Option<&[u8]>, limit: usize| {
@@ -294,6 +294,8 @@ pub(super) fn remove_kept_index(index: &Path) -> Result<()> {
 /// object store. Only that index and the new hidden ref are changed. The
 /// parent commit records HEAD at capture time without moving it or the task
 /// branch. A failed capture drops the kept index, so the next one starts fresh.
+/// The task's commits are imported first: the snapshot's parent and every
+/// object it names must be in the repository's own store.
 fn capture(
     lock: &Lock,
     database: &Path,
@@ -302,6 +304,7 @@ fn capture(
 ) -> Result<String> {
     validate(workspace)?;
     ensure!(!workspace.retired, "Restore the managed worktree first");
+    super::task_objects::import(lock, workspace)?;
     let root = &workspace.directory;
     let head = oid(&metadata(lock, root, true, &["rev-parse", "HEAD"])?)?;
     #[cfg(test)]
@@ -640,7 +643,7 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
     let temporary = tempfile::tempdir()?;
     let index = temporary.path().join("index");
     let files = Some(GitFiles {
-        index: &index,
+        index: Some(&index),
         objects: None,
     });
     let overrides = without_filters(lock, root, true)?;

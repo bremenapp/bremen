@@ -127,7 +127,10 @@ fn stop_left_by_restart(store: &mut Store, task_id: i64) -> Result<()> {
         attempt,
         "restart_stopped",
         &json!({ "released": released }),
-    )
+    )?;
+    // A run the crash cut off may have committed without a later import.
+    store.try_import_task_objects(task_id);
+    Ok(())
 }
 
 /// What a stopped group left behind in the workspace.
