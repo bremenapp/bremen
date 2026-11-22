@@ -4,7 +4,7 @@
 use super::workspace::{
     args, diff_trees, entry, git, identity, load, metadata, oid, outside_checkout, paths, relative,
     source_repository_present, validate, validate_link, without_filters, GitFiles, Lock,
-    PreviewPaths, METADATA_LIMIT,
+    PreviewPaths, METADATA_LIMIT, STAGE_PATHS,
 };
 use crate::{
     store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
@@ -273,16 +273,7 @@ fn kept_index_tree(
         )?;
     }
     if !records.is_empty() {
-        run(
-            &[
-                "add",
-                "--force",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ],
-            Some(&records),
-            1024,
-        )?;
+        run(&STAGE_PATHS, Some(&records), 1024)?;
     }
     let tree = oid(&run(&["write-tree"], None, 1024)?)?;
     fs::write(&stamp, format!("{rules}\n{started}"))?;
@@ -1248,6 +1239,19 @@ mod tests {
                 }
             }
         }
+        // The task diff takes the Git lock itself.
+        drop(lock);
+        let mut diff_ms = Vec::new();
+        for _ in 0..5 {
+            let started = Instant::now();
+            store.git_diff(task.id)?;
+            diff_ms.push(started.elapsed().as_secs_f64() * 1000.);
+        }
+        diff_ms.sort_by(f64::total_cmp);
+        println!(
+            "task diff median {:.3} ms (min {:.3}, max {:.3})",
+            diff_ms[2], diff_ms[0], diff_ms[4]
+        );
         snapshot_ms.sort_by(f64::total_cmp);
         fingerprint_ms.sort_by(f64::total_cmp);
         println!("Bremen {}: {files} files; warmup + 20 alternating pairs; snapshot capture median {:.3} ms (min {:.3}, max {:.3}); fingerprint median {:.3} ms (min {:.3}, max {:.3})",

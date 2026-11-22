@@ -980,6 +980,12 @@ pub(super) fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec
     Ok(values)
 }
 
+/// Stages the listed paths, ignored ones included, hashing only those whose
+/// stat data differs from their entry. `git add` with the same list as a
+/// pathspec matches every entry against every path, which grows with the
+/// square of the file count.
+pub(super) const STAGE_PATHS: [&str; 5] = ["update-index", "--add", "--replace", "-z", "--stdin"];
+
 // Native staging replaces repeated hash-object calls. Neither the real
 // index nor the shared object database receives preview state.
 pub(super) fn tree(
@@ -1045,14 +1051,15 @@ pub(super) fn tree(
         )?;
     }
     if !records.is_empty() {
-        let mut values = overrides.to_vec();
-        values.extend(args(&[
-            "add",
-            "--force",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-        ]));
-        git(lock, root, true, &values, Some(&records), files, 1024)?;
+        git(
+            lock,
+            root,
+            true,
+            &with_overrides(&STAGE_PATHS),
+            Some(&records),
+            files,
+            1024,
+        )?;
     }
     oid(&git(
         lock,
