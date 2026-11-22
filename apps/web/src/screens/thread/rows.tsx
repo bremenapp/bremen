@@ -10,7 +10,8 @@ import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../a
 import { assetURL } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
 import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { Button, Chevron, Copyable, CopyButton, Icon, useNow } from "../../ui/common";
+import { Button, Chevron, Copyable, CopyButton, Icon } from "../../ui/common";
+import { useClock } from "../paneHooks";
 import { DiffView } from "../../ui/DiffView";
 import { FileCounts } from "../../ui/FileRow";
 import { Folded } from "../../ui/Folded";
@@ -302,7 +303,7 @@ function doing(branch: TrunkBranch, render: ThreadRender): string {
 
 // A clock that counts up from a start time.
 export function Elapsed({ since }: { since: number }) {
-  const now = useNow(1000);
+  const now = useClock(1000);
   return <span class="elapsed">{clock(now - since)}</span>;
 }
 
