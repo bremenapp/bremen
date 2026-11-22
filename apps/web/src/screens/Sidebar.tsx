@@ -108,7 +108,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   };
   const usage = model.activeUsage(s);
   return (
-    <nav class="sidebar">
+    <nav class="sidebar" onKeyDown={stepRows}>
       <div class="sidebar-lights">
         <Button
           tactile="ghost"
@@ -139,6 +139,23 @@ export function Sidebar({ model }: { model: AppModel }) {
       {usage.length > 0 ? <UsageMeters model={model} usage={usage} /> : null}
     </nav>
   );
+}
+
+// ↑ and ↓ move between the rows, folder headers included, and Home and End go
+// to the first and last, as in a macOS sidebar; Tab still reaches each button.
+const ROW_KEYS = new Set(["ArrowDown", "ArrowUp", "Home", "End"]);
+function stepRows(event: KeyboardEvent): void {
+  if (!ROW_KEYS.has(event.key) || event.altKey || event.metaKey || event.ctrlKey) return;
+  const sidebar = event.currentTarget as HTMLElement;
+  const rows = [...sidebar.querySelectorAll<HTMLElement>(".nav-row:not(:disabled), .group-fold, .task-row:not(:disabled)")];
+  const at = rows.indexOf(document.activeElement as HTMLElement);
+  if (at < 0) return;
+  event.preventDefault();
+  const last = rows.length - 1;
+  const to = event.key === "Home" ? 0 : event.key === "End" ? last
+    : Math.min(Math.max(at + (event.key === "ArrowDown" ? 1 : -1), 0), last);
+  // Focus scrolls the row into view.
+  rows[to]?.focus();
 }
 
 function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
