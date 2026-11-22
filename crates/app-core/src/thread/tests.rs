@@ -1054,3 +1054,5 @@ fn open_capture_remains_streaming_during_waiting_and_runtime_transitions() {
     let delta = store.thread_changes(task, before.head_revision).unwrap();
     assert_eq!(captured_prose_state(&delta.items), (false, true));
 }
+#[path = "scale_tests.rs"]
+mod scale;
