@@ -367,12 +367,19 @@ pub fn open_browser(
 /// Removes a pasted file's folder once it is imported. Only paste folders go.
 #[tauri::command(async)]
 pub fn discard_pasted(path: String) {
-    let root = paste_root();
-    let Some(folder) = std::path::Path::new(&path).parent() else {
-        return;
-    };
-    if folder.parent() == Some(root.as_path()) {
+    if let Some(folder) = pasted_folder(&paste_root(), std::path::Path::new(&path)) {
         let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+// The paste folder holding `file`: `<root>/<folder>/<file>` with plain names,
+// so `..` cannot reach the temporary folder around the paste root.
+fn pasted_folder(root: &std::path::Path, file: &std::path::Path) -> Option<PathBuf> {
+    use std::path::Component::Normal;
+    let parts: Vec<_> = file.strip_prefix(root).ok()?.components().collect();
+    match parts[..] {
+        [Normal(folder), Normal(_)] => Some(root.join(folder)),
+        _ => None,
     }
 }
 
@@ -408,5 +415,31 @@ pub fn open_privacy_settings(app: AppHandle) -> Result<(), String> {
 pub fn log(text: String) {
     if std::env::var_os("BREMEN_WEB_LOG").is_some() {
         eprintln!("web: {text}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pasted_folder;
+    use std::path::Path;
+
+    #[test]
+    fn only_a_paste_folder_is_discarded() {
+        let root = Path::new("/tmp/bremen-paste-1");
+        assert_eq!(
+            pasted_folder(root, &root.join("123/shot.png")),
+            Some(root.join("123"))
+        );
+        // A climb out of the paste root, a file at its top, a deeper file or
+        // another folder: kept.
+        for path in [
+            "/tmp/bremen-paste-1/../shot.png",
+            "/tmp/bremen-paste-1/123/../../x",
+            "/tmp/bremen-paste-1/shot.png",
+            "/tmp/bremen-paste-1/123/a/shot.png",
+            "/tmp/other/123/shot.png",
+        ] {
+            assert_eq!(pasted_folder(root, Path::new(path)), None, "{path}");
+        }
     }
 }
