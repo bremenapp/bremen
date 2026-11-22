@@ -1143,6 +1143,9 @@ export class AppModel {
   }
   archiveTask(id: number, archived = true): void {
     this.submit(requests.archiveTask(id, archived), {}, (home) => {
+      // The core closed the view and won't open it again until Restore, so
+      // the pane leaves as with Trash. The draft stays for that Restore.
+      if (archived) this.dropPane(id);
       this.updateHome(home);
       this.reloadOlderTasks();
       this.refreshArchive();

@@ -371,6 +371,46 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   assert.equal(host.count("open_task"), 0);
 });
 
+test("archiving the open task leaves its pane, keeps its draft and never tries to reopen it", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], next_before: null });
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  pane(model).setDraft("unsent");
+  // A poll on its way when the core closes the view fails, but it no longer applies.
+  pane(model).poll();
+  model.archiveTask(1);
+  await host.reply("archive_task", home());
+  await host.fail("poll", "Reopen the task view");
+  assert.equal(model.store.state.panes.length, 0);
+  assert.equal(model.store.state.selected, null);
+  assert.equal(model.savedDraft(1), "unsent");
+  await sleep(700);
+  assert.equal(host.sentCount("open_task"), 1);
+  assert.equal(model.store.state.error, null);
+});
+
+test("archiving the right pane's task leaves the left pane; restoring opens nothing", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], next_before: null });
+  const model = await opened(host, home({ tasks: [task(1), task(2)] }));
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  const left = pane(model);
+  model.openInSplit(2);
+  await host.reply("open_task", taskView("two"));
+  model.archiveTask(2);
+  await host.reply("archive_task", home({ tasks: [task(1)] }));
+  assert.deepEqual(model.store.state.panes, [left]);
+  assert.equal(model.store.state.focus, 0);
+  assert.equal(model.store.state.selected, 1);
+  model.archiveTask(2, false);
+  await host.reply("archive_task", home({ tasks: [task(1), task(2)] }));
+  assert.deepEqual(model.store.state.panes, [left]);
+  assert.equal(host.count("open_task"), 0);
+});
+
 test("the thread shows before the task's crew arrives, and without it when that read fails", async () => {
   const host = setup();
   Object.assign(host.auto, { diff: () => changes(""), home: () => home(), storage: () => storage() });
