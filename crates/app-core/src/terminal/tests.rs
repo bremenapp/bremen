@@ -99,6 +99,45 @@ fn foreground_background_and_stopped_jobs_are_owned_beyond_the_shell_group() -> 
 }
 
 #[test]
+fn output_and_state_changes_notify_the_page_and_an_idle_shell_does_not() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let notices = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let counted = notices.clone();
+    let _subscription = store.observe_changes(move |change| {
+        if change.kind == crate::changes::ChangeKind::Terminal {
+            assert_eq!(change.tasks.as_deref(), Some(&[task.id][..]));
+            *counted.lock().unwrap() += 1;
+        }
+    });
+    let mut terminal = shell(&mut store, task.id)?;
+    // The prompt may arrive in several bursts; then an idle shell, with no
+    // output and no state change, sends nothing more.
+    let mut settled = 0;
+    until(|| {
+        let now = *notices.lock().unwrap();
+        let quiet = now > 0 && now == settled;
+        settled = now;
+        thread::sleep(TICK * 10);
+        Ok(quiet)
+    })?;
+    thread::sleep(TICK * 10);
+    assert_eq!(*notices.lock().unwrap(), settled);
+    send(&terminal, b"print -r -- ready\n")?;
+    until(|| Ok(*notices.lock().unwrap() > settled))?;
+    send(&terminal, b"exit 3\n")?;
+    until(|| Ok(!terminal.state()?.running))?;
+    let read = terminal.read(0)?;
+    assert!(String::from_utf8_lossy(&read.bytes).contains("ready"));
+    assert_eq!(
+        serde_json::to_value(&read)?["bytes"],
+        crate::base64::encode(&read.bytes),
+        "the page receives the bytes as base64"
+    );
+    terminal.close()?;
+    Ok(())
+}
+
+#[test]
 fn shell_exit_cleans_background_jobs_and_reports_exit_status() -> Result<()> {
     let (_root, mut store, task) = fixture()?;
     let mut terminal = shell(&mut store, task.id)?;

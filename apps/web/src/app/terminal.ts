@@ -1,5 +1,6 @@
 // One task's terminal while it is on screen: it opens or rejoins the core's
-// shell, reads its bytes in order, and sends keys and size. Leaving the screen
+// shell, reads its bytes in order when the core says output or state changed,
+// and sends keys and size. Leaving the screen
 // stops reading only; the shell and its output stay with the core until the
 // task ends. Reads and writes name the shell by id and reads carry a byte
 // offset, so a restarted shell starts over. While the task's view is detached
@@ -18,15 +19,27 @@ export interface TerminalScreen {
 export type TerminalSize = { readonly columns: number; readonly rows: number };
 type Call = typeof call;
 
-// Product decision: reads follow output at once, poll every 16ms for a second
-// after the last key or output, then every 100ms, and every 500ms while the
-// window is hidden. The core buffers what arrives in between.
-const BUSY_MS = 16;
-const IDLE_MS = 100;
+// Product decision: read when the core's terminal notice arrives. A notice
+// while the window is hidden reads once after 500ms, and a detached view tries
+// again every 500ms. The core buffers what arrives in between. A write the PTY
+// refused is retried after 16ms.
 const HIDDEN_MS = 500;
-const BUSY_FOR_MS = 1000;
+const RETRY_MS = 16;
 // The core accepts at most 64 KiB per write.
 const WRITE_LIMIT = 65536;
+
+// Open links; the core's terminal notice asks each to read its shell.
+const links = new Set<TerminalLink>();
+export function terminalChanged(): void {
+  for (const link of links) link.changed();
+}
+
+function decode(base64: string): Uint8Array {
+  const text = atob(base64);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+}
 
 export class TerminalLink {
   private id: string | null = null;
@@ -37,7 +50,8 @@ export class TerminalLink {
   private writing = false;
   private reopened = false;
   private queued: number[] = [];
-  private lastActive = 0;
+  // A notice arrived during a read; read once more after it.
+  private noticed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -52,6 +66,7 @@ export class TerminalLink {
   ) {}
 
   async start(): Promise<void> {
+    links.add(this);
     try {
       this.adopt(await this.send(requests.terminalOpen(this.task, this.session, this.size.columns, this.size.rows)));
       void this.read();
@@ -62,7 +77,17 @@ export class TerminalLink {
 
   stop(): void {
     this.stopped = true;
+    links.delete(this);
     clearTimeout(this.timer);
+  }
+
+  changed(): void {
+    if (this.reading) this.noticed = true;
+    else if (this.hidden()) this.later(HIDDEN_MS);
+    else {
+      clearTimeout(this.timer);
+      void this.read();
+    }
   }
 
   // The task's view reattached under a new session. The core keeps the shell,
@@ -79,9 +104,7 @@ export class TerminalLink {
   input(bytes: readonly number[]): void {
     if (this.id === null || !this.running) return;
     for (const byte of bytes) this.queued.push(byte);
-    this.lastActive = Date.now();
     void this.flush();
-    this.later(BUSY_MS);
   }
 
   async resize(size: TerminalSize): Promise<void> {
@@ -126,17 +149,13 @@ export class TerminalLink {
     this.timer = setTimeout(() => void this.read(), ms);
   }
 
-  private delay(): number {
-    if (this.hidden()) return HIDDEN_MS;
-    return Date.now() - this.lastActive < BUSY_FOR_MS ? BUSY_MS : IDLE_MS;
-  }
-
   private async read(): Promise<void> {
     const id = this.id;
     if (this.stopped || this.reading || id === null) return;
     if (!this.attached(this.session)) return this.later(HIDDEN_MS);
     const session = this.session;
     this.reading = true;
+    this.noticed = false;
     // Bytes being drawn hand reading back from the draw's callback.
     let drawing = false;
     try {
@@ -147,16 +166,13 @@ export class TerminalLink {
       if (reply.truncated) this.screen.reset();
       this.offset = reply.next_offset;
       if (reply.bytes.length > 0) {
-        this.lastActive = Date.now();
         drawing = true;
-        this.screen.write(Uint8Array.from(reply.bytes), () => {
+        this.screen.write(decode(reply.bytes), () => {
           this.reading = false;
           void this.read();
         });
         return;
       }
-      // An exited shell has nothing more to say until Restart.
-      if (reply.state.running) this.later(this.delay());
     } catch (error) {
       // A read under the session before a reattach fails with that view.
       if (id === this.id && session === this.session) this.fail(error);
@@ -164,7 +180,7 @@ export class TerminalLink {
       if (!drawing) {
         this.reading = false;
         // A restart during this read starts reading the new shell.
-        if (id !== this.id && this.id !== null) void this.read();
+        if ((id !== this.id && this.id !== null) || this.noticed) void this.read();
       }
     }
   }
@@ -184,7 +200,7 @@ export class TerminalLink {
     }
     this.writing = false;
     if (this.queued.length > 0 && !this.stopped) {
-      if (written === 0) setTimeout(() => void this.flush(), BUSY_MS);
+      if (written === 0) setTimeout(() => void this.flush(), RETRY_MS);
       else void this.flush();
     }
   }

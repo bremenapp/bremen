@@ -1,5 +1,6 @@
-//! In-process display hints. SQLite remains the source of truth; hints name
-//! what changed but carry no rows, execution authority or retained history.
+//! In-process display hints. SQLite, or a terminal's output buffer, remains
+//! the source of truth; hints name what changed but carry no rows, execution
+//! authority or retained history.
 use crate::Store;
 use anyhow::Result;
 use rusqlite::functions::FunctionFlags;
@@ -16,8 +17,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub enum ChangeKind {
     Task,
     Overview,
+    /// A task's terminal has new output or a new state. No row changed.
+    Terminal,
 }
-/// One committed change.
+/// One display hint: a committed change, or terminal output that never
+/// enters SQLite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub kind: ChangeKind,

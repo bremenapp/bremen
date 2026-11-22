@@ -1,9 +1,9 @@
-// The terminal's link to the core's shell: reads in order, partial writes,
-// a shell's end and Restart.
+// The terminal's link to the core's shell: reads in order on the core's
+// notice, partial writes, a shell's end and Restart.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newPanel, toggleTerminal } from "../src/app/pane";
-import { TerminalLink, type TerminalScreen } from "../src/app/terminal";
+import { terminalChanged, TerminalLink, type TerminalScreen } from "../src/app/terminal";
 import { NativeFailure } from "../src/native/host";
 import type { NativeRequest } from "../src/native/requests";
 
@@ -19,6 +19,11 @@ function fake(reply: (body: Body) => unknown) {
     sent.push(body);
     const value = reply(body);
     if (value instanceof Error) throw value;
+    // Read replies carry their bytes as base64, as the core sends them.
+    const read = value as { bytes?: unknown };
+    if (body.op === "terminal_read" && Array.isArray(read.bytes)) {
+      return { ...read, bytes: btoa(String.fromCharCode(...(read.bytes as number[]))) };
+    }
     return value;
   }) as never;
   return { sent, send };
@@ -193,4 +198,49 @@ test("a detached view pauses reads, and a reattached one goes on with the same s
   const reads = sent.filter((b) => b.op === "terminal_read");
   assert.equal(reads.at(-1)?.session, "new");
   assert.equal(reads.find((b) => b.session === "new")?.offset, 2);
+});
+
+test("after reading to the end, the next read waits for the core's notice", async () => {
+  const output = [[104], [], [105], []];
+  const { sent, send } = fake((body) => {
+    if (body.op === "terminal_open") return state("a");
+    const bytes = output.shift() ?? [];
+    const offset = body.offset as number;
+    return { state: state("a"), offset, next_offset: offset + bytes.length, bytes, truncated: false };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
+  await link.start();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const reads = () => sent.filter((b) => b.op === "terminal_read").length;
+  assert.equal(reads(), 2, "no polling once the output is read");
+  terminalChanged();
+  await settle();
+  link.stop();
+  assert.equal(reads(), 4);
+  assert.deepEqual(view.drawn, [[104], [105]]);
+});
+
+test("a notice that arrives during a read reads once more after it", async () => {
+  const gate = { release: () => {} };
+  let reads = 0;
+  const { send } = fake((body) => {
+    if (body.op === "terminal_open") return state("a");
+    reads += 1;
+    const offset = body.offset as number;
+    return { state: state("a"), offset, next_offset: offset, bytes: [], truncated: false };
+  });
+  const slow = (async (request: NativeRequest<unknown>) => {
+    if ((request.body as Body).op === "terminal_read" && reads === 0) {
+      await new Promise<void>((resolve) => { gate.release = resolve; });
+    }
+    return (send as (request: NativeRequest<unknown>) => Promise<unknown>)(request);
+  }) as never;
+  const link = new TerminalLink(1, "s", screen().value, { columns: 80, rows: 24 }, slow, () => false);
+  await link.start();
+  terminalChanged();
+  gate.release();
+  await settle();
+  link.stop();
+  assert.equal(reads, 2);
 });

@@ -1444,13 +1444,14 @@ export const TerminalState = obj({
 export type TerminalState = Infer<typeof TerminalState>;
 export const TerminalReadReply = obj({
   state: TerminalState,
-  // At most 64 KiB of raw PTY bytes, including escape sequences and split UTF-8.
-  // Feed Uint8Array to xterm.write and request again only after its callback.
-  // Keep one read in flight. Poll only while attached; hidden terminals drain
-  // into a 512 KiB ring independently. There is no unbounded event backlog.
+  // At most 64 KiB of raw PTY bytes as base64, including escape sequences and
+  // split UTF-8. Feed the decoded Uint8Array to xterm.write and request again
+  // only after its callback. Keep one read in flight. Read on the terminal
+  // change notice while attached; hidden terminals drain into a 512 KiB ring
+  // independently. There is no unbounded event backlog.
   offset: int,
   next_offset: int,
-  bytes: arr(int),
+  bytes: str,
   // Older bytes were discarded; reset the emulator before applying this chunk.
   // The retained suffix need not begin at an escape sequence/UTF-8 boundary.
   truncated: bool,
@@ -1470,7 +1471,8 @@ export const TerminalCloseReply = obj({ closed: isTrue });
 // replies it leads to carry the data.
 export interface CoreChange {
   // Bits of Scope in app/model.ts. Task: open task views. Home: the sidebar's
-  // tasks, accounts, usage and teams. Storage: the storage status.
+  // tasks, accounts, usage and teams. Storage: the storage status. Terminal:
+  // an open terminal's output or state.
   readonly scopes: number;
   // With the task bit, the tasks whose views changed; null for every view, as
   // when rows of teams or accounts changed.

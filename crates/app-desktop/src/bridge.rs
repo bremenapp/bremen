@@ -16,7 +16,7 @@ pub type ChangeCallback = Arc<dyn Fn(Notice) + Send + Sync>;
 /// What the page reads again: the shell's `core-changed` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Notice {
-    /// Bits of TASK, HOME and STORAGE.
+    /// Bits of TASK, HOME, STORAGE and TERMINAL.
     pub scopes: u32,
     /// With TASK, the tasks whose views changed; None for every view.
     pub tasks: Option<Vec<i64>>,
@@ -34,7 +34,7 @@ enum PendingTasks {
 #[derive(Default)]
 struct Observer {
     callback: Option<ChangeCallback>,
-    // HOME and STORAGE hints already sent since the last request.
+    // HOME, STORAGE and TERMINAL hints already sent since the last request.
     pending: u32,
     pending_tasks: PendingTasks,
 }
@@ -90,6 +90,8 @@ static OBSERVER: Mutex<Observer> = Mutex::new(Observer {
 pub(crate) const TASK: u32 = 1;
 pub(crate) const HOME: u32 = 2;
 pub(crate) const STORAGE: u32 = 4;
+// An open terminal has output or a state the page has not read.
+pub(crate) const TERMINAL: u32 = 8;
 
 // The callback carries its notice; an unrelated request cannot erase an
 // already queued hint. A new scope or task must be delivered even while
@@ -110,11 +112,14 @@ pub(crate) fn storage_changed() {
     notify(STORAGE, None);
 }
 pub(crate) fn store_changed(change: &app_core::changes::Change) {
-    let scopes = match change.kind {
-        app_core::changes::ChangeKind::Task => TASK,
-        app_core::changes::ChangeKind::Overview => TASK | HOME,
+    let (scopes, tasks) = match change.kind {
+        app_core::changes::ChangeKind::Task => (TASK, change.tasks.clone()),
+        app_core::changes::ChangeKind::Overview => (TASK | HOME, change.tasks.clone()),
+        // Each open terminal reads its own shell. Pending hints are kept per
+        // bit outside TASK, so a task list would drop another task's notice.
+        app_core::changes::ChangeKind::Terminal => (TERMINAL, None),
     };
-    notify(scopes, change.tasks.clone());
+    notify(scopes, tasks);
 }
 
 /// Register a function that only schedules a screen refresh. Passing None
@@ -130,7 +135,7 @@ pub fn observe(callback: Option<ChangeCallback>) {
         observer.clear();
     }
     if attached {
-        notify(TASK | HOME | STORAGE, None);
+        notify(TASK | HOME | STORAGE | TERMINAL, None);
     }
 }
 

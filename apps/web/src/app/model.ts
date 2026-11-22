@@ -21,6 +21,7 @@ import { basename, observedAt, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
+import { terminalChanged } from "./terminal";
 
 export type Screen = "work" | "newTask" | "settings" | "teams";
 
@@ -114,7 +115,8 @@ export interface AppState {
 }
 
 // Change scopes the core reports.
-export const Scope = { task: 1, home: 2, storage: 4, all: 7 } as const;
+// `all` is every scope a view refreshes; open terminals read on `terminal`.
+export const Scope = { task: 1, home: 2, storage: 4, terminal: 8, all: 7 } as const;
 
 // One scheduled read: needed, in flight, and when it may run again after a failure.
 export class RefreshRead {
@@ -511,7 +513,8 @@ export class AppModel {
   }
 
   changed(change: CoreChange): void {
-    this.requestRefresh(change.scopes, change.tasks);
+    if (change.scopes & Scope.terminal) terminalChanged();
+    if (change.scopes & Scope.all) this.requestRefresh(change.scopes, change.tasks);
   }
   // Tasks null: every pane reads its task again.
   private requestRefresh(scopes: number, tasks: readonly number[] | null = null): void {
