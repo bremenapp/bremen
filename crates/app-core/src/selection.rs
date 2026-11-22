@@ -91,6 +91,20 @@ pub struct ModelCapabilities {
     pub unavailable_speeds: Vec<crate::UnavailableSpeed>,
 }
 
+impl ModelCapabilities {
+    /// Effort levels a role may select: advertised and not excluded.
+    pub(crate) fn offered_efforts(&self) -> Vec<&str> {
+        match &self.effort {
+            EffortSupport::Levels(levels) => levels
+                .iter()
+                .filter(|l| !self.unavailable_efforts.iter().any(|u| &u.value == *l))
+                .map(String::as_str)
+                .collect(),
+            EffortSupport::ModelDefined => Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnavailableEffort {
     pub value: String,

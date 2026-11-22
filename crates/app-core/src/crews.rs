@@ -367,6 +367,16 @@ impl CrewConfig {
         function: Option<&str>,
     ) -> Result<(ModelId, Effort)> {
         self.ensure_role_tools(role)?;
+        self.chosen_execution(role, function)
+    }
+
+    /// The model and effort saved for a role, whether or not it can run now;
+    /// an error says which one still needs a choice.
+    pub(crate) fn chosen_execution(
+        &self,
+        role: &str,
+        function: Option<&str>,
+    ) -> Result<(ModelId, Effort)> {
         let member = self.role(role)?;
         let choices = self.execution_preferences(role, function)?;
         // Shown to the user as is: name the role and where to fix it.
