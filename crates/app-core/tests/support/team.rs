@@ -411,9 +411,12 @@ pub fn git(p: &Project, args: &[&str]) -> Result<()> {
 }
 
 pub fn call(p: &Project, role: &str, purpose: &str) -> serde_json::Value {
+    call_with(p, role, purpose, &format!("Plain instruction for {role}"))
+}
+pub fn call_with(p: &Project, role: &str, purpose: &str, instructions: &str) -> serde_json::Value {
     let crew = p.store.task_crew_revision(p.task.id).unwrap();
     assert!(crew.config.roles.iter().any(|r| r.id == role));
-    json!({"name":"team_call","arguments":{"role":role,"instructions":format!("Plain instruction for {role}"),"purpose":purpose}})
+    json!({"name":"team_call","arguments":{"role":role,"instructions":instructions,"purpose":purpose}})
 }
 pub fn script(p: &Project, which: Provider, rows: serde_json::Value) -> Result<()> {
     fs::write(
