@@ -434,6 +434,12 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   }
   const stall = transportStop(control?.lead_stop_reason, providerName);
   const stallLine = stall && <>{stall.network ? <Icon name="wifiSlash" size={11} /> : <ProblemMark />}<span>{stall.text}</span></>;
+  if (control?.overload_retry_at_ms != null) {
+    return (
+      <StopRow line={<><ProblemMark /><span>{providers.name("codex")} is overloaded</span></>}
+        action={<RetryClock at={control.overload_retry_at_ms} />} />
+    );
+  }
   if (control?.retrying_connection) {
     return <StopRow line={stallLine} action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
   }

@@ -733,6 +733,26 @@ fn lost_connection_retries_the_same_account_after_official_metadata_recovers() -
 }
 
 #[test]
+fn overloaded_lead_turn_shows_its_retry_then_runs_in_the_same_attempt() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    fs::write(p.root.path().join("codex/overload"), b"1")?;
+    run(&mut host)?;
+    let waiting = wait(&host, |s| s.overload_retry_at_ms.is_some())?;
+    assert!(waiting.running);
+    let done = wait(&host, |s| !s.running)?;
+    assert!(done.overload_retry_at_ms.is_none());
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("codex/account-turns"))?
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
+    assert_eq!(done.lead_stop_reason, None);
+    Ok(())
+}
+
+#[test]
 fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<()> {
     let (p, mut host) = fixture()?;
     let db = rusqlite::Connection::open(&p.db)?;

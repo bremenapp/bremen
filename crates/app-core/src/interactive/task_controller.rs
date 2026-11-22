@@ -104,6 +104,9 @@ pub struct Snapshot {
     pub running: bool,
     pub retrying_connection: bool,
     pub connection_retry_at_ms: Option<i64>,
+    /// The earliest time a run sends a turn again that Codex rejected as
+    /// overloaded.
+    pub overload_retry_at_ms: Option<i64>,
     pub cancelling: bool,
     pub recovering: bool,
     pub recovery: Option<ProcessOwner>,
@@ -343,6 +346,8 @@ pub(super) struct State {
     pub(super) waiting_until: Option<i64>,
     pub(super) retrying_connection: bool,
     pub(super) connection_retry_at_ms: Option<i64>,
+    /// Overload resend times by attempt.
+    pub(super) overload_retries: std::collections::BTreeMap<i64, i64>,
     pub(super) reset_ms: Option<i64>,
 }
 impl State {
@@ -460,6 +465,7 @@ impl TaskController {
             running: state.running,
             retrying_connection: state.retrying_connection,
             connection_retry_at_ms: state.connection_retry_at_ms,
+            overload_retry_at_ms: state.overload_retries.values().min().copied(),
             running_roles: if roles_working {
                 store.running_roles(self.task_id)?
             } else {
@@ -1171,6 +1177,7 @@ impl TaskController {
                         }
                     }
                     state.running = false;
+                    state.overload_retries.clear();
                     state.waiting_until = None;
                     state.reset_ms = None;
                     state.pending = None;
@@ -1582,6 +1589,24 @@ impl InteractiveHost {
     }
 }
 impl flow::Host for InteractiveHost {
+    fn activity(&mut self, activity: flow::Activity<'_>) {
+        let (attempt, at_ms) = match activity {
+            flow::Activity::Provider { attempt, event } => match event.view() {
+                crate::providers::EventView::OverloadRetry { at_ms } => (attempt.id, at_ms),
+                _ => return,
+            },
+            flow::Activity::Stopped { attempt, .. } => (attempt.id, None),
+            _ => return,
+        };
+        let mut state = self.shared.lock();
+        let changed = match at_ms {
+            Some(at) => state.overload_retries.insert(attempt, at) != Some(at),
+            None => state.overload_retries.remove(&attempt).is_some(),
+        };
+        if changed {
+            state.changed();
+        }
+    }
     fn approval_queue(&mut self, queued: usize) {
         let mut state = self.shared.lock();
         if state.queued_requests != queued {

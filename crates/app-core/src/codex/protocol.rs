@@ -387,6 +387,24 @@ pub(super) fn stop_reason(error: &Value) -> crate::LeadStopReason {
     LeadStopReason::Other
 }
 
+/// Codex's own signal that the server turned the request away for load.
+pub(super) fn overloaded(error: &Value) -> bool {
+    error["codexErrorInfo"].as_str() == Some("serverOverloaded")
+}
+
+/// Whether a notification or request shows the turn producing something:
+/// any item but the echo of the user's input, a plan or a diff. Usage reports
+/// cost, not work.
+pub(super) fn turn_work(method: &str, params: &Value) -> bool {
+    match method {
+        "item/started" | "item/completed" => {
+            params.pointer("/item/type").and_then(Value::as_str) != Some("userMessage")
+        }
+        "turn/plan/updated" | "turn/diff/updated" => true,
+        _ => method.starts_with("item/") || super::native::approval_method(method),
+    }
+}
+
 pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota> {
     ensure!(
         text(value, "accountId")? == account,
@@ -694,6 +712,11 @@ pub enum CodexEvent {
     },
     RequestDenied {
         method: String,
+    },
+    /// Codex rejected the turn as overloaded and the same input goes again at
+    /// `at_ms`; None once it is sent or the wait ends.
+    OverloadRetry {
+        at_ms: Option<i64>,
     },
 }
 

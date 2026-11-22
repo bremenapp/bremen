@@ -567,6 +567,18 @@ for line in sys.stdin:
         if mode() == 'start-reply-first': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
         notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
         if mode() not in ['early-events','start-reply-first']: reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
+        overload = root/'overload'
+        if overload.exists() and int(overload.read_text() or 0) > 0:
+            # Reject the turn as overloaded the given number of times. With
+            # overload-after-work the turn answers before the rejection.
+            overload.write_text(str(int(overload.read_text()) - 1))
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'userMessage','id':'input-'+turn,'content':[]}})
+            if (root/'overload-after-work').exists():
+                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'partial-'+turn,'text':'Looking','phase':'commentary'}})
+            notify('error', {'threadId':thread_id,'turnId':turn,'willRetry':False,'error':{'message':'Server overloaded','codexErrorInfo':'serverOverloaded'}})
+            status = 'idle'
+            notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':'failed','items':[],'error':{'message':'Server overloaded','codexErrorInfo':'serverOverloaded'}}})
+            continue
         if mode() in ['early-eof','truncated-eof']:
             if mode() == 'truncated-eof': print('{"method":', end='', flush=True)
             sys.exit(0)
