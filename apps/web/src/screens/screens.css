@@ -196,6 +196,10 @@
 .thread.covered { visibility: hidden; }
 /* The scroller fills its thread box, so its own size never depends on the rows. */
 .thread-scroll { position: absolute; inset: 0; overflow-y: auto; contain: strict; transition: opacity var(--quick) ease-out; }
+/* Product decision: rows scrolled past the edges fade out over the column's
+   own padding, 12pt under the header and 16pt above the message box, so an
+   end the reader has reached shows nothing faded. */
+.thread-scroll { mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 16px), transparent); }
 /* Product decision: spacing moves in 4pt steps and is wider between pieces than
    inside them: entries 24pt apart, a Lead's blocks 16pt, a name and its text 4pt. */
 .thread-column {
