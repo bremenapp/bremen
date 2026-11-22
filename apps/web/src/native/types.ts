@@ -380,10 +380,8 @@ export const ControlSnapshot = obj({
 });
 export type ControlSnapshot = Infer<typeof ControlSnapshot>;
 
-// Last successful allocated-byte measurement of Bremen-owned data, including trash.
-// Failure retains the previous bytes and timestamp with an error; before any
-// successful measurement they are nil, never an inferred zero.
-export const StorageStatus = obj({ bytes: nullable(int), measured_ms: nullable(int), error: nullable(str) });
+// What the last Trash cleanup could not remove, or null when it removed everything due.
+export const StorageStatus = obj({ error: nullable(str) });
 export type StorageStatus = Infer<typeof StorageStatus>;
 
 // ---- Thread display items ------------------------------------------------

@@ -7,7 +7,7 @@ test("a request carries its operation and omits unset fields", async () => {
   let sent = "";
   setTransport(async (request) => {
     sent = request;
-    return { ok: true, data: { bytes: null, measured_ms: null, error: null } };
+    return { ok: true, data: { error: null } };
   });
   await call(requests.storage());
   assert.deepEqual(JSON.parse(sent), { op: "storage" });

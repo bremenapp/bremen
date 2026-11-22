@@ -93,8 +93,8 @@ test("Home and storage changes read only those, retry a failed read on their own
   assert.equal(state().home?.response_needed, 4);
   model.changed(every(Scope.storage));
   await waitFor(() => host.count("storage") === 1, "storage");
-  await host.reply("storage", { bytes: 123, measured_ms: 12, error: null });
-  assert.equal(state().storage?.bytes, 123);
+  await host.reply("storage", { error: "Couldn't remove a task" });
+  assert.equal(state().storage?.error, "Couldn't remove a task");
   assert.equal(host.count("home"), 0);
 
   shown(model);
