@@ -148,9 +148,8 @@ impl Propose {
                 // keeps its word to the user in line with the card.
                 ensure!(
                     model.is_none() && effort.is_none(),
-                    "{} is a saved role and runs on its saved {}. Propose it without model and effort; only the user changes them, on the proposal card. If the user asked for another model or effort, tell them so.",
-                    role.definition.name,
-                    run_text(role.definition.model.as_ref(), role.definition.effort.as_ref()),
+                    "{} Propose it without model and effort; only the user changes them, on the proposal card. If the user asked for another model or effort, tell them so.",
+                    saved_run_text(&role.definition),
                 );
                 ProposedRole {
                     role: Some(role.reference),
@@ -314,6 +313,25 @@ fn run_text(model: Option<&ModelId>, effort: Option<&Effort>) -> String {
     }
 }
 
+/// What a saved role runs on, as one sentence for the Lead.
+fn saved_run_text(role: &RoleDefinition) -> String {
+    let name = &role.name;
+    match (&role.model, &role.effort) {
+        (Some(model), Some(effort)) => format!(
+            "{name} is a saved role and runs on its saved model and effort, {}, {}.",
+            model.model,
+            effort_name(effort)
+        ),
+        (Some(model), None) => format!(
+            "{name} is a saved role on {} with no saved effort; the user picks one on the proposal card.",
+            model.model
+        ),
+        (None, _) => format!(
+            "{name} is a saved role with no saved model; the user picks one on the proposal card."
+        ),
+    }
+}
+
 /// Product decision: a new role names only a model the role library uses;
 /// the user picks any other on the proposal card.
 fn library_model(library: &[RoleRevision], wanted: &str) -> Result<ModelId> {
@@ -377,7 +395,7 @@ pub(super) fn team_roster(config: &CrewConfig) -> String {
                 String::new()
             };
             // A role without a settled model and effort fails when called; say so.
-            let run = config.configured_execution(&r.id, None).map_or_else(
+            let run = config.chosen_execution(&r.id, None).map_or_else(
                 |_| " (model or effort not set)".to_owned(),
                 |(model, effort)| format!(" ({})", run_text(Some(&model), Some(&effort))),
             );
@@ -657,7 +675,7 @@ mod tests {
     use super::Propose;
     use crate::roles::RoleSymbol;
     use crate::store::Store;
-    use crate::{Effort, EffortSupport, ModelCapabilities, ModelId};
+    use crate::{Effort, EffortSupport, ModelCapabilities, ModelId, Preference};
     use serde_json::json;
 
     fn library() -> (
@@ -758,6 +776,61 @@ mod tests {
             "{}",
             proposal.settings()
         );
+    }
+
+    #[test]
+    fn a_saved_role_refusal_reads_as_a_sentence_without_a_saved_model_or_effort() {
+        let (_root, mut roles, team) = library();
+        let team = lead_alone(team);
+        for role in roles.iter_mut() {
+            match role.definition.name.as_str() {
+                "Research" => {
+                    role.definition.model = Some(model("claude-opus-5-5"));
+                    role.definition.effort = None;
+                }
+                "Review" => {
+                    role.definition.model = None;
+                    role.definition.effort = None;
+                }
+                _ => {}
+            }
+        }
+        for (name, expected) in [
+            (
+                "Research",
+                "Research is a saved role on claude-opus-5-5 with no saved effort;",
+            ),
+            ("Review", "Review is a saved role with no saved model;"),
+        ] {
+            let error = propose(
+                json!({"roles": [{"role": name, "model": "claude-haiku-5-5", "reason": "Cheap"}]}),
+            )
+            .proposal(&roles, &team, &[])
+            .expect_err("only the user changes a saved role's model");
+            assert!(error.to_string().starts_with(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_roster_reports_a_set_model_even_for_a_role_that_cannot_run() {
+        let (_root, _roles, mut team) = library();
+        let lead = team.orchestrator.clone();
+        let member = team
+            .roles
+            .iter_mut()
+            .find(|r| Some(&r.id) != lead.as_ref())
+            .expect("a member besides the Lead");
+        member.requires_computer_use = true;
+        member.effort_requires_selection = false;
+        member.execution.model = Some(Preference::Fixed(model("claude-opus-5-5")));
+        member.execution.effort = Some(Preference::Fixed(Effort::Level("high".into())));
+        let name = member.name.clone();
+        let roster = super::team_roster(&team);
+        let line = roster
+            .lines()
+            .find(|l| l.starts_with(&format!("- {name} ")))
+            .expect("the member's line");
+        assert!(line.contains("(claude-opus-5-5, high)"), "{line}");
     }
 
     #[test]
