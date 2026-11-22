@@ -3343,16 +3343,16 @@ fn auto_team_approval(which: Provider) -> Result<()> {
             .map(|r| succeeded(which, r))
             .collect::<Vec<_>>(),
         [false, false, false, false, true],
-        "team_call waits for approval, the Lead cannot be proposed, and the Lead's model choices are refused rather than dropped: {replies:?}"
+        "team_call waits for approval, the Lead cannot be proposed, and models the card cannot hold are refused rather than dropped: {replies:?}"
     );
-    // The Lead learns what the card will show instead of what it asked for.
+    // The Lead learns which models it can give instead.
     let saved_run = format!(
         "{}, {}",
         model.model,
         levels.iter().find(|l| *l != "high").unwrap()
     );
     assert!(
-        replies[2].to_string().contains(&saved_run),
+        replies[2].to_string().contains("cheaper") && replies[2].to_string().contains(&model.model),
         "{}",
         replies[2]
     );
@@ -3566,6 +3566,122 @@ fn auto_team_approval(which: Provider) -> Result<()> {
             .collect::<Vec<_>>(),
         [false, true, true],
         "after approval, a role already on the team cannot be proposed; the woken Lead finishes: {replies:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_auto_lead_runs_a_saved_role_on_another_model_for_this_task_only() -> Result<()> {
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    // The connected catalog offers a second model that no saved role uses.
+    p.fixture(which)?;
+    p.mode(which, "new-models")?;
+    let models = setup(&mut p, &[which])?;
+    p.mode(which, "handoff")?;
+    let offered = |name: &str| {
+        models
+            .catalog
+            .iter()
+            .find(|c| c.model.model == name)
+            .unwrap()
+            .model
+            .clone()
+    };
+    let (saved, other) = (offered("fixture-model"), offered("new-model"));
+    let (high, low) = (Effort::Level("high".into()), Effort::Level("low".into()));
+    for role in p.store.roles()? {
+        let mut definition = role.definition;
+        definition.model = Some(saved.clone());
+        definition.effort = Some(high.clone());
+        p.store
+            .update_role(role.reference, definition, &models.catalog)?;
+    }
+    let library = p.store.roles()?;
+    let id = |name: &str| {
+        library
+            .iter()
+            .find(|r| r.definition.name == name)
+            .unwrap()
+            .reference
+    };
+    let (lead, coding) = (id("Lead"), id("Coding"));
+    let workspace = p.root.path().join("auto");
+    fs::create_dir(&workspace)?;
+    p.task = p.store.create_task_with_crew(
+        "Build it cheaply",
+        &workspace,
+        &app_core::CrewSelection::Auto { lead },
+    )?;
+    p.workspace = workspace;
+    let crew = p.store.task_crew_revision(p.task.id)?;
+    let lead_id = crew.config.orchestrator.clone().unwrap();
+    p.store.start_workflow(
+        p.task.id,
+        flow::ModelRequest::configured(&crew, &lead_id, None, "Go".into(), "User request".into())?,
+    )?;
+    let coding_id = format!("role-{}", coding.id);
+    script(
+        &p,
+        which,
+        json!({
+            lead_id.clone(): [
+                {"calls":[{"name":"team_propose","arguments":{"roles":[
+                    {"role":"Coding","model":"new-model","effort":"low","reason":"The user asked for the cheaper model"}]}}],
+                    "text":"Proposed"},
+                {"calls":[{"name":"team_call","arguments":{"role":"Coding","instructions":"Build it","purpose":"work"}}],"text":"Building"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
+            ],
+            coding_id.clone(): [{"text":"Built"}]
+        }),
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput("Team for this task".into())
+    );
+    // The Lead hears the values the card starts from.
+    let replies = results(&p, which)?;
+    assert!(
+        succeeded(which, &replies[0])
+            && replies[0].to_string().contains("- Coding: new-model, low"),
+        "{replies:?}"
+    );
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    let card = &flow.team_proposal.as_ref().unwrap().roles[0];
+    assert_eq!(
+        (card.model.as_ref(), card.effort.as_ref()),
+        (Some(&other), Some(&low))
+    );
+    // Approve sends the card's values unchanged.
+    let approval: flow::TeamApproval = serde_json::from_value(
+        json!({"roles":[{"proposed":0,"model":card.model,"effort":card.effort}]}),
+    )?;
+    p.store
+        .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    // Coding ran on the Lead's model and effort; the saved role kept its own.
+    let report = p.store.report(p.task.id)?;
+    let run = report
+        .attempts
+        .iter()
+        .find(|run| run.attempt.assignment.role == coding_id)
+        .expect("Coding ran");
+    assert_eq!(run.attempt.assignment.model, other);
+    assert_eq!(
+        run.attempt.assignment.selection.as_ref().map(|s| &s.effort),
+        Some(&low)
+    );
+    let role = p.store.roles()?;
+    let role = role.iter().find(|r| r.reference.id == coding.id).unwrap();
+    assert_eq!(
+        (
+            role.definition.model.as_ref(),
+            role.definition.effort.as_ref()
+        ),
+        (Some(&saved), Some(&high))
     );
     Ok(())
 }
