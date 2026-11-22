@@ -28,6 +28,7 @@ import { Button, Copyable, CopyButton, Glyph, Icon, Spinner } from "../../ui/com
 import { showMenu } from "../../ui/menu";
 import { RecordPanel } from "./Record";
 import { TerminalView } from "./Terminal";
+import { focusMessageBox } from "../../ui/dropTarget";
 import { tipped } from "../../ui/tips";
 
 const NO_FILES: readonly FileChange[] = [];
@@ -92,6 +93,22 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
   } else {
     body = <ChangesList view={view} root={root} open={(f) => select({ path: f.display_path })} />;
   }
+  // Escape leaves an open file for the list, then closes a panel laid over a
+  // narrow pane's conversation (screens.css sets it absolute) and returns to
+  // that pane's message box. The terminal keeps its Escape for the shell, and
+  // a field that handled it keeps it.
+  const escape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || (event.target as Element).closest(".terminal-pane")) return;
+    const aside = event.currentTarget as HTMLElement;
+    if (file) {
+      event.preventDefault();
+      select(null);
+    } else if (getComputedStyle(aside).position === "absolute") {
+      event.preventDefault();
+      togglePane(view.panel);
+      focusMessageBox(Number(aside.closest<HTMLElement>("[data-pane]")?.dataset.pane));
+    }
+  };
   const tabButton = (title: string, value: PaneTab, count = 0) => (
     <button type="button" class={`panel-tab${tab === value ? " on" : ""}`} aria-selected={tab === value} role="tab"
       onClick={() => showPaneTab(view.panel, value)}>
@@ -100,7 +117,7 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
     </button>
   );
   return (
-    <aside class={`panel sheet-screen${file || terminal ? " reading" : ""}`} aria-label="Panel">
+    <aside class={`panel sheet-screen${file || terminal ? " reading" : ""}`} aria-label="Panel" onKeyDown={escape}>
       <header class="panel-bar" role={panel ? "tablist" : undefined}>
         {panel ? tabButton("Plan", "plan") : null}
         {panel ? tabButton("Changes", "changes", files.length) : null}
