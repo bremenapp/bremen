@@ -12,14 +12,18 @@ import { requests } from "../../native/requests";
 import type { ThreadMatch } from "../../native/types";
 import { composingKey } from "../../ui/sendsOnReturn";
 
-type Action = "show" | "next" | "previous" | "selection";
+export type FindAction = "show" | "next" | "previous" | "selection";
+type Action = FindAction;
 // One find bar per thread on screen; the focused pane's answers. A pane that
 // shows a role conversation has none to answer, since find searches the Lead
-// conversation only, so the keys do nothing there rather than reach the other pane.
-const handlers = new Set<{ focused: () => boolean; act: (action: Action) => void }>();
+// conversation only, so the keys do nothing there rather than reach the other
+// pane. A terminal that has the keyboard answers before its pane's thread.
+export interface Finder { focused: () => boolean; keyboard?: () => boolean; act: (action: Action) => void }
+export const finders = new Set<Finder>();
 // The shell's Find items arrive here.
 export function find(action: Action): void {
-  [...handlers].find((h) => h.focused())?.act(action);
+  const all = [...finders];
+  (all.find((h) => h.keyboard?.()) ?? all.find((h) => h.focused()))?.act(action);
 }
 
 // Product decision: while find is open, a thread whose saved items change is
@@ -247,9 +251,9 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
       }
       step(action === "previous" ? -1 : 1);
     } };
-    handlers.add(entry);
+    finders.add(entry);
     return () => {
-      handlers.delete(entry);
+      finders.delete(entry);
       matches.clear();
     };
   }, [shown]);

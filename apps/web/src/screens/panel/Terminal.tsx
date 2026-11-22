@@ -5,6 +5,7 @@
 // soon after start or when a terminal opens first. Its small stylesheet stays
 // in the page's own.
 import type { Terminal, ITheme } from "@xterm/xterm";
+import type { SearchAddon, ISearchOptions } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { TaskView } from "../../app/taskView";
@@ -12,12 +13,34 @@ import { useStore } from "../../app/store";
 import { TerminalLink } from "../../app/terminal";
 import type { TerminalState } from "../../native/types";
 import { Button, CopyButton } from "../../ui/common";
+import { composingKey } from "../../ui/sendsOnReturn";
+import { finders, type FindAction } from "../thread/FindBar";
 
-let xterm: Promise<[typeof import("@xterm/xterm"), typeof import("@xterm/addon-fit")]> | null = null;
+let xterm: Promise<[typeof import("@xterm/xterm"), typeof import("@xterm/addon-fit"), typeof import("@xterm/addon-search")]> | null = null;
 function loadXterm() {
   // A failed load is tried again next time.
-  xterm ??= Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit")]).catch((error) => { xterm = null; throw error; });
+  xterm ??= Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit"), import("@xterm/addon-search")])
+    .catch((error) => { xterm = null; throw error; });
   return xterm;
+}
+
+// Matches take the conversation find's brass at the strengths screens.css
+// gives ::highlight(find) and (find-now), mixed into the sheet, since xterm
+// wants #RRGGBB.
+function mix(a: string, b: string, amount: number): string {
+  const channel = (hex: string, at: number) => parseInt(hex.slice(1 + at * 2, 3 + at * 2), 16);
+  return "#" + [0, 1, 2].map((at) => Math.round(channel(a, at) * amount + channel(b, at) * (1 - amount)).toString(16).padStart(2, "0")).join("");
+}
+function searchOptions(): ISearchOptions {
+  const root = getComputedStyle(document.documentElement);
+  const sheet = root.getPropertyValue("--sheet").trim();
+  const brass = root.getPropertyValue("--turn").trim();
+  return {
+    decorations: {
+      matchBackground: mix(brass, sheet, 0.28), activeMatchBackground: mix(brass, sheet, 0.75),
+      matchOverviewRuler: brass, activeMatchColorOverviewRuler: brass,
+    },
+  };
 }
 
 // Product decision: xterm.js loads two seconds after the page starts, off the
@@ -76,6 +99,45 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
   const link = useRef<TerminalLink | null>(null);
   const [state, setState] = useState<TerminalState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const pane = useRef<HTMLElement>(null);
+  const searcher = useRef<{ term: Terminal; search: SearchAddon } | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const [finding, setFinding] = useState(false);
+  const [query, setQuery] = useState("");
+  const [count, setCount] = useState({ current: -1, total: 0 });
+  const look = (text: string, step: 1 | -1, incremental = false) => {
+    const found = searcher.current;
+    if (!found) return;
+    if (!text) { found.search.clearDecorations(); setCount({ current: -1, total: 0 }); return; }
+    const options = { ...searchOptions(), incremental };
+    if (step > 0) found.search.findNext(text, options); else found.search.findPrevious(text, options);
+  };
+  const closeFind = () => {
+    searcher.current?.search.clearDecorations();
+    setFinding(false);
+    searcher.current?.term.focus();
+  };
+  // Edit › Find while the keyboard is in this terminal searches its screen and
+  // scrollback instead of the conversation.
+  const finder = useRef<(action: FindAction) => void>(() => {});
+  finder.current = (action) => {
+    if (action === "selection") {
+      const selected = searcher.current?.term.getSelection().trim();
+      if (selected) { setQuery(selected); look(selected, 1); }
+      action = "show";
+    }
+    if (action === "show" || !finding) {
+      setFinding(true);
+      requestAnimationFrame(() => { field.current?.focus(); field.current?.select(); });
+      return;
+    }
+    look(query, action === "previous" ? -1 : 1);
+  };
+  useEffect(() => {
+    const entry = { focused: () => false, keyboard: () => pane.current?.contains(document.activeElement) === true, act: (action: FindAction) => finder.current(action) };
+    finders.add(entry);
+    return () => void finders.delete(entry);
+  }, []);
   useEffect(() => {
     const element = host.current;
     const session = current.current;
@@ -87,7 +149,7 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
     void (async () => {
       const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
       // xterm measures its cell once, so the font must be ready first.
-      const [[{ Terminal }, { FitAddon }]] = await Promise.all([loadXterm(), document.fonts.load(`12px ${mono}`).catch(() => [])]);
+      const [[{ Terminal }, { FitAddon }, { SearchAddon }]] = await Promise.all([loadXterm(), document.fonts.load(`12px ${mono}`).catch(() => [])]);
       if (gone) return;
       term = new Terminal({
         // Shell prompts draw their icons from a Nerd Font. The user's own one
@@ -100,9 +162,16 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
         minimumContrastRatio: 4.5,
         scrollback: 5000,
         theme: theme(),
+        // The search addon lights its matches through xterm's decoration API,
+        // which xterm still marks proposed.
+        allowProposedApi: true,
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
+      const search = new SearchAddon();
+      term.loadAddon(search);
+      search.onDidChangeResults(({ resultIndex, resultCount }) => setCount({ current: resultIndex, total: resultCount }));
+      searcher.current = { term, search };
       term.open(element);
       fit.fit();
       const shown = term;
@@ -135,6 +204,7 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
       link.current = null;
       observer?.disconnect();
       dark?.removeEventListener("change", repaint);
+      searcher.current = null;
       term?.dispose();
     };
   }, [task, has]);
@@ -143,7 +213,27 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
   }, [session]);
   const ended = state !== null && !state.running;
   return (
-    <section class={`terminal-pane${below ? " below" : ""}`} aria-label="Terminal">
+    <section class={`terminal-pane${below ? " below" : ""}`} aria-label="Terminal" ref={pane}>
+      {finding ? (
+        <div class="find-bar" role="search">
+          <input
+            ref={field}
+            type="search"
+            placeholder="Find in terminal"
+            spellcheck={false}
+            value={query}
+            onInput={(event) => { setQuery(event.currentTarget.value); look(event.currentTarget.value, 1, true); }}
+            onKeyDown={(event) => {
+              if (composingKey(event)) return;
+              if (event.key === "Enter") { event.preventDefault(); look(query, event.shiftKey ? -1 : 1); }
+              else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeFind(); }
+            }}
+          />
+          <span class="find-count" role="status">
+            {query ? (count.total ? `${count.current >= 0 ? `${count.current + 1} of ` : ""}${count.total}` : "No results") : ""}
+          </span>
+        </div>
+      ) : null}
       <div class="terminal-screen" ref={host} />
       {ended || error !== null ? (
         <div class="terminal-note">
