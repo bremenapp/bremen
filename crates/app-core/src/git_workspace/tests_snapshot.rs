@@ -1365,3 +1365,62 @@ fn start_snapshot_waits_for_a_git_read_on_another_thread() {
     commit(&start);
     finish(&mut p, &a);
 }
+
+fn changed(p: &Project, task: &Task, attempt: i64) -> Vec<String> {
+    let mut names: Vec<_> = p
+        .store
+        .attempt_diff(task.id, attempt)
+        .unwrap()
+        .files
+        .into_iter()
+        .map(|f| f.display_path)
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_kept_snapshot_index_still_sees_every_change_and_leaves_with_the_checkout() {
+    let mut p = Project::new();
+    let task = p.create();
+    let path = task.workspace.join("tracked.txt");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let set_time = |time| {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    // An old time keeps the entry out of Git's racily clean window.
+    set_time(old);
+    let first = start(&mut p, &task, true);
+    let index = super::workspace_snapshot::snapshot_index(&p.store.path, &task.workspace).unwrap();
+    assert!(index.exists());
+    // Same size and modification time: only the content and ctime change.
+    let size = fs::metadata(&path).unwrap().len() as usize;
+    fs::write(&path, "x".repeat(size)).unwrap();
+    set_time(old);
+    fs::write(task.workspace.join("new.txt"), "new\n").unwrap();
+    finish(&mut p, &first);
+    assert_eq!(changed(&p, &task, first.id), ["new.txt", "tracked.txt"]);
+    // Git's stat cache cannot see an attribute change; it starts a new index.
+    let rules = fs::read(super::workspace_snapshot::rules_path(&index)).unwrap();
+    fs::write(task.workspace.join(".gitattributes"), "*.txt text\n").unwrap();
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let second = start(&mut p, &task, true);
+    assert_ne!(
+        fs::read(super::workspace_snapshot::rules_path(&index)).unwrap(),
+        rules
+    );
+    fs::remove_file(task.workspace.join("new.txt")).unwrap();
+    finish(&mut p, &second);
+    assert_eq!(changed(&p, &task, second.id), ["new.txt"]);
+    git(&p, &task, &["add", "-A"]);
+    git(&p, &task, &["commit", "-qm", "task change"]);
+    assert!(p.store.retire_git_workspace(task.id).unwrap());
+    assert!(!index.exists());
+}

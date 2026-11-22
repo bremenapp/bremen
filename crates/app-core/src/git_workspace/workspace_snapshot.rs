@@ -3,7 +3,8 @@
 //! cleanup.
 use super::workspace::{
     args, diff_trees, entry, git, identity, load, metadata, oid, outside_checkout, paths, relative,
-    source_repository_present, tree, validate, without_filters, GitFiles, Lock,
+    source_repository_present, validate, validate_link, without_filters, GitFiles, Lock,
+    PreviewPaths, METADATA_LIMIT,
 };
 use crate::{
     store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
@@ -11,9 +12,11 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// A pending restore checkpoint is the restore lease. It survives host death and keeps
@@ -54,18 +57,265 @@ fn put(db: &Connection, checkpoint: &Checkpoint) -> Result<()> {
     Ok(())
 }
 
-/// Reuse preview staging with an empty baseline and the repository's object
-/// store. Only the private index and the new hidden ref are changed. The parent
-/// commit records HEAD at capture time without moving it or the task branch.
-fn capture(lock: &Lock, workspace: &GitWorkspace, reference: &str) -> Result<String> {
+/// Bremen's own index for one worktree's snapshots. A fresh index made Git
+/// hash every file of the worktree twice per writing call; kept between
+/// captures, it lets Git rehash only files whose stat data changed. It lives
+/// in the app's data, outside every folder a role may write, so its stat
+/// cache is trusted where the worktree's real index is not. Git smudges
+/// racily clean entries when it writes an index and ctime is checked, with
+/// files changed since the last capture began hashed again, so a rewrite that
+/// restores a file's times is still rehashed.
+pub(super) fn snapshot_index(database: &Path, directory: &Path) -> Result<PathBuf> {
+    Ok(database.with_extension("snapshot-indexes").join(
+        directory
+            .file_name()
+            .context("Invalid managed worktree path")?,
+    ))
+}
+
+/// The hashing rules the kept index was built under, beside it.
+pub(super) fn rules_path(index: &Path) -> PathBuf {
+    let mut path = index.as_os_str().to_owned();
+    path.push(".rules");
+    PathBuf::from(path)
+}
+
+/// What decides how Git hashes a file and that its stat cache cannot see:
+/// the repository's configuration, attribute files and Git's version. A
+/// change starts a new snapshot index.
+fn hashing_rules(
+    lock: &Lock,
+    root: &Path,
+    selected: &BTreeSet<PathBuf>,
+    overrides: &[OsString],
+) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut values = overrides.to_vec();
+    values.extend(args(&["config", "--list", "-z"]));
+    let config = git(lock, root, true, &values, None, None, METADATA_LIMIT)?;
+    ensure!(
+        config.total <= METADATA_LIMIT as u64,
+        "Git configuration exceeds the supported size"
+    );
+    hash.update(&config.bytes);
+    hash.update(metadata(lock, root, true, &["--version"])?);
+    let info = metadata(
+        lock,
+        root,
+        true,
+        &["rev-parse", "--git-path", "info/attributes"],
+    )?;
+    let mut files = vec![root.join(std::str::from_utf8(&info)?.trim_end_matches('\n'))];
+    for setting in config.bytes.split(|b| *b == 0) {
+        if let Some(path) = setting.strip_prefix(b"core.attributesfile\n") {
+            files.push(PathBuf::from(std::str::from_utf8(path)?));
+        }
+    }
+    files.extend(
+        selected
+            .iter()
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name == ".gitattributes")
+            })
+            .map(|path| root.join(path)),
+    );
+    for file in files {
+        hash.update(file.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        // Git reads only regular attribute files.
+        match fs::symlink_metadata(&file) {
+            Ok(info) if info.is_file() => {
+                let bytes = fs::read(&file)?;
+                hash.update(bytes.len().to_le_bytes());
+                hash.update(bytes);
+            }
+            Ok(_) => hash.update(b"other"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hash.update(b"missing"),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// The snapshot tree from the worktree's kept index. Entries the real index
+/// records with another mode are seeded from it first, as a fresh capture
+/// seeds every entry, so `core.fileMode=false` keeps the task's modes; other
+/// entries keep their stat cache. Paths no longer selected or present leave.
+fn kept_index_tree(
+    lock: &Lock,
+    workspace: &GitWorkspace,
+    selected: &PreviewPaths,
+    index: &Path,
+    overrides: &[OsString],
+) -> Result<String> {
+    let root = &workspace.directory;
+    let mut overrides = overrides.to_vec();
+    // Only Git's own stat comparison decides that a file is unchanged.
+    overrides.extend(args(&[
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "-c",
+        "core.trustctime=true",
+        "-c",
+        "core.checkStat=default",
+        "-c",
+        "core.splitIndex=false",
+    ]));
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let rules = hashing_rules(lock, root, &selected.selected, &overrides)?;
+    let stamp = rules_path(index);
+    // The rules, then the second the capture that wrote the index began.
+    let saved = fs::read_to_string(&stamp).unwrap_or_default();
+    let since = match saved.split_once('\n') {
+        Some((saved, since)) if saved == rules => since.parse::<i64>().ok(),
+        _ => {
+            remove_kept_index(index)?;
+            None
+        }
+    };
+    fs::create_dir_all(index.parent().context("Invalid snapshot index path")?)?;
+    let files = Some(GitFiles {
+        index,
+        objects: None,
+    });
+    let run = |command: &[&str], input: Option<&[u8]>, limit: usize| {
+        let mut values = overrides.clone();
+        values.extend(args(command));
+        let out = git(lock, root, true, &values, input, files, limit)?;
+        ensure!(
+            out.total <= limit as u64,
+            "Git output exceeds the supported size"
+        );
+        Ok::<_, anyhow::Error>(out.bytes)
+    };
+    if !index.exists() {
+        run(&["read-tree", "--empty"], None, 1024)?;
+    }
+    let modes = |entries: &[u8]| -> Result<BTreeMap<PathBuf, (String, Vec<u8>)>> {
+        let mut modes = BTreeMap::new();
+        for entry in entries.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let split = entry
+                .iter()
+                .position(|b| *b == b'\t')
+                .context("invalid Git index entry")?;
+            let header = std::str::from_utf8(&entry[..split])?;
+            let mode = header.split(' ').next().unwrap_or_default().to_owned();
+            modes.insert(relative(&entry[split + 1..])?, (mode, entry.to_vec()));
+        }
+        Ok(modes)
+    };
+    let kept = modes(&run(&["ls-files", "--stage", "-z"], None, METADATA_LIMIT)?)?;
+    let real = modes(&selected.index_entries)?;
+    let mut seeds = Vec::new();
+    let mut records = Vec::new();
+    let mut present = BTreeSet::new();
+    for relative in &selected.selected {
+        let Some((path, meta)) = entry(root, relative)? else {
+            continue;
+        };
+        ensure!(
+            meta.is_file() || meta.file_type().is_symlink(),
+            "unsupported Git workspace entry: {}",
+            relative.display()
+        );
+        if meta.file_type().is_symlink() {
+            validate_link(root, relative, &path)?;
+        }
+        present.insert(relative);
+        records.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+        records.push(0);
+        let kept_entry = kept.get(relative);
+        let kept_mode = kept_entry.map(|(mode, _)| mode);
+        match real.get(relative) {
+            Some((mode, line)) if kept_mode != Some(mode) => {
+                seeds.extend_from_slice(line);
+                seeds.push(0);
+            }
+            // A fresh capture adds an untracked file with no entry to follow.
+            None if kept_mode.is_some_and(|mode| mode != "100644") => {
+                seeds.extend_from_slice(
+                    format!("0 {}\t", "0".repeat(workspace.source_head.len())).as_bytes(),
+                );
+                seeds.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+                seeds.push(0);
+            }
+            // Git compares ctime in whole seconds, so a write in the second
+            // Git last read a file can look unchanged. A file changed since
+            // the last capture began is hashed again, without its stat data.
+            _ => {
+                if let Some((_, line)) =
+                    kept_entry.filter(|_| since.is_none_or(|since| meta.ctime() >= since))
+                {
+                    seeds.extend_from_slice(line);
+                    seeds.push(0);
+                }
+            }
+        }
+    }
+    for relative in kept.keys().filter(|path| !present.contains(path)) {
+        // A zero mode removes the entry.
+        seeds.extend_from_slice(
+            format!("0 {}\t", "0".repeat(workspace.source_head.len())).as_bytes(),
+        );
+        seeds.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+        seeds.push(0);
+    }
+    if !seeds.is_empty() {
+        run(
+            &["update-index", "--add", "--replace", "-z", "--index-info"],
+            Some(&seeds),
+            1024,
+        )?;
+    }
+    if !records.is_empty() {
+        run(
+            &[
+                "add",
+                "--force",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            Some(&records),
+            1024,
+        )?;
+    }
+    let tree = oid(&run(&["write-tree"], None, 1024)?)?;
+    fs::write(&stamp, format!("{rules}\n{started}"))?;
+    Ok(tree)
+}
+
+pub(super) fn remove_kept_index(index: &Path) -> Result<()> {
+    for file in [index.to_path_buf(), rules_path(index)] {
+        match fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Stage the worktree in its kept snapshot index with the repository's
+/// object store. Only that index and the new hidden ref are changed. The
+/// parent commit records HEAD at capture time without moving it or the task
+/// branch. A failed capture drops the kept index, so the next one starts fresh.
+fn capture(
+    lock: &Lock,
+    database: &Path,
+    workspace: &GitWorkspace,
+    reference: &str,
+) -> Result<String> {
     validate(workspace)?;
     ensure!(!workspace.retired, "Restore the managed worktree first");
     let root = &workspace.directory;
     let head = oid(&metadata(lock, root, true, &["rev-parse", "HEAD"])?)?;
     #[cfg(test)]
     super::tests::snapshots::during_capture();
-    let mut selected = paths(lock, root, true)?;
-    selected.include_baseline = false;
+    let selected = paths(lock, root, true)?;
     let temporary = tempfile::Builder::new().prefix("snapshot-").tempdir()?;
     // SQLite may reuse an id after a rolled-back transaction. An orphaned ref
     // must remain recoverable without blocking or replacing a later boundary.
@@ -78,14 +328,11 @@ fn capture(lock: &Lock, workspace: &GitWorkspace, reference: &str) -> Result<Str
             .context("Invalid snapshot reference")?
     );
     let overrides = without_filters(lock, root, true)?;
-    let snapshot_tree = tree(
-        lock,
-        workspace,
-        selected,
-        &temporary.path().join("index"),
-        None,
-        &overrides,
-    )?;
+    let index = snapshot_index(database, root)?;
+    let snapshot_tree = kept_index_tree(lock, workspace, &selected, &index, &overrides)
+        .inspect_err(|_| {
+            let _ = remove_kept_index(&index);
+        })?;
     let commit = oid(&metadata(
         lock,
         root,
@@ -145,6 +392,7 @@ pub(crate) fn capture_attempt_snapshot(
         let lock = Lock::at_waiting(&database.with_extension("git-lock"))?;
         capture(
             &lock,
+            database,
             &workspace,
             &format!("{}attempt-{}", prefix(db, attempt.task_id)?, attempt.id),
         )
@@ -707,6 +955,7 @@ impl Store {
             let revision = store::task_workspace_revision(&self.db, &task.workspace)?;
             let backup = capture(
                 &lock,
+                &self.path,
                 &workspace,
                 &format!("{}{}", prefix(&self.db, task_id)?, saved.id),
             )?;
@@ -903,7 +1152,8 @@ mod tests {
         }
     }
 
-    /// Offline comparison on a clean Bremen checkout. Each pair observes the
+    /// Offline comparison on a clean Bremen checkout, or on the local
+    /// repository `APP_MEASURE_REPOSITORY` names. Each pair observes the
     /// same managed worktree; alternating order reduces warm-cache bias. No
     /// timing threshold: this checks snapshot stability and prints measurements.
     #[test]
@@ -911,7 +1161,10 @@ mod tests {
     fn bremen_snapshot_and_fingerprint_measurement() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let source = temporary.path().join("bremen");
-        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let repository = std::env::var_os("APP_MEASURE_REPOSITORY").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            PathBuf::from,
+        );
         let clone = Command::new("/usr/bin/git")
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -949,7 +1202,12 @@ mod tests {
             .context("Missing measurement worktree")?;
         let lock = Lock::acquire(&store)?;
         let expected = store::task_workspace_revision(&store.db, &task.workspace)?;
-        let initial = capture(&lock, &workspace, "refs/bremen/measurement/warmup")?;
+        let initial = capture(
+            &lock,
+            &store.path,
+            &workspace,
+            "refs/bremen/measurement/warmup",
+        )?;
         let expected_tree = metadata(
             &lock,
             &task.workspace,
@@ -969,6 +1227,7 @@ mod tests {
                 if snapshot {
                     let commit = capture(
                         &lock,
+                        &store.path,
                         &workspace,
                         &format!("refs/bremen/measurement/{pass}"),
                     )?;

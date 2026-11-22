@@ -809,7 +809,6 @@ pub(super) fn relative(bytes: &[u8]) -> Result<PathBuf> {
 pub(super) struct PreviewPaths {
     pub(super) selected: BTreeSet<PathBuf>,
     pub(super) index_entries: Vec<u8>,
-    pub(super) include_baseline: bool,
 }
 pub(super) fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths> {
     let entries = metadata(lock, root, own, &["ls-files", "--stage", "-z"])?;
@@ -853,7 +852,6 @@ pub(super) fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths>
     Ok(PreviewPaths {
         selected: paths,
         index_entries: entries,
-        include_baseline: true,
     })
 }
 // Index/baseline paths may now name directories or have a file or a link in
@@ -1003,14 +1001,7 @@ pub(super) fn tree(
         lock,
         root,
         true,
-        &with_overrides(&[
-            "read-tree",
-            if paths.include_baseline {
-                &workspace.source_head
-            } else {
-                "--empty"
-            },
-        ]),
+        &with_overrides(&["read-tree", &workspace.source_head]),
         None,
         files,
         1024,
@@ -2366,6 +2357,11 @@ impl Store {
         mut worktree: GitWorktree,
         tip: Option<String>,
     ) -> Result<bool> {
+        // The kept snapshot index belonged to the checkout that is gone.
+        super::workspace_snapshot::remove_kept_index(&super::workspace_snapshot::snapshot_index(
+            &self.path,
+            &value.directory,
+        )?)?;
         worktree.retired_commit = tip;
         value.worktree = Some(worktree);
         value.retired = true;

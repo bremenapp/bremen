@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MANAGED_PATHS: [&str; 13] = [
+const MANAGED_PATHS: [&str; 14] = [
     "settings.json",
     "diagnostics.log",
     "diagnostics.log.1",
@@ -21,6 +21,7 @@ const MANAGED_PATHS: [&str; 13] = [
     "tasks.sqlite-shm",
     "tasks.sqlite.gemini",
     "tasks.workspaces",
+    "tasks.snapshot-indexes",
     "tasks.git-lock",
     "tasks.process-locks",
     "chats",
