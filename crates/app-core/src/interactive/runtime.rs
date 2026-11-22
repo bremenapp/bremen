@@ -1,12 +1,14 @@
 //! The task runtime, one per database. It holds each task's worker and user
-//! terminal. Deletion or shutdown closes terminals along with workers and
-//! reports any failure.
+//! terminal, and stops CLI groups a crashed run left. Deletion or shutdown
+//! closes terminals along with workers and reports any failure.
 use super::{
     ensure, flow, Arc, Context, Execution, ModelId, Mutex, Path, Policy, ProcessOwner, Result,
     RuntimeConfig, RuntimeSettings, Shared, State, Store, TaskController,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::PoisonError;
+use std::thread::JoinHandle;
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +26,7 @@ pub struct TaskRuntime {
     config: Arc<RuntimeSettings>,
     pub(super) tasks: HashMap<i64, Task>,
     terminals: HashMap<i64, crate::terminal::Terminal>,
+    left_running: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     closed: bool,
 }
 
@@ -276,8 +279,48 @@ impl TaskRuntime {
             config: Arc::new(RuntimeSettings::new(config)),
             tasks: HashMap::new(),
             terminals: HashMap::new(),
+            left_running: None,
             closed: false,
         })
+    }
+
+    /// Stop, in the background, the CLI process groups a crash or forced quit
+    /// left running, so they do not keep spending the user's subscription.
+    /// Call once at app launch, before any task runs. Only processes whose
+    /// recorded PID and start time still match are signalled. Each stop then
+    /// scans the workspace as the user's recovery does: a clean scan releases
+    /// it, and anything left still needs the user's confirmation. The task
+    /// notes that the app restarted. Shutdown skips tasks not yet started;
+    /// they keep their lease and are stopped at the next launch.
+    pub fn stop_left_running(&mut self) -> Result<()> {
+        ensure!(!self.closed, "The app runtime has shut down");
+        let tasks = super::recovery::owned_tasks(&self.store)?;
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        let path = self.store.path.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let worker = std::thread::Builder::new()
+            .name("app-restart-cleanup".into())
+            .spawn(move || {
+                if let Err(error) = super::recovery::stop_left_running(&path, &tasks, &stop) {
+                    crate::diagnostic!(
+                        "process",
+                        "stopping groups left by the previous app run failed: {error:#}"
+                    );
+                }
+            })?;
+        self.left_running = Some((cancel, worker));
+        Ok(())
+    }
+
+    /// Wait for `stop_left_running` to finish every task.
+    #[cfg(test)]
+    pub(super) fn finish_left_running(&mut self) {
+        if let Some((_, worker)) = self.left_running.take() {
+            worker.join().expect("the launch cleanup does not panic");
+        }
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -502,6 +545,12 @@ impl TaskRuntime {
                 if worker.join().is_err() {
                     errors.push(format!("The worker for task {task_id} exited unexpectedly"));
                 }
+            }
+        }
+        if let Some((cancel, cleanup)) = self.left_running.take() {
+            cancel.store(true, Ordering::Relaxed);
+            if cleanup.join().is_err() {
+                errors.push("Stopping groups left by the previous app run panicked".into());
             }
         }
         ensure!(errors.is_empty(), "{}", errors.join("\n"));

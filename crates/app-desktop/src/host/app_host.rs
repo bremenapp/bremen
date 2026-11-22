@@ -614,6 +614,10 @@ impl AppHost {
             super::quota_settings::save_connection(&settings_directory, policy, client, catalog)
         }))?;
         runtime.attach_metadata_store(&mut store);
+        // Stop CLI groups a crash or forced quit left running.
+        if let Err(error) = runtime.stop_left_running() {
+            eprintln!("Could not stop CLI processes left by the previous run: {error:#}");
+        }
         let changes = store.observe_changes(crate::bridge::store_changed);
         let maintenance = Some(crate::storage::Maintenance::start(
             directory.clone(),
