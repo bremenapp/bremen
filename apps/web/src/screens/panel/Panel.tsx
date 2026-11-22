@@ -6,6 +6,7 @@ import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, counted, dirname } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
+import { callByEntry, sameCall, type RoleCallEntry } from "../../app/directChat";
 import { useCanAct } from "../paneHooks";
 import { showPaneTab, toggleTerminal, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
@@ -24,9 +25,11 @@ import { CommentCard, CommentEditor } from "../../ui/Comments";
 import { RoleTile } from "../../ui/RoleTile";
 import { Segments } from "../../ui/Segments";
 import { Caught } from "../../ui/Caught";
-import { Button, Copyable, CopyButton, Glyph, Icon, Spinner } from "../../ui/common";
+import { Button, Copyable, CopyButton, Glyph, Icon, IconAction, Spinner } from "../../ui/common";
 import { showMenu } from "../../ui/menu";
 import { RecordPanel } from "./Record";
+import { Composer } from "../Composer";
+import { RoleConversation } from "../thread/RoleConversation";
 import { TerminalView } from "./Terminal";
 import { focusMessageBox } from "../../ui/dropTarget";
 import { tipped } from "../../ui/tips";
@@ -70,6 +73,9 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
     return undefined;
   }, [file, task, baseline, baseBranch]);
   const chosen = useStore(view.panel, (p) => p.tab);
+  const role = useStore(view.panel, (p) => p.role);
+  // Thread updates stream in; redraw only when the open call itself changes.
+  const call = useStore(view.store, () => (role === null ? null : callByEntry(view, role)), sameCall);
   // An open file shows Changes.
   const tab = file ? "changes" : chosen;
   const open = file && "path" in file ? files.find((f) => f.display_path === file.path) : undefined;
@@ -78,6 +84,8 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
     body = <PlanPanel view={view} />;
   } else if (tab === "record") {
     body = <RecordPanel view={view} select={select} />;
+  } else if (tab === "role" && role !== null) {
+    body = <RoleTab view={view} entry={role} call={call} select={select} />;
   } else if (file && "call" in file) {
     // The call patch is historical; a live workspace preview could show later edits.
     body = <FileDiff file={file.call} root={null} context="Call changes" back={() => select(null)}
@@ -109,31 +117,58 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
       focusMessageBox(Number(aside.closest<HTMLElement>("[data-pane]")?.dataset.pane));
     }
   };
-  const tabButton = (title: string, value: PaneTab, count = 0) => (
+  const tabButton = (title: string, value: PaneTab, count = 0, leading?: ComponentChildren) => (
     <button type="button" class={`panel-tab${tab === value ? " on" : ""}`} aria-selected={tab === value} role="tab"
       onClick={() => showPaneTab(view.panel, value)}>
+      {leading}
       <span>{title}</span>
       {count > 0 ? <span class="panel-tab-count">{count}</span> : null}
     </button>
   );
   return (
-    <aside class={`panel sheet-screen${file || terminal ? " reading" : ""}`} aria-label="Panel" onKeyDown={escape}>
+    <aside class={`panel sheet-screen${file || terminal || tab === "role" ? " reading" : ""}`} aria-label="Panel" onKeyDown={escape}>
       <header class="panel-bar" role={panel ? "tablist" : undefined}>
         {panel ? tabButton("Plan", "plan") : null}
         {panel ? tabButton("Changes", "changes", files.length) : null}
         {panel ? tabButton("Record", "record") : null}
+        {panel && role !== null ? (
+          <span class="role-tab">
+            {tabButton(call?.role ?? "Role", "role", 0, call ? <RoleTile symbol={call.symbol} size={16} /> : null)}
+            <IconAction icon="xmark" title={`Close ${call?.role ?? "role"} conversation`} onClick={() => view.closeRole()} />
+          </span>
+        ) : null}
         <span class="spacer" />
         <ColumnButtons column={view.panel} panel={panel} terminal={terminal} bare={bare} />
       </header>
       {panel ? (
         <div class={`panel-part${terminal ? " above" : ""}`}>
           {/* The tabs and column buttons stay usable when a tab fails to draw. */}
-          <Caught key={`${tab}:${shownPath(file)}`} title="Couldn't show the panel">{body}</Caught>
-          {tab !== "record" ? <ReviewBar view={view} /> : null}
+          <Caught key={`${tab}:${tab === "role" ? role : shownPath(file)}`} title="Couldn't show the panel">{body}</Caught>
+          {tab !== "record" && tab !== "role" ? <ReviewBar view={view} /> : null}
         </div>
       ) : null}
       {terminal ? <Caught title="Couldn't show the terminal"><TerminalView view={view} below={panel} /></Caught> : null}
     </aside>
+  );
+}
+
+// A role's conversation and, once its call is found, a box that writes to it.
+// Its changed files open in Changes, and the tab stays to come back to.
+function RoleTab({ view, entry, call, select }: {
+  view: TaskView; entry: string; call: RoleCallEntry | null; select: (file: PanelFile) => void;
+}) {
+  return (
+    <div class="panel-role">
+      <div class="thread-stack">
+        <RoleConversation task={view} entryID={entry} openFile={(file, basis) => select({ call: file, basis })}
+          back={() => view.closeRole()} reopen={(next) => view.openRole(next)} />
+      </div>
+      {call ? (
+        <div class="panel-role-bottom">
+          <Composer task={view} to={call} openCall={(next) => view.openRole(next)} back={() => view.closeRole()} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 

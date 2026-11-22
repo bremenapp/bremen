@@ -202,7 +202,6 @@
    and scroll underneath. */
 .thread-stack { position: relative; flex: 1; min-height: 0; }
 .thread { position: absolute; inset: 0; }
-.thread.covered { visibility: hidden; }
 /* The scroller fills its thread box, so its own size never depends on the rows. */
 .thread-scroll { position: absolute; inset: 0; overflow-y: auto; contain: strict; transition: opacity var(--quick) ease-out; }
 /* Product decision: rows scrolled past the edges fade out over the column's

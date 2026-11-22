@@ -24,7 +24,7 @@ import { attachedMessage } from "./thread/rows";
 import { tipped } from "../ui/tips";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
-// With a role conversation open, the box writes to that role call directly.
+// Given `to`, the box in a role's tab, it writes to that role call directly.
 export function Composer({ task, to = null, openCall, back }: {
   task: TaskView; to?: RoleCallEntry | null; openCall: (entry: string) => void; back: () => void;
 }) {
@@ -93,17 +93,20 @@ function MessageField({ task, to, openCall }: {
   const bare = useStore(model.store, (state) => model.isBare(task.id, state));
   const field = useRef<HTMLTextAreaElement>(null);
   const canAct = useCanAct(task);
-  const sendable = canAct && (s.draft.trim() !== "" || s.attachments.length > 0);
+  // The role tab's box keeps its own text and takes no attachments.
+  const draft = to ? s.roleDraft : s.draft;
+  const setDraft = (text: string) => (toNow.current ? task.setRoleDraft(text) : task.setDraft(text));
+  const sendable = canAct && (draft.trim() !== "" || (!to && s.attachments.length > 0));
   const stoppable = s.control?.can_cancel === true;
   // The Lead's suggested next message takes the placeholder's place; Tab fills
   // it in. A message to one role's call is not the Lead's to suggest.
-  const suggestion = to === null && s.draft === "" && s.control?.next_instruction ? s.control.next_instruction : null;
+  const suggestion = to === null && draft === "" && s.control?.next_instruction ? s.control.next_instruction : null;
   // @ lists the task's work folder.
-  const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, (text) => task.setDraft(text));
-  const mentionsNow = useRef(mentions);
-  mentionsNow.current = mentions;
   const toNow = useRef(to);
   toNow.current = to;
+  const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, setDraft);
+  const mentionsNow = useRef(mentions);
+  mentionsNow.current = mentions;
 
   // Return sends, Shift- or Option-Return adds a line, with a Hangul syllable
   // still being composed committed first.
@@ -111,10 +114,11 @@ function MessageField({ task, to, openCall }: {
     const element = field.current;
     if (!element) return;
     return sendsOnReturn(element, () => {
-      task.setDraft(element.value);
+      setDraft(element.value);
       const state = task.store.state;
-      if (task.canAct() && (state.draft.trim() !== "" || state.attachments.length > 0)) {
-        task.sendMessage(toNow.current?.attempt);
+      const role = toNow.current;
+      if (task.canAct() && (role ? state.roleDraft.trim() !== "" : state.draft.trim() !== "" || state.attachments.length > 0)) {
+        task.sendMessage(role?.attempt);
       }
     }, () => mentionsNow.current.open());
   }, []);
@@ -122,9 +126,9 @@ function MessageField({ task, to, openCall }: {
   // browser note or a filled suggestion. Never while the input method composes.
   useLayoutEffect(() => {
     const element = field.current;
-    if (element && element.value !== s.draft && !composing(element)) element.value = s.draft;
+    if (element && element.value !== draft && !composing(element)) element.value = draft;
     autosize(element);
-  }, [s.draft]);
+  }, [draft]);
   // Opening a task puts the cursor in the message box, not on a sidebar button.
   // The screen remounts per task.
   useEffect(() => {
@@ -149,14 +153,14 @@ function MessageField({ task, to, openCall }: {
       if (step) {
         event.preventDefault();
         recalled.current = step.at;
-        task.setDraft(step.text);
+        setDraft(step.text);
         return;
       }
     }
     // ⌘Return sends from anywhere in the text.
     if (event.key === "Enter" && event.metaKey && !composingKey(event)) {
       event.preventDefault();
-      task.setDraft(element.value);
+      setDraft(element.value);
       if (sendable) task.sendMessage(to?.attempt);
       return;
     }
@@ -174,7 +178,7 @@ function MessageField({ task, to, openCall }: {
           <span class="suggestion-text">{suggestion}</span>
           <span class="tab-key">Tab</span>
         </div>
-      ) : s.draft === "" ? (
+      ) : draft === "" ? (
         // The box names who reads the message: the Lead, the role call open
         // here, or the one role at work.
         <div class="editor-hint">{`Message ${to?.role ?? alone?.name ?? "Lead"}`}</div>
@@ -186,16 +190,16 @@ function MessageField({ task, to, openCall }: {
         aria-description={suggestion ? `Suggested: ${suggestion}. Press Tab to fill it in.` : undefined}
         onInput={(event) => {
           autosize(event.currentTarget);
-          task.setDraft(event.currentTarget.value);
+          setDraft(event.currentTarget.value);
           mentions.update();
         }}
         onKeyDown={keydown}
         onKeyUp={mentions.keyup}
         onClick={mentions.update}
         onBlur={mentions.close}
-        onPaste={(event) => pasteAttachments(event, model, task.id)}
+        onPaste={to ? undefined : (event) => pasteAttachments(event, model, task.id)}
       />
-      {mentions.pills(s.draft)}
+      {mentions.pills(draft)}
     </div>
   );
   // One button: it sends what is typed and otherwise stops what can be stopped.
@@ -211,10 +215,10 @@ function MessageField({ task, to, openCall }: {
     </Button>
   );
   return (
-    <div class="input-card message-card" data-attach="task" data-task={task.id}>
+    <div class="input-card message-card" data-attach={to ? undefined : "task"} data-task={task.id}>
       {mentions.list}
       {to ? null : <ExchangeChips task={task} openCall={openCall} />}
-      <AttachmentChips items={s.attachments} remove={(id) => task.removeAttachment(id)} />
+      {to ? null : <AttachmentChips items={s.attachments} remove={(id) => task.removeAttachment(id)} />}
       <div class="message-row bottom">
         {/* Product decision: the recipient sits inside the card, not only in the hint. */}
         {to ? (

@@ -1,6 +1,5 @@
-/* A role's conversation, in the center column. */
+/* A role's conversation, in the panel's role tab. */
 .call-column { display: flex; flex-direction: column; gap: 24px; padding-top: 29px; }
-.call-back { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 6px; margin: 0 0 -5px -6px; color: var(--quiet); font-size: 14px; }
 /* The name starts where the author names below it do: past the 28pt tile and a 12pt gap. */
 .call-head { display: flex; align-items: center; gap: 12px; }
 .call-name { flex: none; font-size: 16px; font-weight: 500; }

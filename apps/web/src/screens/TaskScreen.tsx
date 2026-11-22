@@ -1,9 +1,8 @@
-// A task: its header, the conversation or a role's, what sits under it, and
-// the right column beside it with the panel, the terminal or both. Split view
-// shows two, side by side, each with its own.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+// A task: its header, the Lead conversation, what sits under it, and the right
+// column beside it with the panel (where a role's conversation opens as a tab),
+// the terminal or both. Split view shows two, side by side, each with its own.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { citedCalls, sameCalls } from "../app/callLinks";
-import { callByEntry, sameCall } from "../app/directChat";
 import type { AppModel } from "../app/model";
 import { showPaneFile, type PanelFile } from "../app/pane";
 import { pathMatcher } from "../app/paths";
@@ -17,7 +16,6 @@ import { ErrorLine } from "../ui/messageBox";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { ColumnButtons, TaskPanel } from "./panel/Panel";
 import { Result } from "./thread/Result";
-import { RoleConversation } from "./thread/RoleConversation";
 import { Thread } from "./thread/Thread";
 import { PaneContext } from "./paneHooks";
 import { WaitSheet } from "./WaitSheet";
@@ -57,21 +55,12 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
   });
   const open = useStore(task.panel, (s) => s.open);
   const file = useStore(task.panel, (s) => s.file);
-  // The role conversation in the center column, by its thread entry. It belongs
-  // to this task: the screen remounts per task, and opening the task again
-  // goes back to the Lead conversation. It lies over the Lead conversation,
-  // which keeps the reader's place underneath.
-  const [role, setRoleEntry] = useState<string | null>(null);
-  const setRole = useCallback((entry: string | null) => {
-    setRoleEntry(entry);
-    if (entry === null) task.returnToPlace();
-  }, [task]);
   const show = (next: PanelFile) => showPaneFile(task.panel, next);
   const terminal = useStore(task.panel, (s) => s.terminal);
   const panel = open && !bare;
   const shows = panel || terminal;
   const links = usePathLinks(task, bare ? null : show);
-  const calls = useCallLinks(task, setRole);
+  const calls = useCallLinks(task);
   const screen = useRef<HTMLDivElement>(null);
   useBottomHeight(screen);
   return (
@@ -99,14 +88,10 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
                 ) : null}
               </header>
               <div class="thread-stack">
-                <Thread task={task} alone={alone} openRole={setRole} covered={role !== null}
+                <Thread task={task} alone={alone} openRole={(entry) => task.openRole(entry)}
                   result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
-                {role !== null ? (
-                  <RoleConversation task={task} entryID={role} openFile={(call, basis) => show({ call, basis })}
-                    back={() => setRole(null)} reopen={setRole} />
-                ) : null}
               </div>
-              <TaskBottom task={task} role={role} openRole={setRole} />
+              <TaskBottom task={task} />
             </div>
             {shows ? (
               <TaskPanel view={task} file={panel ? file : null} select={(next) => task.panel.set({ file: next })}
@@ -133,17 +118,11 @@ function useBottomHeight(screen: { current: HTMLDivElement | null }) {
 }
 
 // Give the waiting sheet room to grow before the thread takes the rest.
-// With a role conversation open, the box writes to that role; the Lead's
-// question waits in the Lead's conversation, but an approval comes first.
-// A Lead reply without choices keeps the composer.
-function TaskBottom({ task, role, openRole }: {
-  task: TaskView; role: string | null; openRole: (entry: string | null) => void;
-}) {
+// The box under the Lead conversation writes to the Lead; a role's box is in
+// its tab. A Lead reply without choices keeps the composer.
+function TaskBottom({ task }: { task: TaskView }) {
   const model = task.app;
-  // Thread updates stream in; redraw only when the open call itself changes.
-  const to = useStore(task.store, () => (role === null ? null : callByEntry(task, role)), sameCall);
-  const strip = role === null;
-  const waits = useStore(task.store, (s) => task.asksInSheet(s) && (to === null || s.control?.pending != null));
+  const waits = useStore(task.store, (s) => task.asksInSheet(s));
   const limitWaiting = useStore(task.store, (s) => s.control?.limit_question?.waiting === true);
   // The task's own failures sit under it; the app's sit under the focused pane.
   const focused = useStore(model.store, (s) => model.focused(s) === task);
@@ -152,11 +131,11 @@ function TaskBottom({ task, role, openRole }: {
       <div class="task-bottom-column">
         <ErrorLine model={task} />
         {focused ? <ErrorLine model={model} /> : null}
-        {strip && !waits ? <ServerStrip task={task} /> : null}
+        {waits ? null : <ServerStrip task={task} />}
         <LeadStopRow task={task} />
         {waits && !limitWaiting ? <WaitSheet task={task} /> : (
           <>
-            <Composer task={task} to={to} openCall={openRole} back={() => openRole(null)} />
+            <Composer task={task} openCall={(entry) => task.openRole(entry)} back={() => task.closeRole()} />
             <UsageStrip task={task} />
           </>
         )}
@@ -168,12 +147,12 @@ function TaskBottom({ task, role, openRole }: {
 // A role call the Lead cites opens its conversation in this pane, after the
 // items around it load when it is not loaded. The links are set again only
 // when the loaded calls change, not on every refresh.
-function useCallLinks(task: TaskView, openRole: (entry: string) => void): Store<{ links: CallLinks | null }> {
+function useCallLinks(task: TaskView): Store<{ links: CallLinks | null }> {
   const links = useMemo(() => new Store<{ links: CallLinks | null }>({ links: null }), []);
   useEffect(() => {
     let version = -1;
     const open = (attempt: number) => void task.callEntry(attempt).then((entry) => {
-      if (entry !== null) openRole(entry);
+      if (entry !== null) task.openRole(entry);
     });
     const publish = () => {
       if (task.store.state.threadVersion === version) return;

@@ -18,7 +18,7 @@ import {
   answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
-import { newPanel, type Panel, type PanelState } from "./pane";
+import { closePaneRole, newPanel, showPaneRole, type Panel, type PanelState } from "./pane";
 import { sameJSON, Store } from "./store";
 import { appliedRewind, FOLLOWING, ThreadStore, type ReadingPlace } from "./thread";
 
@@ -55,6 +55,8 @@ export interface TaskState {
   readonly taskPlan: TaskPlanData | null;
   readonly draft: string;
   readonly attachments: readonly TaskAttachment[];
+  // The role tab's own box: text only, kept while the pane shows the task.
+  readonly roleDraft: string;
   readonly chatSettings: ChatSettingsReply | null;
   readonly servers: TaskServersReply["servers"];
 }
@@ -103,7 +105,6 @@ export class TaskView {
   // Where the reader is in the Lead conversation, as the thread reads it, and
   // the place to go back to when a cited call replaced its items.
   readPlace: () => ReadingPlace = () => FOLLOWING;
-  private returnTo: ReadingPlace | null = null;
 
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
     this.panel = newPanel(panel, app.terminalShown(id));
@@ -113,7 +114,7 @@ export class TaskView {
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, taskPlan: null,
-      draft: app.savedDraft(id), attachments: app.savedAttachments(id), chatSettings: null, servers: [],
+      draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", chatSettings: null, servers: [],
     });
   }
   private get s(): TaskState {
@@ -586,9 +587,8 @@ export class TaskView {
   }
   // The thread entry of a role call the Lead cites, loading the items around
   // it first when it is not loaded. Null when the id names no role call of
-  // this task, or when the task changed while the call was on its way.
-  // The reader's place is taken before the items change, so going back from
-  // the call can return to it.
+  // this task, or when the task changed while the call was on its way; then
+  // the Lead conversation goes back to the place read before the items changed.
   callEntry(attempt: number): Promise<string | null> {
     const loaded = citedCalls(this.thread.items).get(attempt);
     if (loaded) return Promise.resolve(loaded.entry);
@@ -603,19 +603,23 @@ export class TaskView {
       },
     ).then((shown) => {
       if (!shown) return null;
-      this.returnTo ??= place;
       const entry = citedCalls(this.thread.items).get(attempt)?.entry ?? null;
-      // The items changed but hold no such call: the reader goes back at once.
-      if (entry === null) this.returnToPlace();
+      if (entry === null) this.restorePlace(place);
       return entry;
     });
   }
-  // Back from a role conversation: the Lead conversation shows where the
-  // reader left it, loading those items again when a cited call replaced them.
-  returnToPlace(): void {
-    const place = this.returnTo;
-    this.returnTo = null;
-    if (!place) return;
+  // A role conversation, by its thread entry, opens as the panel's role tab.
+  // The tab's box is for one call: text typed for another does not carry over.
+  openRole(entry: string): void {
+    if (this.panel.state.role !== entry) this.set({ roleDraft: "" });
+    showPaneRole(this.panel, entry);
+  }
+  // Closing it leaves the Lead conversation where the reader has it.
+  closeRole(): void {
+    closePaneRole(this.panel);
+  }
+  // The Lead conversation shows a place again, loading its items when they left.
+  private restorePlace(place: ReadingPlace): void {
     if (place.following) return void this.latest();
     const put = () => {
       this.thread.returnTo = place;
@@ -772,8 +776,16 @@ export class TaskView {
     this.set({ draft: text });
     this.app.rememberDraft(this.id, text);
   }
-  // `to` is the role call the message goes to directly; none is the Lead.
+  setRoleDraft(text: string): void {
+    this.set({ roleDraft: text });
+  }
+  // `to` is the role call the message goes to directly, from the role tab's
+  // box; none is the Lead, from the box under the Lead conversation.
   sendMessage(to?: number): void {
+    if (to !== undefined) {
+      const text = this.s.roleDraft;
+      return this.send(text, undefined, () => { if (this.s.roleDraft === text) this.set({ roleDraft: "" }); }, to);
+    }
     const { draft, attachments } = this.s;
     if (attachments.length === 0) return this.send(draft, draft, undefined, to);
     const epoch = this.generation;
@@ -819,9 +831,10 @@ export class TaskView {
         this.finished();
         this.app.messageDelivered(this.id);
         sent?.();
+        // A message to a role came from the role tab's box, not the Lead's.
         const draftText = composedDraft ?? text;
-        this.app.clearDraft(this.id, draftText, composedDraft !== undefined);
-        if (!this.closed && this.s.draft === draftText) {
+        if (to === undefined) this.app.clearDraft(this.id, draftText, composedDraft !== undefined);
+        if (to === undefined && !this.closed && this.s.draft === draftText) {
           this.set({ draft: "" });
           if (composedDraft !== undefined) this.set({ attachments: [] });
         }

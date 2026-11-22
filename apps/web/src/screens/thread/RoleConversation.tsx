@@ -1,7 +1,7 @@
-// A role's conversation in the center column: the Lead's instructions, what the
-// role did, what it said, and the user's direct conversation with it. The
+// A role's conversation in the panel's role tab: the Lead's instructions, what
+// the role did, what it said, and the user's direct conversation with it. The
 // message box under it writes to this role call. A file the call changed
-// opens in the right panel, as the task's own changed files do.
+// opens in the panel's Changes, as the task's own changed files do.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
@@ -23,7 +23,7 @@ import { ThreadScroll } from "./scroll";
 import { tipped } from "../../ui/tips";
 
 // A call whose entry leaves the loaded items is found again by its attempt,
-// loading the items around it; one that no longer exists goes back to the Lead.
+// loading the items around it; one that no longer exists closes its tab.
 export function RoleConversation({ task, entryID, openFile, back, reopen }: {
   task: TaskView; entryID: string; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
   reopen: (entry: string) => void;
@@ -46,23 +46,8 @@ export function RoleConversation({ task, entryID, openFile, back, reopen }: {
     });
     return () => { current = false; };
   }, [missing, entryID]);
-  if (missing) {
-    return (
-      <div class="thread">
-        <div class="thread-scroll"><div class="thread-column call-column"><BackToLead back={back} /></div></div>
-      </div>
-    );
-  }
+  if (missing) return <div class="thread" />;
   return <Conversation task={task} branch={branch} render={entry.render} openFile={openFile} back={back} />;
-}
-
-function BackToLead({ back }: { back: () => void }) {
-  return (
-    <Button tactile="ghost" class="call-back" onClick={back} aria-label="Back to Lead">
-      <Icon name="chevronLeft" size={9} />
-      <span>Lead</span>
-    </Button>
-  );
 }
 
 function Conversation({ task, branch, render, openFile, back }: {
@@ -105,7 +90,6 @@ function Conversation({ task, branch, render, openFile, back }: {
     <div class="thread">
       <div ref={scroller} class="thread-scroll" onScroll={(event) => view.scrolled(event.currentTarget)}>
         <div class="thread-column call-column">
-          <BackToLead back={back} />
           <div class="call-head">
             <RoleTile symbol={branch.symbol} size={28} working={branch.state === "now"} />
             <span class="call-name">{branch.role}</span>
