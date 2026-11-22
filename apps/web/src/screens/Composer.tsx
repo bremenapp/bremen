@@ -6,6 +6,7 @@ import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { limitWindow } from "../app/effort";
+import { recall } from "../app/text";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
@@ -19,6 +20,7 @@ import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
 import type { LeadStopReason, RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
+import { attachedMessage } from "./thread/rows";
 import { tipped } from "../ui/tips";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
@@ -136,9 +138,21 @@ function MessageField({ task, to, openCall }: {
     }
   });
 
+  // ↑ and ↓ in an empty box step through the messages sent here.
+  const recalled = useRef<number | null>(null);
   const keydown = (event: KeyboardEvent) => {
     if (mentions.keydown(event)) return;
     const element = event.currentTarget as HTMLTextAreaElement;
+    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && (element.value === "" || recalled.current !== null) && !event.shiftKey && !event.altKey && !event.metaKey
+      && !event.ctrlKey && !composingKey(event)) {
+      const step = recall(sentMessages(task), element.value, recalled.current, event.key === "ArrowUp" ? "up" : "down");
+      if (step) {
+        event.preventDefault();
+        recalled.current = step.at;
+        task.setDraft(step.text);
+        return;
+      }
+    }
     // ⌘Return sends from anywhere in the text.
     if (event.key === "Enter" && event.metaKey && !composingKey(event)) {
       event.preventDefault();
@@ -543,4 +557,16 @@ export function ServerStrip({ task }: { task: TaskView }) {
 
 function endpoints(server: { endpoints: readonly { address: string; port: number }[] }): string {
   return serverEndpoints(server.endpoints);
+}
+
+// The messages the user sent in this task, oldest first, without their
+// attachment lists; a message sent twice in a row counts once.
+function sentMessages(task: TaskView): string[] {
+  const sent: string[] = [];
+  for (const entry of task.thread.items) {
+    if (!("user" in entry.value)) continue;
+    const body = attachedMessage(entry.value.user.text).body.trim();
+    if (body !== "" && body !== sent.at(-1)) sent.push(body);
+  }
+  return sent;
 }
