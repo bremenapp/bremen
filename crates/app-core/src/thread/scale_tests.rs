@@ -437,6 +437,19 @@ fn built_from(k: usize) -> usize {
         .unwrap_or(0)
 }
 
+fn thread_items(store: &Store, task: i64) -> Vec<(String, String)> {
+    store
+        .db
+        .prepare(
+            "SELECT id,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL ORDER BY id",
+        )
+        .unwrap()
+        .query_map([task], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
 // A running flag or question change projects only `Input::turn_dependents`;
 // the result must equal projecting everything again.
 #[test]
@@ -461,16 +474,6 @@ fn a_turn_flip_projects_what_a_whole_reprojection_would() {
             sim.end_attempt(child, "coding", Some(lead));
         }
     }
-    let items = |store: &Store| -> Vec<(String, String)> {
-        store
-            .db
-            .prepare("SELECT id,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL ORDER BY id")
-            .unwrap()
-            .query_map([sim.task], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
-    };
     for (running, question) in [
         (false, None),
         (true, Some("Which approach?")),
@@ -480,12 +483,61 @@ fn a_turn_flip_projects_what_a_whole_reprojection_would() {
         sim.store
             .thread_runtime(sim.task, running, question)
             .unwrap();
-        let narrow = items(&sim.store);
+        let narrow = thread_items(&sim.store, sim.task);
         storage::reproject_all(&sim.store.db, sim.task).unwrap();
         assert_eq!(
             narrow,
-            items(&sim.store),
+            thread_items(&sim.store, sim.task),
             "running={running} question={question:?}"
         );
     }
+}
+
+// Each appended entry projects only what it changes; after every role call the
+// thread must equal projecting everything again.
+#[test]
+fn appends_project_what_a_whole_reprojection_would() {
+    let mut sim = Sim::new();
+    for k in 1..=6 {
+        if k % 3 == 1 {
+            sim.start_lead();
+        }
+        let lead = sim.lead();
+        sim.stream(lead, &format!("lead-answer-{k}"), 2);
+        let e = sim.role_call(lead);
+        sim.commit(e);
+        let child = sim.insert_attempt("coding", Some(lead));
+        let e = sim.admitted(child);
+        sim.commit(e);
+        let e = sim.session_started(child);
+        sim.commit(e);
+        sim.stream(child, &format!("answer-{k}"), 2);
+        sim.end_attempt(child, "coding", Some(lead));
+        let appended = thread_items(&sim.store, sim.task);
+        storage::reproject_all(&sim.store.db, sim.task).unwrap();
+        assert_eq!(
+            appended,
+            thread_items(&sim.store, sim.task),
+            "after role call {k}"
+        );
+    }
+}
+
+// A Lead admitted after a higher-numbered one can become its role's first
+// chapter; the projection must still equal a whole re-projection.
+#[test]
+fn a_lead_admitted_out_of_order_projects_what_a_whole_reprojection_would() {
+    let mut sim = Sim::new();
+    let role = sim.lead_role.clone();
+    // Started first, admitted after the next Lead.
+    let earlier = sim.insert_attempt(&role, None);
+    sim.start_lead();
+    let later = sim.lead();
+    sim.stream(later, "lead-answer-later", 2);
+    let e = sim.admitted(earlier);
+    sim.commit(e);
+    sim.stream(earlier, "lead-answer-earlier", 2);
+    let appended = thread_items(&sim.store, sim.task);
+    storage::reproject_all(&sim.store.db, sim.task).unwrap();
+    assert_eq!(appended, thread_items(&sim.store, sim.task));
 }
