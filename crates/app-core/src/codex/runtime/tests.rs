@@ -79,12 +79,12 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
         .unwrap();
         fs::write(root.path().join("host-mode"), mode).unwrap();
         // A fresh executable can take more than five seconds to start on
-        // macOS. The first mode pays that with the full deadline; later modes
-        // reuse the scanned file.
+        // macOS. The first mode pays that with the production deadline; later
+        // modes reuse the scanned file.
         let timeout = if mode == "normal" {
-            RPC_WAIT
+            Duration::from_secs(20)
         } else {
-            crate::provider_io::test_scaled(RPC_WAIT)
+            RPC_WAIT
         };
         let started = Instant::now();
         let result = super::handshake(&host, root.path(), timeout);

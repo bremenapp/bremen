@@ -10,7 +10,6 @@ use super::{
     StopScope, Store, TurnStatus, Value, VecDeque, RPC_WAIT,
 };
 use crate::claude::protocol;
-use crate::provider_io;
 
 /// Provider context plus a connection-local identity. Never reconstruct approval
 /// from saved JSON or a model response; answer the exact emitted request.
@@ -1148,7 +1147,7 @@ impl ClaudeAttempt {
         self.interrupt_children()?;
         let reply = self.rpc(store, "interrupt", json!({"cancel_queued":true}))?;
         self.check_receipt(&reply)?;
-        let deadline = Instant::now() + provider_io::test_scaled(RPC_WAIT);
+        let deadline = Instant::now() + RPC_WAIT;
         while !self.native.children.is_empty()
             || !self.native.unlinked_tasks.is_empty()
             || !self.native.stop_requests.is_empty()
@@ -1163,7 +1162,7 @@ impl ClaudeAttempt {
                 .ok_or_else(|| {
                     self.wire.no_answer(
                         "task termination",
-                        provider_io::test_scaled(RPC_WAIT),
+                        RPC_WAIT,
                         "Timed out waiting for Claude task termination",
                     )
                 })?;
@@ -1175,7 +1174,7 @@ impl ClaudeAttempt {
             if Instant::now() >= deadline {
                 return Err(self.wire.no_answer(
                     "task termination",
-                    provider_io::test_scaled(RPC_WAIT),
+                    RPC_WAIT,
                     "Timed out waiting for Claude task termination",
                 ));
             }

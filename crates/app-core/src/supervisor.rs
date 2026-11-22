@@ -30,6 +30,20 @@ const TERM_WAIT: Duration = Duration::from_secs(2);
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const STOP_POLL: Duration = Duration::from_millis(20);
 
+/// Waits between checks for a stop: 1 ms first, doubling up to `STOP_POLL`.
+/// A signalled process usually exits within a millisecond, so a fixed
+/// `STOP_POLL` made every stop take at least that long.
+struct StopPoll(Duration);
+impl StopPoll {
+    fn new() -> Self {
+        Self(Duration::from_millis(1))
+    }
+    fn sleep(&mut self) {
+        thread::sleep(self.0);
+        self.0 = (self.0 * 2).min(STOP_POLL);
+    }
+}
+
 fn owner_label(owner: ProcessOwner) -> String {
     match owner {
         ProcessOwner::Attempt { attempt_id } => format!("attempt {attempt_id}"),
@@ -274,12 +288,13 @@ pub fn stop_utility_child(child: &mut Child) -> Result<()> {
             }
         }
         let deadline = Instant::now() + KILL_WAIT;
+        let mut poll = StopPoll::new();
         while !utility_group_stopped(child)? {
             ensure!(
                 Instant::now() < deadline,
                 "Could not confirm CLI process group termination"
             );
-            thread::sleep(STOP_POLL);
+            poll.sleep();
         }
     }
     child.wait().context("Could not reap the CLI process")?;
@@ -445,6 +460,7 @@ pub(crate) fn stop_terminal(
             if Instant::now() >= deadline {
                 break;
             }
+            // Each pass signals the members again, so it keeps the fixed interval.
             thread::sleep(STOP_POLL);
         }
     }
@@ -647,6 +663,7 @@ pub(crate) fn stop_member(identity: &ProcessIdentity) -> Result<()> {
             return Err(error.into());
         }
         let deadline = Instant::now() + wait;
+        let mut poll = StopPoll::new();
         loop {
             if observe(identity.pid)?.is_none_or(|p| p.identity != *identity || p.zombie) {
                 return Ok(());
@@ -654,7 +671,7 @@ pub(crate) fn stop_member(identity: &ProcessIdentity) -> Result<()> {
             if Instant::now() >= deadline {
                 break;
             }
-            thread::sleep(STOP_POLL);
+            poll.sleep();
         }
     }
     bail!("The server has not stopped yet")
@@ -669,6 +686,7 @@ fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Erro
     // a live or unobservable member still propagates the permission failure.
     if error.raw_os_error() == Some(libc::EPERM) {
         let deadline = Instant::now() + TERM_WAIT;
+        let mut poll = StopPoll::new();
         loop {
             let members = group(leader.pid)?;
             // The child can exit during enumeration, so sample its terminal
@@ -688,7 +706,7 @@ fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Erro
             if Instant::now() >= deadline {
                 break;
             }
-            thread::sleep(STOP_POLL);
+            poll.sleep();
         }
     }
     Err(error).context("cannot signal owned process group")
@@ -705,11 +723,10 @@ fn denied_inspection(error: &anyhow::Error) -> bool {
 /// Keep observing until the deadline instead of taking a momentary refusal as
 /// a failed cleanup; a refusal that outlasts the deadline still fails it.
 fn retry_denied<T>(deadline: Instant, mut observe: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut poll = StopPoll::new();
     loop {
         match observe() {
-            Err(error) if denied_inspection(&error) && Instant::now() < deadline => {
-                thread::sleep(STOP_POLL)
-            }
+            Err(error) if denied_inspection(&error) && Instant::now() < deadline => poll.sleep(),
             result => return result,
         }
     }
@@ -825,6 +842,7 @@ fn cleanup_group(
         if signal == libc::SIGTERM {
             signal_group(record, libc::SIGCONT, child.as_deref())?;
         }
+        let mut poll = StopPoll::new();
         loop {
             let members = retry_denied(deadline, || refresh(store, record, child.as_deref()))?;
             let mut leader_finished = child.is_none();
@@ -860,7 +878,7 @@ fn cleanup_group(
             if Instant::now() >= deadline {
                 break;
             }
-            thread::sleep(STOP_POLL);
+            poll.sleep();
         }
         crate::diagnostic!(
             "process",

@@ -1044,7 +1044,7 @@ impl TaskController {
         let worker = thread::Builder::new()
             .name("app-task".into())
             .spawn(move || {
-                let mut retry_delay = std::time::Duration::from_secs(1);
+                let mut retry_delay = super::connection_retry::FIRST_RETRY_DELAY;
                 loop {
                     #[expect(
                         clippy::disallowed_methods,
