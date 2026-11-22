@@ -30,7 +30,7 @@ export function setTransport(next: Transport): void {
   transport = next;
 }
 
-const invalid = "The app received an invalid response. Reconnect the task view.";
+const invalid = "The app got a reply it couldn't read.";
 
 export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply> {
   let value: unknown;

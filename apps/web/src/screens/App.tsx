@@ -10,35 +10,34 @@ import { useDetailCard } from "./DetailCard";
 import { TeamsScreen } from "./Teams";
 import { ChooserHost } from "../ui/Chooser";
 import { ModalHost } from "../ui/Modal";
-import { Copyable } from "../ui/common";
+import { Caught, Failure } from "../ui/Caught";
 
 export function App({ model }: { model: AppModel }) {
   const screen = useStore(model.store, (s) => s.screen);
   const selected = useStore(model.store, (s) => s.selected);
   const failure = useStore(model.store, (s) => s.startupFailure);
   useDetailCard(model);
+  // The screen shown; another one draws again after a failure.
+  let place: string = screen;
   let content;
   if (failure) {
-    content = (
-      <div class="sheet-screen startup-failure">
-        <h1>Couldn't open app data</h1>
-        <Copyable text={failure}><p class="selectable">{failure}</p></Copyable>
-        <button type="button" class="card-button primary" onClick={() => void model.open()}>Try again</button>
-      </div>
-    );
+    content = <Failure screen title="Couldn't open app data" text={failure} retry={() => void model.open()} />;
   } else if (screen === "settings") {
     content = <SettingsScreen model={model} />;
   } else if (screen === "teams") {
     content = <TeamsScreen model={model} />;
   } else if (screen === "newTask" || selected === null) {
+    place = "newTask";
     content = <NewTaskScreen model={model} connect={() => model.setScreen("settings")} />;
   } else {
     content = <TaskPanes model={model} />;
   }
   return (
     <div class="window">
-      <Sidebar model={model} />
-      <main class="screens">{content}</main>
+      <Caught title="Couldn't show the sidebar"><Sidebar model={model} /></Caught>
+      <main class="screens">
+        <Caught key={place} title="Couldn't show this screen">{content}</Caught>
+      </main>
       <ChooserHost />
       <ModalHost />
     </div>

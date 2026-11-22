@@ -10,6 +10,7 @@ import { pathMatcher } from "../app/paths";
 import { Store, useStore } from "../app/store";
 import type { TaskView } from "../app/taskView";
 import { rowTitle } from "../app/text";
+import { Caught } from "../ui/Caught";
 import { Button, Glyph, Icon } from "../ui/common";
 import { CallLinksContext, PathLinksContext, type CallLinks, type PathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
@@ -36,7 +37,9 @@ export function TaskPanes({ model }: { model: AppModel }) {
         return (
           <div key={pane.serial} class={`task-pane${split && index === focus ? " focused" : ""}`} data-pane={index}
             style={{ order: index }} onFocusIn={() => model.focusPane(index)} onPointerDown={() => model.focusPane(index)}>
-            <TaskScreen task={pane} close={split ? () => model.closePane(index) : null} />
+            <Caught title="Couldn't show this task">
+              <TaskScreen task={pane} close={split ? () => model.closePane(index) : null} />
+            </Caught>
           </div>
         );
       })}
