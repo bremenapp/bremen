@@ -5,9 +5,17 @@ import { useContext, useEffect, useMemo, useReducer, useRef } from "preact/hooks
 import { sheetKey, type SheetDraft } from "../app/sheet";
 import { useStore } from "../app/store";
 import type { TaskView } from "../app/taskView";
+import { useNow } from "../ui/common";
 
 // The task pane a screen is drawn in; null outside the task panes.
 export const PaneContext = createContext<TaskView | null>(null);
+
+// A pane's clock: the time now, redrawn every `interval` milliseconds while
+// `on` and the window shows, so a hidden window's clocks stay still.
+export function useClock(interval: number, on = true): number {
+  const shown = useStore(useContext(PaneContext)!.app.store, (s) => s.visible);
+  return useNow(interval, on && shown);
+}
 
 // Redraws when either the task or the app changes whether the pane can act.
 export function useCanAct(task: TaskView): boolean {

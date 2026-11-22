@@ -20,7 +20,8 @@ import type { TaskUsageReport } from "../../native/types";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { ModelName } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
-import { Button, providerColors, Spinner, useNow } from "../../ui/common";
+import { Button, providerColors, Spinner } from "../../ui/common";
+import { useClock } from "../paneHooks";
 
 // Product decision: the tallest column is 150pt and any column with tokens at least 4pt.
 const COLUMN = 150, SHORTEST = 4;
@@ -56,7 +57,7 @@ export function RecordPanel({ view, select }: { view: TaskView; select: (file: P
       <div class="record-sum">
         <span class="record-total">{tokenCount(totals?.total_tokens ?? 0)}{totals?.tokens_incomplete ? "+" : ""}</span>
         <span class="record-unit">tokens</span>
-        <span class="record-side">{totals ? <ActiveTime view={view} totals={totals} /> : null}{counted(sum.calls, "call")}</span>
+        <span class="record-side">{totals ? <ActiveTime totals={totals} /> : null}{counted(sum.calls, "call")}</span>
       </div>
       <div class="record-columns" role="listbox" aria-label="Tokens by role">
         {roles.map((role) => {
@@ -90,14 +91,9 @@ export function RecordPanel({ view, select }: { view: TaskView; select: (file: P
   );
 }
 
-// Clocks tick only while the window shows; the rest of the tab stays still.
-function useClock(view: TaskView, on: boolean): number {
-  return useNow(1000, useStore(view.app.store, (s) => s.visible) && on);
-}
-
 // The task's working time, as the clock under the message box shows it.
-function ActiveTime({ view, totals }: { view: TaskView; totals: NonNullable<TaskUsageReport["totals"]> }) {
-  const active = activeMs(totals, useClock(view, totals.running));
+function ActiveTime({ totals }: { totals: NonNullable<TaskUsageReport["totals"]> }) {
+  const active = activeMs(totals, useClock(1000, totals.running));
   return active ? <>{clock(active)} · </> : null;
 }
 
@@ -140,7 +136,7 @@ const CallRow = memo(function CallRow({ view, n, started, ran, since, tokens, wo
       <span class="record-n">{n}</span>
       <span class="record-when">
         {clock(started)}<span class="record-dot">·</span>
-        {ran !== null ? duration(ran) : working ? "now" : <Since view={view} start={since} />}
+        {ran !== null ? duration(ran) : working ? "now" : <Since start={since} />}
       </span>
       <span class="record-meter">
         <span class={working ? "live" : ""} style={{ "--fill": fill, backgroundColor: color }} />
@@ -161,8 +157,8 @@ async function openFile(view: TaskView, role: RecordRole, entry: RoleFile, selec
 }
 
 // A Lead call waiting on a role it called: how long it has been open.
-function Since({ view, start }: { view: TaskView; start: number }) {
-  return <>{duration(useClock(view, true) - start)}</>;
+function Since({ start }: { start: number }) {
+  return <>{duration(useClock(1000) - start)}</>;
 }
 
 // Usage meters may take the provider's color (theme.css).

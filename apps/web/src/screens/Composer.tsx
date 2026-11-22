@@ -10,7 +10,7 @@ import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
-import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
 import { askName } from "../ui/Modal";
@@ -18,7 +18,7 @@ import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
 import type { LeadStopReason, RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
-import { useCanAct, useFocusedKey } from "./paneHooks";
+import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
 import { tipped } from "../ui/tips";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
@@ -381,7 +381,7 @@ function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIden
 // task only; the sidebar holds the plan's windows.
 export function UsageStrip({ task }: { task: TaskView }) {
   const totals = useStore(task.store, (s) => s.report?.totals ?? null);
-  const now = useNow(1000, totals?.running === true);
+  const now = useClock(1000, totals?.running === true);
   return (
     <div class="usage-strip">
       <span class="who-row"><WhoRow task={task} /></span>
@@ -489,18 +489,21 @@ function StopRow({ line, action }: { line: preact.ComponentChildren; action: pre
   );
 }
 function RetryClock({ at }: { at: number | null }) {
-  const now = useNow(1000);
+  const now = useClock(1000);
   return <span class="stop-countdown">{at && at > now ? `Trying again in ${clock(at - now)}` : "Trying again"}</span>;
 }
 function Countdown({ until }: { until: number }) {
-  useNow(30_000);
+  useClock(30_000);
   return <span>{countdown(until)}</span>;
 }
 // Servers a role started keep running after it finishes, so they stay on the strip with a Stop.
-// Product decision: read every five seconds while a task runs or a server is up.
+// Product decision: read every five seconds while a task runs or a server is
+// up, and the window shows.
 export function ServerStrip({ task }: { task: TaskView }) {
   const servers = useStore(task.store, (s) => s.servers);
+  const shown = useStore(task.app.store, (s) => s.visible);
   useEffect(() => {
+    if (!shown) return;
     const read = () => {
       // A shell on screen can start a server while the model is idle.
       if (task.store.state.control?.running === true || task.store.state.servers.length > 0 || task.panel.state.terminal) task.loadServers();
@@ -508,7 +511,7 @@ export function ServerStrip({ task }: { task: TaskView }) {
     read();
     const timer = setInterval(read, 5000);
     return () => clearInterval(timer);
-  }, []);
+  }, [shown]);
   if (servers.length === 0) return null;
   return (
     <div class="server-strip">
