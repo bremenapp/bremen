@@ -315,7 +315,7 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
         <div class="role-used">Used in {LIST.format(usedIn)}</div>
       ) : null}
       {s.records ? <RoleRecordView record={s.records.roles.find((r) => r.role_id === role.reference.id)} /> : null}
-      <div class="group-box role-fields">
+      <div class="role-fields">
         <div class="role-field top">
           <span class="role-label">Instructions</span>
           <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
