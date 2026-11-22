@@ -310,14 +310,7 @@ fn an_ended_rowless_branch_disappears_even_with_a_running_check() {
         .iter()
         .find(|item| matches!(item.value, Item::Branch { .. }))
         .unwrap();
-    let ended = completed(9, "worker", Some(1));
-    store
-        .db
-        .execute(
-            "UPDATE thread_facts SET data=?3 WHERE task_id=?1 AND kind='chapter' AND id=?2",
-            rusqlite::params![task, 9, serde_json::to_string(&ended).unwrap()],
-        )
-        .unwrap();
+    storage::update_chapter_fixture(&store.db, task, &completed(9, "worker", Some(1))).unwrap();
     store.thread_runtime(task, false, None).unwrap();
     let delta = store.thread_changes(task, before.head_revision).unwrap();
     assert_eq!(delta.deleted.as_slice(), std::slice::from_ref(&pending.id));

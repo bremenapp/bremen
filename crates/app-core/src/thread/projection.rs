@@ -185,6 +185,18 @@ impl Input {
             .values()
             .any(|c| c.source.function.as_deref() == Some("__lead_conversation"))
     }
+    /// The chapters whose items read `running` or `question`: an unended
+    /// chapter shows as live only while the task runs, and the last Lead
+    /// chapter hides the rows that repeat the pending question. A new read of
+    /// either in `section` or `trunk_level` must be listed here.
+    pub fn turn_dependents(&self) -> Vec<i64> {
+        let last_lead = self.last_lead();
+        self.chapters
+            .values()
+            .filter(|c| c.ended_ms.is_none() || Some(c.attempt_id) == last_lead)
+            .map(|c| c.attempt_id)
+            .collect()
+    }
     fn last_lead(&self) -> Option<i64> {
         if let Some(summary) = &self.summary {
             return summary.last_lead;
