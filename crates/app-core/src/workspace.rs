@@ -1,6 +1,6 @@
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
@@ -8,6 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Host-observed file state retained in tool history, not a filesystem watcher.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -209,7 +211,7 @@ fn git_revision(
     workspace: &Path,
     baseline: Option<&str>,
     hash: &mut Sha256,
-    buffer: &mut [u8],
+    reader: &mut Reader,
 ) -> Result<()> {
     let paths = git_paths(workspace, baseline)?;
     field(hash, b"git-artifacts-v1");
@@ -252,7 +254,7 @@ fn git_revision(
                 );
                 field(hash, b"directory-replacement");
             }
-            Ok(meta) => hash_file(&workspace.join(path), &meta, hash, buffer)?,
+            Ok(meta) => hash_file(&workspace.join(path), &meta, hash, reader)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 field(hash, b"missing");
             }
@@ -262,7 +264,116 @@ fn git_revision(
     Ok(())
 }
 
-fn hash_file(path: &Path, meta: &fs::Metadata, hash: &mut Sha256, buffer: &mut [u8]) -> Result<()> {
+/// A file's identity and times, to the nanosecond.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            size: meta.size(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+    /// A write in the same clock tick could leave every field as it is.
+    fn settled(&self) -> bool {
+        let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return false;
+        };
+        let changed = Duration::new(
+            u64::try_from(self.changed.0).unwrap_or(u64::MAX),
+            u32::try_from(self.changed.1).unwrap_or(0),
+        );
+        now.checked_sub(changed).is_some_and(|age| age >= SETTLED)
+    }
+}
+type Digests = HashMap<PathBuf, (Stamp, [u8; 32])>;
+/// Digests of the files fingerprints read, by workspace, the most recently
+/// fingerprinted last. A role cannot reach the app's memory, and a role
+/// cannot set a file's change time, so a digest is reused while the file's
+/// stamp is unchanged. A file that changed during its read or within the last
+/// second is read again next time.
+static DIGESTS: Mutex<Vec<(PathBuf, Digests)>> = Mutex::new(Vec::new());
+// Product decision: keep the digests of at most 100,000 files, the most Git
+// paths a task workspace may hold; the least recently fingerprinted
+// workspaces leave first.
+const KEPT_FILES: usize = 100_000;
+const SETTLED: Duration = Duration::from_secs(1);
+
+/// One fingerprint's file reads: the previous digests of its workspace, and
+/// the ones it keeps for the next fingerprint.
+struct Reader {
+    previous: Digests,
+    next: Digests,
+    // Reused scratch space; only bytes actually read enter a digest.
+    buffer: Box<[u8; 64 * 1024]>,
+}
+impl Reader {
+    fn new(workspace: &Path) -> Self {
+        let mut kept = DIGESTS
+            .lock()
+            .expect("Fingerprint digests must not be poisoned");
+        let previous = kept
+            .iter()
+            .position(|(path, _)| path == workspace)
+            .map(|index| kept.remove(index).1)
+            .unwrap_or_default();
+        Self {
+            previous,
+            next: HashMap::new(),
+            buffer: Box::new([0; 64 * 1024]),
+        }
+    }
+    fn digest(&mut self, path: &Path, meta: &fs::Metadata) -> Result<[u8; 32]> {
+        let stamp = Stamp::of(meta);
+        if let Some((saved, digest)) = self.previous.remove(path) {
+            if saved == stamp {
+                self.next.insert(path.to_path_buf(), (stamp, digest));
+                return Ok(digest);
+            }
+        }
+        let mut file_hash = Sha256::new();
+        let mut file = fs::File::open(path)?;
+        loop {
+            let count = file.read(&mut self.buffer[..])?;
+            if count == 0 {
+                break;
+            }
+            file_hash.update(&self.buffer[..count]);
+        }
+        let digest: [u8; 32] = file_hash.finalize().into();
+        if Stamp::of(&file.metadata()?) == stamp && stamp.settled() {
+            self.next.insert(path.to_path_buf(), (stamp, digest));
+        }
+        Ok(digest)
+    }
+    fn keep(self, workspace: &Path) {
+        let mut kept = DIGESTS
+            .lock()
+            .expect("Fingerprint digests must not be poisoned");
+        kept.retain(|(path, _)| path != workspace);
+        kept.push((workspace.to_path_buf(), self.next));
+        let mut total: usize = kept.iter().map(|(_, digests)| digests.len()).sum();
+        while total > KEPT_FILES && !kept.is_empty() {
+            total -= kept.remove(0).1.len();
+        }
+    }
+}
+
+fn hash_file(
+    path: &Path,
+    meta: &fs::Metadata,
+    hash: &mut Sha256,
+    reader: &mut Reader,
+) -> Result<()> {
     field(hash, &(meta.permissions().mode() & 0o777).to_le_bytes());
     if meta.file_type().is_symlink() {
         field(hash, b"symlink");
@@ -271,23 +382,13 @@ fn hash_file(path: &Path, meta: &fs::Metadata, hash: &mut Sha256, buffer: &mut [
         field(hash, bytes);
     } else if meta.is_file() {
         field(hash, b"file");
-        let mut file_hash = Sha256::new();
-        let mut file = fs::File::open(path)?;
-        loop {
-            let count = file.read(buffer)?;
-            if count == 0 {
-                break;
-            }
-            file_hash.update(&buffer[..count]);
-        }
-        let digest = file_hash.finalize();
-        field(hash, &digest);
+        field(hash, &reader.digest(path, meta)?);
     } else {
         bail!("unsupported workspace entry: {}", path.display());
     }
     Ok(())
 }
-fn walk(root: &Path, relative: &Path, hash: &mut Sha256, buffer: &mut [u8]) -> Result<()> {
+fn walk(root: &Path, relative: &Path, hash: &mut Sha256, reader: &mut Reader) -> Result<()> {
     let mut entries = fs::read_dir(root.join(relative))?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -301,9 +402,9 @@ fn walk(root: &Path, relative: &Path, hash: &mut Sha256, buffer: &mut [u8]) -> R
         if meta.is_dir() {
             field(hash, &(meta.permissions().mode() & 0o777).to_le_bytes());
             field(hash, b"directory");
-            walk(root, &path, hash, buffer)?;
+            walk(root, &path, hash, reader)?;
         } else {
-            hash_file(&entry.path(), &meta, hash, buffer)?;
+            hash_file(&entry.path(), &meta, hash, reader)?;
         }
     }
     Ok(())
@@ -321,21 +422,51 @@ pub fn workspace_revision(workspace: &Path) -> Result<String> {
 pub(crate) fn revision_with_baseline(workspace: &Path, baseline: Option<&str>) -> Result<String> {
     ensure!(workspace.is_dir(), "workspace is not a directory");
     let mut hash = Sha256::new();
-    // Reuse scratch space across files; only bytes actually read enter the hash.
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut reader = Reader::new(workspace);
     if workspace.join(".git").try_exists()? {
-        git_revision(workspace, baseline, &mut hash, &mut buffer)
+        git_revision(workspace, baseline, &mut hash, &mut reader)
             .context("cannot fingerprint Git artifacts")?;
     } else {
-        walk(workspace, Path::new(""), &mut hash, &mut buffer)
+        walk(workspace, Path::new(""), &mut hash, &mut reader)
             .context("cannot fingerprint workspace")?;
     }
+    reader.keep(workspace);
     Ok(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_digests_match_a_fresh_read_and_follow_a_rewrite_that_restores_the_times() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        fs::write(&path, "one").unwrap();
+        fs::write(root.path().join("other"), "two").unwrap();
+        // Only files whose change time has settled are kept.
+        std::thread::sleep(SETTLED + Duration::from_millis(100));
+        let first = workspace_revision(root.path()).unwrap();
+        assert!(DIGESTS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(workspace, digests)| workspace == root.path() && digests.len() == 2));
+        assert_eq!(workspace_revision(root.path()).unwrap(), first);
+        // Same size and modification time: only the content and ctime change.
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, "uno").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let rewritten = workspace_revision(root.path()).unwrap();
+        assert_ne!(rewritten, first);
+        DIGESTS.lock().unwrap().clear();
+        assert_eq!(workspace_revision(root.path()).unwrap(), rewritten);
+    }
 
     #[test]
     fn git_cache_exclusion_keeps_tracked_ignored_and_untracked_source_changes() -> Result<()> {
