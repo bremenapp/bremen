@@ -38,12 +38,7 @@ addEventListener("load",()=>parent.postMessage({bremenPreviewWidth:document.docu
 
 /// The token for a workspace folder, for the page's preview addresses.
 pub fn allow(root: &str) -> Result<String, String> {
-    let root = Path::new(root)
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    if !root.is_dir() {
-        return Err("Not a folder".into());
-    }
+    let root = folder(root)?;
     let mut roots = ROOTS
         .lock()
         .map_err(|_| "Previews are unavailable".to_string())?;
@@ -53,6 +48,19 @@ pub fn allow(root: &str) -> Result<String, String> {
     let token = app_desktop::identity::fresh().map_err(|error| error.to_string())?;
     roots.push((token.clone(), root));
     Ok(token)
+}
+
+/// The real folder behind `path`, after links. `open_path` opens only these in
+/// an app: Terminal runs a `.command` file it opens.
+pub fn folder(path: &str) -> Result<PathBuf, String> {
+    let real = Path::new(path)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if real.is_dir() {
+        Ok(real)
+    } else {
+        Err("Not a folder".into())
+    }
 }
 
 /// Open on a role's preview, checked when the user clicks, as the role may
@@ -217,5 +225,24 @@ mod tests {
         assert!(to_open(&token, "choice.command").is_err());
         assert!(to_open(&token, "swapped.html").is_err());
         assert!(to_open("0", "draft.html").is_err());
+    }
+
+    #[test]
+    fn only_folders_open_by_path() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let script = temp.path().join("run.command");
+        std::fs::write(&script, "#!/bin/sh").expect("file");
+        let link = temp.path().join("work");
+        std::os::unix::fs::symlink(&script, &link).expect("link");
+        let real = temp.path().canonicalize().expect("real path");
+        assert_eq!(folder(&temp.path().display().to_string()), Ok(real));
+        // A file, a link to one, or nothing at all: refused.
+        for path in [&script, &link, &temp.path().join("gone")] {
+            assert!(
+                folder(&path.display().to_string()).is_err(),
+                "{}",
+                path.display()
+            );
+        }
     }
 }

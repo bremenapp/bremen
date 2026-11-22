@@ -147,16 +147,17 @@ pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(text)
 }
 
-/// Opens a file or folder in Finder, the default source editor or Terminal.
-/// Off the main thread, as launching an app can take a while.
+/// Shows a file or folder in Finder, or opens a folder in the default source
+/// editor or Terminal. Off the main thread, as launching an app can take a while.
 #[tauri::command(async)]
 pub fn open_path(app: AppHandle, path: String, with: String) -> Result<(), String> {
     let opener = app.opener();
     match with.as_str() {
         "finder" => opener.reveal_item_in_dir(&path).map_err(text),
         name @ ("editor" | "terminal") => {
+            let path = crate::preview::folder(&path)?.display().to_string();
             let app = native::named_app(name).ok_or("No source code editor")?;
-            opener.open_path(&path, Some(app)).map_err(text)
+            opener.open_path(path, Some(app)).map_err(text)
         }
         _ => Err("Unknown app".into()),
     }
