@@ -119,6 +119,22 @@ function TaskTile({ task, size }: { task: TaskRow; size: number }) {
   return task.alone ? <RoleTile symbol={task.alone.symbol} size={size} /> : <TeamTile size={size} />;
 }
 
+// Product decision: a task archived from its row leaves a line above Usage for
+// 8 seconds with Undo; a rule along its top drains over that time, so the line
+// shows how long Undo stays. Reduce Motion keeps the rule still.
+const UNDO_MS = 8000;
+function ArchivedNote({ name, undo, gone }: { name: string; undo: () => void; gone: () => void }) {
+  // Once per note: the row's key gives each archive its own note and time.
+  useEffect(() => { const timer = setTimeout(gone, UNDO_MS); return () => clearTimeout(timer); }, []);
+  return (
+    <div class="sidebar-undo" role="status">
+      <span class="sidebar-undo-time" style={{ animationDuration: `${UNDO_MS}ms` }} />
+      <span class="sidebar-undo-text">Archived <span class="sidebar-undo-name">{name}</span></span>
+      <Button tactile="ghost" class="sidebar-undo-button" onClick={undo}>Undo</Button>
+    </div>
+  );
+}
+
 // Product decision: holding ⌘ alone for 400ms puts ⌘1–9 at the end of the
 // rows they open, in the status mark's place; any other key, letting go or
 // leaving the window takes them away, so shortcuts like ⌘C never flash them.
@@ -171,6 +187,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   const keys = groups.flatMap((g) => rows(g.id, g.members)).slice(0, TASK_KEYS);
   const keyed = JSON.stringify(keys.map(rowTitle));
   const held = useCommandHeld();
+  const [archived, setArchived] = useState<{ id: number; name: string } | null>(null);
   useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
   const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
   // In split view both tasks look selected; the focused pane's row is stronger.
@@ -196,7 +213,7 @@ export function Sidebar({ model }: { model: AppModel }) {
             open={(split) => openTask(model, task, split)}
             drop={(side) => dropTask(model, task, side)}
             rename={(title) => model.renameTask(task.id, title)}
-            archive={() => model.archiveTask(task.id)}
+            archive={() => { model.archiveTask(task.id); setArchived({ id: task.id, name: rowTitle(task) }); }}
             trash={() => confirmTrash(model, task.id)}
           />
         ))}
@@ -233,6 +250,10 @@ export function Sidebar({ model }: { model: AppModel }) {
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
           : null}
       </div>
+      {archived ? (
+        <ArchivedNote key={archived.id} name={archived.name} gone={() => setArchived(null)}
+          undo={() => { model.archiveTask(archived.id, false); setArchived(null); }} />
+      ) : null}
       {usage.length > 0 ? <UsageMeters model={model} usage={usage} /> : null}
     </nav>
   );
