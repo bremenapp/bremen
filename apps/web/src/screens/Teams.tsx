@@ -165,7 +165,7 @@ function TeamRole({ model, team, custom, role, capabilities, record, remove }: {
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <div class={`team-role-block group-box${open ? " open" : ""}`}>
+    <div class="team-role-block">
       <div class="team-role">
         <Button tactile="plain" class="team-role-open" aria-expanded={open} onClick={() => setOpen(!open)}>
           <RoleTile symbol={role.definition.symbol} size={28} />
