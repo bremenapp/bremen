@@ -6,7 +6,8 @@ use crate::QuotaObservation;
 /// The spent windows that keep an earlier refusal, from the earlier read's
 /// windows at 100%. `None` means the refusal is over: each spent window reset
 /// or this read shows a new window in its place below the limit. A refusal
-/// without a spent window holds as a whole, with no window to keep.
+/// without a spent window gives an empty list; the adapter decides whether its
+/// own expiry evidence holds it.
 pub(crate) fn held_windows(
     full: &[&QuotaObservation],
     read: &[QuotaObservation],

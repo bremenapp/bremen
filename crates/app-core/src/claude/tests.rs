@@ -2694,35 +2694,6 @@ fn state_saved_with_deferred_turns_still_reads() -> Result<()> {
 }
 
 #[test]
-fn a_rejection_without_a_spent_window_holds_until_its_expiry() {
-    let read_at = 2_000;
-    let window = |used| protocol::observation("a", "300m", used, 9_000, 1_000).unwrap();
-    let rejected = ClaudeQuota {
-        observations: vec![window(80.0)],
-        blocked: true,
-        exhaustion_only: true,
-        rejection_expires_ms: Some(5_000),
-        block_reason: Some("a Claude rate limit event reported status rejected".into()),
-        ..ClaudeQuota::default()
-    };
-    let read = ClaudeQuota {
-        observations: vec![window(80.0)],
-        ..ClaudeQuota::default()
-    };
-    let held = read.clone().merge(Some(rejected.clone()), read_at);
-    assert!(held.blocked && held.exhaustion_only);
-    assert_eq!(held.rejection_expires_ms, Some(5_000));
-    assert_eq!(held.block_reason, rejected.block_reason);
-    assert!(!read.clone().merge(Some(rejected.clone()), 5_001).blocked);
-    // An older record with no expiry keeps the earlier default: no hold.
-    let without_expiry = ClaudeQuota {
-        rejection_expires_ms: None,
-        ..rejected
-    };
-    assert!(!read.merge(Some(without_expiry), read_at).blocked);
-}
-
-#[test]
 fn billing_checks_come_before_a_generic_usage_block() {
     let p = Project::new();
     let at = super::now().unwrap();

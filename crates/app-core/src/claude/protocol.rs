@@ -335,7 +335,8 @@ impl ClaudeQuota {
     /// until new evidence replaces it. Exhaustion holds until its reset, so a
     /// cached read cannot restart work Claude just refused, unless the read
     /// shows that window replaced by a new one (a plan change resets usage).
-    /// An exhaustion with no spent window holds until its recorded expiry.
+    /// Claude's refusal names its spent window and carries no other expiry, so
+    /// a refusal without a spent window does not outlive its read.
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
         let mut rejection_expiry = self.rejection_expiry();
         if let Some(old) = previous {
@@ -354,14 +355,15 @@ impl ClaudeQuota {
                 old.display_windows.clone(),
                 &old.observations,
             );
-            if let Some(expires) = old.rejection_expiry().filter(|end| *end > now) {
+            if old.rejection_expiry().is_some_and(|end| end > now) {
                 let full: Vec<_> = old
                     .observations
                     .iter()
                     .filter(|o| o.used_percent == 100.0)
                     .collect();
-                if let Some(spent) = quota_hold::held_windows(&full, &self.observations, now) {
-                    let until = spent.iter().map(|o| o.resets_ms).max().unwrap_or(expires);
+                let spent =
+                    quota_hold::held_windows(&full, &self.observations, now).unwrap_or_default();
+                if let Some(until) = spent.iter().map(|o| o.resets_ms).max() {
                     if !self.blocked {
                         self.exhaustion_only = true;
                         self.block_reason = old.block_reason.clone();
