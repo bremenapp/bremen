@@ -4,6 +4,8 @@
 // the text to VoiceOver as the element's description, and lets a line whose
 // tip holds the only copy of a fact (why something failed) take focus.
 // data-tip-side="left" or "right" puts it beside the control instead of under it.
+// Text cut short with an ellipsis and no tip of its own shows itself whole,
+// as macOS lists do.
 let tip: HTMLDivElement | null = null;
 let owner: Element | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -17,7 +19,7 @@ function hide(): void {
 }
 
 function show(element: Element): void {
-  const text = element.getAttribute("data-tip");
+  const text = element.getAttribute("data-tip") ?? element.textContent;
   if (!text) return;
   tip?.remove();
   tip = document.createElement("div");
@@ -55,9 +57,19 @@ export function tipped(text: string | null | undefined, focusable = false): Reco
   return { "data-tip": text, "aria-description": text, tabIndex: focusable ? 0 : undefined };
 }
 
+// The text under the pointer, or one of its two nearest holders, when an
+// ellipsis cuts it short.
+function cut(target: Element | null): Element | null {
+  for (let element = target, depth = 0; element && depth < 3; element = element.parentElement, depth += 1) {
+    if (element.scrollWidth > element.clientWidth && getComputedStyle(element).textOverflow === "ellipsis") return element;
+  }
+  return null;
+}
+
 export function watchTips(): void {
   document.addEventListener("mouseover", (event) => {
-    const element = (event.target as Element | null)?.closest?.("[data-tip]") ?? null;
+    const target = event.target as Element | null;
+    const element = target?.closest?.("[data-tip]") ?? cut(target);
     if (element === owner) return;
     if (timer) clearTimeout(timer);
     if (!element) {
