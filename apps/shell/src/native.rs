@@ -306,13 +306,35 @@ pub mod notifications {
         NSString::from_str(&format!("task-{task}"))
     }
 
-    pub fn post(task: i64, title: &str, body: &str, sound: bool) {
+    /// Bremen's own notification sounds, in the app's Resources
+    /// (apps/shell/sounds/make.py). macOS plays its default sound when the file
+    /// is missing.
+    #[derive(Clone, Copy, serde::Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Sound {
+        /// A task that needs the user.
+        Turn,
+        /// A finished task.
+        Done,
+    }
+
+    impl Sound {
+        fn file(self) -> &'static str {
+            match self {
+                Sound::Turn => "bremen-turn.wav",
+                Sound::Done => "bremen-done.wav",
+            }
+        }
+    }
+
+    pub fn post(task: i64, title: &str, body: &str, sound: Option<Sound>) {
         let Some(center) = center() else { return };
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
-        if sound {
-            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        if let Some(sound) = sound {
+            let file = NSString::from_str(sound.file());
+            content.setSound(Some(&UNNotificationSound::soundNamed(&file)));
         }
         content.setThreadIdentifier(&identifier(task));
         // One notification per task: a newer state replaces the last.
