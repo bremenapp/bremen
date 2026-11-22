@@ -44,7 +44,8 @@ pub struct CodexQuota {
     /// Only ordinary quota exhaustion; absent in historical rejection records.
     #[serde(default)]
     pub exhausted_products: Vec<String>,
-    /// Fixed expiry for rejection evidence; absent expiry stays blocked.
+    /// Fixed expiry for rejection evidence. A block without one does not carry
+    /// over to the next read.
     #[serde(default)]
     pub rejection_expires_ms: Option<i64>,
 }
