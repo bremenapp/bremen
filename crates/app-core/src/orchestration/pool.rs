@@ -698,6 +698,7 @@ impl<'a, H: Host> Pool<'a, H> {
                         propose.proposal(
                             &store.roles()?,
                             &store.task_crew_revision(flow.task_id)?.config,
+                            self.catalog,
                         )
                     });
                 let proposal = match result {
@@ -706,6 +707,7 @@ impl<'a, H: Host> Pool<'a, H> {
                         return session.role_result(&call.receipt, &error.to_string(), false)
                     }
                 };
+                let settings = proposal.settings();
                 flow.question_options.clear();
                 flow.team_proposal = Some(proposal);
                 if let Some(auto) = flow.auto_team.as_mut() {
@@ -713,17 +715,18 @@ impl<'a, H: Host> Pool<'a, H> {
                 }
                 flow.last_response = Some(flow.question_detail());
                 let asked = flow.proposal_question();
+                let waiting = if flow.awaiting_team() {
+                    "Waiting for the user to approve the team."
+                } else {
+                    "Waiting for the user. If they reply instead of approving, the roles were not added: continue with the current team, or propose again if the reply asks for it."
+                };
                 pause_for_user(
                     store,
                     flow,
                     session,
                     &call.receipt,
                     asked,
-                    if flow.awaiting_team() {
-                        "Waiting for the user to approve the team."
-                    } else {
-                        "Waiting for the user. If they reply instead of approving, the roles were not added: continue with the current team, or propose again if the reply asks for it."
-                    },
+                    &format!("{settings}\n{waiting}"),
                 )?;
                 live.question = Some(asked.into());
                 live.finished = false;

@@ -3329,13 +3329,15 @@ fn auto_team_approval(which: Provider) -> Result<()> {
                 {"calls":[
                     {"name":"team_call","arguments":{"role":"Coding","instructions":"Start","purpose":"work"}},
                     propose(json!([{"role_id":lead.id,"reason":"Coordinates"}])),
+                    propose(json!([{"role":"Coding","model":"cheaper","effort":"low","reason":"Builds the screens"}])),
+                    propose(json!([{"name":"Motion","instructions":"Tune how screens enter","model":"unknown","reason":"Owns timing"}])),
                     propose(json!([
                         {"role_id":coding.id,"reason":"Builds the screens"},
                         {"name":"Motion","instructions":"Tune how screens enter","symbol":"eye","model":model.model,"effort":"high","reason":"Owns timing"}]))
                 ],"record_input":true,"text":"Proposed"},
                 {"calls":[propose(json!([
                     {"role_id":coding.id,"reason":"Builds the screens"},
-                    {"name":"Design","instructions":"Tune how screens enter","symbol":"brush","model":"unknown","reason":"Owns timing"}]))
+                    {"name":"Design","instructions":"Tune how screens enter","symbol":"brush","reason":"Owns timing"}]))
                 ],"record_input":true,"text":"Proposed again"},
                 {"calls":[
                     {"name":"team_propose","arguments":{"roles":[{"role_id":coding.id,"reason":"Late"}]}},
@@ -3354,8 +3356,34 @@ fn auto_team_approval(which: Provider) -> Result<()> {
             .iter()
             .map(|r| succeeded(which, r))
             .collect::<Vec<_>>(),
-        [false, false, true],
-        "team_call waits for approval and the Lead cannot be proposed: {replies:?}"
+        [false, false, false, false, true],
+        "team_call waits for approval, the Lead cannot be proposed, and the Lead's model choices are refused rather than dropped: {replies:?}"
+    );
+    // The Lead learns what the card will show instead of what it asked for.
+    let saved_run = format!(
+        "{}, {}",
+        model.model,
+        levels.iter().find(|l| *l != "high").unwrap()
+    );
+    assert!(
+        replies[2].to_string().contains(&saved_run),
+        "{}",
+        replies[2]
+    );
+    assert!(
+        replies[3].to_string().contains(&model.model),
+        "{}",
+        replies[3]
+    );
+    assert!(
+        replies[4]
+            .to_string()
+            .contains(&format!("- Coding: {saved_run}"))
+            && replies[4]
+                .to_string()
+                .contains(&format!("- Motion (new): {}, high", model.model)),
+        "{}",
+        replies[4]
     );
     let inputs = evidence(&p, which, "crew-inputs")?;
     assert!(
@@ -3395,7 +3423,7 @@ fn auto_team_approval(which: Provider) -> Result<()> {
     let proposal = flow.team_proposal.clone().unwrap();
     assert_eq!(
         proposal.roles[1].model, None,
-        "an unknown model is left for the user"
+        "a new role without a model is left for the user"
     );
     let rejected: i64 = rusqlite::Connection::open(&p.db)?.query_row(
         "SELECT count(*) FROM events WHERE task_id=?1 AND kind='team_proposal_rejected'",
@@ -3485,7 +3513,7 @@ fn auto_team_approval(which: Provider) -> Result<()> {
         .unwrap();
     assert_eq!(
         saved.config.configured_execution(&coding_member.id, None)?,
-        (model, effort)
+        (model.clone(), effort)
     );
     assert!(p
         .store
@@ -3504,6 +3532,11 @@ fn auto_team_approval(which: Provider) -> Result<()> {
         third.contains("Team roster")
             && third.contains("Design 2")
             && third.contains("Approved team: Coding, Design 2")
+    );
+    // The roster carries the effort the user chose on the card, not Coding's own.
+    assert!(
+        third.contains(&format!("- Coding ({}, high)", model.model)),
+        "{third}"
     );
     assert!(!third.contains("Role library"));
     // The Lead keeps one session through the proposal, the rejection and the

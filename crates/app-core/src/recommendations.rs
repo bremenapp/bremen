@@ -120,9 +120,7 @@ impl Recommendations {
 fn supported(cap: &ModelCapabilities, effort: &Effort) -> bool {
     match (&cap.effort, effort) {
         (EffortSupport::ModelDefined, Effort::ModelDefined) => true,
-        (EffortSupport::Levels(levels), Effort::Level(v)) => {
-            levels.contains(v) && !cap.unavailable_efforts.iter().any(|e| &e.value == v)
-        }
+        (EffortSupport::Levels(_), Effort::Level(v)) => cap.offered_efforts().contains(&v.as_str()),
         _ => false,
     }
 }

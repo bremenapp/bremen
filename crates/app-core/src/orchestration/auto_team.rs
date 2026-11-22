@@ -60,7 +60,8 @@ pub struct ProposedRole {
     pub name: String,
     pub instructions: String,
     pub symbol: RoleSymbol,
-    /// A new role's suggestion; None when it matched no library model.
+    /// A saved role's own model, or the library model the Lead gave a new
+    /// role; None leaves the choice to the user.
     pub model: Option<ModelId>,
     pub effort: Option<Effort>,
     pub reason: String,
@@ -91,7 +92,12 @@ struct ProposeRole {
 impl Propose {
     /// `team` is the task's current team: the Lead alone before Auto's
     /// approval, so the checks against it only matter for additions.
-    pub fn proposal(self, library: &[RoleRevision], team: &CrewConfig) -> Result<TeamProposal> {
+    pub fn proposal(
+        self,
+        library: &[RoleRevision],
+        team: &CrewConfig,
+        catalog: &[ModelCapabilities],
+    ) -> Result<TeamProposal> {
         ensure!(
             (1..=MOST_PROPOSED_ROLES).contains(&self.roles.len()),
             "Propose one to {MOST_PROPOSED_ROLES} roles besides the Lead"
@@ -106,8 +112,14 @@ impl Propose {
                 "Give each role a one-line reason"
             );
             let reason = squash(&item.reason);
+            // A blank model or effort counts as none given.
+            let given = |value: Option<String>| {
+                value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+            };
+            let (model, effort) = (given(item.model), given(item.effort));
             let saved = match (item.role.as_deref().map(str::trim), item.role_id) {
-                (Some(wanted), _) => {
+                (Some(_), Some(_)) => bail!("Give role or role_id, not both"),
+                (Some(wanted), None) => {
                     let mut named = library.iter().filter(|r| {
                         r.definition.name != "Lead"
                             && r.definition.name.eq_ignore_ascii_case(wanted)
@@ -131,6 +143,15 @@ impl Propose {
                     item.name.is_none() && item.instructions.is_none() && item.symbol.is_none(),
                     "Give role for a saved role, or name and instructions for a new one"
                 );
+                // Product decision: only the user changes a saved role's model
+                // and effort, on the proposal card. Refusing the Lead's values
+                // keeps its word to the user in line with the card.
+                ensure!(
+                    model.is_none() && effort.is_none(),
+                    "{} is a saved role and runs on its saved {}. Propose it without model and effort; only the user changes them, on the proposal card. If the user asked for another model or effort, tell them so.",
+                    role.definition.name,
+                    run_text(role.definition.model.as_ref(), role.definition.effort.as_ref()),
+                );
                 ProposedRole {
                     role: Some(role.reference),
                     name: role.definition.name.clone(),
@@ -147,25 +168,25 @@ impl Propose {
                     !name.is_empty() && !instructions.is_empty(),
                     "A new role needs a name and instructions"
                 );
-                // Only models the library already uses; the user picks otherwise.
-                let model = item.model.as_deref().and_then(|wanted| {
-                    library
-                        .iter()
-                        .filter_map(|r| r.definition.model.as_ref())
-                        .find(|m| m.model == wanted.trim())
-                        .cloned()
-                });
+                let model = model
+                    .map(|wanted| library_model(library, &wanted))
+                    .transpose()?;
+                let effort = effort
+                    .map(|level| {
+                        let model = model
+                            .as_ref()
+                            .context("Give effort only together with a model")?;
+                        supported_effort(catalog, model, level)
+                    })
+                    .transpose()?;
                 ProposedRole {
                     role: None,
                     name,
                     instructions,
                     // Settled by mark_new_roles once the whole team is known.
                     symbol: RoleSymbol::default(),
-                    effort: model
-                        .as_ref()
-                        .and(item.effort.filter(|e| !e.trim().is_empty()))
-                        .map(|e| Effort::Level(e.trim().to_owned())),
                     model,
+                    effort,
                     reason,
                 }
             };
@@ -248,6 +269,24 @@ impl TeamProposal {
             .collect::<Vec<_>>()
             .join("\n")
     }
+
+    /// Each role's model and effort as the proposal card shows them, for the
+    /// Lead's tool result, so it tells the user what the card shows.
+    pub(super) fn settings(&self) -> String {
+        let heading = "The proposal card shows these models and efforts; the user may change them before approving:";
+        let lines = self.roles.iter().map(|r| {
+            let new = if r.role.is_none() { " (new)" } else { "" };
+            format!(
+                "- {}{new}: {}",
+                r.name,
+                run_text(r.model.as_ref(), r.effort.as_ref())
+            )
+        });
+        std::iter::once(heading.to_owned())
+            .chain(lines)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 pub(super) fn squash(text: &str) -> String {
@@ -266,9 +305,60 @@ fn effort_name(effort: &Effort) -> &str {
     }
 }
 
+/// A role's model and effort as the Lead reads them, or what is missing.
+fn run_text(model: Option<&ModelId>, effort: Option<&Effort>) -> String {
+    match (model, effort) {
+        (Some(model), Some(effort)) => format!("{}, {}", model.model, effort_name(effort)),
+        (Some(model), None) => format!("{}, no effort yet: the user picks one", model.model),
+        (None, _) => "no model yet: the user picks one".into(),
+    }
+}
+
+/// Product decision: a new role names only a model the role library uses;
+/// the user picks any other on the proposal card.
+fn library_model(library: &[RoleRevision], wanted: &str) -> Result<ModelId> {
+    let models = library.iter().filter_map(|r| r.definition.model.as_ref());
+    if let Some(model) = models.clone().find(|m| m.model == wanted) {
+        return Ok(model.clone());
+    }
+    let mut names: Vec<_> = models.map(|m| m.model.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    bail!(
+        "{wanted} is not a model the role library uses. Give one of: {}; or omit model and the user picks one on the proposal card.",
+        names.join(", ")
+    )
+}
+
+/// An effort the connected catalog offers for the model. A model missing
+/// from the catalog is left to the approval, which checks it again.
+fn supported_effort(
+    catalog: &[ModelCapabilities],
+    model: &ModelId,
+    level: String,
+) -> Result<Effort> {
+    let Some(capability) = catalog.iter().find(|c| &c.model == model) else {
+        return Ok(Effort::Level(level));
+    };
+    let offered = capability.offered_efforts();
+    ensure!(
+        !offered.is_empty(),
+        "{} has no effort setting; omit effort",
+        model.model
+    );
+    ensure!(
+        offered.contains(&level.as_str()),
+        "{} offers effort {}; give one of them or omit effort",
+        model.model,
+        offered.join(", ")
+    );
+    Ok(Effort::Level(level))
+}
+
 /// The task's callable roles, given to the Lead whenever the team changes.
 /// Roles go by name, so the Lead has no id to repeat to the user; an id
-/// follows only a name two members share.
+/// follows only a name two members share. Each role's model and effort are
+/// the ones its calls run on, including the user's choices at approval.
 pub(super) fn team_roster(config: &CrewConfig) -> String {
     let shared = |name: &str| {
         config
@@ -286,7 +376,16 @@ pub(super) fn team_roster(config: &CrewConfig) -> String {
             } else {
                 String::new()
             };
-            format!("- {}{id}{required}: {}", r.name, summary(&r.instructions))
+            // A role without a settled model and effort fails when called; say so.
+            let run = config.configured_execution(&r.id, None).map_or_else(
+                |_| " (model or effort not set)".to_owned(),
+                |(model, effort)| format!(" ({})", run_text(Some(&model), Some(&effort))),
+            );
+            format!(
+                "- {}{id}{run}{required}: {}",
+                r.name,
+                summary(&r.instructions)
+            )
         })
         .collect();
     if lines.is_empty() {
@@ -558,6 +657,7 @@ mod tests {
     use super::Propose;
     use crate::roles::RoleSymbol;
     use crate::store::Store;
+    use crate::{Effort, EffortSupport, ModelCapabilities, ModelId};
     use serde_json::json;
 
     fn library() -> (
@@ -592,6 +692,120 @@ mod tests {
         serde_json::from_value(value).expect("a proposal")
     }
 
+    fn model(name: &str) -> ModelId {
+        ModelId {
+            provider: "claude".into(),
+            account: "test".into(),
+            product: "claude-code".into(),
+            model: name.into(),
+        }
+    }
+
+    // Coding runs on Opus at high and Design on Haiku at low; the catalog
+    // lists the efforts each model supports.
+    fn with_models(roles: &mut [crate::RoleRevision]) -> Vec<ModelCapabilities> {
+        for role in roles.iter_mut() {
+            let (name, effort) = match role.definition.name.as_str() {
+                "Coding" => ("claude-opus-5-5", "high"),
+                "Design" => ("claude-haiku-5-5", "low"),
+                _ => continue,
+            };
+            role.definition.model = Some(model(name));
+            role.definition.effort = Some(Effort::Level(effort.into()));
+        }
+        [
+            ("claude-opus-5-5", &["low", "medium", "high"][..]),
+            ("claude-haiku-5-5", &["low", "medium"][..]),
+        ]
+        .into_iter()
+        .map(|(name, levels)| ModelCapabilities {
+            model: model(name),
+            effort: EffortSupport::Levels(levels.iter().map(|l| (*l).to_owned()).collect()),
+            default_effort: None,
+            unavailable_efforts: vec![],
+            speeds: vec![],
+            unavailable_speeds: vec![],
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_saved_role_keeps_its_saved_model_and_effort() {
+        let (_root, mut roles, team) = library();
+        let catalog = with_models(&mut roles);
+        let team = lead_alone(team);
+        for asked in [
+            json!({"role": "Coding", "model": "claude-haiku-5-5", "effort": "low", "reason": "Cheap"}),
+            json!({"role": "Coding", "effort": "low", "reason": "Cheap"}),
+        ] {
+            let error = propose(json!({"roles": [asked]}))
+                .proposal(&roles, &team, &catalog)
+                .expect_err("only the user changes a saved role's model");
+            let text = error.to_string();
+            assert!(
+                text.contains("claude-opus-5-5") && text.contains("high"),
+                "{text}"
+            );
+        }
+        let proposal = propose(json!({"roles": [{"role": "Coding", "reason": "Builds it"}]}))
+            .proposal(&roles, &team, &catalog)
+            .expect("a saved role as saved");
+        assert_eq!(proposal.roles[0].model, Some(model("claude-opus-5-5")));
+        assert!(
+            proposal
+                .settings()
+                .contains("Coding: claude-opus-5-5, high"),
+            "{}",
+            proposal.settings()
+        );
+    }
+
+    #[test]
+    fn a_new_role_takes_a_library_model_and_an_effort_it_supports() {
+        let (_root, mut roles, team) = library();
+        let catalog = with_models(&mut roles);
+        let team = lead_alone(team);
+        let motion = |extra: serde_json::Value| {
+            let mut role =
+                json!({"name": "Motion", "instructions": "Tune timing", "reason": "Owns timing"});
+            role.as_object_mut()
+                .expect("an object")
+                .extend(extra.as_object().expect("an object").clone());
+            propose(json!({"roles": [role]})).proposal(&roles, &team, &catalog)
+        };
+        let error = motion(json!({"model": "gpt-unknown"})).expect_err("not a library model");
+        assert!(error.to_string().contains("claude-haiku-5-5"), "{error}");
+        let error = motion(json!({"effort": "low"})).expect_err("an effort needs a model");
+        assert!(error.to_string().contains("model"), "{error}");
+        let error = motion(json!({"model": "claude-haiku-5-5", "effort": "high"}))
+            .expect_err("Haiku does not offer high");
+        assert!(error.to_string().contains("low, medium"), "{error}");
+
+        let chosen = motion(json!({"model": "claude-haiku-5-5", "effort": "low"}))
+            .expect("a library model and a supported effort");
+        assert_eq!(chosen.roles[0].model, Some(model("claude-haiku-5-5")));
+        assert_eq!(chosen.roles[0].effort, Some(Effort::Level("low".into())));
+        let open = motion(json!({})).expect("the user picks the model");
+        assert_eq!(open.roles[0].model, None);
+        assert!(
+            open.settings().contains("Motion (new): no model"),
+            "{}",
+            open.settings()
+        );
+    }
+
+    #[test]
+    fn a_role_is_named_once() {
+        let (_root, roles, team) = library();
+        let team = lead_alone(team);
+        let design = id(&roles, "Design");
+        let error =
+            propose(json!({"roles": [{"role": "Coding", "role_id": design, "reason": "Both"}]}))
+                .proposal(&roles, &team, &[])
+                .expect_err("role and role_id together");
+        assert!(error.to_string().contains("role_id"), "{error}");
+    }
+
     #[test]
     fn a_new_role_cannot_take_a_mark_another_role_shows() {
         let (_root, roles, team) = library();
@@ -602,7 +816,7 @@ mod tests {
             {"name": "Localization", "instructions": "Write the Korean text", "symbol": "pen", "reason": "Owns the wording"},
         ]}));
         let error = taken
-            .proposal(&roles, &team)
+            .proposal(&roles, &team, &[])
             .expect_err("Design already shows the pen");
         assert!(error.to_string().contains("pen"), "{error}");
 
@@ -610,7 +824,7 @@ mod tests {
             {"role_id": design, "reason": "Builds the switcher"},
             {"name": "Localization", "instructions": "Write the Korean text", "symbol": "brush", "reason": "Owns the wording"},
         ]}));
-        let proposal = free.proposal(&roles, &team).expect("brush is free");
+        let proposal = free.proposal(&roles, &team, &[]).expect("brush is free");
         assert_eq!(proposal.roles[1].symbol, RoleSymbol::Brush);
     }
 
@@ -622,7 +836,7 @@ mod tests {
             {"name": "Localization", "instructions": "Write the Korean text", "reason": "Owns the wording"},
             {"name": "Copy", "instructions": "Edit the English text", "reason": "Tightens the source text"},
         ]}))
-        .proposal(&roles, &team)
+        .proposal(&roles, &team, &[])
         .expect("marks are assigned");
         let used: Vec<RoleSymbol> = roles.iter().map(|r| r.definition.symbol).collect();
         let first = proposal.roles[0].symbol;
@@ -651,7 +865,7 @@ mod tests {
             })
             .expect("a saved role the team lacks");
         let error = propose(json!({"roles": [{"role_id": member, "reason": "Again"}]}))
-            .proposal(&roles, &team)
+            .proposal(&roles, &team, &[])
             .expect_err("the member is already on the team");
         assert!(
             error.to_string().contains("already on this team"),
@@ -660,7 +874,7 @@ mod tests {
         let error = propose(json!({"roles": [
             {"name": on_team.name.to_uppercase(), "instructions": "Do it", "reason": "Same name"},
         ]}))
-        .proposal(&roles, &team)
+        .proposal(&roles, &team, &[])
         .expect_err("a new role cannot reuse a member's name");
         assert!(
             error.to_string().contains("already on this team"),
@@ -670,7 +884,7 @@ mod tests {
             {"role_id": missing.reference.id, "reason": "The team lacks it"},
             {"name": "Localization", "instructions": "Write the Korean text", "reason": "Owns the wording"},
         ]}))
-        .proposal(&roles, &team)
+        .proposal(&roles, &team, &[])
         .expect("roles the team lacks");
         assert!(team
             .roles
@@ -683,7 +897,7 @@ mod tests {
         let by_name = propose(json!({"roles": [
             {"role": missing.definition.name.to_lowercase(), "reason": "The team lacks it"},
         ]}))
-        .proposal(&roles, &team)
+        .proposal(&roles, &team, &[])
         .expect("a saved role by name");
         assert_eq!(by_name.roles[0].role, Some(missing.reference));
     }

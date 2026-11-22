@@ -255,7 +255,8 @@ export type QuestionOption = Infer<typeof QuestionOption>;
 
 // A role in a team proposal: a saved role (`role` set) or a new one the Lead
 // invented, saved to the library only when the user approves.
-// A new role's model is null when the Lead named no model the library uses.
+// A saved role carries its own model; a new role's model is null when the Lead
+// named none, and the user picks one.
 export const ProposedRole = obj({
   role: nullable(RoleReference),
   name: str,
