@@ -6,7 +6,7 @@ import { native, on } from "./native/host";
 import { goToTask, loadSidebarChoices, nextTaskNeedingYou, openShownTask, stepTask } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
 import { prefetchXterm } from "./screens/panel/Terminal";
-import { showPaneTab, togglePane, toggleTerminal } from "./app/pane";
+import { showPaneTab, stepPaneFile, togglePane, toggleTerminal } from "./app/pane";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { dropTarget, focusMessageBox, markDropTarget } from "./ui/dropTarget";
@@ -59,6 +59,11 @@ on("command", (name) => {
     case "nextTask": stepTask(model, 1); break;
     case "nextTaskNeedingYou": nextTaskNeedingYou(model); break;
     case "goToTask": goToTask(model); break;
+    case "nextFile": case "previousFile": {
+      const pane = model.focused();
+      if (pane && model.store.state.screen === "work") stepPaneFile(pane.panel, pane.store.state.changes?.files ?? [], name === "nextFile" ? 1 : -1);
+      break;
+    }
   }
 });
 on("open-shown-task", (n) => openShownTask(model, n - 1));

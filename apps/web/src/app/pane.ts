@@ -41,6 +41,16 @@ export function showPaneTab(panel: Panel, tab: PaneTab): void {
 export function showPaneFile(panel: Panel, file: PanelFile): void {
   panel.set({ open: true, file });
 }
+// ⌥⌘↓ and ⌥⌘↑: the next or previous changed file's diff, the first or last
+// from the list, stopping at the ends.
+export function stepPaneFile(panel: Panel, files: readonly FileChange[], step: 1 | -1): void {
+  if (files.length === 0) return;
+  const file = panel.state.open ? panel.state.file : null;
+  const found = file && "path" in file ? files.findIndex((f) => f.display_path === file.path) : -1;
+  const from = found >= 0 ? found : step > 0 ? -1 : files.length;
+  const to = Math.min(Math.max(from + step, 0), files.length - 1);
+  showPaneFile(panel, { path: files[to]!.display_path });
+}
 // Hiding the terminal keeps its shell; only the task's end closes it.
 export function toggleTerminal(panel: Panel): void {
   panel.set({ terminal: !panel.state.terminal });

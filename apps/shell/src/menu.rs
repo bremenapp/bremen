@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Wry};
 //   ⇧⌘[ and ⇧⌘] the previous and next task the sidebar shows · ⌥⌘] the next task that needs the user
 //   ⌘K a loaded task by name
 //   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⌥⌘3 Record · ⌃` Terminal · ⇧⌘B Browser
+//   ⌥⌘↓ and ⌥⌘↑ the next and previous changed file
 //   ⌘F Find · ⌘G and ⇧⌘G next and previous · ⌘E use selection
 // None takes a key that macOS or WebKit text editing uses, and menu keys act
 // before the input method, so Korean composing keeps its own keys.
@@ -34,6 +35,8 @@ const PAGE_COMMANDS: &[&str] = &[
     "nextTask",
     "nextTaskNeedingYou",
     "goToTask",
+    "nextFile",
+    "previousFile",
 ];
 const TASK_KEYS: usize = 9;
 const GO: &str = "go";
@@ -92,6 +95,16 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item("showPlan", "Plan", "CmdOrCtrl+Alt+1")?)
         .item(&item("showChanges", "Changes", "CmdOrCtrl+Alt+2")?)
         .item(&item("showRecord", "Record", "CmdOrCtrl+Alt+3")?)
+        .item(&item(
+            "nextFile",
+            "Next Changed File",
+            "CmdOrCtrl+Alt+Down",
+        )?)
+        .item(&item(
+            "previousFile",
+            "Previous Changed File",
+            "CmdOrCtrl+Alt+Up",
+        )?)
         .item(&item("toggleTerminal", "Terminal", "Ctrl+Backquote")?)
         .item(&item("openBrowser", "Browser", "CmdOrCtrl+Shift+B")?)
         .build()?;

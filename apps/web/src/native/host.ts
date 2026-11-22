@@ -152,7 +152,7 @@ export interface ShellEvents {
   visibility: { visible: boolean; active: boolean };
   // Menu commands.
   command: "newTask" | "togglePane" | "toggleTerminal" | "showPlan" | "showChanges" | "showRecord" | "openSettings" | "openBrowser"
-    | "focusMessage" | "previousTask" | "nextTask" | "nextTaskNeedingYou" | "goToTask" | "quit";
+    | "focusMessage" | "previousTask" | "nextTask" | "nextTaskNeedingYou" | "goToTask" | "nextFile" | "previousFile" | "quit";
   // ⌘1–9: the nth task the sidebar shows, from 1.
   "open-shown-task": number;
   // Edit > Find.
