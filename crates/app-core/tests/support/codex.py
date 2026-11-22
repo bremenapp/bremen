@@ -14,7 +14,8 @@ def native_records_lock():
         try: yield
         finally: fcntl.flock(lock, fcntl.LOCK_UN)
 
-def write_native_json(path, value):
+def publish_json(path, value):
+    # Tests read these files as soon as they exist, so publish them whole.
     temporary = path.with_name(path.name+'.'+str(os.getpid())+'.tmp')
     temporary.write_text(json.dumps(value))
     temporary.replace(path)
@@ -214,7 +215,7 @@ def native_permission(plan, item, method):
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
         complete('interrupted'); return None
     assert answer['id'] == 'native-approval'
-    (root/'native-approval-answer').write_text(json.dumps(answer))
+    publish_json(root/'native-approval-answer', answer)
     if answer['result'].get('decision') not in ['accept', 'acceptForSession'] and answer['result'].get('action') != 'accept' and not answer['result'].get('permissions'):
         item['status'] = 'declined'
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
@@ -393,7 +394,7 @@ for line in sys.stdin:
             notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'crew-request','tool':crew_call['name']}})
             next_crew_call();continue
         if message.get('id') == 'file-request':
-            (root/'file-result').write_text(json.dumps(message['result']))
+            publish_json(root/'file-result', message['result'])
             notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'app_write_file'}})
             if mode() != 'no-usage':
                 usage(count*100)
@@ -516,7 +517,7 @@ for line in sys.stdin:
         instructions_file = root/'configured-developer-instructions'
         instructions = p.get('developerInstructions')
         if instructions is None and instructions_file.exists(): instructions = instructions_file.read_text()
-        (root/'effective-developer-instructions').write_text(json.dumps(instructions))
+        publish_json(root/'effective-developer-instructions', instructions)
         # Which boundary this execution launched with: the Lead runs without
         # subagents or a shell, and every other session with the tool hooks.
         lead = any(tool.get('name') == 'team_call' for tool in p.get('dynamicTools') or [])
@@ -535,16 +536,16 @@ for line in sys.stdin:
                     thread_id = p['threadId']; count = threads[thread_id]
                 else:
                     thread_id = 'fixture-native-'+str(len(threads)+1); threads[thread_id] = 0
-                    write_native_json(ledger, threads)
+                    publish_json(ledger, threads)
                     sources[thread_id] = p.get('threadSource')
-                    write_native_json(sources_file, sources)
+                    publish_json(sources_file, sources)
                 with (root/'thread-requests').open('a') as log:
                     log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral'), 'developerInstructions':p.get('developerInstructions')})+'\n')
                 metadata_file = root/'native-thread-metadata.json'
                 thread_records = json.loads(metadata_file.read_text()) if metadata_file.exists() else {}
                 thread_records[thread_id] = {'id':thread_id, 'cwd':p['cwd'], 'originator':'app', 'status':{'type':'notLoaded'}}
-                write_native_json(metadata_file, thread_records)
-        (root/'thread-params').write_text(json.dumps(p))
+                publish_json(metadata_file, thread_records)
+        publish_json(root/'thread-params', p)
         version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else tested_version)
         t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}
         if native and mode() != 'missing-thread-source': t['threadSource'] = sources.get(thread_id)
@@ -553,12 +554,12 @@ for line in sys.stdin:
           'approvalPolicy':thread_params['approvalPolicy'], 'approvalsReviewer':'auto_review' if mode()=='changed-reviewer' else p.get('approvalsReviewer','user'), 'activePermissionProfile':{'id':p.get('permissions'), 'extends':selected_profile.get('extends')},
           'sandbox':{'type':'workspaceWrite' if thread_sandbox=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
     elif method == 'turn/start':
-        (root/'turn-params').write_text(json.dumps(p))
+        publish_json(root/'turn-params', p)
         count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i; interrupted.clear()
         if native:
             with native_records_lock():
                 ledger = root/'native-threads.json'; threads = json.loads(ledger.read_text())
-                threads[thread_id] = count; write_native_json(ledger, threads)
+                threads[thread_id] = count; publish_json(ledger, threads)
                 with (root/'native-turns').open('a') as log:
                     log.write(json.dumps({'thread':thread_id,'turn':turn,'pid':os.getpid(),'params':p})+'\n')
         with open(root/'turn-requests','a') as f: f.write(turn+'\n')
@@ -691,7 +692,7 @@ for line in sys.stdin:
             send({'id':i,'error':{'code':-32600,'message':'no rollout found for thread id '+p['threadId']}});continue
         del thread_records[p['threadId']]
         thread_records = {k:v for k,v in thread_records.items() if v.get('parentThreadId') != p['threadId']}
-        write_native_json(metadata_file, thread_records)
+        publish_json(metadata_file, thread_records)
         if (root/'cleanup-lost-reply').exists():
             (root/'cleanup-lost-reply').unlink();sys.exit(0)
         reply(i,{})
