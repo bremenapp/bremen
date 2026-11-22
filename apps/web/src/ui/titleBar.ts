@@ -15,9 +15,9 @@ export const TITLE_BAR_HEIGHT = 58;
 // Controls take their own presses, matched as Tauri's drag regions match them.
 const CONTROL_TAGS = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY"]);
 const CONTROL_ROLES = new Set(["button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option", "slider"]);
-// A modal card or an open chooser covers the window; a press on its backdrop
-// closes it instead.
-const LAYERS = ["modal-layer", "popover-layer"];
+// A modal card, the floating New task or an open chooser covers the window; a
+// press on its backdrop closes it instead.
+const LAYERS = ["modal-layer", "float-layer", "popover-layer"];
 
 function takesPress(element: Element): boolean {
   if (LAYERS.some((layer) => element.classList.contains(layer))) return true;

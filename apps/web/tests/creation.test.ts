@@ -171,3 +171,37 @@ test("a refresh keeps who the user picked but applies Home's default before any 
   await sleep(50);
   assert.deepEqual(choice(), bugFix, "the pick survives a refresh");
 });
+
+test("over a task, New task floats and the created task joins the sidebar without taking the screen", async () => {
+  const host = quiet(setup());
+  const start = home({ tasks: [task(9)] });
+  host.auto.home = () => start;
+  const model = await opened(host, start);
+  const state = () => model.store.state;
+  model.openTask(9);
+  await host.reply("open_task", taskView("nine"));
+  model.startNewTask();
+  assert.equal(state().floatNew, true);
+  assert.equal(state().screen, "work");
+  model.setNewRequest("floating request");
+  let dismissed = false;
+  model.createTask(() => { dismissed = true; });
+  const created = { task_id: 1, view: taskView("created"), home: start, run_error: null };
+  await host.reply("new_task", creation("c1", "ready", { result: created }));
+  assert.equal(state().selected, 9);
+  assert.equal(state().floatNew, false);
+  assert.equal(state().newRequest, "");
+  assert.equal(dismissed, true);
+  // Closed while it is being created, the task still only joins the sidebar.
+  model.startNewTask();
+  model.setNewRequest("closed early");
+  model.createTask(() => {});
+  model.closeNewTask();
+  await host.reply("new_task", creation("c2", "ready", { result: { ...created, task_id: 2 } }));
+  assert.equal(state().selected, 9);
+  // Elsewhere the screen opens as before, and leaving it closes nothing stale.
+  model.setScreen("settings");
+  model.startNewTask();
+  assert.equal(state().screen, "newTask");
+  assert.equal(state().floatNew, false);
+});

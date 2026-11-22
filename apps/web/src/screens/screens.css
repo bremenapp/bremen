@@ -598,6 +598,16 @@
 .creation { min-height: 44px; padding: 0 14px; display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .creation-words { display: flex; flex-direction: column; gap: 2px; }
 .connect-hint { align-self: flex-start; font-size: 12px; color: var(--quiet); }
+/* The floating composer (App.tsx): above the panes and under the chooser. */
+/* z-index: under .modal-layer (100) and .popover-layer (150). */
+.float-layer { position: fixed; inset: 0; z-index: 90; }
+.modal-backdrop.float-backdrop { background: rgba(0, 0, 0, 0.1); }
+.new-task.floating { container-type: normal; position: absolute; left: 50%; top: 46px; width: min(640px, calc(100vw - 32px)); transform: translateX(-50%);
+  animation: fade var(--standard) ease-out; }
+.new-task.floating .new-task-stack { padding: 0; height: auto; overflow: visible; }
+.new-task.floating .new-task-column { padding: 0; max-width: none; box-sizing: border-box; }
+.new-task.floating .input-card { box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--field-edge); }
+@media (prefers-reduced-motion: reduce) { .new-task.floating { animation: none; } }
 .folder-setup { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 0 4px 0 14px; font-size: 12px; color: var(--quiet); }
 .folder-setup > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

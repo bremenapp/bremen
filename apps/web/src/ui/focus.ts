@@ -1,6 +1,24 @@
+import { useLayoutEffect } from "preact/hooks";
+
 // The controls the keyboard reaches inside an element, in order: the modal's
 // first stop and the thread's last drawn one.
 const CONTROLS = "a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex='-1'])";
+
+// While a layer over the window shows, the window under it is inert, so Tab
+// and VoiceOver stay in the layer; after, the keyboard goes back to the opener.
+export function useLayerFocus(layer: { current: HTMLElement | null }, shown: boolean, opener: () => HTMLElement | null): void {
+  useLayoutEffect(() => {
+    const host = layer.current;
+    if (!shown || !host) return;
+    const back = opener();
+    const under = [...(host.parentElement?.children ?? [])].filter((e): e is HTMLElement => e !== host && e instanceof HTMLElement);
+    for (const element of under) element.inert = true;
+    return () => {
+      for (const element of under) element.inert = false;
+      if (back?.isConnected) back.focus();
+    };
+  }, [shown]);
+}
 
 export function controlsIn(root: ParentNode, within = ""): HTMLElement[] {
   const selector = within ? `${within} :is(${CONTROLS})` : CONTROLS;

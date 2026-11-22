@@ -189,7 +189,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   const held = useCommandHeld();
   const [archived, setArchived] = useState<{ id: number; name: string } | null>(null);
   useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
-  const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
+  const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null) || model.newTaskFloats(s);
   // In split view both tasks look selected; the focused pane's row is stronger.
   const shown = new Set(s.panes.map((pane) => pane.id));
   const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"
@@ -239,12 +239,9 @@ export function Sidebar({ model }: { model: AppModel }) {
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       <div class="sidebar-list">
         {groups.map(({ id, project, members }) => project === null
-          ? group(folderName(model, project), id, "New task with no folder", () => {
-            model.startNewTask();
-            model.selectNoFolder();
-          }, members)
+          ? group(folderName(model, project), id, "New task with no folder", () => model.startNewTask(""), members)
           : group(folderName(model, project), id, `New task in ${folderName(model, project)}`,
-            () => { model.startNewTask(); model.selectProject(project); }, members))}
+            () => model.startNewTask(project), members))}
         {/* Older tasks load once the end of the list comes into view. */}
         {(s.older.pages === 0 && s.home?.next_before != null) || s.older.more
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />

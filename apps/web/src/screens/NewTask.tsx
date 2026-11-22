@@ -19,7 +19,8 @@ function sendable(state: AppState): boolean {
     && (state.project === "" || state.projectInfo?.git != null) && state.newRequest.trim() !== "";
 }
 
-export function NewTaskScreen({ model, connect }: { model: AppModel; connect: () => void }) {
+// floating: the composer alone, without the mark and question, over the task on screen.
+export function NewTaskScreen({ model, connect, floating = false }: { model: AppModel; connect: () => void; floating?: boolean }) {
   const s = useStore(model.store, (state) => state);
   const field = useRef<HTMLTextAreaElement>(null);
   const send = () => { if (sendable(model.store.state)) model.createTask(() => {}); };
@@ -107,10 +108,12 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
   const retryOffer = (creation: TaskCreation) =>
     creation.retained_task_id != null && s.workspaceRetry?.task === creation.retained_task_id ? s.workspaceRetry.info : null;
   return (
-    <div class="new-task sheet-screen" data-drop-zone>
+    <div class={floating ? "new-task floating" : "new-task sheet-screen"} data-drop-zone>
       <div class="new-task-stack">
-        <span class="new-task-mark"><ProductMark fill="var(--mark-fill)" /></span>
-        <h1 class="new-task-question">What should we work on?</h1>
+        {floating ? null : <>
+          <span class="new-task-mark"><ProductMark fill="var(--mark-fill)" /></span>
+          <h1 class="new-task-question">What should we work on?</h1>
+        </>}
         <div class="new-task-column">
           <ErrorLine model={model} />
           {s.creation ? (

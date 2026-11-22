@@ -98,6 +98,8 @@ export interface AppState {
   readonly base: string;
   readonly projectInfo: ProjectInfoReply | null;
   readonly newAttachments: readonly TaskAttachment[];
+  // The new-task composer floats over the task on screen, which stays there.
+  readonly floatNew: boolean;
   // The one background creation the host allows; kept across navigation.
   readonly creation: TaskCreation | null;
   // One-line notes about how a task started, such as a failed fetch.
@@ -217,7 +219,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", floatNew: false, panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -263,7 +265,8 @@ export class AppModel {
   // then Home's last choice is used, and each choice is kept apart from the other.
   private projectChosen = false;
   private whoChosen = false;
-  private creationDone: { request: string | null; done: () => void } | null = null;
+  // stay: the task was asked for from the floating composer, so the task on screen stays.
+  private creationDone: { request: string | null; done: () => void; stay: boolean } | null = null;
   private creationPolling = false;
   private creationRetry: ReturnType<typeof setTimeout> | null = null;
   private creationRetryDelay = 1000;
@@ -640,15 +643,27 @@ export class AppModel {
   // ---- Screens -------------------------------------------------------------
 
   setScreen(screen: Screen): void {
-    this.set({ screen });
+    this.set({ screen, floatNew: false });
   }
   // New task from anywhere, by button or ⌘N: no request and the default branch,
-  // with the last team and folder.
-  startNewTask(): void {
+  // with the last team, in the given folder ("" for none) or else the last one.
+  // Over a task the composer floats in that task's folder and the task stays;
+  // anywhere else the New task screen opens.
+  startNewTask(project?: string): void {
     if (this.s.closing) return;
     for (const item of this.s.newAttachments) this.removeNewAttachment(item.id);
     this.attachmentDraftID = crypto.randomUUID();
-    this.set({ newRequest: "", base: "", screen: "newTask" });
+    const over = this.s.screen === "work" && this.s.selected !== null;
+    this.set({ newRequest: "", base: "", ...(over ? { floatNew: true } : { screen: "newTask" as const }) });
+    const folder = project ?? (over ? this.taskRow(this.s.selected)?.project : undefined);
+    if (folder !== undefined && folder !== this.s.project) this.selectProject(folder);
+  }
+  // The floating composer shows only over a task; leaving the task screen hides it.
+  newTaskFloats(state = this.s): boolean {
+    return state.floatNew && state.screen === "work" && state.selected !== null;
+  }
+  closeNewTask(): void {
+    this.set({ floatNew: false });
   }
   setNewRequest(text: string): void {
     this.set({ newRequest: text });
@@ -773,7 +788,8 @@ export class AppModel {
   private setPanes(panes: readonly TaskView[], focus: number): void {
     const split = panes.length > 1;
     if (split !== this.s.panes.length > 1) void native.setSplit(split);
-    this.set({ panes, focus, selected: panes[focus]?.id ?? null, screen: "work" });
+    // With no task left, the floating composer has nothing to float over.
+    this.set({ panes, focus, selected: panes[focus]?.id ?? null, screen: "work", floatNew: this.s.floatNew && panes.length > 0 });
   }
   // A pane shows a new view of `id`, keeping its panel's place. The core
   // closes the old task's view unless the same task opens again.
@@ -919,13 +935,13 @@ export class AppModel {
   // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
     if (this.s.creation && creationActive(this.s.creation)) return;
-    const { newRequest: request, newChoice, project, base, newAttachments } = this.s;
+    const { newRequest: request, newChoice, project, base, newAttachments, floatNew: stay } = this.s;
     this.submit(requests.newTask({
       project: project === "" ? undefined : project, base: project === "" ? "" : base, who: newChoice,
       request, attachments: newAttachments.map((a) => a.id),
     }), {}, (value) => {
       this.set({ creation: null });
-      this.creationDone = { request, done };
+      this.creationDone = { request, done, stay };
       this.applyCreation(value);
     });
   }
@@ -993,7 +1009,7 @@ export class AppModel {
           this.set({ startNotices: { ...this.s.startNotices, [value.result.task_id]:
             `Couldn't fetch ${start.base_branch} from the remote, so this started from the local ${start.base_branch}.` } });
         }
-        this.adoptCreated(value.result, pending.request, pending.done);
+        this.adoptCreated(value.result, pending.request, pending.done, { show: !pending.stay });
         // Cleared once the task screen has taken over, so the new task question
         // and its large mark do not come back for a frame.
         this.set({ creation: null });
@@ -1010,17 +1026,19 @@ export class AppModel {
     }
   }
   // A created task shows in the focused pane, or in the pane whose chat was
-  // handed to a team.
-  adoptCreated(value: CreatedTaskReply, request: string | null, done: () => void, from?: TaskView): void {
+  // handed to a team. One asked for from the floating composer (show false)
+  // only joins the sidebar, and the composer closes.
+  adoptCreated(value: CreatedTaskReply, request: string | null, done: () => void,
+    { from, show = true }: { from?: TaskView; show?: boolean } = {}): void {
     const index = from ? this.s.panes.indexOf(from) : this.s.focus;
     if (from && index === -1) return;
     // Home first: the pane reads from it whether a role still works alone.
     this.updateHome(value.home);
-    this.showInPane(index, value.task_id, false, value.view);
+    if (show) this.showInPane(index, value.task_id, false, value.view);
     if (value.run_error) this.set({ error: "Saved the task but couldn't run it: " + value.run_error, errorOpensSettings: false });
     if (this.s.newRequest === request) {
       this.attachmentDraftID = crypto.randomUUID();
-      this.set({ newRequest: "", newAttachments: [], screen: "work" });
+      this.set({ newRequest: "", newAttachments: [], ...(show ? { screen: "work" as const } : { floatNew: false }) });
       done();
     }
   }
@@ -1036,7 +1054,7 @@ export class AppModel {
     if (!retry) return;
     this.submit(requests.retryWorkspace(retry.task, retry.info.token), {}, (value) => {
       this.set({ workspaceRetry: null, retryingTask: retry.task, creation: null });
-      this.creationDone = { request: null, done: () => {} };
+      this.creationDone = { request: null, done: () => {}, stay: this.s.floatNew };
       this.applyCreation(value);
     });
   }
