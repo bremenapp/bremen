@@ -6,6 +6,8 @@ import { native } from "../native/host";
 
 export type PreviewKind = "image" | "page" | "markdown" | "patch" | null;
 
+// The same extensions as the core's EXTENSIONS (crates/app-core/src/preview.rs),
+// which a test there checks against these cases.
 export function previewKind(path: string): PreviewKind {
   const dot = path.lastIndexOf(".");
   const extension = dot > path.lastIndexOf("/") ? path.slice(dot + 1).toLowerCase() : "";
@@ -23,14 +25,25 @@ export function previewKind(path: string): PreviewKind {
   }
 }
 
-// The shell serves a folder's files under the number it gives that folder.
-const folders = new Map<string, Promise<number | null>>();
-export function previewURL(root: string, path: string): Promise<string | null> {
-  let folder = folders.get(root);
-  if (!folder) {
-    folder = native.allowPreview(root).then((n) => n ?? null, () => null);
-    folders.set(root, folder);
+// The shell serves a folder's files under the token it gives that folder.
+const folders = new Map<string, Promise<string | null>>();
+function folder(root: string): Promise<string | null> {
+  let token = folders.get(root);
+  if (!token) {
+    token = native.allowPreview(root).then((t) => t ?? null, () => null);
+    folders.set(root, token);
   }
+  return token;
+}
+
+export function previewURL(root: string, path: string): Promise<string | null> {
   const relative = path.split("/").map(encodeURIComponent).join("/");
-  return folder.then((n) => n === null ? null : `preview://localhost/${n}/${relative}`);
+  return folder(root).then((token) => token === null ? null : `preview://localhost/${token}/${relative}`);
+}
+
+// Open on a role's draft: the shell checks the file again, and opens a page in
+// the editor rather than the browser.
+export async function openPreview(root: string, path: string): Promise<void> {
+  const token = await folder(root);
+  if (token !== null) await native.openPreview(token, path);
 }

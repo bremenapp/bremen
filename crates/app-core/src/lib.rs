@@ -54,7 +54,7 @@ pub use git_workspace::{
     WorkspaceRetryInfo,
 };
 #[cfg(target_os = "macos")]
-mod identity;
+pub mod identity;
 #[cfg(target_os = "macos")]
 pub mod interactive;
 mod limits;
@@ -73,6 +73,7 @@ mod presentation;
 pub use presentation::*;
 mod blocking_problem;
 mod native_plan;
+pub mod preview;
 #[cfg(target_os = "macos")]
 mod provider_io;
 #[cfg(target_os = "macos")]

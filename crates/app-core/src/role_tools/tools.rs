@@ -124,7 +124,7 @@ pub(crate) fn specs() -> Vec<Value> {
             "question":{"type":"string","minLength":1},
             "options":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"object",
                 "properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"},
-                    "preview":{"type":"string","description":"Workspace-relative path of a file that shows this choice (image, HTML, Markdown or patch), when seeing it helps the user decide"}},
+                    "preview":{"type":"string","description":"Workspace-relative path of a file that shows this choice (image, HTML, SVG, Markdown or patch), when seeing it helps the user decide"}},
                 "required":["label","description"],"additionalProperties":false}},
             "recommended":{"type":"integer","minimum":0,"maximum":3}},
             "required":["question","options"],"additionalProperties":false}}));
@@ -181,7 +181,8 @@ pub(crate) struct Choice {
 }
 
 impl Ask {
-    /// Previews must be existing files inside the task's workspace.
+    /// Previews must be existing files inside the task's workspace that the
+    /// question sheet can draw.
     pub fn choices(
         self,
         workspace: &std::path::Path,
@@ -204,7 +205,7 @@ impl Ask {
         );
         let previews = self.options.iter().filter_map(|o| o.preview.as_deref());
         for preview in previews {
-            preview_file(workspace, preview)?;
+            crate::preview::resolve(workspace, preview)?;
         }
         let mut choices: Vec<_> = self
             .options
@@ -223,24 +224,6 @@ impl Ask {
         }
         Ok((self.question, choices))
     }
-}
-
-pub(super) fn preview_file(workspace: &std::path::Path, preview: &str) -> Result<()> {
-    let relative = std::path::Path::new(preview);
-    ensure!(
-        relative
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_))),
-        "A preview must be a path inside the workspace: {preview}"
-    );
-    // A link must not lead the preview out of the workspace.
-    let file = workspace.join(relative).canonicalize();
-    ensure!(
-        file.as_ref()
-            .is_ok_and(|f| f.is_file() && workspace.canonicalize().is_ok_and(|w| f.starts_with(w))),
-        "The preview file does not exist in the workspace: {preview}"
-    );
-    Ok(())
 }
 
 #[derive(Deserialize)]

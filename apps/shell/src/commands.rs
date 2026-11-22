@@ -147,24 +147,38 @@ pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(text)
 }
 
-/// Opens a file or folder: in Finder, the default source editor, Terminal or
-/// the default app. Off the main thread, as launching an app can take a while.
+/// Opens a file or folder in Finder, the default source editor or Terminal.
+/// Off the main thread, as launching an app can take a while.
 #[tauri::command(async)]
-pub fn open_path(app: AppHandle, path: String, with: Option<String>) -> Result<(), String> {
+pub fn open_path(app: AppHandle, path: String, with: String) -> Result<(), String> {
     let opener = app.opener();
-    match with.as_deref() {
-        Some("finder") => opener.reveal_item_in_dir(&path).map_err(text),
-        Some(name @ ("editor" | "terminal")) => {
+    match with.as_str() {
+        "finder" => opener.reveal_item_in_dir(&path).map_err(text),
+        name @ ("editor" | "terminal") => {
             let app = native::named_app(name).ok_or("No source code editor")?;
             opener.open_path(&path, Some(app)).map_err(text)
         }
-        _ => opener.open_path(&path, None::<&str>).map_err(text),
+        _ => Err("Unknown app".into()),
     }
 }
 
-/// The number the page's preview addresses use for a workspace folder.
+/// Opens a role's checked preview file: a page in the editor, the rest in its default app.
+#[tauri::command(async)]
+pub fn open_preview(app: AppHandle, token: String, path: String) -> Result<(), String> {
+    let (file, page) = crate::preview::to_open(&token, &path)?;
+    let with = if page {
+        Some(native::named_app("editor").ok_or("No source code editor")?)
+    } else {
+        None
+    };
+    app.opener()
+        .open_path(file.display().to_string(), with)
+        .map_err(text)
+}
+
+/// The token the page's preview addresses use for a workspace folder.
 #[tauri::command]
-pub fn allow_preview(root: String) -> Result<usize, String> {
+pub fn allow_preview(root: String) -> Result<String, String> {
     crate::preview::allow(&root)
 }
 

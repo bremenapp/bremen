@@ -19,6 +19,8 @@ mod tests {
         std::fs::write(workspace.join("design/a.html"), "<p>a</p>")?;
         std::fs::write(root.path().join("outside.png"), "x")?;
         std::os::unix::fs::symlink(root.path().join("outside.png"), workspace.join("link.png"))?;
+        // A file the preview cannot draw would run when opened.
+        std::fs::write(workspace.join("choice.command"), "#!/bin/sh")?;
         let ask = |preview: &str| -> Ask {
             serde_json::from_value(json!({"question":"Which?","options":[
                 {"label":"A","description":"a","preview":preview},
@@ -34,6 +36,7 @@ mod tests {
             "link.png",
             "design",
             "missing.png",
+            "choice.command",
         ] {
             assert!(ask(bad).choices(&workspace).is_err(), "{bad}");
         }
