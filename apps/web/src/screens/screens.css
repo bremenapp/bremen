@@ -112,6 +112,10 @@
 .task-row.selected .task-name { font-weight: 500; }
 .task-row.unread .task-name { font-weight: 600; }
 .task-row.provisional .task-name { color: var(--fog); }
+/* Product decision: renaming swaps the name for a field in the row itself, its
+   text where the name's was, under a hairline. */
+.task-rename { flex: 1; min-width: 0; margin: 0 -4px; padding: 2px 4px; border: 0; border-radius: 4px; font: inherit; font-size: 14px;
+  color: var(--ink); background: var(--sheet); box-shadow: inset 0 0 0 1px var(--rule); outline: none; }
 .task-menu { position: absolute; right: 6px; top: 4px; width: 22px; height: 22px; display: grid; place-items: center; color: var(--fog); opacity: 0; }
 .task-row-wrap:hover .task-menu, .task-menu:focus-visible { opacity: 1; }
 /* The row's menu, or a folded group's add button, takes the status mark's place at the end while hovered or focused. */
