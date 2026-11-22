@@ -27,7 +27,7 @@ const TICK: Duration = Duration::from_millis(20);
 // Per-process executable identity checks do not scan the global process table.
 const EXECUTABLE_INTERVAL: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TerminalState {
     pub id: String,
     pub running: bool,
@@ -41,8 +41,14 @@ pub struct TerminalRead {
     pub state: TerminalState,
     pub offset: u64,
     pub next_offset: u64,
+    /// Sent to the page as base64 text: a JSON number array costs about four
+    /// times the bytes to send and parse.
+    #[serde(serialize_with = "as_base64")]
     pub bytes: Vec<u8>,
     pub truncated: bool,
+}
+fn as_base64<S: serde::Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&crate::base64::encode(bytes))
 }
 
 /// The request named a shell that was restarted or an output cursor past the
@@ -189,8 +195,26 @@ struct Session {
     shell_executable: (u64, u64),
     executable_changed: Option<bool>,
     executable_checked: Option<Instant>,
+    // The output total and state the page was last told about.
+    noticed: Option<(u64, TerminalState)>,
 }
 impl Session {
+    /// Tells the page to read when output arrived or the state changed since
+    /// the last notice, so it reads on change instead of polling.
+    fn announce(&mut self) {
+        if self
+            .noticed
+            .as_ref()
+            .is_some_and(|(total, state)| *total == self.output.total && *state == self.state)
+        {
+            return;
+        }
+        self.noticed = Some((self.output.total, self.state.clone()));
+        self.store.change_signal().notify(&crate::changes::Change {
+            kind: crate::changes::ChangeKind::Terminal,
+            tasks: Some(vec![self.task_id]),
+        });
+    }
     fn drain(&mut self) -> Result<()> {
         let mut bytes = [0u8; 8192];
         self.pending_output = false;
@@ -482,6 +506,7 @@ impl Terminal {
             shell_executable,
             executable_changed: Some(false),
             executable_checked: None,
+            noticed: None,
         };
         // If metadata publication fails, Session::drop still stops the child.
         tx.commit()?;
@@ -515,6 +540,7 @@ impl Terminal {
                     break;
                 }
                 session.refresh();
+                session.announce();
             })?;
         Ok(Self {
             id,
