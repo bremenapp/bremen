@@ -6,8 +6,9 @@ import { memo } from "preact/compat";
 import { useContext, useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import { replyFlight } from "../../app/flight";
 import { basename, clock, counted } from "../../app/format";
+import { previewKind } from "../../app/preview";
 import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
-import { assetURL } from "../../native/host";
+import { assetURL, native } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
 import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
 import { Button, Chevron, Copyable, CopyButton, Icon } from "../../ui/common";
@@ -16,6 +17,7 @@ import { DiffView } from "../../ui/DiffView";
 import { FileCounts } from "../../ui/FileRow";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
+import { dismiss, present } from "../../ui/Modal";
 import { RoleTile } from "../../ui/RoleTile";
 import { BlockList, leadsIn, shownBlocks } from "./blocks";
 import { RowContext, type RowState } from "./context";
@@ -347,11 +349,20 @@ export function UserBubble({ text, delivery, flight }: { text: string; delivery:
 }
 
 // Product decision: a preview fits in 220 by 140pt, never larger than the image.
-const IMAGE = /\.(png|jpe?g|gif|webp|heic|bmp|tiff?)$/i;
+// Clicking a picture shows it whole over the window; another file shows in Finder.
+// Neither opens the file in an app, so nothing attached can run.
 function AttachedPreview({ name, path }: { name: string; path: string }) {
   const [broken, setBroken] = useState(false);
-  if (IMAGE.test(path) && !broken) {
-    return <img class="attached-image" src={assetURL(path)} alt={name} onError={() => setBroken(true)} />;
-  }
-  return <div class="attached-file"><Icon name="doc" size={12} />{name}</div>;
+  const src = assetURL(path);
+  const picture = previewKind(path) === "image" && !broken;
+  return (
+    <Button tactile="solid" class="attached-open" tip={picture ? `View ${name}` : `Show ${name} in Finder`}
+      onClick={() => picture
+        ? present(<button type="button" class="image-view" aria-label={`Close ${name}`} onClick={dismiss}><img src={src} alt={name} /></button>)
+        : void native.openPath(path, "finder")}>
+      {picture
+        ? <img class="attached-image" src={src} alt={name} onError={() => setBroken(true)} />
+        : <span class="attached-file"><Icon name="doc" size={12} />{name}</span>}
+    </Button>
+  );
 }
