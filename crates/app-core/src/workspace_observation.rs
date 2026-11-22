@@ -130,15 +130,11 @@ impl FreeWorkspaceObservation {
         let guard = WorkspaceRead::observe(&tx, id)?;
         #[cfg(test)]
         tests::during_scan(id);
-        // Preserve both observations on first admission: the initial checkpoint
-        // and its content comparison. Neither holds the database writer.
-        let initial_revision = if initial_checkpoint && store::latest_checkpoint(&tx, id)?.is_none()
-        {
-            Some(store::task_workspace_revision(&tx, &task.workspace)?)
-        } else {
-            None
-        };
+        // On first admission one read serves as both the initial checkpoint
+        // and its content comparison. It does not hold the database writer.
         let revision = store::task_workspace_revision(&tx, &task.workspace)?;
+        let initial_revision = (initial_checkpoint && store::latest_checkpoint(&tx, id)?.is_none())
+            .then(|| revision.clone());
         tx.commit()?;
         #[cfg(test)]
         tests::after_scan(id);
