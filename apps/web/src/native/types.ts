@@ -848,7 +848,7 @@ export type TaskNotificationState = Infer<typeof TaskNotificationState>;
 // Local app preferences, separate from macOS authorization and Focus settings.
 // off skips delivery; silent posts without sound; sound requests the default OS sound.
 // Defaults and saved preferences are read by the screen; no Native mutation is exposed.
-// Defaults: response-needed has sound; completion/error are silent.
+// Defaults: response-needed and completion have sound; error is silent.
 // Disabling alerts does not change task state, permissions or the Dock badge.
 // Re-enabling a category uses that Home as its baseline; no catch-up alerts.
 const Delivery = lit("off", "silent", "sound");
