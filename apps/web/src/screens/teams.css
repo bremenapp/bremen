@@ -10,7 +10,7 @@
   border-right: 1px solid var(--rule);
 }
 .teams-rows { display: flex; flex-direction: column; align-items: stretch; }
-.teams-row { height: 30px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border-radius: 7px; font-size: 14px; }
+.teams-row { height: 30px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border-radius: var(--radius-s); font-size: 14px; }
 .teams-row.on { background-color: var(--sheet-selection); font-weight: 500; }
 .teams-row-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .teams-add { align-self: flex-start; margin: 12px 10px 0; font-size: 14px; color: var(--fog); }
@@ -66,7 +66,7 @@
   padding: 12px 8px 12px 12px;
   resize: none;
   border: 1px solid var(--field-edge);
-  border-radius: 10px;
+  border-radius: var(--radius-s);
   background: var(--card);
   color: var(--ink);
   font: 14px/1.6 var(--text);

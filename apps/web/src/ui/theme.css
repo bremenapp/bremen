@@ -127,6 +127,16 @@
   --standard: 200ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
+  /* Corner radii. Product decision: four steps, xs for tags, keys and inline
+     code; s for rows, buttons, fields and chips; m for popovers, cards and code
+     blocks; l for the message box, sheets, dialogs and message bubbles. A
+     segment inside a track takes the track's radius minus its padding, so the
+     two corners share a center. Dots and pills stay round, and drawing details
+     (meters, chart bars, activity cells) and the app mark keep their own shapes. */
+  --radius-xs: 3px;
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 10px;
   /* Every font goes through these tokens. Geist and Geist Mono carry Latin text
      and Pretendard carries Hangul; numbers are tabular, as on the canvas.
      Product decision: text uses three sizes, 12 for secondary lines, 14 for body
