@@ -48,12 +48,14 @@ codex::tests::conformance::codex_a_outside_writes_ask_or_fail
 codex::tests::conformance::codex_b_foreign_signals_fail
 codex::tests::conformance::codex_c_cli_settings_ask_or_fail
 codex::tests::conformance::codex_d_task_work_runs_freely
+codex::tests::conformance::codex_commands_find_the_git_bremen_puts_first_on_the_path
 codex::tests::conformance::codex_tool_hooks_block_other_conversations_and_async_questions
 codex::tests::conformance::codex_task_lead_runs_without_subagents_or_commands
 claude::tests::conformance::claude_a_outside_writes_ask_or_fail
 claude::tests::conformance::claude_b_foreign_signals_fail
 claude::tests::conformance::claude_c_cli_settings_ask_or_fail
 claude::tests::conformance::claude_d_task_work_runs_freely
+claude::tests::conformance::claude_commands_find_the_git_bremen_puts_first_on_the_path
 claude::tests::conformance::claude_read_only_runs_write_only_temporary_files
 claude::tests::conformance::claude_approval_allows_only_the_requested_write
 claude::tests::conformance::claude_task_lead_excludes_tools_from_init_and_api_context

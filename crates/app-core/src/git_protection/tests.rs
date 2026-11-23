@@ -135,7 +135,7 @@ impl Fixture {
         })
     }
     fn run(&self, provider: &str, args: &[&str]) -> Result<Output> {
-        self.run_program(provider, "/usr/bin/git", args)
+        self.run_program(provider, "git", args)
     }
     /// `program` as a role runs it: with the Git environment and, for Codex,
     /// inside its sandbox.
@@ -191,7 +191,7 @@ impl Fixture {
         Ok(())
     }
     fn denies(&self, provider: &str, args: &[&str]) -> Result<()> {
-        self.denies_program(provider, "/usr/bin/git", args)
+        self.denies_program(provider, "git", args)
     }
     fn denies_program(&self, provider: &str, program: &str, args: &[&str]) -> Result<()> {
         let output = self.run_program(provider, program, args)?;
@@ -313,6 +313,25 @@ fn managed(provider: &str) -> Result<()> {
     f.succeeds(provider, &["fsck", "--no-dangling"])?;
     f.store.import_task_objects(f.task)?;
     git(&f.source, &["fsck", "--no-dangling"])?;
+    // The system Git called by path skips Bremen's `git`, so its new objects
+    // would go to the shared store, which the role cannot write.
+    f.denies_program(
+        provider,
+        "/usr/bin/git",
+        &["commit", "--allow-empty", "-m", "direct"],
+    )?;
+    let found = f.run_program(provider, "/bin/sh", &["-c", "command -v git"])?;
+    assert_eq!(
+        String::from_utf8(found.stdout)?.trim(),
+        f.store
+            .path
+            .with_extension("git-hooks")
+            .canonicalize()?
+            .join(f.task.to_string())
+            .join("bin/git")
+            .to_str()
+            .unwrap()
+    );
     f.succeeds(provider, &["commit", "--allow-empty", "-m", "after gc"])?;
     f.succeeds(provider, &["push", "--delete", "origin", &branch])?;
     f.succeeds(provider, &["checkout", "--detach"])?;

@@ -1,8 +1,10 @@
 //! Git grants belong to one task branch. Remote hooks are an additional guard,
 //! not a boundary against commands that explicitly bypass Git hooks. In an
-//! app-managed worktree a role's Git commands write new objects to the task's
-//! own object store and only read the repository's shared one; Bremen imports
-//! the task's commits (`git_workspace::task_objects`).
+//! app-managed worktree the role's sandbox only reads the repository's shared
+//! object store. A `git` placed first on the role's PATH (`git.sh`) points Git
+//! at the task's own store when it runs in the task's worktree; Bremen imports
+//! the task's commits (`git_workspace::task_objects`). The system Git called
+//! by path in the worktree cannot write objects there.
 use crate::supervisor::ProcessCommand;
 use crate::Store;
 use anyhow::{ensure, Context, Result};
@@ -15,9 +17,8 @@ use std::process::Command;
 
 pub(crate) struct GitProtection {
     pub metadata: Vec<PathBuf>,
-    /// The task's own object store and the shared one it reads, for an
-    /// app-managed worktree.
-    objects: Option<(PathBuf, PathBuf)>,
+    /// The folder holding the role's `git`, for an app-managed worktree.
+    shim: Option<PathBuf>,
     allowed: Vec<(PathBuf, bool)>,
     protected: Vec<PathBuf>,
     hooks: PathBuf,
@@ -105,7 +106,8 @@ impl GitProtection {
         if state.original.is_dir() {
             for entry in fs::read_dir(&state.original)? {
                 let entry = entry?;
-                if entry.file_name() == "pre-push" {
+                // `bin` holds the role's `git`, not a hook.
+                if entry.file_name() == "pre-push" || entry.file_name() == SHIM_DIRECTORY {
                     continue;
                 }
                 let target = hooks.join(entry.file_name());
@@ -200,13 +202,22 @@ fi
             (common.join("packed-refs.lock"), false),
             (gitdir.clone(), true),
         ];
-        let objects = match managed {
-            Some(_) => Some((
-                crate::git_workspace::prepare_store(&gitdir)?,
-                common.join("objects"),
-            )),
-            None => None,
-        };
+        let store = managed
+            .as_ref()
+            .map(|_| crate::git_workspace::prepare_store(&gitdir))
+            .transpose()?;
+        let shim = store
+            .as_ref()
+            .map(|store| {
+                let reported = git(&workspace, &["rev-parse", "--absolute-git-dir"])?;
+                write_shim(
+                    &hooks,
+                    [&gitdir, Path::new(&reported)],
+                    store,
+                    &common.join("objects"),
+                )
+            })
+            .transpose()?;
         if managed.is_some() {
             for path in [
                 common.join(&state.branch),
@@ -267,12 +278,12 @@ fi
             gitdir.join("app-owner"),
         ];
         // An alternates file there would lend the role's Git any store.
-        if let Some((store, _)) = &objects {
+        if let Some(store) = &store {
             protected.push(store.join("info"));
         }
         Ok(Some(Self {
             metadata,
-            objects,
+            shim,
             allowed,
             protected,
             hooks,
@@ -281,17 +292,28 @@ fi
         }))
     }
 
+    /// Whether the task runs in an app-managed worktree, whose role finds
+    /// Bremen's `git` first on its PATH.
+    pub fn managed(&self) -> bool {
+        self.shim.is_some()
+    }
+
     pub fn environment(&self, spec: &mut ProcessCommand) -> Result<()> {
-        if let Some((store, shared)) = &self.objects {
-            spec.env
-                .insert("GIT_OBJECT_DIRECTORY".into(), store.as_os_str().into());
+        if let Some(shim) = &self.shim {
+            let inherited = spec
+                .env
+                .get(std::ffi::OsStr::new("PATH"))
+                .cloned()
+                .or_else(|| std::env::var_os("PATH"))
+                .unwrap_or_default();
+            let paths = std::iter::once(shim.clone()).chain(std::env::split_paths(&inherited));
             spec.env.insert(
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES".into(),
-                crate::git_workspace::alternate_path(shared)?.into(),
+                "PATH".into(),
+                std::env::join_paths(paths).context("Invalid command search path")?,
             );
         }
         // gc settings join the hook only in an app-managed worktree.
-        let settings = if self.objects.is_some() { 3 } else { 1 };
+        let settings = if self.managed() { 3 } else { 1 };
         let inherited = spec
             .env
             .get(std::ffi::OsStr::new("GIT_CONFIG_COUNT"))
@@ -336,7 +358,7 @@ fi
 
     pub fn filesystem(&self) -> BTreeMap<PathBuf, &'static str> {
         let mut paths = BTreeMap::from([(self.hooks.clone(), "read")]);
-        if self.objects.is_some() {
+        if self.managed() {
             for path in &self.other_workspaces {
                 paths.insert(path.clone(), "read");
             }
@@ -351,6 +373,48 @@ fi
         }
         paths
     }
+}
+
+const SHIM_DIRECTORY: &str = "bin";
+
+/// Write the role's `git` into `hooks/bin`, which only Bremen writes, and
+/// return that folder. `gitdir` is the task's Git folder, resolved and as Git
+/// reports it.
+fn write_shim(hooks: &Path, gitdir: [&Path; 2], store: &Path, shared: &Path) -> Result<PathBuf> {
+    let directory = hooks.join(SHIM_DIRECTORY);
+    // A user hook named `bin` was linked here by an earlier version.
+    if fs::symlink_metadata(&directory).is_ok_and(|m| m.file_type().is_symlink()) {
+        fs::remove_file(&directory)?;
+    }
+    fs::create_dir_all(&directory)?;
+    let path = |p: &Path| p.to_str().map(shell).context("Invalid Git path");
+    // /usr/bin/git looks up the developer folder on every call. A missing or
+    // moved binary only makes the shim treat the task's worktree as another
+    // repository, whose writes the sandbox denies.
+    let probe = Command::new("/usr/bin/xcrun")
+        .args(["--find", "git"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|found| found.trim().to_owned())
+        .filter(|found| Path::new(found).is_absolute())
+        .unwrap_or_else(|| "/usr/bin/git".into());
+    let script = include_str!("git_protection/git.sh")
+        .replace("@PROBE@", &shell(&probe))
+        .replace("@TASK@", &path(gitdir[0])?)
+        .replace("@REPORTED@", &path(gitdir[1])?)
+        .replace("@STORE@", &path(store)?)
+        .replace(
+            "@SHARED@",
+            &shell(&crate::git_workspace::alternate_path(shared)?),
+        );
+    let git = directory.join("git");
+    if fs::read(&git).ok().as_deref() != Some(script.as_bytes()) {
+        fs::write(&git, script)?;
+    }
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755))?;
+    Ok(directory)
 }
 
 #[cfg(test)]

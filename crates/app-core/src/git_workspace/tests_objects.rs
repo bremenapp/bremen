@@ -1,16 +1,27 @@
 use super::*;
 
-/// Git in the task's worktree with a role's environment: new objects go to the
-/// task's own store, the repository's shared one is only read.
+/// Git in the task's worktree as a role runs it: `git` on its PATH sends new
+/// objects to the task's own store, the repository's shared one is only read.
 pub(super) fn role(p: &Project, task: &Task, values: &[&str]) -> std::process::Output {
+    role_in(p, task, &task.workspace, "git", values)
+}
+
+/// `program` run in `directory` with a role's environment.
+fn role_in(
+    p: &Project,
+    task: &Task,
+    directory: &Path,
+    program: &str,
+    values: &[&str],
+) -> std::process::Output {
     let guard = crate::git_protection::GitProtection::prepare(&p.store, task.id)
         .unwrap()
         .unwrap();
-    let mut spec = crate::supervisor::ProcessCommand::new("/usr/bin/git".into());
+    let mut spec = crate::supervisor::ProcessCommand::new(program.into());
+    spec.env.insert("PATH".into(), "/usr/bin:/bin".into());
     guard.environment(&mut spec).unwrap();
-    Command::new("/usr/bin/git")
+    Command::new(program)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "Role")
@@ -20,7 +31,7 @@ pub(super) fn role(p: &Project, task: &Task, values: &[&str]) -> std::process::O
         .envs(&spec.env)
         .args(["-c", "commit.gpgSign=false"])
         .args(values)
-        .current_dir(&task.workspace)
+        .current_dir(directory)
         .output()
         .unwrap()
 }
@@ -176,5 +187,129 @@ fn the_live_diff_reads_role_commits_and_staged_files_without_an_import() -> Resu
     paths.sort();
     assert_eq!(paths, ["committed.txt", "staged.txt", "tracked.txt"]);
     assert!(!shared_has(&p, &tip));
+    Ok(())
+}
+
+fn ok(out: std::process::Output) -> String {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Whether the system Git, run plainly in `directory`, reads `name` there.
+fn plain_has(directory: &Path, name: &str) -> bool {
+    Command::new("/usr/bin/git")
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["cat-file", "-e", name])
+        .current_dir(directory)
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn the_role_git_uses_the_task_store_only_for_the_task_worktree() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let outside = p.root.path().canonicalize()?;
+    let workspace = task.workspace.to_str().unwrap().to_owned();
+    // Pointed at the worktree from elsewhere with -C or --git-dir.
+    fs::write(task.workspace.join("tracked.txt"), "by -C\n")?;
+    ok(role_in(
+        &p,
+        &task,
+        &outside,
+        "git",
+        &["-C", &workspace, "commit", "-qam", "-C"],
+    ));
+    let by_directory = ok(role_in(
+        &p,
+        &task,
+        &outside,
+        "git",
+        &["-C", &workspace, "rev-parse", "HEAD"],
+    ));
+    assert!(!shared_has(&p, &by_directory));
+    fs::write(task.workspace.join("tracked.txt"), "by --git-dir\n")?;
+    let git_dir = format!("--git-dir={workspace}/.git");
+    let work_tree = format!("--work-tree={workspace}");
+    ok(role_in(
+        &p,
+        &task,
+        &outside,
+        "git",
+        &[&git_dir, &work_tree, "commit", "-qam", "--git-dir"],
+    ));
+    let by_git_dir = ok(role_in(
+        &p,
+        &task,
+        &outside,
+        "git",
+        &[&git_dir, "rev-parse", "HEAD"],
+    ));
+    assert!(!shared_has(&p, &by_git_dir));
+    assert!(store(&p, &task)
+        .join(&by_git_dir[..2])
+        .join(&by_git_dir[2..])
+        .exists());
+    // Another repository, including one created from inside the worktree,
+    // keeps its own objects.
+    let other = outside.join("other");
+    ok(role_in(
+        &p,
+        &task,
+        &task.workspace,
+        "git",
+        &["init", "-q", other.to_str().unwrap()],
+    ));
+    fs::write(other.join("file"), "other\n")?;
+    ok(role_in(&p, &task, &other, "git", &["add", "file"]));
+    ok(role_in(
+        &p,
+        &task,
+        &other,
+        "git",
+        &["commit", "-qm", "other"],
+    ));
+    let commit = ok(role_in(&p, &task, &other, "git", &["rev-parse", "HEAD"]));
+    assert!(plain_has(&other, &commit));
+    assert!(!store(&p, &task)
+        .join(&commit[..2])
+        .join(&commit[2..])
+        .exists());
+    // Outside any repository Git runs as usual.
+    let plain = outside.join("plain");
+    fs::create_dir(&plain)?;
+    assert!(ok(role_in(&p, &task, &plain, "git", &["version"])).starts_with("git version"));
+    assert!(!role_in(&p, &task, &plain, "git", &["status"])
+        .status
+        .success());
+    p.store.import_task_objects(task.id)?;
+    assert!(shared_has(&p, &by_directory));
+    assert!(shared_has(&p, &by_git_dir));
+    Ok(())
+}
+
+#[test]
+fn the_system_git_called_by_path_writes_the_shared_store() -> Result<()> {
+    // Without the sandbox the role's environment alone does not redirect a
+    // direct call; the Codex sandbox test shows that write is denied.
+    let mut p = Project::new();
+    let task = p.create();
+    fs::write(task.workspace.join("tracked.txt"), "direct\n")?;
+    ok(role_in(
+        &p,
+        &task,
+        &task.workspace,
+        "/usr/bin/git",
+        &["commit", "-qam", "direct"],
+    ));
+    let commit = ok(role(&p, &task, &["rev-parse", "HEAD"]));
+    assert!(shared_has(&p, &commit));
     Ok(())
 }

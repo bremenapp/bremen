@@ -85,6 +85,10 @@ pub(super) const DISABLED: &[&str] = &[
     "daemon_auto_start",
 ];
 
+/// Run role commands without a login shell. Its startup files put the system
+/// folders ahead of Bremen's `git` on the PATH (`git_protection`).
+pub(super) const NO_LOGIN_SHELL: &str = "allow_login_shell=false";
+
 pub(super) use crate::store::now;
 
 /// A metadata probe disables delegation, notifications, web search and every
@@ -697,6 +701,9 @@ impl CodexAttempt {
         let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
         if let Some(git) = &git {
             git.environment(&mut spec)?;
+            if git.managed() {
+                spec.args.extend(["-c".into(), NO_LOGIN_SHELL.into()]);
+            }
         }
         crate::task_port::environment(&mut spec, attempt.task_id);
         let native_policy = Some(isolation::NativePolicy::apply(
