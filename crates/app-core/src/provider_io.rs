@@ -78,19 +78,30 @@ fn stderr_note(tail: &[u8]) -> String {
     let masked: Vec<_> = plain
         .split(' ')
         .map(|word| {
-            let secret = word.len() >= 24
-                && !word.contains('/')
-                && word
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-            if word.contains('@') || secret {
-                "<redacted>"
+            if word.contains('@') {
+                "<redacted>".into()
             } else {
-                word
+                masked_runs(word)
             }
         })
         .collect();
     crate::timeline::clip(masked.join(" ").trim(), STDERR_NOTE).0
+}
+/// Masks each run of token characters long enough to be a key or token,
+/// including one inside a JWT, a URL query or `name=value`.
+fn masked_runs(word: &str) -> String {
+    let token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let mut out = String::with_capacity(word.len());
+    let mut rest = word;
+    while !rest.is_empty() {
+        let end = rest.find(|c| !token(c)).unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        out.push_str(if run.len() >= 24 { "<redacted>" } else { run });
+        let gap = tail.find(token).unwrap_or(tail.len());
+        out.push_str(&tail[..gap]);
+        rest = &tail[gap..];
+    }
+    out
 }
 fn frame_failure(message: &'static str, bytes: usize) -> anyhow::Error {
     crate::diagnostic!("protocol", "{message} ({bytes} bytes)");
@@ -435,6 +446,15 @@ mod tests {
             "ERROR for <redacted> key <redacted> under ~/.codex"
         );
         assert_eq!(stderr_note(b"\n \n"), "none");
+        // Tokens inside a JWT, a URL query and name=value are masked too;
+        // ordinary paths and words are kept.
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        assert_eq!(
+            stderr_note(
+                format!("failed Bearer:{jwt} at https://x.test/cb?code=abcdefghijklmnopqrstuvwxyz1234&state=ok token=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 in ~/.codex/config.toml").as_bytes()
+            ),
+            "failed Bearer:<redacted>.<redacted>.<redacted> at https://x.test/cb?code=<redacted>&state=ok token=<redacted> in ~/.codex/config.toml"
+        );
         // A cut never splits a character.
         assert_eq!(
             stderr_note(format!("a{}", "é".repeat(400)).as_bytes()).len(),
