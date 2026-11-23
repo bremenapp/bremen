@@ -3808,8 +3808,10 @@ fn usage_refresh_reads_in_the_background_without_changing_settings() -> Result<(
         home["usage_refreshing"],
         json!([{"provider": provider, "account": account}])
     );
+    // A second press while the read runs starts no second read. The first
+    // may already have finished, so the count is at most one.
     host.dispatch(Request::RefreshUsage { provider, account })?;
-    assert_eq!(host.usage_refresh.running().len(), 1);
+    assert!(host.usage_refresh.running().len() <= 1);
     let deadline = Instant::now() + Duration::from_secs(30);
     while !host.usage_refresh.running().is_empty() {
         ensure!(Instant::now() < deadline, "The usage read did not finish");
