@@ -10,7 +10,7 @@ import {
   effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, limitWindow, usageBelowLimit, usageFor,
   type LimitFacts, type LimitPick,
 } from "../app/effort";
-import { modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
+import { effortTitle, modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
 import { providers } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useCanAct, useSheetDraft } from "./paneHooks";
@@ -136,11 +136,11 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
               <span class="limit-effort-label">effort</span>
               <Chooser width={180} tactile="plain" sections={() => [{
                 choices: effortLevels(chosen.effort).map((value) => ({
-                  id: value, title: value, selected: effortLevel(effort) === value, pick: () => setEffort(level(value)),
+                  id: value, title: effortTitle(value), selected: effortLevel(effort) === value, pick: () => setEffort(level(value)),
                 })),
               }]}>
                 <span class="limit-effort-chip">
-                  <span class={effort === null ? "fog" : undefined}>{effortLevel(effort) ?? "Choose"}</span>
+                  <span class={effort === null ? "fog" : undefined}>{effortTitle(effortLevel(effort) ?? "") || "Choose"}</span>
                   <span class="fog"><Icon name="chevronUpDown" size={9} /></span>
                 </span>
               </Chooser>

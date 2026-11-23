@@ -15,7 +15,7 @@ import { Chooser } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
 import { RoleGrass, WeekGrass } from "../ui/Grass";
 import { askName, confirm } from "../ui/Modal";
-import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
+import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
@@ -243,7 +243,7 @@ function RunFields({ capabilities, model, effort, choose, action = null }: {
       {levels.length > 1 ? (
         <div class="role-field">
           <span class="role-label">Effort</span>
-          <EffortRail width={240} levels={levels} model={model}
+          <EffortControl levels={levels} model={model}
             value={effortLevel(effort)} choose={(value) => choose({ effort: level(value) })} />
         </div>
       ) : null}
