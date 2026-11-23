@@ -32,6 +32,7 @@ import { Composer } from "../Composer";
 import { RoleConversation } from "../thread/RoleConversation";
 import { TerminalView } from "./Terminal";
 import { focusMessageBox } from "../../ui/dropTarget";
+import { editable } from "../../ui/focus";
 import { tipped } from "../../ui/tips";
 
 const NO_FILES: readonly FileChange[] = [];
@@ -101,20 +102,26 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
   } else {
     body = <ChangesList view={view} root={root} open={(f) => select({ path: f.display_path })} />;
   }
-  // Escape leaves an open file for the list, then closes a panel laid over a
-  // narrow pane's conversation (screens.css sets it absolute) and returns to
-  // that pane's message box. The terminal keeps its Escape for the shell, and
+  // Escape leaves an open file for the list; outside a text field it closes the
+  // role tab and returns to the Lead's message box; then it closes a panel laid
+  // over a narrow pane's conversation (screens.css sets it absolute) and returns
+  // to that pane's message box. The terminal keeps its Escape for the shell, and
   // a field that handled it keeps it.
   const escape = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || (event.target as Element).closest(".terminal-pane")) return;
     const aside = event.currentTarget as HTMLElement;
+    const pane = () => Number(aside.closest<HTMLElement>("[data-pane]")?.dataset.pane);
     if (file) {
       event.preventDefault();
       select(null);
+    } else if (tab === "role" && !editable(event.target as Element)) {
+      event.preventDefault();
+      view.closeRole();
+      focusMessageBox(pane());
     } else if (getComputedStyle(aside).position === "absolute") {
       event.preventDefault();
       togglePane(view.panel);
-      focusMessageBox(Number(aside.closest<HTMLElement>("[data-pane]")?.dataset.pane));
+      focusMessageBox(pane());
     }
   };
   const tabButton = (title: string, value: PaneTab, count = 0, leading?: ComponentChildren) => (

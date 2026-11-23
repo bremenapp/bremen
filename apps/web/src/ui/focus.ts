@@ -20,6 +20,12 @@ export function useLayerFocus(layer: { current: HTMLElement | null }, shown: boo
   }, [shown]);
 }
 
+// An input, a text area or editable text, which keeps keys such as Escape and ⌘A.
+export function editable(element: Element | null): boolean {
+  return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+    || (element instanceof HTMLElement && element.isContentEditable);
+}
+
 export function controlsIn(root: ParentNode, within = ""): HTMLElement[] {
   const selector = within ? `${within} :is(${CONTROLS})` : CONTROLS;
   return [...root.querySelectorAll<HTMLElement>(selector)].filter((element) => element.getClientRects().length > 0);
