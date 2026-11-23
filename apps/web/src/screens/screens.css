@@ -1,20 +1,19 @@
 /* The task window: sizes come from the native views and their Product
-   decision comments, which travel with the code that applies them. */
-.window { position: fixed; inset: 0; display: flex; background: var(--paper); }
-.screens { flex: 1; min-width: 0; padding: var(--margin) var(--margin) var(--margin) 0; display: flex; }
+   decision comments, which travel with the code that applies them.
+   Product decision: one surface. The sidebar, the screen and the right column
+   lie on the same sheet, split by hairlines, with no floating card, margin or
+   shadow between them. */
+.window { position: fixed; inset: 0; display: flex; background: var(--sheet); }
+.screens { flex: 1; min-width: 0; display: flex; }
 .sheet-screen {
   flex: 1;
   min-width: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
+  /* Opaque for the right column laid over a narrow pane's conversation; the
+     overflow keeps each screen to the window's height. */
   background: var(--sheet);
-  border-radius: var(--radius);
-  box-shadow: var(--elevation-sheet);
-  /* An outline, not an inset shadow: it paints over the children, so a filled
-     row or the terminal never covers the edge, and takes no width. */
-  outline: 0.5px solid var(--rule);
-  outline-offset: -0.5px;
   overflow: hidden;
 }
 /* Product decision: a screen's header is 52pt, and the traffic lights and the
@@ -42,7 +41,7 @@
 .caught p { margin: 0; }
 .caught button { align-self: flex-start; }
 /* In the sidebar's place: its width, under the window buttons. */
-.window > .caught { width: 232px; flex: none; padding: 44px 20px 0; }
+.window > .caught { width: 232px; flex: none; padding: 44px 20px 0; border-right: 1px solid var(--rule); }
 .window > .caught h1 { font-size: 16px; }
 .text-field {
   width: 100%;
@@ -69,7 +68,7 @@
 .clamp-6 { -webkit-line-clamp: 6; }
 
 /* ---- Sidebar. Product decision: a fixed 232pt sidebar with 10pt sides. ---- */
-.sidebar { width: 232px; flex: none; padding: 0 10px; display: flex; flex-direction: column; background: var(--paper); }
+.sidebar { width: 232px; flex: none; padding: 0 10px; display: flex; flex-direction: column; background: var(--sheet); border-right: 1px solid var(--rule); }
 .sidebar-lights { height: 44px; flex: none; margin-bottom: 2px; display: flex; align-items: center; justify-content: flex-end; }
 .sidebar-gear { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; color: var(--quiet); }
 .sidebar-gear.on { background: var(--selection); color: var(--ink); }
@@ -171,10 +170,12 @@
 .usage-popover-reset { width: 104px; flex: none; text-align: right; color: var(--fog); }
 
 /* ---- Task screen ---- */
-.task-screen { flex: 1; min-width: 0; display: flex; gap: var(--margin); }
+.task-screen { flex: 1; min-width: 0; display: flex; }
+.task-screen > .panel { border-left: 1px solid var(--rule); }
 /* Product decision: split view gives each pane an equal half; a pane's center
    keeps its 380pt minimum, and the window's minimum widens to fit two. */
-.task-panes { position: relative; flex: 1; min-width: 0; display: flex; gap: var(--margin); }
+.task-panes { position: relative; flex: 1; min-width: 0; display: flex; }
+.task-panes.split .task-pane[data-pane="1"] { border-left: 1px solid var(--rule); }
 /* The dragged row lifts from where it was pressed and follows the pointer.
    Dropped, it sinks into its half; let go elsewhere, it slides back to its
    row. Reduce Motion zeroes --standard, so it simply goes. */
@@ -416,7 +417,7 @@
 /* A sidebar row dragged over the task panes takes the same film on its half. */
 [data-drop-zone][data-dropping]::before, .task-panes[data-row-drop]::before {
   content: ""; position: absolute; inset: 8px; z-index: 20; pointer-events: none;
-  border-radius: calc(var(--radius) - 4px); border: 1.5px dashed color-mix(in srgb, var(--brass) 70%, transparent);
+  border-radius: 8px; border: 1.5px dashed color-mix(in srgb, var(--brass) 70%, transparent);
   background: color-mix(in srgb, var(--brass) 7%, transparent);
   animation: film-on var(--quick) ease-out;
 }
