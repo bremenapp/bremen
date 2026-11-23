@@ -1,14 +1,15 @@
 // One sheet for everything that waits for the user, in the composer's place:
 // who asks, what, the choices by number, and one Answer. No choice is picked
-// ahead of the user. Keys 1–9 choose, ↩ answers.
+// ahead of the user. Keys 1–9 choose, ↩ answers; an approval answers with
+// one press of its buttons or keys 1–9.
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { answersInCard } from "../app/model";
 import { basename } from "../app/format";
 import { effortLevel, level } from "../app/effort";
 import { EASE, SPRING, stillMotion } from "../app/flight";
 import {
-  answered, approvalAnswer, approvalChoices, approvalView, at, declineChoice, flag, formContent, items, parseFields,
+  answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, parseFields,
   proposalRows, questionDraft, questionKey, teamApproval, text, userInputContent, userQuestions,
   type Field, type FieldValue, type SheetDraft, type TeamRow,
 } from "../app/sheet";
@@ -16,9 +17,9 @@ import { DraftPreview } from "../ui/FilePreview";
 import { sameJSON, useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
-import { Chooser } from "../ui/Chooser";
+import { Chooser, chooserOpen } from "../ui/Chooser";
 import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
-import { Button, Copyable, Icon, SendButton } from "../ui/common";
+import { Button, Copyable, Icon, IconAction, SendButton } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -80,11 +81,14 @@ function SheetContent({ task, asker }: { task: TaskView; asker: string }) {
   return null;
 }
 
-// Keys 1–9 pick a row while the sheet, not a text field, has the keyboard.
+// Keys 1–9 pick a row while the sheet, not a text field, a dialog or an open
+// chooser, has the keyboard. A held key does not repeat, so it cannot answer
+// the next request.
 function useNumberKeys(count: number, choose: (index: number) => void): void {
   useFocusedKey((event) => {
     const target = event.target as HTMLElement | null;
     if (target?.closest("input, textarea, [contenteditable]") || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.repeat || event.defaultPrevented || composingKey(event) || modal.state.card !== null || chooserOpen()) return;
     const number = Number(event.key);
     if (Number.isInteger(number) && number >= 1 && number <= count) {
       event.preventDefault();
@@ -122,12 +126,13 @@ function ChoiceKey({ index, selected }: { index: number; selected: boolean }) {
   return <span class={`choice-key${selected ? " selected" : ""}`}>{index}</span>;
 }
 
-// The last row: the user's own words.
-function OwnAnswerRow({ index, prompt, value, set, secret, submit }: {
+// The last row: the user's own words. `focus` takes the keyboard when it appears.
+function OwnAnswerRow({ index, prompt, value, set, secret, focus, submit }: {
   // Without choices to tell apart, the row has no number.
-  index: number | null; prompt: string; value: string; set: (text: string) => void; secret?: boolean; submit: () => void;
+  index: number | null; prompt: string; value: string; set: (text: string) => void; secret?: boolean; focus?: boolean; submit: () => void;
 }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { if (focus) field.current?.focus(); }, []);
   useEffect(() => {
     const element = field.current;
     if (!element) return;
@@ -212,26 +217,36 @@ function QuestionChoices({ task, question, options }: { task: TaskView; question
 }
 
 // `asker` names the role the words go to, as the sheet head does.
+// Product decision: the request is the sheet's main block and one press
+// answers it. The first choice that allows is the main button and the
+// platform's other allowing choices open from its menu; the refusing choices
+// sit beside it. Nothing is chosen in advance, so Return answers only from the
+// note field, with the words typed there; number keys answer with the choice
+// in the platform's order. Words for the role go with the plain decline.
 function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: ApprovalPrompt; asker: string }) {
   const canAct = useCanAct(task);
-  const [draft, change] = useSheetDraft(task);
-  const { chosen, typed } = draft;
+  const [{ typed }, change] = useSheetDraft(task);
+  const [writing, setWriting] = useState(typed !== "");
   const choices = approvalChoices(prompt.detail);
   // The platform's own choices, or plain allow and deny when it gives none.
   const titles = choices.length ? choices.map((c) => c.label) : ["Allow", "Deny"];
-  // Words for the role go with the platform's plain decline, never a stop.
+  const { allow, refuse } = choices.length ? approvalLayout(choices) : { allow: [0], refuse: [1] };
   const decline = declineChoice(choices);
   const asked = approvalView(prompt.detail);
-  const reply = approvalAnswer(choices, chosen, typed);
-  const answer = () => { if (reply) task.action(reply); };
-  const choose = (index: number) => change((d) => d.choose(index));
-  useNumberKeys(titles.length, choose);
+  const send = (index: number | null, words = "") => {
+    const reply = canAct ? approvalAnswer(choices, index, words) : null;
+    if (reply) task.action(reply);
+  };
+  const note = typed.trim();
+  // With words written, the plain decline carries them.
+  const pick = (index: number) => send(index, choices[index] === decline ? note : "");
+  useNumberKeys(titles.length, pick);
+  const [main, ...more] = allow;
   return (
-    <div class="sheet-body">
+    <div class="sheet-body approval">
       <SheetTitle>{asked.title}</SheetTitle>
-      {asked.reason ? <Copyable class="sheet-reason selectable" text={asked.reason} /> : null}
       <Copyable text={asked.copy}>
-        <div class="sheet-block selectable">
+        <div class="sheet-block approval-block selectable">
           {asked.rows.map((row, index) => (
             <div key={index} class="access-line">
               {row.label ? <span class="fog">{row.label}</span> : null}
@@ -240,16 +255,37 @@ function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: Appr
           ))}
         </div>
       </Copyable>
-      {titles.map((label, index) => (
-        // A click keeps the words written for the role; a number key starts over.
-        <ChoiceRow key={index} index={index + 1} title={label} selected={chosen === index}
-          action={() => change((d) => { d.chosen = index; })} />
-      ))}
-      {decline ? (
-        <OwnAnswerRow index={titles.length + 1} prompt={`Tell ${asker} what to do instead`} value={typed}
-          set={(value) => change((d) => d.type(value))} submit={answer} />
+      {asked.reason ? <Copyable class="approval-reason selectable" text={asked.reason} /> : null}
+      {decline && writing ? (
+        <OwnAnswerRow index={null} focus prompt={`Tell ${asker} what to do instead`} value={typed}
+          set={(value) => change((d) => d.type(value))} submit={() => { if (note) send(null, note); }} />
       ) : null}
-      <SheetFooter enabled={canAct && reply !== null} answer={answer} />
+      <div class="approval-actions">
+        {decline && !writing ? (
+          <IconAction icon="pencil" title={`Tell ${asker} what to do instead`} onClick={() => setWriting(true)} />
+        ) : null}
+        <span class="spacer" />
+        {refuse.map((index) => (
+          <Button key={index} tactile="ghost" class="approval-refuse" disabled={!canAct}
+            tip={note && choices[index] === decline ? `${titles[index]} with your note` : `${titles[index]}, ${index + 1}`}
+            onClick={() => pick(index)}>
+            {titles[index]}
+          </Button>
+        ))}
+        {main !== undefined ? (
+          <span class="approval-allow">
+            <Button tactile="solid" class="approval-main" disabled={!canAct} tip={`${titles[main]}, ${main + 1}`}
+              onClick={() => pick(main)}>{titles[main]}</Button>
+            {more.length ? (
+              <Chooser tactile="solid" label="More ways to allow" disabled={!canAct} sections={() => [{
+                choices: more.map((index) => ({ id: String(index), title: titles[index]!, pick: () => pick(index) })),
+              }]}>
+                <Icon name="chevronDown" size={9} />
+              </Chooser>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }
