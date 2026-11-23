@@ -3,6 +3,8 @@ use crate::supervisor::tests::written;
 use std::fs;
 use std::time::Instant;
 
+const TICK: Duration = Duration::from_millis(20);
+
 fn fixture() -> Result<(tempfile::TempDir, Store, crate::Task)> {
     let root = tempfile::tempdir()?;
     let folder = root.path().join("workspace");
@@ -26,6 +28,16 @@ fn until(mut check: impl FnMut() -> Result<bool>) -> Result<()> {
     }
     Ok(())
 }
+/// The PTY foreground group is a child job rather than the shell.
+fn foreground_child(terminal: &Terminal) -> Result<bool> {
+    terminal.call(|s| {
+        // SAFETY: master owns a live PTY descriptor for this call.
+        let foreground = unsafe { libc::tcgetpgrp(s.master.as_raw_fd()) };
+        Ok(s.child
+            .as_ref()
+            .is_some_and(|child| foreground > 0 && foreground != child.id() as i32))
+    })
+}
 fn send(terminal: &Terminal, bytes: &[u8]) -> Result<()> {
     let mut offset = 0;
     until(|| {
@@ -39,7 +51,6 @@ fn output_is_bounded_raw_bytes_with_stale_cursor_and_restart_separation() -> Res
     let state = TerminalState {
         id: "one".into(),
         running: true,
-        foreground_job: false,
         exit_code: None,
         signal: None,
         error: None,
@@ -88,7 +99,7 @@ fn foreground_background_and_stopped_jobs_are_owned_beyond_the_shell_group() -> 
     assert_eq!(unsafe { libc::kill(background, libc::SIGSTOP) }, 0);
     assert!(terminal.has_work()?);
     send(&terminal, b"/bin/sleep 30\n")?;
-    until(|| Ok(terminal.state()?.foreground_job))?;
+    until(|| foreground_child(&terminal))?;
     terminal.close()?;
     // No shell PID can be reused while its child handle remains owned. After
     // cleanup both original identities must be gone or unreaped zombies.
@@ -148,7 +159,7 @@ fn shell_exit_cleans_background_jobs_and_reports_exit_status() -> Result<()> {
     let child: i32 = written(&task.workspace.join("child"));
     until(|| Ok(!terminal.state()?.running))?;
     assert_eq!(terminal.state()?.exit_code, Some(7));
-    assert!(!terminal.state()?.foreground_job);
+    assert!(!terminal.has_work()?);
     assert!(!supervisor::terminal_test_alive(child)?);
     assert!(terminal.write(b"echo stale\n".to_vec()).is_err());
     terminal.close()?;
@@ -242,10 +253,10 @@ fn exec_replacement_is_foreground_work_without_a_new_pid_or_group() -> Result<()
     let mut terminal = shell(&mut store, task.id)?;
     send(&terminal, b"print -r -- $$ > pid; exec /bin/sleep 30\n")?;
     let pid: i32 = written(&task.workspace.join("pid"));
-    until(|| Ok(terminal.state()?.foreground_job))?;
+    until(|| terminal.has_work())?;
     assert!(
-        terminal.has_work()?,
-        "exec replacement must ask for quit confirmation"
+        !foreground_child(&terminal)?,
+        "exec replacement keeps the shell's PID and group"
     );
     // SAFETY: both functions inspect the fixture's retained, unreaped PID.
     assert_eq!(unsafe { libc::getpgid(pid) }, pid);
@@ -286,7 +297,6 @@ int main(void) {
         );
     }
     assert!(!terminal.has_work()?);
-    assert!(!terminal.state()?.foreground_job);
     terminal.close()?;
     Ok(())
 }
@@ -315,7 +325,6 @@ int main(void) {
     until(|| Ok(task.workspace.join("unlinked-ready").exists()))?;
     assert!(terminal.has_work()?);
     fs::remove_file(executable)?;
-    thread::sleep(EXECUTABLE_INTERVAL + TICK);
     assert!(
         terminal.has_work()?,
         "unknown executable remains active for quit"
@@ -343,8 +352,7 @@ fn a_helper_detached_from_the_shell_is_idle_but_still_stopped() -> Result<()> {
     )?;
     until(|| Ok(task.workspace.join("ready").exists()))?;
     let helper: i32 = written(&task.workspace.join("helper"));
-    until(|| Ok(!terminal.state()?.foreground_job))?;
-    assert!(!terminal.has_work()?);
+    until(|| Ok(!terminal.has_work()?))?;
     terminal.close()?;
     assert!(!supervisor::terminal_test_alive(helper)?);
     Ok(())
@@ -362,7 +370,7 @@ fn a_session_with_unread_output_still_stops() -> Result<()> {
         b"print -r -- ok > ready; /bin/sh -c 'trap \"\" HUP TERM; exec /usr/bin/yes'\n",
     )?;
     until(|| Ok(task.workspace.join("ready").exists()))?;
-    until(|| Ok(terminal.state()?.foreground_job))?;
+    until(|| foreground_child(&terminal))?;
     let started = Instant::now();
     terminal.close()?;
     assert!(started.elapsed() < Duration::from_secs(4));

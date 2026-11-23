@@ -10,29 +10,25 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // Product decision: keep at most 512 KiB per opened terminal and send at most
 // 64 KiB per read. Hidden terminals drain continuously; old bytes are discarded.
 const OUTPUT_LIMIT: usize = 512 * 1024;
 const IO_LIMIT: usize = 64 * 1024;
-const TICK: Duration = Duration::from_millis(20);
-// Per-process executable identity checks do not scan the global process table.
-const EXECUTABLE_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TerminalState {
     pub id: String,
     pub running: bool,
-    pub foreground_job: bool,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
     pub error: Option<String>,
@@ -194,8 +190,6 @@ struct Session {
     done: bool,
     pending_output: bool,
     shell_executable: (u64, u64),
-    executable_changed: Option<bool>,
-    executable_checked: Option<Instant>,
     // The output total and state the page was last told about.
     noticed: Option<(u64, TerminalState)>,
 }
@@ -238,14 +232,6 @@ impl Session {
     }
     fn poll(&mut self) -> Result<()> {
         self.drain()?;
-        // SAFETY: master owns a live PTY descriptor; this does not inspect text.
-        let foreground = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
-        self.check_executable(false);
-        self.state.foreground_job = self.executable_changed == Some(true)
-            || self
-                .child
-                .as_ref()
-                .is_some_and(|child| foreground > 0 && foreground != child.id() as i32);
         if let Some(status) = self
             .child
             .as_ref()
@@ -269,7 +255,6 @@ impl Session {
             }
         }
         self.state.running = false;
-        self.state.foreground_job = false;
         self.drain()?;
         if self.workspace.is_some() {
             store::audit(
@@ -296,34 +281,20 @@ impl Session {
             .transpose()
             .map(Option::unwrap_or_default)
     }
-    fn check_executable(&mut self, force: bool) {
-        if force
-            || self
-                .executable_checked
-                .is_none_or(|checked| checked.elapsed() >= EXECUTABLE_INTERVAL)
-        {
-            // Executable lookup is advisory: an unlinked running executable can
-            // have no proc_pidpath. Unknown still asks for quit confirmation,
-            // but must never block PTY input, child exit observation or reaping.
-            self.executable_changed = match &self.child {
-                Some(child) => supervisor::terminal_executable(child).ok().map(|identity| {
-                    identity.is_some_and(|identity| identity != self.shell_executable)
-                }),
-                None => Some(false),
-            };
-            self.executable_checked = Some(Instant::now());
-        }
-    }
-    fn has_work(&mut self) -> Result<bool> {
-        self.check_executable(true);
+    fn has_work(&self) -> Result<bool> {
         let Some(child) = &self.child else {
             return Ok(false);
         };
+        // Executable lookup is advisory: an unlinked running executable can
+        // have no proc_pidpath, and unknown still asks for quit confirmation.
+        let replaced = supervisor::terminal_executable(child)
+            .ok()
+            .map(|identity| identity.is_some_and(|identity| identity != self.shell_executable));
         // Foreground group plus every live descendant covers background jobs
         // and stopped jobs. Pure builtins in the same shell executable cannot be observed.
         // SAFETY: master owns a live PTY descriptor for this call.
         let foreground = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
-        Ok(self.executable_changed != Some(false)
+        Ok(replaced != Some(false)
             || foreground > 0 && foreground != child.id() as i32
             || supervisor::terminal_jobs(child)?)
     }
@@ -390,11 +361,115 @@ fn open_pty(columns: u16, rows: u16) -> Result<(File, File)> {
     Ok((master, slave))
 }
 
+/// The worker's only wait. An idle shell costs no wakeups: the kernel reports
+/// PTY output, shell exit and queued jobs. Darwin poll(2) does not support
+/// devices such as a PTY master, and a kqueue is close-on-exec from creation.
+struct Events(OwnedFd);
+const WAKE: usize = 0;
+impl Events {
+    fn try_new(master: &File) -> Result<Self> {
+        // SAFETY: kqueue takes no arguments and returns a new descriptor.
+        let queue = unsafe { libc::kqueue() };
+        if queue == -1 {
+            return Err(io::Error::last_os_error()).context("Could not watch the terminal");
+        }
+        // SAFETY: kqueue returned a new descriptor that nothing else owns.
+        let events = Self(unsafe { OwnedFd::from_raw_fd(queue) });
+        // EV_CLEAR reports each change once, so an end of file after the
+        // shell closes its output does not repeat while the shell runs.
+        events
+            .change(
+                master.as_raw_fd() as usize,
+                libc::EVFILT_READ,
+                libc::EV_ADD | libc::EV_CLEAR,
+                0,
+            )
+            .and_then(|()| events.change(WAKE, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0))
+            .context("Could not watch the terminal")?;
+        Ok(events)
+    }
+    fn watch_exit(&self, pid: u32) -> Result<()> {
+        match self.change(
+            pid as usize,
+            libc::EVFILT_PROC,
+            libc::EV_ADD | libc::EV_ONESHOT,
+            libc::NOTE_EXIT,
+        ) {
+            Err(error) if error.raw_os_error() != Some(libc::ESRCH) => {
+                Err(error).context("Could not watch the terminal shell")
+            }
+            _ => Ok(()),
+        }
+    }
+    fn wake(&self) -> Result<()> {
+        self.change(WAKE, libc::EVFILT_USER, 0, libc::NOTE_TRIGGER)
+            .context("Could not wake the terminal worker")
+    }
+    fn change(&self, ident: usize, filter: i16, flags: u16, fflags: u32) -> io::Result<()> {
+        let change = libc::kevent {
+            ident,
+            filter,
+            flags,
+            fflags,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: one initialized change is read and no events are written.
+        let changed = unsafe {
+            libc::kevent(
+                self.0.as_raw_fd(),
+                &change,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if changed == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    fn wait(&self) {
+        // SAFETY: kevent is plain data; the zeroed value is only written to.
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        // SAFETY: no changes are read and at most one event is written.
+        let waited = unsafe {
+            libc::kevent(
+                self.0.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                &mut event,
+                1,
+                std::ptr::null(),
+            )
+        };
+        if waited == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                // Never spin: degrade to a slow refresh if the queue breaks.
+                crate::diagnostic!("terminal", "terminal wait failed: {error}");
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
 type Job = Box<dyn FnOnce(&mut Session) + Send>;
 pub(crate) struct Terminal {
     pub(crate) id: String,
+    // Fields drop in order: the worker sees the closed inbox when woken.
     jobs: mpsc::SyncSender<Job>,
+    wake: Wake,
     worker: Option<JoinHandle<()>>,
+}
+/// Wakes the worker once more when the terminal handle drops, so a worker
+/// left running by a failed close observes the closed inbox and cleans up.
+struct Wake(Arc<Events>);
+impl Drop for Wake {
+    fn drop(&mut self) {
+        let _ = self.0.wake();
+    }
 }
 impl Terminal {
     pub(crate) fn spawn(store: &mut Store, task_id: i64, columns: u16, rows: u16) -> Result<Self> {
@@ -498,7 +573,6 @@ impl Terminal {
             state: TerminalState {
                 id: id.clone(),
                 running: true,
-                foreground_job: false,
                 exit_code: None,
                 signal: None,
                 error: None,
@@ -512,47 +586,39 @@ impl Terminal {
             done: false,
             pending_output: false,
             shell_executable,
-            executable_changed: Some(false),
-            executable_checked: None,
             noticed: None,
         };
         // If metadata publication fails, Session::drop still stops the child.
         tx.commit()?;
+        let events = Arc::new(Events::try_new(&session.master)?);
+        if let Some(child) = &session.child {
+            // A shell that already exited is found by the first refresh.
+            events.watch_exit(child.id())?;
+        }
         let (jobs, inbox) = mpsc::sync_channel::<Job>(8);
+        let worker_events = events.clone();
         let worker = thread::Builder::new()
             .name(format!("terminal-{task_id}"))
             .spawn(move || loop {
-                // Readable bursts continue without a fixed wait, while every
-                // bounded burst yields to a queued input/resize/close request.
-                let timeout = if session.pending_output {
-                    Duration::ZERO
-                } else {
-                    TICK
-                };
-                let job = if session.child.is_none()
-                    && session.workspace.is_none()
-                    && !session.pending_output
-                {
-                    inbox
-                        .recv()
-                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-                } else {
-                    inbox.recv_timeout(timeout)
-                };
-                match job {
+                session.refresh();
+                session.announce();
+                match inbox.try_recv() {
                     Ok(job) => job(&mut session),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => (),
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    // Readable bursts continue without a wait, while every
+                    // bounded burst yields to a queued input/resize/close
+                    // request. Otherwise sleep until output, exit or a job.
+                    Err(mpsc::TryRecvError::Empty) if session.pending_output => (),
+                    Err(mpsc::TryRecvError::Empty) => worker_events.wait(),
                 }
                 if session.done {
                     break;
                 }
-                session.refresh();
-                session.announce();
             })?;
         Ok(Self {
             id,
             jobs,
+            wake: Wake(events),
             worker: Some(worker),
         })
     }
@@ -566,6 +632,7 @@ impl Terminal {
                 let _ = reply.send(action(session));
             }))
             .map_err(|_| anyhow::anyhow!("The terminal worker stopped"))?;
+        self.wake.0.wake()?;
         result.recv().context("The terminal worker stopped")?
     }
     pub(crate) fn state(&self) -> Result<TerminalState> {

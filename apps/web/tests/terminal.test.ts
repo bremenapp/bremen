@@ -9,7 +9,7 @@ import type { NativeRequest } from "../src/native/requests";
 
 type Body = Record<string, unknown> & { op: string };
 const state = (id: string, running = true, exit_code: number | null = null) =>
-  ({ id, running, foreground_job: false, exit_code, signal: null, error: null });
+  ({ id, running, exit_code, signal: null, error: null });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 function fake(reply: (body: Body) => unknown) {

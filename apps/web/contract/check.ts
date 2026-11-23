@@ -93,7 +93,7 @@ check(servers.servers.length === 1 && server, "one server");
 check(server.role?.name === pending.requesting_role?.name, "server role");
 check((server.endpoints[0]?.port ?? 0) > 0, "server port");
 const terminal = validate(TerminalState, fixtures.terminal);
-check(terminal.id && terminal.running && !terminal.foreground_job, "idle terminal state");
+check(terminal.id && terminal.running, "running terminal state");
 const terminalRead = validate(TerminalReadReply, fixtures.terminal_read);
 const terminalBytes = [...atob(terminalRead.bytes)].map((c) => c.charCodeAt(0));
 check(terminalBytes.join(",") === "240,159,154,128,27,91,48,109", "terminal preserves UTF-8 and escape bytes");

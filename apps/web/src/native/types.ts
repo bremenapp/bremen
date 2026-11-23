@@ -1442,9 +1442,6 @@ export type { JSONValue };
 export const TerminalState = obj({
   id: str,
   running: bool,
-  // The PTY foreground group differs from the shell's group, or exec has
-  // replaced the configured shell with a different executable identity.
-  foreground_job: bool,
   exit_code: optional(int),
   signal: optional(int),
   error: optional(str),
