@@ -17,7 +17,7 @@ import { sameJSON, useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
 import { Chooser } from "../ui/Chooser";
-import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
+import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { Button, Copyable, Icon, SendButton } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
@@ -508,9 +508,9 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
                   choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })} />
               ) : <ModelName model={row.model} />}
               {levels.length > 1 ? (
-                <EffortRail width={72} compact levels={levels} model={row.model} value={effortLevel(row.effort)}
+                <EffortControl compact label={`Effort for ${row.name}`} levels={levels} model={row.model} value={effortLevel(row.effort)}
                   choose={editing ? (value) => changeRow(row.key, { effort: level(value) }) : undefined} />
-              ) : <span class="proposal-rail-space" />}
+              ) : <span class="proposal-effort-space" />}
               {editing ? (
                 <Button tactile="ghost" class="proposal-remove" disabled={rows.length === 1}
                   onClick={() => setRows((current) => current.filter((r) => r.key !== row.key))}>Remove</Button>

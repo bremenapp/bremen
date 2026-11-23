@@ -12,6 +12,7 @@
 
 - 역할은 이름·지침·모델·effort를 공유하는 프리셋이고, 팀은 역할 목록이다. Lead는 삭제하거나 팀에서 뺄 수 없으며 작업은 시작할 때의 설정을 고정하고, 사용자가 승인한 역할 추가만 그 작업의 팀을 바꾼다.
 - 팀은 역할의 지침·모델·effort를 그 팀에서만 바꿀 수 있다. 바꾼 값은 공유 역할이 나중에 바뀌어도 그대로 두고, Reset으로 공유 값에 돌린다.
+- effort는 모델이 제공하는 단계마다 이름이 적힌 칸을 둔 세그먼트로 고르고(누르기·방향키·Home·End), 고른 칸이 떠오르며 바꿀 수 없는 곳에서는 고른 단계 하나만 보인다. 그 모델의 가장 높은 단계는 칸이 제공사 색으로 차고, 바꿀 수 있는 곳에서는 황동·제공사 색 테두리가 돌며 빛이 지나가고, 그 단계로 바꾸는 순간 칸이 튀어 오르며, 동작 줄이기에서는 채움과 테두리만 남는다.
 - 기본 역할은 Lead·Quick·Research·Product·Design·Architecture·Coding·Review·Deploy다. Lead·Product·Design은 Opus 5.5, Architecture는 Fable 5.2, Quick은 GPT-6.1 Terra, Research·Review는 GPT-6 Astra, Coding은 GPT-6.1 Sol, Deploy는 Sonnet 5.5를 사용한다.
 - Deploy는 기본 팀에 넣지 않는다. 이전 저장소에는 같은 이름의 역할이 없을 때 시작하면서 더한다.
 - Review의 effort는 high이며 Lead가 부를 때마다 새 세션으로 시작하고, 사용자의 직접 대화는 그 Review 호출의 세션을 이어 간다.

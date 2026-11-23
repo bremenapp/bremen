@@ -1,7 +1,7 @@
 // Sent message parts, clocks, token counts, model and task titles.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, countdown, duration, modelTitle, serverEndpoints, tokenCount } from "../src/app/format";
+import { clock, countdown, duration, effortTitle, modelTitle, serverEndpoints, tokenCount } from "../src/app/format";
 import { taskTitle } from "../src/app/text";
 import { attachedMessage } from "../src/screens/thread/rows";
 
@@ -51,4 +51,8 @@ test("usage was last read when its newest window was", async () => {
   assert.equal(observedAt(undefined), null);
   assert.equal(observedAt({ windows: [] }), null);
   assert.equal(observedAt({ windows: [{ observed_ms: 5 }, { observed_ms: 9 }] }), 9);
+});
+
+test("effort levels read as names, with xhigh as XHigh", () => {
+  assert.deepEqual(["low", "high", "max", "xhigh"].map(effortTitle), ["Low", "High", "Max", "XHigh"]);
 });

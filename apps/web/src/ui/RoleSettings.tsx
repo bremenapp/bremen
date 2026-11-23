@@ -1,7 +1,7 @@
 // A role's model and effort as Teams and the team proposal show them.
-import { useState } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { effortForModel, effortLevels } from "../app/effort";
-import { capitalized, modelTitle, sameModel } from "../app/format";
+import { effortTitle, modelTitle, sameModel } from "../app/format";
 import type { Effort, ModelCapability, ModelIdentity } from "../native/types";
 import { Chooser, modelSections } from "./Chooser";
 import { Icon, ProviderMark, providerTint } from "./common";
@@ -37,55 +37,70 @@ export function ModelChooser({ capabilities, model, effort, label, choose }: {
   );
 }
 
-// Product decision: effort is a rail with a stop per level, 240pt on a role's
-// page and 72pt with a thin line and small knob (`compact`) on a proposal row.
-// It takes the model's provider color; the fill stands for the stops it passed,
-// so only the stops ahead show. Names show only while it is being
-// changed; at rest it stays still and unlabeled. Without `choose` it only shows.
-export function EffortRail({ width, compact = false, levels, model, value, choose }: {
-  width: number; compact?: boolean; levels: readonly string[]; model: ModelIdentity | null;
+// Product decision: effort is a segmented control whose segments are the
+// levels the model offers, named, so a level is one press (or the arrow keys,
+// Home, End) and the current one always shows. The model's highest level is
+// charged: its segment fills with the provider's colour while a
+// brass-and-provider ring turns around it and light sweeps across, and choosing
+// it makes the segment pop. `compact` is the proposal row's smaller size.
+// Without `choose` only the current level shows, as one still chip without the
+// moving ring and light. Reduce Motion keeps the fill and ring still.
+export function EffortControl({ compact = false, label = "Effort", levels, model, value, choose }: {
+  compact?: boolean; label?: string; levels: readonly string[]; model: ModelIdentity | null;
   value: string | null; choose?: (value: string) => void;
 }) {
-  const [dragging, setDragging] = useState(false);
+  const group = useRef<HTMLDivElement>(null);
   const tint = model ? providerTint(model.provider) : "var(--ink)";
-  const index = Math.max(0, levels.indexOf(value ?? ""));
-  const step = width / Math.max(1, levels.length - 1);
-  const x = (stop: number) => step * stop;
+  // -1 while no level is chosen; the first segment still takes Tab.
+  const index = levels.indexOf(value ?? "");
+  const top = levels.length > 1 && index === levels.length - 1;
+  // The pop plays when the value changes into the highest level, also with a
+  // new model, but not when the control is first drawn.
+  const before = useRef({ value, top });
+  useEffect(() => {
+    const was = before.current;
+    before.current = { value, top };
+    if (!top || was.top || was.value === value || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    group.current?.querySelector(".top")?.animate(POP, { duration: 500, easing: "cubic-bezier(0.3, 1.7, 0.5, 1)" });
+  }, [value, top]);
+  const size = compact ? " compact" : "";
+  if (!choose) {
+    return (
+      <span class={`effort${size} still`} style={{ "--tint": tint }}>
+        <span class={`effort-segment${value ? " on" : ""}${top ? " top" : ""}`}>
+          <span class="effort-hidden">{label}, </span>{value ? effortTitle(value) : "None"}
+        </span>
+      </span>
+    );
+  }
   const pick = (stop: number) => {
     const bounded = Math.min(levels.length - 1, Math.max(0, stop));
-    if (choose && levels[bounded] !== value) choose(levels[bounded]!);
+    if (levels[bounded] !== value) choose(levels[bounded]!);
+    (group.current?.children[bounded] as HTMLElement | undefined)?.focus();
   };
-  const track = (event: PointerEvent) => {
-    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    pick(Math.round((event.clientX - box.left) / step));
+  const tabbable = Math.max(0, index);
+  const keys: Record<string, number> = {
+    ArrowLeft: tabbable - 1, ArrowUp: tabbable - 1, ArrowRight: tabbable + 1, ArrowDown: tabbable + 1, Home: 0, End: levels.length - 1,
   };
-  const still = !choose;
   return (
-    <div class={`effort-rail${dragging ? " dragging" : ""}${still ? " still" : ""}${compact ? " compact" : ""}`} role="slider" tabIndex={still ? -1 : 0}
-      aria-label="Effort" aria-readonly={still} aria-valuemin={0} aria-valuemax={levels.length - 1} aria-valuenow={index}
-      aria-valuetext={capitalized(value ?? "")}
-      style={{ width }}
-      onPointerDown={still ? undefined : (event) => { event.currentTarget.setPointerCapture(event.pointerId); setDragging(true); track(event); }}
-      onPointerMove={(event) => { if (dragging) track(event); }}
-      onPointerUp={() => setDragging(false)}
-      onPointerCancel={() => setDragging(false)}
+    <div ref={group} class={`effort${size}`} role="radiogroup" aria-label={label} style={{ "--tint": tint }}
       onKeyDown={(event) => {
-        if (!still && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-          event.preventDefault();
-          pick(index + (event.key === "ArrowRight" ? 1 : -1));
-        }
+        const to = keys[event.key];
+        if (to === undefined) return;
+        event.preventDefault();
+        pick(to);
       }}>
-      <span class="effort-track" />
-      <span class="effort-fill" style={{ width: Math.max(4, x(index)), background: tint }} />
-      {levels.map((_, stop) => stop > index && (
-        <span key={stop} class="effort-stop" style={{ left: x(stop) - 2 }} />
-      ))}
-      <span class="effort-thumb" style={{ transform: `translateX(${x(index)}px)` }} />
-      {dragging ? levels.map((name, stop) => (
-        <span key={name} class={`effort-name${stop === index ? " on" : ""}`} style={{ left: Math.min(Math.max(x(stop), 18), width - 18) }}>
-          {capitalized(name)}
-        </span>
-      )) : null}
+      {levels.map((name, stop) => {
+        const on = stop === index;
+        return (
+          <button key={name} type="button" role="radio" aria-checked={on} tabIndex={stop === tabbable ? 0 : -1}
+            class={`effort-segment${on ? " on" : ""}${on && top ? " top" : ""}`} onClick={() => pick(stop)}>
+            {effortTitle(name)}
+          </button>
+        );
+      })}
     </div>
   );
 }
+// Choosing the highest level: the segment pops.
+const POP: Keyframe[] = [{ transform: "scale(0.86)" }, { transform: "scale(1.08)", offset: 0.6 }, { transform: "scale(1)" }];

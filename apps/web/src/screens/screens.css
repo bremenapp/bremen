@@ -657,7 +657,8 @@
 .proposal-reason { font-size: 12px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .proposal-side { display: flex; align-items: center; gap: 12px; flex: none; }
 .proposal-side .model-name { font-size: 12px; }
-.proposal-rail-space { width: 72px; }
+/* Holds the place of a still effort chip (its min-width) in rows without one. */
+.proposal-effort-space { width: 64px; }
 .proposal-remove { font-size: 12px; color: var(--fog); visibility: hidden; }
 .proposal-row.editing:hover .proposal-remove, .proposal-remove:focus-visible { visibility: visible; }
 .proposal-add { min-height: 40px; display: flex; align-items: center; gap: 12px; color: var(--quiet); font-size: 14px; }
