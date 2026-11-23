@@ -2707,3 +2707,17 @@ fn checkouts_use_parallel_workers_unless_the_repository_chose_a_count() {
     .unwrap();
     assert!(super::workspace::parallel_checkout(&lock, &task.workspace).is_empty());
 }
+
+#[test]
+fn a_worktree_git_link_replaced_by_a_fifo_never_blocks_git() {
+    let mut p = Project::new();
+    let task = p.create();
+    let link = task.workspace.join(".git");
+    fs::remove_file(&link).unwrap();
+    let name = std::ffi::CString::new(link.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: name is a live, NUL-terminated CString for this fixture path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let lock = Lock::acquire(&p.store).unwrap();
+    // Reading the link used to wait for a writer that never comes.
+    assert!(super::metadata(&lock, &task.workspace, true, &["rev-parse", "HEAD"]).is_err());
+}
