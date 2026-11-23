@@ -465,10 +465,16 @@ test("a new task starts empty on the default branch and keeps the last team", as
   model.setNewRequest("결제 재시도 막기");
   model.setNewChoice({ kind: "team", id: 5 });
   model.setBase("refs/heads/dev");
+  model.setScreen("settings");
   model.startNewTask();
   assert.equal(model.store.state.newRequest, "");
   assert.deepEqual(model.store.state.newChoice, { kind: "team", id: 5 });
   assert.equal(model.store.state.base, "");
+  // Asked again while it is being written, the draft stays and its box takes the cursor.
+  model.setNewRequest("결제 재시도 막기");
+  model.startNewTask();
+  assert.equal(model.store.state.newRequest, "결제 재시도 막기");
+  assert.equal(model.store.state.newTaskAsked, 1);
 });
 
 test("a notification click waits for the window, a running request and chained writes", async () => {

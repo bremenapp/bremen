@@ -199,7 +199,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   const keyed = JSON.stringify(keys.map(rowTitle));
   const held = useCommandHeld();
   useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
-  const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null) || model.newTaskFloats(s);
+  const newTaskOpen = model.newTaskOpen(s);
   // In split view both tasks look selected; the focused pane's row is stronger.
   const shown = new Set(s.panes.map((pane) => pane.id));
   const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"

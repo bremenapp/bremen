@@ -108,6 +108,8 @@ export interface AppState {
   readonly newAttachments: readonly TaskAttachment[];
   // The new-task composer floats over the task on screen, which stays there.
   readonly floatNew: boolean;
+  // Bumped when New task is asked for while one is open; its box takes the cursor.
+  readonly newTaskAsked: number;
   // The sidebar's line above Usage: a task just archived from its row, or just
   // started from the floating composer. The newest replaces the one before.
   readonly note: SidebarNote | null;
@@ -230,7 +232,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", floatNew: false, note: null, panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", floatNew: false, newTaskAsked: 0, note: null, panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -659,15 +661,25 @@ export class AppModel {
   // New task from anywhere, by button or ⌘N: no request and the default branch,
   // with the last team, in the given folder ("" for none) or else the last one.
   // Over a task the composer floats in that task's folder and the task stays;
-  // anywhere else the New task screen opens.
+  // anywhere else the New task screen opens. Asked again while a new task is
+  // being written, it keeps the draft and puts the cursor back in its box.
   startNewTask(project?: string): void {
     if (this.s.closing) return;
+    if (this.newTaskOpen()) {
+      if (project !== undefined && project !== this.s.project) this.selectProject(project);
+      this.set({ newTaskAsked: this.s.newTaskAsked + 1 });
+      return;
+    }
     for (const item of this.s.newAttachments) this.removeNewAttachment(item.id);
     this.attachmentDraftID = crypto.randomUUID();
     const over = this.s.screen === "work" && this.s.selected !== null;
     this.set({ newRequest: "", base: "", ...(over ? { floatNew: true } : { screen: "newTask" as const }) });
     const folder = project ?? (over ? this.taskRow(this.s.selected)?.project : undefined);
     if (folder !== undefined && folder !== this.s.project) this.selectProject(folder);
+  }
+  // A new task is being written: its screen, the empty window's, or the floating composer.
+  newTaskOpen(state = this.s): boolean {
+    return state.screen === "newTask" || (state.screen === "work" && state.selected === null) || this.newTaskFloats(state);
   }
   // The floating composer shows only over a task; leaving the task screen hides it.
   newTaskFloats(state = this.s): boolean {

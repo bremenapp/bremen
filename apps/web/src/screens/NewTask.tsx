@@ -32,6 +32,7 @@ export function NewTaskScreen({ model, connect, floating = false }: { model: App
     model.loadCrews();
     field.current?.focus();
   }, [s.opened]);
+  useEffect(() => { field.current?.focus(); }, [s.newTaskAsked]);
   useEffect(() => {
     const element = field.current;
     if (!element) return;
