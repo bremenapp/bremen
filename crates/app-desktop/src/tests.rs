@@ -4044,6 +4044,59 @@ fn startup_errors_name_the_saved_file_and_allow_retry_after_restoration() -> Res
     Ok(())
 }
 
+#[test]
+fn settings_from_a_newer_build_ask_for_that_build_and_stay_unchanged() -> Result<()> {
+    let newer_version = json!({ "version": 2 });
+    let mut newer_field = serde_json::to_value(Settings::default())?;
+    newer_field["future_setting"] = json!(true);
+    for saved in [newer_version, newer_field] {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("settings.json");
+        let bytes = serde_json::to_vec(&saved)?;
+        fs::write(&file, &bytes)?;
+        let error = match AppHost::open(root.path()) {
+            Ok(_) => anyhow::bail!("newer settings unexpectedly opened"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(
+            error.ends_with("A newer version of Bremen saved these app settings. Install that version or a later one to open them."),
+            "{error}"
+        );
+        assert_eq!(fs::read(&file)?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_damaged_task_database_names_the_file_to_move_aside() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    drop(AppHost::open(root.path())?);
+    let database = root.path().join("tasks.sqlite");
+    let mut bytes = fs::read(&database)?;
+    bytes[..16].copy_from_slice(b"not a database!!");
+    fs::write(&database, &bytes)?;
+    let error = match AppHost::open(root.path()) {
+        Ok(_) => anyhow::bail!("damaged database unexpectedly opened"),
+        Err(error) => crate::bridge::damaged_store(error, &database).to_string(),
+    };
+    assert!(
+        error.starts_with(&format!(
+            "The task database at {} is damaged, so Bremen can't open it.",
+            database.display()
+        )),
+        "{error}"
+    );
+    assert!(error.contains("move tasks.sqlite"), "{error}");
+    assert!(
+        error.ends_with("SQLite reported: file is not a database."),
+        "{error}"
+    );
+    // Errors that are not damage keep their own text.
+    let other = crate::bridge::damaged_store(anyhow::anyhow!("busy"), &database);
+    assert_eq!(other.to_string(), "busy");
+    Ok(())
+}
+
 enum ProjectEdit {
     RenameProject {
         project: PathBuf,
