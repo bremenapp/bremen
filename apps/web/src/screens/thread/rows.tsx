@@ -12,7 +12,8 @@ import { assetURL, native } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
 import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
 import { Button, Chevron, Copyable, CopyButton, Icon } from "../../ui/common";
-import { useClock } from "../paneHooks";
+import { PaneContext, useClock } from "../paneHooks";
+import { useStore } from "../../app/store";
 import { DiffView } from "../../ui/DiffView";
 import { FileCounts } from "../../ui/FileRow";
 import { Folded } from "../../ui/Folded";
@@ -157,11 +158,14 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
   const ask = first && first !== branch.role ? first : null;
   const report = summary && !failed ? summary : branch.summary;
   const approvals = approvalSummary(branch);
+  // The call whose conversation the panel's role tab shows reads as the open one.
+  const task = useContext(PaneContext);
+  const open = useStore(task!.panel, (p) => p.open && p.tab === "role" && p.role === id);
   return (
-    <div class={`relay continuing copy-host${rewound ? " rewound" : ""}`}>
+    <div class={`relay continuing copy-host${rewound ? " rewound" : ""}${open ? " selected" : ""}`}>
       <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={22} working={branch.state === "now"} /></span>
       <div class="relay-body">
-        <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-description={`Opens ${branch.role}'s conversation`}>
+        <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-current={open ? "true" : undefined} aria-description={`Opens ${branch.role}'s conversation`}>
           <span class="relay-role">{branch.role}</span>
           {ask ? <span class="relay-question">{`  ${ask}`}</span> : null}
         </button>
@@ -173,7 +177,7 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
             {branch.startedMs != null ? <Elapsed since={branch.startedMs} /> : null}
           </div>
         ) : (summary ?? branch.summary) ? (
-          <Folded lines={REPORT_LINES}>
+          <Folded lines={REPORT_LINES} ground={open ? "var(--soft)" : undefined}>
             {summary && !failed
               ? <Markdown text={summary} class="relay-report" />
               : <div class={`relay-report selectable${failed ? " failed" : ""}`}>{branch.summary}</div>}
