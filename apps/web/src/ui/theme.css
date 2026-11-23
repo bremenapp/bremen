@@ -6,8 +6,8 @@
    names and usage meters. */
 :root {
   color-scheme: light dark;
-  /* The window's frame and sidebar, the sheets laid on it, and the white of
-     cards, composers and popovers on a sheet. */
+  /* The recessed fill of code, output and table blocks; the sheet the whole
+     window lies on; and the white of cards, composers and popovers on it. */
   --paper: #F3F3F1;
   --sheet: #FBFBFA;
   --card: #FFFFFF;
@@ -30,9 +30,10 @@
   /* Keyboard focus. Product decision: at least 3 to 1 on the sheet in both appearances. */
   --focus-ring: color-mix(in srgb, var(--ink) 55%, transparent);
   --soft: #F0F0ED;
-  /* The chosen row on the sidebar and on a sheet: one tint on two papers.
-     Product decision: about 1.3 to 1 on its paper in both appearances, well
-     above the hover fill, so the choice shows without a bolder name. */
+  /* The chosen row in the sidebar, and a quieter one inside a screen, both on
+     the sheet. Product decision: the sidebar's is about 1.3 to 1 on the sheet
+     in both appearances, well above the hover fill, so the choice shows
+     without a bolder name. */
   --selection: #D8D8D5;
   --sheet-selection: #E0E0DD;
   /* The chosen segment, raised over the soft track. */
@@ -98,22 +99,17 @@
   --provider-anthropic: #C8694A;
   --provider-openai: #6255CC;
 
-  /* Depth: the window is paper, each screen is a sheet laid on it, cards sit on
-     the sheet and floating controls rise above it. Every level pairs a tight
-     contact shadow with a soft ambient one, both falling downward. The dark sheet
-     swallows shadows, so in the dark appearance they deepen and the sheet's
-     hairline carries the edge. */
+  /* Depth: the window is one sheet, split by hairlines; cards sit on it and
+     floating controls rise above it. Every level pairs a tight contact shadow
+     with a soft ambient one, both falling downward. The dark sheet swallows
+     shadows, so in the dark appearance they deepen. */
   --elevation-card: 0 1px 1px rgba(0, 0, 0, 0.05), 0 3px 6px rgba(0, 0, 0, 0.06);
-  --elevation-sheet: 0 0.5px 1.5px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03);
   --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.06), 0 8px 16px rgba(0, 0, 0, 0.1);
   --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.08), 0 14px 24px rgba(0, 0, 0, 0.18);
   /* A slider's knob over its rail. */
   --elevation-knob: 0 1px 3px rgba(0, 0, 0, 0.22);
   /* The knob is light in both appearances, as macOS draws it, so it shows on a dark card. */
   --knob: var(--card);
-  /* The paper margin around a sheet and the gap between two sheets. */
-  --margin: 6px;
-  --radius: 12px;
 
   /* Role tiles: the Lead's brass B, and the quiet inks of role marks. */
   --role-lead-mark: var(--brass);
@@ -190,7 +186,6 @@
     --check-failure: #FF8B7E;
     --check-failure-edge: #FF6B5B;
     --elevation-card: 0 1px 1px rgba(0, 0, 0, 0.4), 0 3px 6px rgba(0, 0, 0, 0.3);
-    --elevation-sheet: 0 0.5px 1.5px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
     --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.5), 0 8px 16px rgba(0, 0, 0, 0.45);
     --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.6), 0 14px 24px rgba(0, 0, 0, 0.55);
     --elevation-knob: 0 1px 3px rgba(0, 0, 0, 0.5);
@@ -216,7 +211,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
-  background: var(--paper);
+  background: var(--sheet);
   color: var(--ink);
   font: 14px/1.45 var(--text);
   font-variant-numeric: tabular-nums;

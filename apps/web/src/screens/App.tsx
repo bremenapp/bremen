@@ -1,4 +1,4 @@
-// The window: the sidebar on the paper, the screen beside it as a sheet, and
+// The window: the sidebar and the screen beside it on one sheet, and
 // the one modal and chooser layers.
 import { useRef, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";

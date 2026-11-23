@@ -1,4 +1,4 @@
-// Task window frame: the sidebar on the paper. New task and Teams, the task
+// Task window frame: the sidebar beside the screen. New task and Teams, the task
 // list by folder with No folder last, and the usage gauges at the bottom.
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
