@@ -18,6 +18,7 @@ import type {
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { basename, observedAt, usageFresh } from "./format";
+import { rowTitle } from "./text";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
@@ -65,6 +66,13 @@ export interface Detail {
   readonly text: string;
 }
 
+export interface SidebarNote {
+  readonly kind: "archived" | "started";
+  readonly id: number;
+  // Kept with the note: an archived task's row leaves Home.
+  readonly name: string;
+}
+
 export interface AppState {
   readonly home: HomeReply | null;
   readonly older: OlderTasks;
@@ -100,6 +108,9 @@ export interface AppState {
   readonly newAttachments: readonly TaskAttachment[];
   // The new-task composer floats over the task on screen, which stays there.
   readonly floatNew: boolean;
+  // The sidebar's line above Usage: a task just archived from its row, or just
+  // started from the floating composer. The newest replaces the one before.
+  readonly note: SidebarNote | null;
   // The one background creation the host allows; kept across navigation.
   readonly creation: TaskCreation | null;
   // One-line notes about how a task started, such as a failed fetch.
@@ -219,7 +230,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", floatNew: false, panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", floatNew: false, note: null, panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -662,6 +673,9 @@ export class AppModel {
   newTaskFloats(state = this.s): boolean {
     return state.floatNew && state.screen === "work" && state.selected !== null;
   }
+  setNote(note: SidebarNote | null): void {
+    this.set({ note });
+  }
   closeNewTask(): void {
     this.set({ floatNew: false });
   }
@@ -1041,6 +1055,10 @@ export class AppModel {
     // Home first: the pane reads from it whether a role still works alone.
     this.updateHome(value.home);
     if (show) this.showInPane(index, value.task_id, false, value.view);
+    else {
+      const row = this.taskRow(value.task_id);
+      this.set({ note: { kind: "started", id: value.task_id, name: row ? rowTitle(row) : "New task" } });
+    }
     if (value.run_error) this.set({ error: "Saved the task but couldn't run it: " + value.run_error, errorOpensSettings: false });
     if (this.s.newRequest === request) {
       this.attachmentDraftID = crypto.randomUUID();

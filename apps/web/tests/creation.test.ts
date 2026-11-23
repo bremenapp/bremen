@@ -189,6 +189,7 @@ test("over a task, New task floats and the created task joins the sidebar withou
   const created = { task_id: 1, view: taskView("created"), home: start, run_error: null };
   await host.reply("new_task", creation("c1", "ready", { result: created }));
   assert.equal(state().selected, 9);
+  assert.deepEqual([state().note?.kind, state().note?.id], ["started", 1]);
   assert.equal(state().floatNew, false);
   assert.equal(state().newRequest, "");
   assert.equal(dismissed, true);
