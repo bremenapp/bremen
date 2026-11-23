@@ -7,9 +7,11 @@
 :root {
   color-scheme: light dark;
   /* The recessed fill of code, output and table blocks; the sheet the whole
-     window lies on; and the white of cards, composers and popovers on it. */
-  --paper: #F3F3F1;
-  --sheet: #FBFBFA;
+     window lies on; and the white of cards, composers and popovers on it.
+     Product decision: the light grays lean slightly cool, blue a few steps
+     above red, so the sheet never reads as yellowed paper beside the brass. */
+  --paper: #F3F4F6;
+  --sheet: #FBFBFC;
   --card: #FFFFFF;
   --ink: #18191C;
   /* Product decision: secondary text and lines are the ink at a fixed alpha, so
@@ -29,17 +31,17 @@
   --field-edge: color-mix(in srgb, var(--ink) 30%, transparent);
   /* Keyboard focus. Product decision: at least 3 to 1 on the sheet in both appearances. */
   --focus-ring: color-mix(in srgb, var(--ink) 55%, transparent);
-  --soft: #F0F0ED;
+  --soft: #EFF0F3;
   /* The chosen row in the sidebar, and a quieter one inside a screen, both on
      the sheet. Product decision: the sidebar's is about 1.3 to 1 on the sheet
      in both appearances, well above the hover fill, so the choice shows
      without a bolder name. */
-  --selection: #D8D8D5;
-  --sheet-selection: #E0E0DD;
+  --selection: #D9DBE0;
+  --sheet-selection: #E1E3E8;
   /* The chosen segment, raised over the soft track. */
   --segment-pill: var(--card);
   /* An unlit usage cell. */
-  --gauge: #E6E6E5;
+  --gauge: #E5E7EB;
   /* Product decision: red text stays at 4.5 to 1 or more on the paper, sheet,
      card and soft fill in both appearances, and --on-red, the text on a red
      button, at 4.5 to 1 or more on the red. */
@@ -71,7 +73,7 @@
   /* The mark's tiles on the new task screen and in dialogs match the light app
      icon: porcelain with a deeper brass B. The dark appearance keeps each one's
      ink tile. */
-  --mark-tile: linear-gradient(160deg, #FFFFFF, #E7E6E2);
+  --mark-tile: linear-gradient(160deg, #FFFFFF, #E4E6EA);
   --mark-edge: rgba(0, 0, 0, 0.1);
   --badge-tile: var(--mark-tile);
   --badge-edge: var(--mark-edge);
