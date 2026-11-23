@@ -368,3 +368,24 @@ fn a_session_with_unread_output_still_stops() -> Result<()> {
     assert!(started.elapsed() < Duration::from_secs(4));
     Ok(())
 }
+
+#[test]
+fn pty_descriptors_close_on_exec_from_creation() -> Result<()> {
+    let (master, slave) = open_pty(100, 30)?;
+    for file in [&master, &slave] {
+        // SAFETY: F_GETFD only reads the flags of a live owned descriptor.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags != -1 && flags & libc::FD_CLOEXEC != 0);
+    }
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: size has the TIOCGWINSZ layout and the slave is live.
+    let read = unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCGWINSZ, &mut size) };
+    assert_eq!(read, 0);
+    assert_eq!((size.ws_col, size.ws_row), (100, 30));
+    Ok(())
+}
