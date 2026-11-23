@@ -582,6 +582,15 @@ for line in sys.stdin:
             status = 'idle'
             notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':'failed','items':[],'error':{'message':'Server overloaded','codexErrorInfo':'serverOverloaded'}}})
             continue
+        if mode() == 'stream-retry':
+            # Codex reconnects a dropped response stream itself, without a
+            # time; a retry report for another turn is not this turn's.
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'userMessage','id':'input-'+turn,'content':[]}})
+            for retried in ['turn-0', turn]:
+                notify('error', {'threadId':thread_id,'turnId':retried,'willRetry':True,'error':{'message':'Reconnecting... 1/5','codexErrorInfo':{'responseStreamDisconnected':{'httpStatusCode':502}}}})
+            usage(count*100)
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':'Answered','phase':'final_answer'}})
+            complete('completed'); continue
         if mode() in ['early-eof','truncated-eof']:
             if mode() == 'truncated-eof': print('{"method":', end='', flush=True)
             sys.exit(0)
