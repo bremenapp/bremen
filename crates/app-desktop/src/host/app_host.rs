@@ -15,7 +15,7 @@ use app_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -35,6 +35,15 @@ pub(crate) enum Request {
     },
     SetTaskExtensions {
         enabled: bool,
+    },
+    /// Points a saved project at the folder it moved to; answers with Home.
+    RelocateProject {
+        project: PathBuf,
+        to: PathBuf,
+    },
+    /// Takes a project out of the recent list; answers with Home.
+    RemoveProject {
+        project: PathBuf,
     },
     Trash {
         before: Option<i64>,
@@ -769,6 +778,14 @@ impl AppHost {
             .iter()
             .filter(|(path, _)| !self.internal_workspace(path))
             .collect();
+        let folder_missing: Vec<_> = projects
+            .iter()
+            .copied()
+            .chain(project_preferences.keys().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|path| folder_missing(path))
+            .collect();
         let usage = self.store.usage_windows()?;
         let current_policy = self.runtime.policy()?;
         let mut policy = serde_json::to_value(&current_policy)?;
@@ -782,6 +799,7 @@ impl AppHost {
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
             "projects": projects,
             "project_preferences": project_preferences,
+            "folder_missing": folder_missing,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
             "connections": (DESKTOP_PROVIDERS.map(|provider| json!({
@@ -836,6 +854,64 @@ impl AppHost {
         self.save_settings(&next)?;
         self.replace_settings(next)?;
         Ok(())
+    }
+
+    // Settings alone follow a moved project: the recent list keeps its place,
+    // the new folder takes the old one's preferences unless it has its own,
+    // and the New task default follows. The old preferences stay for the
+    // tasks that still record the old folder; their worktrees and snapshot
+    // refs are linked to it, so tasks are not moved.
+    pub(super) fn relocate_project(&mut self, project: &Path, to: &Path) -> Result<()> {
+        ensure!(
+            self.settings.projects.iter().any(|p| p == project)
+                || self.settings.project_preferences.contains_key(project),
+            "This project is no longer in the list"
+        );
+        app_core::folder_access::ensure(to)?;
+        let to = to
+            .canonicalize()
+            .ok()
+            .filter(|to| to.is_dir())
+            .context("Select a folder that exists")?;
+        ensure!(
+            !self.internal_workspace(&to),
+            "Choose a folder outside Bremen's data"
+        );
+        let mut next = self.settings.clone();
+        next.projects.retain(|p| p != &to);
+        match next.projects.iter().position(|p| p == project) {
+            Some(index) => next.projects[index] = to.clone(),
+            None => {
+                next.projects.insert(0, to.clone());
+                next.projects.truncate(20);
+            }
+        }
+        if let Some(preferences) = next.project_preferences.get(project).cloned() {
+            next.project_preferences
+                .entry(to.clone())
+                .or_insert(preferences);
+        }
+        if next.new_task_defaults.project.as_deref() == Some(project) {
+            next.new_task_defaults.project = Some(to);
+        }
+        self.save_settings(&next)?;
+        self.replace_settings(next)
+    }
+
+    // Preferences stay: they name the project's tasks, which remain.
+    pub(super) fn remove_project(&mut self, project: &Path) -> Result<()> {
+        let mut next = self.settings.clone();
+        next.projects.retain(|p| p != project);
+        if next.new_task_defaults.project.as_deref() == Some(project) {
+            next.new_task_defaults.project = None;
+        }
+        if next.projects == self.settings.projects
+            && next.new_task_defaults.project == self.settings.new_task_defaults.project
+        {
+            return Ok(());
+        }
+        self.save_settings(&next)?;
+        self.replace_settings(next)
     }
 
     pub(super) fn catalog_value(&self) -> Result<Value> {
@@ -1728,6 +1804,14 @@ impl AppHost {
                 self.replace_settings(next)?;
                 self.home(None)
             }
+            Request::RelocateProject { project, to } => {
+                self.relocate_project(&project, &to)?;
+                self.home(None)
+            }
+            Request::RemoveProject { project } => {
+                self.remove_project(&project)?;
+                self.home(None)
+            }
             Request::Storage {} => Ok(serde_json::to_value(
                 self.maintenance.as_ref().map(|m| m.status()),
             )?),
@@ -2326,4 +2410,21 @@ fn view_mut(views: &mut [(i64, TaskController)], task_id: i64) -> Result<&mut Ta
         .find(|(id, _)| *id == task_id)
         .map(|(_, controller)| controller)
         .context(VIEW_CLOSED)
+}
+
+// A saved project folder that is gone: deleted, moved, or on a volume that is
+// not mounted. One lstat looks only at the path, never inside the folder, and
+// a folder macOS refused or still asks about is skipped. Any other error, such
+// as a denied lookup, is not called missing.
+fn folder_missing(path: &Path) -> bool {
+    if app_core::folder_access::refused_or_pending(path) {
+        return false;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => !(metadata.is_dir() || metadata.is_symlink()),
+        Err(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+    }
 }

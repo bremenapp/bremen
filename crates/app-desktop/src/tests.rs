@@ -441,6 +441,186 @@ fn project_preferences_load_legacy_settings_and_edit_unavailable_folders_atomica
 }
 
 #[test]
+fn home_lists_saved_project_folders_that_are_gone() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    let folders = tempfile::tempdir()?;
+    let folders = folders.path().canonicalize()?;
+    let present = folders.join("present");
+    let deleted = folders.join("deleted");
+    let file = folders.join("file");
+    let named = folders.join("named");
+    let locked = folders.join("locked");
+    let behind_lock = locked.join("project");
+    fs::create_dir(&present)?;
+    fs::write(&file, "")?;
+    fs::create_dir_all(&behind_lock)?;
+    host.settings.projects = vec![
+        present,
+        deleted.clone(),
+        file.clone(),
+        behind_lock,
+        host.directory.join("chats").join("gone"),
+    ];
+    for path in [&deleted, &named] {
+        host.settings.project_preferences.insert(
+            path.clone(),
+            ProjectPreferences {
+                display_name: Some("Named".into()),
+                hidden: false,
+            },
+        );
+    }
+    // A lookup macOS or the file system refuses is not a missing folder.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    let home = host.home(None);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(home?["folder_missing"], json!([deleted, file, named]));
+    fs::create_dir(&deleted)?;
+    // An older page checks the same saved folders again.
+    assert_eq!(host.home(Some(1))?["folder_missing"], json!([file, named]));
+    Ok(())
+}
+
+#[test]
+fn relocating_a_project_moves_its_settings_but_not_its_tasks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(&root.path().canonicalize()?)?;
+    fs::create_dir_all(host.directory.join("chats"))?;
+    let folders = tempfile::tempdir()?;
+    let folders = folders.path().canonicalize()?;
+    let [first, old, moved, named_only, elsewhere] =
+        ["first", "old", "moved", "named-only", "elsewhere"].map(|name| folders.join(name));
+    for path in [&first, &old, &moved, &elsewhere] {
+        fs::create_dir(path)?;
+    }
+    let task = host.store.create_task("Old task", &old)?;
+    fs::remove_dir(&old)?;
+    let mut next = host.settings.clone();
+    next.projects = vec![first.clone(), old.clone(), moved.clone()];
+    next.new_task_defaults.project = Some(old.clone());
+    let named = |name: &str| ProjectPreferences {
+        display_name: Some(name.into()),
+        hidden: false,
+    };
+    next.project_preferences.insert(old.clone(), named("Old"));
+    next.project_preferences
+        .insert(named_only.clone(), named("Only named"));
+    next.project_preferences
+        .insert(elsewhere.clone(), named("Elsewhere"));
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    let relocate = |project: &Path, to: &Path| Request::RelocateProject {
+        project: project.into(),
+        to: to.into(),
+    };
+
+    for (project, to, error) in [
+        (
+            folders.join("unknown"),
+            moved.clone(),
+            "no longer in the list",
+        ),
+        (old.clone(), folders.join("absent"), "a folder that exists"),
+        (old.clone(), file_in(&folders)?, "a folder that exists"),
+        (
+            old.clone(),
+            host.directory.join("chats"),
+            "outside Bremen's data",
+        ),
+    ] {
+        let failure = host.dispatch(relocate(&project, &to)).unwrap_err();
+        assert!(format!("{failure:#}").contains(error), "{failure:#}");
+    }
+    let home = host.dispatch(relocate(&old, &moved))?;
+    // The old entry keeps its place, and `moved` is not listed twice.
+    assert_eq!(home["projects"], json!([first, moved]));
+    assert_eq!(home["new_task_defaults"]["project"], json!(moved));
+    let key = |path: &Path| path.to_str().unwrap().to_owned();
+    assert_eq!(
+        home["project_preferences"][key(&moved)]["display_name"],
+        "Old"
+    );
+    // The task still records the old folder, which keeps its name.
+    assert_eq!(
+        home["project_preferences"][key(&old)]["display_name"],
+        "Old"
+    );
+    assert_eq!(home["tasks"][0]["id"], task.id);
+    assert_eq!(home["tasks"][0]["project"], json!(old));
+    assert_eq!(home["folder_missing"], json!([named_only, old]));
+    // A folder with its own preferences keeps them, and a project known only
+    // by its preferences joins the front of the list.
+    let home = host.dispatch(relocate(&named_only, &elsewhere))?;
+    assert_eq!(home["projects"], json!([elsewhere, first, moved]));
+    assert_eq!(
+        home["project_preferences"][key(&elsewhere)]["display_name"],
+        "Elsewhere"
+    );
+
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let host = AppHost::open(root.path())?;
+    assert_eq!(
+        host.settings.projects,
+        vec![elsewhere, first, moved.clone()]
+    );
+    assert_eq!(host.settings.new_task_defaults.project, Some(moved));
+    Ok(())
+}
+
+fn file_in(folder: &Path) -> Result<PathBuf> {
+    let file = folder.join("a-file");
+    fs::write(&file, "")?;
+    Ok(file)
+}
+
+#[test]
+fn removing_a_project_keeps_its_preferences_and_tasks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    let folders = tempfile::tempdir()?;
+    let folders = folders.path().canonicalize()?;
+    let [kept, gone] = ["kept", "gone"].map(|name| folders.join(name));
+    fs::create_dir(&gone)?;
+    let task = host.store.create_task("Gone task", &gone)?;
+    fs::remove_dir(&gone)?;
+    let mut next = host.settings.clone();
+    next.projects = vec![gone.clone(), kept.clone()];
+    next.new_task_defaults.project = Some(gone.clone());
+    next.project_preferences.insert(
+        gone.clone(),
+        ProjectPreferences {
+            display_name: Some("Gone".into()),
+            hidden: false,
+        },
+    );
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    let remove = || Request::RemoveProject {
+        project: gone.clone(),
+    };
+    let home = host.dispatch(remove())?;
+    assert_eq!(home["projects"], json!([kept]));
+    assert!(home["new_task_defaults"]["project"].is_null());
+    let key = gone.to_str().unwrap();
+    assert_eq!(home["project_preferences"][key]["display_name"], "Gone");
+    assert_eq!(home["folder_missing"], json!([gone, kept]));
+    assert_eq!(home["tasks"][0]["id"], task.id);
+    // Removing it again changes nothing.
+    assert_eq!(host.dispatch(remove())?["projects"], home["projects"]);
+
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let host = AppHost::open(root.path())?;
+    assert_eq!(host.settings.projects, vec![kept]);
+    assert_eq!(host.settings.new_task_defaults.project, None);
+    assert!(host.settings.project_preferences.contains_key(&gone));
+    Ok(())
+}
+
+#[test]
 fn shutdown_status_counts_detached_approval_beyond_the_home_page() -> Result<()> {
     let (p, mut host) = fixture()?;
     command(&p, &host, "pass")?;

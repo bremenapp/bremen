@@ -95,6 +95,17 @@ pub fn ensure(folder: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Whether macOS refused this folder or is still asking about it, as far as
+/// this process has seen. A caller that only looks at the path skips it.
+#[must_use]
+pub fn refused_or_pending(folder: &Path) -> bool {
+    states()
+        .lock()
+        .expect("Folder access state must not be poisoned")
+        .get(folder)
+        .is_some_and(|state| *state != State::Granted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +118,12 @@ mod tests {
         assert_eq!(super::states().lock().unwrap()[dir.path()], State::Granted);
         // A missing folder is the operation's error to report, not a consent question.
         super::ensure(&dir.path().join("missing")).unwrap();
+        assert!(!super::refused_or_pending(dir.path()));
+        states()
+            .lock()
+            .unwrap()
+            .insert(dir.path().join("asking"), State::Pending);
+        assert!(super::refused_or_pending(&dir.path().join("asking")));
         let denied = FolderAccessError {
             folder: "/Users/me/Desktop".into(),
             pending: false,
