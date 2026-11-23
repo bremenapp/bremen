@@ -283,6 +283,9 @@
 .problem-line { padding-left: 40px; font-size: 12px; color: var(--red); }
 .gap-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }
 .relay { display: flex; gap: 10px; align-items: flex-start; }
+/* The call open in the panel's role tab, filled as a file row the panel shows
+   is, without moving the row. */
+.relay.selected { margin: -6px -8px; padding: 6px 8px; border-radius: 10px; background: var(--soft); }
 .relay-body { flex: 1; min-width: 0; padding-top: 2px; display: flex; flex-direction: column; gap: 4px; }
 .relay-ask { all: unset; font-size: 14px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .relay-role { font-weight: 500; }
