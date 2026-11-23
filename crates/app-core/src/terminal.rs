@@ -11,7 +11,8 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -326,23 +327,67 @@ impl Session {
             || foreground > 0 && foreground != child.id() as i32
             || supervisor::terminal_jobs(child)?)
     }
-    fn resize(&mut self, columns: u16, rows: u16) -> Result<()> {
-        ensure!(
-            columns > 0 && rows > 0,
-            "The terminal size must be positive"
-        );
-        let size = libc::winsize {
-            ws_row: rows,
-            ws_col: columns,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        // SAFETY: size has the TIOCSWINSZ layout and the PTY descriptor is live.
-        if unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) } != 0 {
-            return Err(io::Error::last_os_error()).context("Could not resize the terminal");
-        }
-        Ok(())
+}
+
+fn resize(master: &File, columns: u16, rows: u16) -> Result<()> {
+    ensure!(
+        columns > 0 && rows > 0,
+        "The terminal size must be positive"
+    );
+    let size = libc::winsize {
+        ws_row: rows,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: size has the TIOCSWINSZ layout and the PTY descriptor is live.
+    if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) } != 0 {
+        return Err(io::Error::last_os_error()).context("Could not resize the terminal");
     }
+    Ok(())
+}
+
+// TIOCPTYGNAME from <sys/ttycom.h>: _IOC(IOC_OUT, 't', 83, 128). The libc crate
+// does not export it, and Apple's ptsname returns a shared static buffer.
+const TIOCPTYGNAME: libc::c_ulong = 0x4080_7453;
+
+/// Opens a nonblocking PTY master and its slave. Both descriptors carry
+/// close-on-exec from creation, so a CLI or Git process forked on another
+/// thread at the same moment never inherits the user's PTY.
+fn open_pty(columns: u16, rows: u16) -> Result<(File, File)> {
+    // SAFETY: posix_openpt takes only flags and returns a new descriptor.
+    let master = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    if master == -1 {
+        return Err(io::Error::last_os_error()).context("Could not open the terminal");
+    }
+    // SAFETY: posix_openpt returned a new descriptor that nothing else owns.
+    let master = unsafe { File::from_raw_fd(master) };
+    let mut name = [0 as libc::c_char; 128];
+    // SAFETY: grantpt and unlockpt act on the live master. TIOCPTYGNAME
+    // writes a NUL-terminated name of at most 128 bytes into name.
+    if unsafe {
+        libc::grantpt(master.as_raw_fd()) != 0
+            || libc::unlockpt(master.as_raw_fd()) != 0
+            || libc::ioctl(master.as_raw_fd(), TIOCPTYGNAME, name.as_mut_ptr()) != 0
+    } {
+        return Err(io::Error::last_os_error()).context("Could not open the terminal");
+    }
+    // SAFETY: the ioctl succeeded, so name holds a NUL-terminated path.
+    let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    // std opens every file with O_CLOEXEC. O_NOCTTY keeps the app from
+    // acquiring the PTY; the shell takes it after setsid.
+    let slave = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(std::ffi::OsStr::from_bytes(name.to_bytes()))
+        .context("Could not open the terminal")?;
+    // SAFETY: the owned master descriptor accepts the O_NONBLOCK flag.
+    if unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error()).context("Could not configure terminal I/O");
+    }
+    resize(&master, columns, rows)?;
+    Ok((master, slave))
 }
 
 type Job = Box<dyn FnOnce(&mut Session) + Send>;
@@ -400,44 +445,7 @@ impl Terminal {
         crate::trash::ensure_workspace_available(&tx, &task.workspace)?;
         crate::git_workspace::validate_managed(&tx, &task.workspace)?;
         crate::git_workspace::ensure_no_workspace_restore(&tx, &task.workspace, None)?;
-        let mut master = -1;
-        let mut slave = -1;
-        let mut size = libc::winsize {
-            ws_row: rows,
-            ws_col: columns,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        // SAFETY: openpty initializes two descriptors; optional name and termios
-        // pointers are null. winsize is a live initialized platform structure.
-        if unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        } != 0
-        {
-            return Err(io::Error::last_os_error()).context("Could not open the terminal");
-        }
-        // SAFETY: successful openpty returned two new owned descriptors.
-        let master = unsafe { File::from_raw_fd(master) };
-        // SAFETY: this is the other new descriptor returned by openpty.
-        let slave = unsafe { File::from_raw_fd(slave) };
-        for file in [&master, &slave] {
-            // SAFETY: fcntl changes flags on live owned descriptors. CLOEXEC
-            // prevents other concurrent app launches from retaining the PTY.
-            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-                return Err(io::Error::last_os_error())
-                    .context("Could not protect terminal descriptors");
-            }
-        }
-        // SAFETY: the owned master descriptor accepts the O_NONBLOCK flag.
-        if unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error()).context("Could not configure terminal I/O");
-        }
+        let (master, slave) = open_pty(columns, rows)?;
         let mut command = Command::new(shell);
         command
             .args(args)
@@ -596,7 +604,7 @@ impl Terminal {
     }
     pub(crate) fn resize(&self, columns: u16, rows: u16) -> Result<TerminalState> {
         self.call(move |s| {
-            s.resize(columns, rows)?;
+            resize(&s.master, columns, rows)?;
             Ok(s.state.clone())
         })
     }
