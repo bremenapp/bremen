@@ -312,10 +312,11 @@ export const ControlSnapshot = obj({
   connection_retry_at_ms: optional(int),
   // A live run's model request failed and goes again at `at_ms`: Claude Code
   // retries after an API error, and Bremen resends a turn Codex rejected as
-  // overloaded. `provider` names the retrying attempt's provider. The earliest
-  // wait of the task's attempts; null once the request goes again or the run
-  // ends.
-  request_retry: optional(obj({ provider: str, at_ms: int })),
+  // overloaded. `at_ms` is null while Codex retries a failed response stream
+  // itself, which gives no time. `provider` names the retrying attempt's
+  // provider. The earliest wait of the task's attempts, a retry without a time
+  // first; null once the request goes again or the run ends.
+  request_retry: optional(obj({ provider: str, at_ms: nullable(int) })),
   cancelling: bool,
   recovering: bool,
   recovery: nullable(ProcessOwner),

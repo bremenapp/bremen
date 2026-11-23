@@ -1036,9 +1036,10 @@ pub enum ClaudeEvent {
     RequestDenied {
         method: String,
     },
-    /// The CLI's model request failed and the CLI sends it again at `at_ms`;
-    /// None once the turn produces anything else or ends.
+    /// The CLI's model request failed and the CLI sends it again at `at_ms`.
     RequestRetry {
-        at_ms: Option<i64>,
+        at_ms: i64,
     },
+    /// The turn produced anything else or ended after a `RequestRetry`.
+    RequestRetryEnded,
 }

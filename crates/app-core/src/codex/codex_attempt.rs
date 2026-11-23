@@ -3,7 +3,9 @@
 //! configured ones first, then the task rules and the `request_permissions`
 //! guidance of the role's permission profile. A turn Codex rejects as
 //! overloaded before any item of its own is sent again on the same thread
-//! after a bounded wait, which Stop, quit or new input ends.
+//! after a bounded wait, which Stop, quit or new input ends. While Codex
+//! retries a failed response stream itself, the attempt reports it until the
+//! turn produces anything or ends.
 use super::compatibility;
 use super::isolation;
 use super::native;
@@ -633,6 +635,8 @@ pub struct CodexAttempt {
     /// Open `clock.sleep` items. Their turn's end also ends them.
     waits: HashSet<String>,
     overload: OverloadRetry,
+    /// Whether the last `RequestRetry` event is still shown.
+    retrying: bool,
     pub(super) owned_children: BTreeMap<String, String>,
     /// The CLI's `thread/turns/list`, used to find an active child's turn.
     pub(super) turns_list: bool,
@@ -777,6 +781,7 @@ impl CodexAttempt {
             platform_inflight: HashSet::new(),
             waits: HashSet::new(),
             overload: OverloadRetry::default(),
+            retrying: false,
             owned_children: BTreeMap::new(),
             turns_list: discovery.turns_list,
             message_background_items: HashSet::new(),
@@ -1167,7 +1172,23 @@ impl CodexAttempt {
     /// quota refresh before the result goes back, reads everything the lead sent
     /// meanwhile; all of it stays queued, in order, for the poll that follows.
     pub(super) fn emit(&mut self, event: CodexEvent) {
+        if matches!(event, CodexEvent::Turn { .. }) {
+            self.end_retry();
+        }
         self.events.push_back(event);
+    }
+
+    /// Shows a failed model request going again at `at_ms`, or now.
+    fn show_retry(&mut self, at_ms: Option<i64>) {
+        self.retrying = true;
+        self.events.push_back(CodexEvent::RequestRetry { at_ms });
+    }
+
+    /// Clears a shown request retry.
+    fn end_retry(&mut self) {
+        if std::mem::take(&mut self.retrying) {
+            self.events.push_back(CodexEvent::RequestRetryEnded);
+        }
     }
 
     /// Holds a failed turn as running when Codex rejected it as overloaded
@@ -1195,9 +1216,7 @@ impl CodexAttempt {
             self.state.turn_id.as_deref().unwrap_or_default(),
             wait.as_secs_f32()
         );
-        self.emit(CodexEvent::OverloadRetry {
-            at_ms: Some(now()?.saturating_add(wait.as_millis() as i64)),
-        });
+        self.show_retry(Some(now()?.saturating_add(wait.as_millis() as i64)));
         Ok(true)
     }
 
@@ -1220,9 +1239,8 @@ impl CodexAttempt {
 
     /// Ends the wait and its notice.
     fn stop_waiting(&mut self) {
-        if self.overload.due.take().is_some() {
-            self.emit(CodexEvent::OverloadRetry { at_ms: None });
-        }
+        self.overload.due = None;
+        self.end_retry();
     }
 
     /// Nothing runs while waiting, so the held turn ends here as interrupted.
@@ -1429,6 +1447,9 @@ impl CodexAttempt {
                     thread.is_some() && thread == self.state.thread_id.as_deref(),
                     "Codex event lacks its thread identity"
                 );
+            }
+            if protocol::turn_work(method, params) {
+                self.end_retry();
             }
             match method {
                 "turn/started" | "turn/completed" => {
@@ -1848,6 +1869,17 @@ impl CodexAttempt {
                         }
                         _ => {}
                     }
+                }
+                // Codex reconnects a failed response stream itself and gives no
+                // time. An error it does not retry ends the turn as before.
+                "error"
+                    if params["willRetry"].as_bool() == Some(true)
+                        && params["turnId"]
+                            .as_str()
+                            .is_some_and(|id| self.state.turn_id.as_deref() == Some(id))
+                        && self.state.turn_status == Some(TurnStatus::Running) =>
+                {
+                    self.show_retry(None);
                 }
                 _ => {} // Unused metadata/deltas are never interpreted as task instructions.
             }

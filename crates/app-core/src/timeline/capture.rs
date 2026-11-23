@@ -475,7 +475,9 @@ impl Store {
                     )?;
                 }
                 EventView::Pending => {}
-                EventView::Other | EventView::RequestRetry { .. } => self.flush_timeline_due()?,
+                EventView::Other
+                | EventView::RequestRetry { .. }
+                | EventView::RequestRetryEnded => self.flush_timeline_due()?,
             },
             _ => self.flush_timeline()?,
         }

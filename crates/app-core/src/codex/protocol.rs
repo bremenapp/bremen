@@ -713,11 +713,14 @@ pub enum CodexEvent {
     RequestDenied {
         method: String,
     },
-    /// Codex rejected the turn as overloaded and the same input goes again at
-    /// `at_ms`; None once it is sent or the wait ends.
-    OverloadRetry {
+    /// A model request failed and goes again: at `at_ms` when Codex rejected
+    /// the turn as overloaded and the attempt sends the same input again, or
+    /// now while Codex retries a failed response stream itself.
+    RequestRetry {
         at_ms: Option<i64>,
     },
+    /// The request retry shown last got through or ended.
+    RequestRetryEnded,
 }
 
 pub(crate) fn native_plan_step(step: &str, status: &str) -> Result<NativePlanStep> {

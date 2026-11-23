@@ -2193,7 +2193,8 @@ fn a_request_retry_shows_its_time_until_the_turn_answers() {
             .next_event(&mut p.store, Duration::from_millis(20))
             .unwrap()
         {
-            Some(ClaudeEvent::RequestRetry { at_ms }) => seen.push(Some(at_ms)),
+            Some(ClaudeEvent::RequestRetry { at_ms }) => seen.push(Some(Some(at_ms))),
+            Some(ClaudeEvent::RequestRetryEnded) => seen.push(Some(None)),
             Some(ClaudeEvent::Message { .. }) => seen.push(None),
             Some(ClaudeEvent::Turn { status, .. }) if status != TurnStatus::Running => break,
             _ => {}
