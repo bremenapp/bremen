@@ -1,23 +1,29 @@
 /* Under the Lead's last message: pull requests, changed files, a rewind's state. */
 .result { display: flex; flex-direction: column; gap: 12px; }
 .result:empty { display: none; }
-.result-chips { padding-left: 40px; display: flex; flex-direction: column; gap: 8px; }
-.pr-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.pr-chip { display: inline-flex; align-items: center; gap: 8px; height: 32px; max-width: 100%; padding: 0 12px; border-radius: 8px; border: 1px solid var(--rule); background-color: var(--card); font-size: 14px; }
-.pr-number { font-weight: 500; }
-.pr-title { color: var(--added-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.changed-files { max-width: 560px; display: flex; flex-direction: column; border-radius: 10px; border: 1px solid var(--rule); background: var(--card); overflow: hidden; }
+/* The result card (Result.tsx ResultCard), in the text column: pull
+   request rows, then the summary row and one line per changed file. */
+.result-card { margin-left: 40px; max-width: 560px; display: flex; flex-direction: column; border-radius: 10px; border: 1px solid var(--rule); background: var(--card); overflow: hidden; }
+.result-pr { height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; font-size: 14px; }
+.result-pr + .result-pr, .result-pr + .changed-files { border-top: 1px solid var(--hair); }
+/* The card clips its edges, so focus rings sit inside rows. */
+.result-card :focus-visible { outline-offset: -2px; }
+.pr-number { flex: none; font-weight: 500; }
+.pr-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.changed-files { display: flex; flex-direction: column; padding-bottom: 4px; }
 .changed-head, .changed-more { display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; }
-.changed-files .file-row { padding: 9px 12px; border: 0; }
-/* After the rules above, which clear a row's own borders. */
-.changed-files > :not(:first-child) { border-top: 1px solid var(--hair); }
-.changed-head { height: 36px; }
-.changed-title { flex: none; font-size: 14px; font-weight: 500; padding-right: 4px; white-space: nowrap; }
-.changed-count { min-width: 0; font-size: 12px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.changed-branch { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
-.changed-more { min-height: 32px; font-size: 12px; color: var(--quiet); }
+.changed-head { height: 32px; color: var(--ink); }
+.changed-count { flex: none; font-size: 12px; color: var(--quiet); white-space: nowrap; }
+.changed-branch { min-width: 0; font: 11px var(--mono); color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.changed-more { height: 28px; font-size: 12px; color: var(--fog); }
+/* One line per file: the name, its folder beside it, and the counts. */
+.changed-files .file-row { height: 28px; padding: 0 12px; border: 0; }
+.changed-files .file-names { flex-direction: row; align-items: baseline; gap: 8px; }
+/* The folder gives way first; the tip shows the whole path. */
+.changed-files .file-name { flex: 0 1 auto; min-width: 2em; font-size: 13px; font-weight: 400; }
+.changed-files .file-folder { flex: 0 1000 auto; min-width: 0; }
 /* In the text column, as the card above it is. */
 .restore-line { padding-left: 40px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--quiet); }
-/* Product decision: the reason box is as wide as the changed-files card above the line. */
+/* Product decision: the reason box is as wide as the result card above the line. */
 .result .comment-card { margin-left: 40px; max-width: 560px; }
 .restore-action { flex: none; height: 24px; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--ink); white-space: nowrap; }

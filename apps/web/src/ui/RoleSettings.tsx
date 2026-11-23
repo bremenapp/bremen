@@ -68,7 +68,7 @@ export function EffortControl({ compact = false, label = "Effort", levels, model
     return (
       <span class={`effort${size} still`} style={{ "--tint": tint }}>
         <span class={`effort-segment${value ? " on" : ""}${top ? " top" : ""}`}>
-          <span class="effort-hidden">{label}, </span>{value ? effortTitle(value) : "None"}
+          <span class="hidden-label">{label}, </span>{value ? effortTitle(value) : "None"}
         </span>
       </span>
     );
