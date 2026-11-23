@@ -132,7 +132,10 @@ impl<'a, H: Host> Pool<'a, H> {
             if self.top.is_none() && self.roles.is_empty() {
                 break;
             }
-            self.poll(store, flow);
+            if self.poll(store, flow) {
+                // The wake may be a message or a stop that only this check reads.
+                checked = None;
+            }
         }
         self.finish(store, flow)
     }
@@ -423,9 +426,11 @@ impl<'a, H: Host> Pool<'a, H> {
         slept.is_ok()
     }
 
-    fn poll(&mut self, store: &mut Store, flow: &mut Workflow) {
+    /// Returns whether the worker slept first.
+    fn poll(&mut self, store: &mut Store, flow: &mut Workflow) -> bool {
         let count = self.roles.len() + usize::from(self.top.is_some());
-        let wait = if self.park(store) {
+        let parked = self.park(store);
+        let wait = if parked {
             Duration::ZERO
         } else {
             POLL / u32::try_from(count).unwrap_or(u32::MAX).max(1)
@@ -466,6 +471,7 @@ impl<'a, H: Host> Pool<'a, H> {
                 }
             }
         }
+        parked
     }
 
     fn poll_one(
