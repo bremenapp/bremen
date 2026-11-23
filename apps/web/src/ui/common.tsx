@@ -154,6 +154,10 @@ const PROVIDER_COLORS: Record<string, string[]> = {
 export function providerColors(id: string): string[] {
   return PROVIDER_COLORS[providers.info(id)?.brand_key ?? ""] ?? ["var(--fog)"];
 }
+// The provider's one tint, for a mark drawn in a single colour.
+export function providerTint(id: string): string {
+  return providerColors(id)[0] ?? "var(--fog)";
+}
 // Provider marks use the palette selected by host metadata.
 export function ProviderMark({ provider, size = 6 }: { provider: string; size?: number }) {
   const colors = providerColors(provider);

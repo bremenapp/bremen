@@ -11,12 +11,13 @@ import { callByEntry } from "../app/directChat";
 import type { TaskView } from "../app/taskView";
 import { native } from "../native/host";
 import type { ProviderUsage, RunningRoleData, TaskRow, TaskStatus } from "../native/types";
-import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, providerTint, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
 import { openChooser, type Choice, type ChoiceSection } from "../ui/Chooser";
 import { followRowDrag, type Side } from "./rowDrag";
 import { confirm } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
+import { UsageCells, usageOver } from "../ui/UsageCells";
 import { TeamTile } from "../ui/Who";
 import { composingKey } from "../ui/sendsOnReturn";
 import { tipped } from "../ui/tips";
@@ -579,10 +580,8 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
   );
 }
 
-// At its saved cap, or used up.
 function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
-  if (window.used_percent == null) return false;
-  return window.used_percent >= Math.min(100, model.cap(usage.provider, usage.account, window.window) ?? 100);
+  return usageOver(window.used_percent ?? null, model.cap(usage.provider, usage.account, window.window));
 }
 
 // A window's length alone, as "5h"; the name column names a model's own window.
@@ -599,38 +598,20 @@ function Figure({ model, usage, windows }: { model: AppModel; usage: ProviderUsa
   return <span class={`usage-figure${over(model, usage, window) ? " over" : ""}`}>{windowSpan(window)} {Math.round(window.used_percent)}%</span>;
 }
 
-// One gauge per provider: a row of cells per window, shortest first and
-// thinner. Product decision: every row lights at full strength, so the short
-// window, usually the first to run out, reads as well as the long one. A lit
-// cell touching the saved cap, or of a used-up window, is red. A cell per
-// tenth keeps the sidebar's gauge legible when a figure near the cap takes
-// part of its line.
-function Gauge({ model, usage, windows, cells = 10, height = 5 }: {
-  model: AppModel; usage: ProviderUsage; windows: Window[]; cells?: number; height?: number;
+// One gauge per provider: a row of cells per window (UsageCells), shortest
+// first and thinner. Product decision: every row lights at full strength, so
+// the short window, usually the first to run out, reads as well as the long one.
+function Gauge({ model, usage, windows, height = 5 }: {
+  model: AppModel; usage: ProviderUsage; windows: Window[]; height?: number;
 }) {
-  const tint = providerColors(usage.provider)[0];
+  const tint = providerTint(usage.provider);
   return (
     <div class="gauge">
-      {windows.map((window, index) => {
-        const thin = index < windows.length - 1;
-        const lit = cells * Math.min(1, Math.max(0, (window.used_percent ?? 0) / 100));
-        const cap = model.cap(usage.provider, usage.account, window.window);
-        const isOver = over(model, usage, window);
-        return (
-          <div key={window.window} class="gauge-row" style={{ height: thin ? Math.max(3.5, height - 1.5) : height }}>
-            {Array.from({ length: cells }, (_, i) => {
-              // A cell partly reached lights dimly.
-              const amount = Math.min(1, Math.max(0, lit - i));
-              // Include the lit cell touching the cap, even when the cap falls inside the last cell.
-              const reachedCap = cap === null || i + amount >= cells * (cap / 100);
-              const red = isOver && ((window.used_percent ?? 0) >= 100 || reachedCap);
-              const fill = amount > 0 ? (red ? "var(--red)" : tint) : "var(--gauge)";
-              const opacity = amount > 0 ? 0.35 + 0.65 * amount : 1;
-              return <span key={i} class="gauge-cell" style={{ background: fill, opacity }} />;
-            })}
-          </div>
-        );
-      })}
+      {windows.map((window, index) => (
+        <UsageCells key={window.window} used={window.used_percent ?? null} tint={tint}
+          cap={model.cap(usage.provider, usage.account, window.window)}
+          height={index < windows.length - 1 ? Math.max(3.5, height - 1.5) : height} />
+      ))}
     </div>
   );
 }
@@ -685,7 +666,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
               return (
                 <div key={window.window} class="usage-popover-window" style={{ opacity: usageStale(window.observed_ms) ? 0.45 : 1 }}>
                   <span class="usage-popover-label">{usageWindowLabel(window)}</span>
-                  <Gauge model={model} usage={reading} windows={[window]} cells={16} height={6} />
+                  <Gauge model={model} usage={reading} windows={[window]} height={6} />
                   <span class={`usage-popover-percent${isOver ? " over" : ""}`}>
                     {window.used_percent == null ? "–" : `${Math.round(window.used_percent)}%`}
                   </span>

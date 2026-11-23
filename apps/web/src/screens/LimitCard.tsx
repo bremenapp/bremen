@@ -17,7 +17,8 @@ import { useCanAct, useSheetDraft } from "./paneHooks";
 import { useStore, useStoreKeys } from "../app/store";
 import type { Effort, LimitQuestion, ModelIdentity, ProviderUsage } from "../native/types";
 import { Chooser } from "../ui/Chooser";
-import { Button, Copyable, Icon, ProviderMark, UsageRefreshButton } from "../ui/common";
+import { Button, Copyable, Icon, ProviderMark, providerTint, UsageRefreshButton } from "../ui/common";
+import { UsageCells, usageOver } from "../ui/UsageCells";
 import { RoleMark } from "../ui/RoleTile";
 
 // A changed question starts over with nothing picked; the pick lives in the
@@ -89,7 +90,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
         {!facts.waitingNow && !question.reason && <div class="limit-line"><span class="limit-status">Paused at the limit</span></div>}
         {/* Windows the provider reported no usage for say nothing about this limit. */}
         {(usage?.windows ?? []).filter((w) => w.used_percent != null || w.window === question.window).map((window) => (
-          <Meter key={window.window} window={window} cap={capOf(window.window)} />
+          <Meter key={window.window} window={window} cap={capOf(window.window)} tint={providerTint(provider)} />
         ))}
       </div>
       {question.can_continue && !below ? (
@@ -160,16 +161,16 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
   );
 }
 
-function Meter({ window, cap }: { window: ProviderUsage["windows"][number]; cap: number | null }) {
+// The window's cells as the sidebar draws them, with the saved cap marked.
+function Meter({ window, cap, tint }: { window: ProviderUsage["windows"][number]; cap: number | null; tint: string }) {
   const used = window.used_percent ?? null;
-  const over = used !== null && cap !== null && used >= cap;
+  const over = usageOver(used, cap);
   const clamp = (value: number) => Math.min(Math.max(value, 0), 100);
   return (
     <div class="limit-meter">
       <span class="limit-meter-label">{usageWindowLabel(window)}</span>
       <span class="limit-meter-bar">
-        <span class="limit-meter-track" />
-        {used !== null ? <span class={`limit-meter-fill${over ? " over" : ""}`} style={{ width: `${clamp(used)}%` }} /> : null}
+        <UsageCells used={used} cap={cap} tint={tint} height={6} />
         {cap !== null ? <span class="limit-meter-cap" style={{ left: `calc(${clamp(cap)}% - 1px)` }} /> : null}
       </span>
       <span class={`limit-meter-percent mono${over ? " red" : ""}`}>{used === null ? "Unknown" : `${Math.round(used)}%`}</span>

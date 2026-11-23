@@ -4,7 +4,7 @@ import { effortForModel, effortLevels } from "../app/effort";
 import { capitalized, modelTitle, sameModel } from "../app/format";
 import type { Effort, ModelCapability, ModelIdentity } from "../native/types";
 import { Chooser, modelSections } from "./Chooser";
-import { Icon, ProviderMark, providerColors } from "./common";
+import { Icon, ProviderMark, providerTint } from "./common";
 
 export function ModelName({ model }: { model: ModelIdentity | null }) {
   if (!model) return <span class="model-name red">Choose a model</span>;
@@ -47,7 +47,7 @@ export function EffortRail({ width, compact = false, levels, model, value, choos
   value: string | null; choose?: (value: string) => void;
 }) {
   const [dragging, setDragging] = useState(false);
-  const tint = (model && providerColors(model.provider)[0]) ?? "var(--ink)";
+  const tint = model ? providerTint(model.provider) : "var(--ink)";
   const index = Math.max(0, levels.indexOf(value ?? ""));
   const step = width / Math.max(1, levels.length - 1);
   const x = (stop: number) => step * stop;
