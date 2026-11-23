@@ -7,6 +7,8 @@ import { AppModel, providers, type AppState, type SidebarNote } from "../app/mod
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
+import { callByEntry } from "../app/directChat";
+import type { TaskView } from "../app/taskView";
 import { native } from "../native/host";
 import type { ProviderUsage, RunningRoleData, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
@@ -180,13 +182,14 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "selected", "panes", "creation",
-  "workspaceRetry", "usageAsked", "note",
+  "workspaceRetry", "usageAsked", "note", "focus",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search field (⌘K finds a task).
 export function Sidebar({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
   const working = s.home?.working_roles ?? {};
+  const focusedPane = s.screen === "work" ? s.panes[s.focus] ?? null : null;
   const { seen, folded } = useStore(remembered, (state) => state);
   const groups = sidebarGroups(model.taskRows(s));
   // The Go menu names ⌘1–9 after the tasks shown here, told again only on a change.
@@ -229,8 +232,13 @@ export function Sidebar({ model }: { model: AppModel }) {
                 trash={() => confirmTrash(model, task.id)}
               />
               {roles ? (
-                <WorkingRoles model={model} roles={roles} disabled={s.closing || s.busy}
-                  open={(attempt) => model.openTaskCall(task.id, attempt)} />
+                focusedPane?.id === task.id ? (
+                  <FocusedWorkingRoles pane={focusedPane} roles={roles} disabled={s.closing || s.busy}
+                    open={(attempt) => model.openTaskCall(task.id, attempt)} />
+                ) : (
+                  <WorkingRoles model={model} shown={null} roles={roles} disabled={s.closing || s.busy}
+                    open={(attempt) => model.openTaskCall(task.id, attempt)} />
+                )
               ) : null}
             </Fragment>
           );
@@ -390,16 +398,26 @@ function TaskRowView({ task, selected, shown, shortcut, unread, disabled, open, 
 // line under the task, starting where the task's name does: its working tile,
 // its name and how long the call has run. A press opens the task with that
 // call's tab, so the user sees who the Lead has working without opening it.
-function WorkingRoles({ model, roles, disabled, open }: {
-  model: AppModel; roles: readonly RunningRoleData[]; disabled: boolean; open: (attempt: number) => void;
+// The focused pane's task: the line whose call its role tab shows reads as the
+// open one. The call is looked up again as the thread changes, as the tab does.
+function FocusedWorkingRoles({ pane, ...rest }: {
+  pane: TaskView; roles: readonly RunningRoleData[]; disabled: boolean; open: (attempt: number) => void;
+}) {
+  const entry = useStore(pane.panel, (p) => (p.open && p.tab === "role" ? p.role : null));
+  const shown = useStore(pane.store, () => (entry === null ? null : callByEntry(pane, entry)?.attempt ?? null));
+  return <WorkingRoles model={pane.app} shown={shown} {...rest} />;
+}
+function WorkingRoles({ model, shown, roles, disabled, open }: {
+  model: AppModel; shown: number | null; roles: readonly RunningRoleData[]; disabled: boolean; open: (attempt: number) => void;
 }) {
   return (
     <div class="task-roles">
       {roles.map((r) => {
         const name = r.role?.name ?? "Role";
+        const current = r.attempt_id === shown;
         return (
-          <Button key={r.attempt_id} class="task-role" disabled={disabled} onClick={() => open(r.attempt_id)}
-            aria-label={`${name}, working`}>
+          <Button key={r.attempt_id} class={`task-role${current ? " selected" : ""}`} disabled={disabled}
+            onClick={() => open(r.attempt_id)} aria-current={current ? "true" : undefined} aria-label={`${name}, working`}>
             {r.role ? <RoleTile symbol={r.role.symbol} size={14} working /> : null}
             <span class="task-role-name">{name}</span>
             <RoleTime model={model} since={r.started_ms} />
