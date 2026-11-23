@@ -11,6 +11,8 @@ pub(super) struct Schema {
     /// another client receives the tag in listings or filters its sidebar.
     pub source_tag_supported: bool,
     pub role_tools: bool,
+    /// `thread/turns/list` can name a child's latest turn without its history.
+    pub turns_list: bool,
 }
 
 pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Result<Schema> {
@@ -412,6 +414,8 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
     Ok(Schema {
         source_tag_supported,
         role_tools,
+        // Without it a full-history read finds the turn; nothing is lost.
+        turns_list: method(requests, "thread/turns/list"),
     })
 }
 

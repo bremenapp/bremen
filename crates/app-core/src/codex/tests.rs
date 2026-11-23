@@ -2737,6 +2737,79 @@ fn native_platform_tools_preserve_grants_and_stop_known_children() -> Result<()>
     Ok(())
 }
 
+/// Settles one spawned child and returns the child reads the CLI received.
+fn settle_child(p: &mut Project, child: Value) -> Result<Vec<Value>> {
+    let mut plan = json!({
+        "text":"done", "native_commands":[["/usr/bin/true"]],
+        "platform_items":[{"id":"child-call","type":"collabAgentToolCall","tool":"spawnAgent",
+            "receiverThreadIds":["child-fixture"],"agentsStates":{"child-fixture":{"status":"running"}}}]
+    });
+    plan.as_object_mut()
+        .context("plan is an object")?
+        .extend(child.as_object().context("child is an object")?.clone());
+    fs::write(p.root.path().join("workflow.json"), plan.to_string())?;
+    let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    session.start_turn(&mut p.store, "spawn a child")?;
+    completed(&mut session, &mut p.store);
+    session.settle_native(&mut p.store)?;
+    session.abort(&mut p.store, Outcome::Cancelled)?;
+    fs::read_to_string(p.root.path().join("child-reads"))?
+        .lines()
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
+}
+
+#[test]
+fn idle_child_settles_without_reading_its_history() -> Result<()> {
+    let mut p = Project::new("workflow");
+    // The full history alone would exceed the 4 MiB provider frame.
+    let reads = settle_child(
+        &mut p,
+        json!({"child_status":"idle","child_history_bytes":5 << 20}),
+    )?;
+    assert_eq!(
+        reads,
+        [json!({"threadId":"child-fixture","includeTurns":false})]
+    );
+    assert!(!p.root.path().join("child-interrupted").exists());
+    Ok(())
+}
+
+#[test]
+fn active_child_interrupt_lists_only_its_latest_turn() -> Result<()> {
+    let mut p = Project::new("workflow");
+    assert!(p.discovery.turns_list);
+    let reads = settle_child(&mut p, json!({"child_history_bytes":5 << 20}))?;
+    assert_eq!(
+        reads[..2],
+        [
+            json!({"threadId":"child-fixture","includeTurns":false}),
+            json!({"turnsList":"child-fixture"}),
+        ]
+    );
+    assert!(!reads.contains(&json!({"threadId":"child-fixture","includeTurns":true})));
+    assert!(p.root.path().join("child-interrupted").exists());
+    Ok(())
+}
+
+#[test]
+fn active_child_without_turn_listing_reads_its_history() -> Result<()> {
+    let mut p = Project::new("missing-turns-list");
+    assert!(!p.discovery.turns_list);
+    fs::write(p.root.path().join("mode"), "workflow")?;
+    let reads = settle_child(&mut p, json!({}))?;
+    assert_eq!(
+        reads[..2],
+        [
+            json!({"threadId":"child-fixture","includeTurns":false}),
+            json!({"threadId":"child-fixture","includeTurns":true}),
+        ]
+    );
+    assert!(!reads.contains(&json!({"turnsList":"child-fixture"})));
+    assert!(p.root.path().join("child-interrupted").exists());
+    Ok(())
+}
+
 #[test]
 fn mcp_confirmation_uses_the_platform_request_and_response() -> Result<()> {
     for mode in ["url", "form"] {
