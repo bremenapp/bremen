@@ -17,7 +17,7 @@ mod tests;
 use app_host::Settings;
 #[cfg(test)]
 pub(super) use app_host::Who;
-pub(super) use app_host::{AppHost, Request};
+pub(super) use app_host::{AppHost, NewerSettings, Request, SETTINGS_VERSION};
 
 /// Maintenance needs current launchers for saved provider sessions.
 /// The provider session's saved storage location remains authoritative.

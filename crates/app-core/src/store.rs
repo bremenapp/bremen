@@ -729,6 +729,22 @@ pub(crate) fn stop_attempt(db: &rusqlite::Connection, id: i64, outcome: Outcome)
     Ok(())
 }
 
+/// A newer Bremen saved the task store with a schema this build can't read.
+/// The store records no app version, so only the schemas are known.
+#[derive(Debug)]
+pub struct NewerStore {
+    pub saved_schema: i64,
+    pub supported_schema: i64,
+}
+
+impl std::fmt::Display for NewerStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("A newer version of Bremen saved this task store. Install that version or a later one to open it.")
+    }
+}
+
+impl std::error::Error for NewerStore {}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -763,10 +779,13 @@ impl Store {
                 app_id == APPLICATION_ID,
                 "database is not an app task store"
             );
-            ensure!(
-                version <= SCHEMA_VERSION,
-                "A newer version of Bremen saved this task store. Install that version or a later one to open it."
-            );
+            if version > SCHEMA_VERSION {
+                return Err(NewerStore {
+                    saved_schema: version,
+                    supported_schema: SCHEMA_VERSION,
+                }
+                .into());
+            }
             ensure!(
                 version == SCHEMA_VERSION,
                 "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."

@@ -1418,6 +1418,29 @@ export const CloseViewReply = obj({ closed: bool });
 export const ShutdownStatus = obj({ running_tasks: int, creating_task: bool, connecting: bool });
 export type ShutdownStatus = Infer<typeof ShutdownStatus>;
 
+// Why `open` failed, beside the failure's text (NativeFailure.detail.startup).
+// The store and settings record no app version, only these numbers.
+// - damaged_store: SQLite can't read the task database at `path`; `files`
+//   names which of tasks.sqlite, tasks.sqlite-wal and tasks.sqlite-shm exist.
+// - newer_store: a newer build saved the database with a higher schema.
+// - newer_settings: a newer build saved settings.json at `path`. Equal
+//   versions mean that build added settings without raising the version;
+//   a null saved_version means the file has none.
+// After damaged_store or newer_store, `start_empty` may move the store aside.
+export const StartupFailure = oneOf(
+  obj({ kind: lit("damaged_store"), path: str, files: arr(str) }),
+  obj({ kind: lit("newer_store"), path: str, saved_schema: int, supported_schema: int }),
+  obj({ kind: lit("newer_settings"), path: str, saved_version: nullable(int), supported_version: int }),
+  obj({ kind: lit("other") }),
+);
+export type StartupFailure = Infer<typeof StartupFailure>;
+
+// `start_empty` moved the task database, its SQLite files and the attachments
+// folder into `moved_to`, a new folder beside them, under their own names.
+// Moving them back restores the store. Send `open` next.
+export const StartEmptyReply = obj({ moved_to: str });
+export type StartEmptyReply = Infer<typeof StartEmptyReply>;
+
 // Lead-authored snapshots, supplied only by team_plan. Prose is never parsed.
 export const TaskPlanData = obj({
   goal: str,

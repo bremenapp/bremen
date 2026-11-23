@@ -449,6 +449,10 @@ fn native_contract_matches_the_page() -> Result<()> {
     reconnecting["retrying_connection"] = json!(true);
     reconnecting["connection_retry_at_ms"] = json!(1_900_000_000_000_i64);
     reconnecting["lead_stop_reason"] = json!("disconnected");
+    let damaged = tempfile::tempdir()?;
+    drop(AppHost::open(damaged.path())?);
+    super::damage(&damaged.path().join("tasks.sqlite"))?;
+    let startup_failure = super::startup_failure(damaged.path())?;
     fs::write(
         &path,
         serde_json::to_vec(&json!({
@@ -461,6 +465,7 @@ fn native_contract_matches_the_page() -> Result<()> {
             "terminal": app_core::TerminalState { id: "offline-terminal".into(), running: true, exit_code: None, signal: None, error: None },
             "terminal_read": app_core::TerminalRead { state: app_core::TerminalState { id: "offline-terminal".into(), running: true, exit_code: None, signal: None, error: None }, offset: 0, next_offset: 8, bytes: vec![240,159,154,128,27,91,48,109], truncated: false },
             "terminal_write": { "written": 3 }, "terminal_close": { "closed": true },
+            "startup_failure": startup_failure,
             "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Unresponsive,app_core::LeadStopReason::Other]
         }))?,
     )?;
@@ -471,7 +476,7 @@ fn native_contract_matches_the_page() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 26);
+    assert_eq!(requests.len(), 27);
     assert!(matches!(
         &requests[25],
         Request::CancelConnection {
@@ -479,6 +484,9 @@ fn native_contract_matches_the_page() -> Result<()> {
         }
     ));
     assert!(!requests.iter().any(Request::only_in_tests));
+    assert!(
+        matches!(&requests[26], Request::StartEmpty { directory } if directory.as_os_str() == "/tmp/offline-contract")
+    );
     assert!(matches!(
         &requests[17],
         Request::TerminalOpen {

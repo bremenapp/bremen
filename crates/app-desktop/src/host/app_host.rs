@@ -30,6 +30,10 @@ pub(crate) enum Request {
     Open {
         directory: PathBuf,
     },
+    // After Open failed on the task store: move it aside (crate::startup).
+    StartEmpty {
+        directory: PathBuf,
+    },
     Home {
         before: Option<i64>,
     },
@@ -358,8 +362,24 @@ impl Request {
     }
 }
 
-const NEWER_SETTINGS: &str =
-    "A newer version of Bremen saved these app settings. Install that version or a later one to open them.";
+/// The settings version this build reads and writes.
+pub(crate) const SETTINGS_VERSION: u32 = 1;
+
+/// A newer Bremen saved settings this build would drop fields from. The file
+/// records no app version. A saved version equal to `SETTINGS_VERSION` means
+/// a newer build added fields without raising it.
+#[derive(Debug)]
+pub(crate) struct NewerSettings {
+    pub(crate) saved_version: Option<u64>,
+}
+
+impl std::fmt::Display for NewerSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("A newer version of Bremen saved these app settings. Install that version or a later one to open them.")
+    }
+}
+
+impl std::error::Error for NewerSettings {}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -415,7 +435,7 @@ impl NewTaskDefaults {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: SETTINGS_VERSION,
             starter_version: 2,
             new_task_defaults: NewTaskDefaults::default(),
             task_execution: app_core::TaskSettings::default(),
@@ -490,6 +510,27 @@ impl Drop for AppHost {
 }
 
 impl AppHost {
+    /// Claims the app data in `directory` for this process until the file
+    /// closes. The lock protects the native host, while core supervisor claims
+    /// still protect individual writers from other tools opening the same
+    /// database.
+    pub(crate) fn claim(directory: &Path) -> Result<File> {
+        let claim = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(directory.join("desktop.lock"))?;
+        ensure!(
+            // SAFETY: the File owns a live descriptor for this call. flock has no
+            // pointer arguments; std does not expose the required nonblocking advisory lock.
+            unsafe { libc::flock(claim.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+            "Another app instance is already using this store"
+        );
+        Ok(claim)
+    }
+
     pub(crate) fn open(directory: &Path) -> Result<Self> {
         ensure!(
             directory.is_absolute(),
@@ -504,21 +545,7 @@ impl AppHost {
             .mode(0o700)
             .create(directory)?;
         let directory = directory.canonicalize()?;
-        let claim = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(directory.join("desktop.lock"))?;
-        // The lock protects the native host, while core supervisor claims still
-        // protect individual writers from other tools opening the same database.
-        ensure!(
-            // SAFETY: the File owns a live descriptor for this call. flock has no
-            // pointer arguments; std does not expose the required nonblocking advisory lock.
-            unsafe { libc::flock(claim.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "Another app instance is already using this store"
-        );
+        let claim = Self::claim(&directory)?;
         app_core::diagnostics::install(&directory);
         app_core::diagnostic!("host", "opened");
         let config_path = directory.join("settings.json");
@@ -531,10 +558,10 @@ impl AppHost {
                 let mut value: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
                 // Newer builds have added fields without raising the version.
                 // Refuse a newer version or field; the next save would drop it.
-                ensure!(
-                    value.get("version").and_then(Value::as_u64) <= Some(1),
-                    NEWER_SETTINGS
-                );
+                let saved_version = value.get("version").and_then(Value::as_u64);
+                if saved_version > Some(u64::from(SETTINGS_VERSION)) {
+                    return Err(NewerSettings { saved_version }.into());
+                }
                 let legacy_catalog = value
                     .as_object_mut()
                     .context("Invalid app settings format")?
@@ -556,7 +583,7 @@ impl AppHost {
                 let settings = serde_json::from_value::<Settings>(value).map_err(|error| {
                     let text = error.to_string();
                     if text.starts_with("unknown field") || text.starts_with("unknown variant") {
-                        anyhow::anyhow!(NEWER_SETTINGS)
+                        anyhow::Error::new(NewerSettings { saved_version })
                     } else {
                         error.into()
                     }
@@ -565,7 +592,10 @@ impl AppHost {
             } else {
                 (Settings::default(), false)
             };
-            ensure!(result.0.version == 1, "Invalid app settings format");
+            ensure!(
+                result.0.version == SETTINGS_VERSION,
+                "Invalid app settings format"
+            );
             Ok(result)
         })()
         .with_context(|| format!("Could not load settings from {}", config_path.display()))?;
@@ -1798,7 +1828,10 @@ impl AppHost {
             self.finish_account_removal()?;
         }
         match request {
-            Request::Open { .. } | Request::ShutdownStatus {} | Request::Shutdown {} => {
+            Request::Open { .. }
+            | Request::StartEmpty { .. }
+            | Request::ShutdownStatus {}
+            | Request::Shutdown {} => {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),

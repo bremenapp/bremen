@@ -4350,21 +4350,38 @@ fn settings_from_a_newer_build_ask_for_that_build_and_stay_unchanged() -> Result
     let newer_version = json!({ "version": 2 });
     let mut newer_field = serde_json::to_value(Settings::default())?;
     newer_field["future_setting"] = json!(true);
-    for saved in [newer_version, newer_field] {
+    for (saved, saved_version) in [(newer_version, 2), (newer_field, 1)] {
         let root = tempfile::tempdir()?;
         let file = root.path().join("settings.json");
         let bytes = serde_json::to_vec(&saved)?;
         fs::write(&file, &bytes)?;
-        let error = match AppHost::open(root.path()) {
-            Ok(_) => anyhow::bail!("newer settings unexpectedly opened"),
-            Err(error) => format!("{error:#}"),
-        };
+        let reply = startup_failure(root.path())?;
+        let error = reply["error"].as_str().unwrap_or_default();
         assert!(
             error.ends_with("A newer version of Bremen saved these app settings. Install that version or a later one to open them."),
             "{error}"
         );
+        assert_eq!(
+            reply["startup"],
+            json!({ "kind": "newer_settings", "path": file, "saved_version": saved_version, "supported_version": 1 })
+        );
         assert_eq!(fs::read(&file)?, bytes);
     }
+    Ok(())
+}
+
+/// The failure reply a startup Open would send for the data in `directory`.
+fn startup_failure(directory: &std::path::Path) -> Result<Value> {
+    match crate::startup::try_open(directory) {
+        Ok(_) => anyhow::bail!("the store unexpectedly opened"),
+        Err(failure) => Ok(crate::bridge::failure_response(&failure.into())),
+    }
+}
+
+fn damage(database: &std::path::Path) -> Result<()> {
+    let mut bytes = fs::read(database)?;
+    bytes[..16].copy_from_slice(b"not a database!!");
+    fs::write(database, &bytes)?;
     Ok(())
 }
 
@@ -4373,13 +4390,9 @@ fn a_damaged_task_database_names_the_file_to_move_aside() -> Result<()> {
     let root = tempfile::tempdir()?;
     drop(AppHost::open(root.path())?);
     let database = root.path().join("tasks.sqlite");
-    let mut bytes = fs::read(&database)?;
-    bytes[..16].copy_from_slice(b"not a database!!");
-    fs::write(&database, &bytes)?;
-    let error = match AppHost::open(root.path()) {
-        Ok(_) => anyhow::bail!("damaged database unexpectedly opened"),
-        Err(error) => crate::bridge::damaged_store(error, &database).to_string(),
-    };
+    damage(&database)?;
+    let reply = startup_failure(root.path())?;
+    let error = reply["error"].as_str().unwrap_or_default();
     assert!(
         error.starts_with(&format!(
             "The task database at {} is damaged, so Bremen can't open it.",
@@ -4387,24 +4400,80 @@ fn a_damaged_task_database_names_the_file_to_move_aside() -> Result<()> {
         )),
         "{error}"
     );
-    assert!(error.contains("move tasks.sqlite"), "{error}");
+    assert!(
+        error.contains("move tasks.sqlite, the attachments folder"),
+        "{error}"
+    );
     assert!(
         error.ends_with("SQLite reported: file is not a database."),
         "{error}"
     );
-    // Errors that are not damage keep their own text.
-    let other = crate::bridge::damaged_store(anyhow::anyhow!("busy"), &database);
-    assert_eq!(other.to_string(), "busy");
-    // Moving the files aside, as the message says, opens an empty store
-    // with the saved settings.
-    for suffix in ["", "-wal", "-shm"] {
-        let file = root.path().join(format!("tasks.sqlite{suffix}"));
-        if file.try_exists()? {
-            fs::rename(&file, root.path().join(format!("moved{suffix}")))?;
-        }
-    }
-    let host = AppHost::open(root.path())?;
-    host.home(None)?;
+    assert_eq!(
+        reply["startup"],
+        json!({ "kind": "damaged_store", "path": database, "files": ["tasks.sqlite"] })
+    );
+    // Other failures keep their own text, and only Open replies carry a kind.
+    let other = crate::startup::StartupFailure::new(anyhow::anyhow!("busy"), root.path());
+    let other = crate::bridge::failure_response(&other.into());
+    assert_eq!(
+        (&other["error"], &other["startup"]),
+        (&json!("busy"), &json!({ "kind": "other" }))
+    );
+    let request = crate::bridge::failure_response(&anyhow::anyhow!("busy"));
+    assert!(request["startup"].is_null());
+    Ok(())
+}
+
+#[test]
+fn a_task_store_from_a_newer_build_names_both_schemas() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    drop(AppHost::open(root.path())?);
+    let database = root.path().join("tasks.sqlite");
+    rusqlite::Connection::open(&database)?.pragma_update(None, "user_version", 99)?;
+    let reply = startup_failure(root.path())?;
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("A newer version of Bremen saved this task store. Install that version or a later one to open it."),
+        "{reply}"
+    );
+    let startup = &reply["startup"];
+    assert_eq!(
+        (&startup["kind"], &startup["path"], &startup["saved_schema"]),
+        (&json!("newer_store"), &json!(database), &json!(99))
+    );
+    assert!(startup["supported_schema"].as_i64().is_some_and(|v| v < 99));
+    Ok(())
+}
+
+#[test]
+fn starting_empty_moves_a_failed_store_and_its_attachments_aside() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    drop(AppHost::open(root.path())?);
+    let attachment = root.path().join("attachments/saved");
+    fs::create_dir_all(root.path().join("attachments"))?;
+    fs::write(&attachment, b"picture")?;
+    // A store that opens stays in place.
+    assert!(crate::startup::open(root.path()).is_ok());
+    assert!(crate::startup::start_empty(root.path()).is_err());
+    let database = root.path().join("tasks.sqlite");
+    damage(&database)?;
+    let saved = fs::read(&database)?;
+    assert!(crate::startup::open(root.path()).is_err());
+    // Another app instance holding the store stops the move.
+    let claim = AppHost::claim(&root.path().canonicalize()?)?;
+    assert!(crate::startup::start_empty(root.path()).is_err());
+    drop(claim);
+    assert_eq!(fs::read(&database)?, saved);
+    let moved = crate::startup::start_empty(root.path())?;
+    assert_eq!(fs::read(moved.join("tasks.sqlite"))?, saved);
+    assert_eq!(fs::read(moved.join("attachments/saved"))?, b"picture");
+    assert!(!attachment.try_exists()?);
+    // The move happens once; the next Open starts empty with saved settings.
+    assert!(crate::startup::start_empty(root.path()).is_err());
+    let (_host, home) = crate::startup::open(root.path())?;
+    assert_eq!(home["tasks"], json!([]));
     Ok(())
 }
 

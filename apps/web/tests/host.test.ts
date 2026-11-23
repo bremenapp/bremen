@@ -20,9 +20,20 @@ test("core failures keep their message and flags", async () => {
   await assert.rejects(call(requests.storage()), (error: unknown) => {
     assert.ok(error instanceof NativeFailure);
     assert.equal(error.message, "Gone");
-    assert.deepEqual(error.detail, { staleQuestion: true, staleTerminal: true, folderAccess: "pending" });
+    assert.deepEqual(error.detail, { staleQuestion: true, staleTerminal: true, folderAccess: "pending", startup: undefined });
     return true;
   });
+});
+
+test("a failed open carries its startup kind, and a malformed one only its text", async () => {
+  const startup = { kind: "newer_store", path: "/data/tasks.sqlite", saved_schema: 4, supported_schema: 3 };
+  setTransport(async () => ({ ok: false, error: "Newer", startup }));
+  await assert.rejects(call(requests.open("/data")), (error: unknown) =>
+    error instanceof NativeFailure && error.message === "Newer" && JSON.stringify(error.detail.startup) === JSON.stringify(startup));
+  setTransport(async () => ({ ok: false, error: "Broken", startup: { kind: "newer_store" } }));
+  await assert.rejects(call(requests.open("/data")), (error: unknown) =>
+    error instanceof NativeFailure && error.message === "Broken" && error.detail.startup === undefined
+    && error.detail.invalidResponse === undefined);
 });
 
 test("a reply that breaks the contract is an invalid response", async () => {
