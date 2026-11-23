@@ -24,6 +24,9 @@ use std::time::Duration;
 // 64 KiB per read. Hidden terminals drain continuously; old bytes are discarded.
 const OUTPUT_LIMIT: usize = 512 * 1024;
 const IO_LIMIT: usize = 64 * 1024;
+// A failed refresh, such as cleanup that could not stop the session yet, is
+// retried at this pace; a healthy idle terminal does not wake at all.
+const RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TerminalState {
@@ -430,10 +433,15 @@ impl Events {
         }
         Ok(())
     }
-    fn wait(&self) {
+    fn wait(&self, timeout: Option<Duration>) {
+        let timeout = timeout.map(|timeout| libc::timespec {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_nsec: timeout.subsec_nanos().into(),
+        });
         // SAFETY: kevent is plain data; the zeroed value is only written to.
         let mut event: libc::kevent = unsafe { std::mem::zeroed() };
-        // SAFETY: no changes are read and at most one event is written.
+        // SAFETY: no changes are read, at most one event is written, and the
+        // timeout is null or a live timespec.
         let waited = unsafe {
             libc::kevent(
                 self.0.as_raw_fd(),
@@ -441,7 +449,9 @@ impl Events {
                 0,
                 &mut event,
                 1,
-                std::ptr::null(),
+                timeout
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
             )
         };
         if waited == -1 {
@@ -449,7 +459,7 @@ impl Events {
             if error.kind() != io::ErrorKind::Interrupted {
                 // Never spin: degrade to a slow refresh if the queue breaks.
                 crate::diagnostic!("terminal", "terminal wait failed: {error}");
-                thread::sleep(Duration::from_secs(1));
+                thread::sleep(RETRY);
             }
         }
     }
@@ -607,9 +617,11 @@ impl Terminal {
                     Err(mpsc::TryRecvError::Disconnected) => break,
                     // Readable bursts continue without a wait, while every
                     // bounded burst yields to a queued input/resize/close
-                    // request. Otherwise sleep until output, exit or a job.
+                    // request. Otherwise sleep until output, exit, a job or a retry.
                     Err(mpsc::TryRecvError::Empty) if session.pending_output => (),
-                    Err(mpsc::TryRecvError::Empty) => worker_events.wait(),
+                    Err(mpsc::TryRecvError::Empty) => {
+                        worker_events.wait(session.state.error.is_some().then_some(RETRY))
+                    }
                 }
                 if session.done {
                     break;
