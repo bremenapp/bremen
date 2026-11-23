@@ -44,13 +44,20 @@ fn disallowed_arg(p: &Project) -> Option<String> {
 #[test]
 fn task_lead_and_roles_exclude_their_overlapping_builtin_tools() {
     for inherit in [true, false] {
-        for (mut p, lead, role) in [
-            (task_lead(false), true, false),
-            (task_lead(true), false, false),
-            (task_role(crate::Purpose::ReadOnly), false, true),
-            (task_role(crate::Purpose::Work), false, true),
-            (task_role(crate::Purpose::Review), false, true),
-        ] {
+        // Each case builds its project when it runs: the fixture's quota
+        // observation expires after a minute, which a loaded machine can
+        // spend on the earlier cases.
+        // (project, lead, role)
+        type Case = (fn() -> Project, bool, bool);
+        let cases: [Case; 5] = [
+            (|| task_lead(false), true, false),
+            (|| task_lead(true), false, false),
+            (|| task_role(crate::Purpose::ReadOnly), false, true),
+            (|| task_role(crate::Purpose::Work), false, true),
+            (|| task_role(crate::Purpose::Review), false, true),
+        ];
+        for (project, lead, role) in cases {
+            let mut p = project();
             crate::task_settings::pin(
                 &p.store.db,
                 p.task.id,
@@ -185,7 +192,10 @@ fn sessions_wait_for_mcp_servers_before_the_first_request() {
     // A connector that connects after the first request is announced as
     // removed and then added again in every resumed session.
     for inherit in [true, false] {
-        for mut p in [task_lead(false), task_role(crate::Purpose::Work)] {
+        // Built per case, like the cases above, so the quota stays fresh.
+        let cases: [fn() -> Project; 2] = [|| task_lead(false), || task_role(crate::Purpose::Work)];
+        for project in cases {
+            let mut p = project();
             crate::task_settings::pin(
                 &p.store.db,
                 p.task.id,
