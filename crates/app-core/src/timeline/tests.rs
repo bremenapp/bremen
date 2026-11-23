@@ -153,7 +153,10 @@ fn readers_cannot_modify_tasks_and_reject_other_schemas() {
         .unwrap();
     drop(store);
     assert!(TimelineReader::open(&path).is_err());
-    assert!(Store::open(&path).is_err());
+    // A downgraded build sends the user to the newer one, never to deletion.
+    let error = Store::open(&path).err().unwrap().to_string();
+    assert!(error.starts_with("A newer version of Bremen saved this task store."));
+    assert!(!error.contains("Delete"));
 }
 #[test]
 fn bounded_utf8_records_and_invalid_page_requests() {

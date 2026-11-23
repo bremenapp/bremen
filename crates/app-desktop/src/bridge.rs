@@ -195,15 +195,17 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     let mut host = host_guard(APP.get_or_init(|| Mutex::new(None)), closing)?;
     if let Request::Open { directory } = request {
         anyhow::ensure!(host.is_none(), "The app is already open");
-        let mut opened = AppHost::open(&directory)?;
-        let home = opened
-            .dispatch(Request::Home { before: None })
-            .with_context(|| {
-                format!(
-                    "Could not read saved tasks from {}",
-                    directory.join("tasks.sqlite").display()
-                )
-            })?;
+        let database = directory.join("tasks.sqlite");
+        let (opened, home) = (|| {
+            let mut opened = AppHost::open(&directory)?;
+            let home = opened
+                .dispatch(Request::Home { before: None })
+                .with_context(|| {
+                    format!("Could not read saved tasks from {}", database.display())
+                })?;
+            anyhow::Ok((opened, home))
+        })()
+        .map_err(|error| damaged_store(error, &database))?;
         *host = Some(opened);
         return Ok(home);
     }
@@ -224,6 +226,19 @@ fn dispatch(input: &[u8]) -> Result<Value> {
         app_core::diagnostics::flush(std::time::Duration::from_secs(1));
     }
     Ok(result)
+}
+
+/// A damaged task database fails the same way on every retry, so name the
+/// file to move aside instead of showing SQLite's error alone. Damage that
+/// opening misses fails the first Home read with the same codes.
+pub(crate) fn damaged_store(error: anyhow::Error, database: &std::path::Path) -> anyhow::Error {
+    let Some(cause) = app_core::Store::damage(&error) else {
+        return error;
+    };
+    anyhow::anyhow!(
+        "The task database at {} is damaged, so Bremen can't open it. To start with an empty task list, quit Bremen, then move tasks.sqlite and, if present, tasks.sqlite-wal and tasks.sqlite-shm from that folder to another folder. Your tasks' worktrees and Git branches stay on disk. SQLite reported: {cause}.",
+        database.display()
+    )
 }
 
 /// The op alone names a failed request in the diagnostics log; the rest of

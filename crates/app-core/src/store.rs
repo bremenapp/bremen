@@ -764,6 +764,10 @@ impl Store {
                 "database is not an app task store"
             );
             ensure!(
+                version <= SCHEMA_VERSION,
+                "A newer version of Bremen saved this task store. Install that version or a later one to open it."
+            );
+            ensure!(
                 version == SCHEMA_VERSION,
                 "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."
             );
@@ -809,6 +813,20 @@ impl Store {
             #[cfg(target_os = "macos")]
             capture: crate::timeline::Capture::default(),
         })
+    }
+
+    /// The SQLite error in `error` that reports a damaged database file.
+    #[must_use]
+    pub fn damage(error: &anyhow::Error) -> Option<&rusqlite::Error> {
+        error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+            .find(|cause| {
+                matches!(
+                    cause.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+                )
+            })
     }
 
     pub fn create_task(&mut self, request: &str, workspace: &Path) -> Result<Task> {

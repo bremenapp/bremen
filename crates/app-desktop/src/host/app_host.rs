@@ -346,6 +346,9 @@ impl Request {
     }
 }
 
+const NEWER_SETTINGS: &str =
+    "A newer version of Bremen saved these app settings. Install that version or a later one to open them.";
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
@@ -514,6 +517,12 @@ impl AppHost {
                     "The app settings file is too large"
                 );
                 let mut value: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+                // Newer builds have added fields without raising the version.
+                // Refuse a newer version or field; the next save would drop it.
+                ensure!(
+                    value.get("version").and_then(Value::as_u64) <= Some(1),
+                    NEWER_SETTINGS
+                );
                 let legacy_catalog = value
                     .as_object_mut()
                     .context("Invalid app settings format")?
@@ -532,17 +541,19 @@ impl AppHost {
                     .context("Invalid app settings format")?
                     .remove("previous_clients")
                     .is_some();
-                (
-                    serde_json::from_value::<Settings>(value)?,
-                    migrated_catalog || legacy_clients,
-                )
+                let settings = serde_json::from_value::<Settings>(value).map_err(|error| {
+                    let text = error.to_string();
+                    if text.starts_with("unknown field") || text.starts_with("unknown variant") {
+                        anyhow::anyhow!(NEWER_SETTINGS)
+                    } else {
+                        error.into()
+                    }
+                })?;
+                (settings, migrated_catalog || legacy_clients)
             } else {
                 (Settings::default(), false)
             };
-            ensure!(
-                result.0.version == 1,
-                "These app settings require a newer app version"
-            );
+            ensure!(result.0.version == 1, "Invalid app settings format");
             Ok(result)
         })()
         .with_context(|| format!("Could not load settings from {}", config_path.display()))?;
