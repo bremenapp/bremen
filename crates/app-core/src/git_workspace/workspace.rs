@@ -440,9 +440,10 @@ pub(super) fn git_io(
     // The user's folders may wait on macOS consent. An app worktree's Git
     // data lives in the user's repository, so its link target is checked.
     if matches!(context, GitContext::Managed) {
-        if let Ok(link) = fs::read_to_string(directory.join(".git")) {
-            if let Some(data) = link.strip_prefix("gitdir: ") {
-                crate::folder_access::ensure(Path::new(data.trim()))?;
+        // A role can replace `.git`; a FIFO there must not block this read.
+        if let Ok(link) = admin_file(&directory.join(".git"), 16384) {
+            if let Some(data) = link.strip_prefix(b"gitdir: ") {
+                crate::folder_access::ensure(Path::new(std::str::from_utf8(data)?.trim()))?;
             }
         }
     } else {
@@ -696,7 +697,7 @@ pub(super) fn regular_identity(path: &Path) -> Result<FileIdentity> {
 }
 /// Open a regular file for reading without following a final link or waiting
 /// on a FIFO that replaced it.
-fn open_regular(path: &Path) -> Result<File> {
+pub(super) fn open_regular(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

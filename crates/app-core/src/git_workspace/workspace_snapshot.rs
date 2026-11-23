@@ -2,9 +2,9 @@
 //! restore, pinned by hidden refs. They serve call diffs, restore, undo and ref
 //! cleanup.
 use super::workspace::{
-    args, diff_trees, entry, git, identity, load, metadata, oid, outside_checkout, paths, relative,
-    source_repository_present, validate, validate_link, without_filters, GitFiles, Lock,
-    PreviewPaths, METADATA_LIMIT, STAGE_PATHS,
+    args, diff_trees, entry, git, identity, load, metadata, oid, open_regular, outside_checkout,
+    paths, relative, source_repository_present, validate, validate_link, without_filters, GitFiles,
+    Lock, PreviewPaths, METADATA_LIMIT, STAGE_PATHS,
 };
 use crate::{
     store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
@@ -123,10 +123,12 @@ fn hashing_rules(
     for file in files {
         hash.update(file.as_os_str().as_encoded_bytes());
         hash.update([0]);
-        // Git reads only regular attribute files.
+        // Git reads only regular attribute files. The role can swap one for
+        // a FIFO after this check, so the read never waits on one.
         match fs::symlink_metadata(&file) {
             Ok(info) if info.is_file() => {
-                let bytes = fs::read(&file)?;
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut open_regular(&file)?, &mut bytes)?;
                 hash.update(bytes.len().to_le_bytes());
                 hash.update(bytes);
             }
