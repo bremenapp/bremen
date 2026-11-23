@@ -132,13 +132,14 @@ impl Client {
             self.provider == provider,
             "Connection evidence belongs to another provider"
         );
-        let (models, role_tools, source_tag_supported) = match discovery {
+        let (models, role_tools, source_tag_supported, turns_list) = match discovery {
             Discovery::Codex(d) => (
                 serde_json::to_value(&d.models)?,
                 d.role_tools,
                 d.source_tag_supported,
+                d.turns_list,
             ),
-            Discovery::Claude(d) => (serde_json::to_value(&d.models)?, d.role_tools, false),
+            Discovery::Claude(d) => (serde_json::to_value(&d.models)?, d.role_tools, false, false),
         };
         let identity = match discovery.rehearsal() {
             Some(identity) => identity.clone(),
@@ -149,6 +150,7 @@ impl Client {
             models,
             role_tools,
             source_tag_supported,
+            turns_list,
         }));
         self.connection_checked_at_ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?

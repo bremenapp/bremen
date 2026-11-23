@@ -10,6 +10,9 @@ pub struct ConnectionEvidence {
     pub(crate) models: Value,
     pub(crate) role_tools: bool,
     pub(crate) source_tag_supported: bool,
+    /// Codex `thread/turns/list`. Evidence saved without it uses the full-history read.
+    #[serde(default)]
+    pub(crate) turns_list: bool,
 }
 
 /// Only a changed executable/version permits a full metadata retry.

@@ -358,6 +358,35 @@ impl CodexAttempt {
         Ok(())
     }
 
+    /// The id of a child's latest turn. A CLI without `thread/turns/list`
+    /// returns the whole history, which may exceed the frame limit.
+    fn latest_turn(&mut self, store: &mut Store, child: &str) -> Result<String> {
+        let turn = if self.turns_list {
+            self.rpc(
+                store,
+                "thread/turns/list",
+                json!({"threadId":child,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}),
+            )?
+            .pointer("/data/0/id")
+            .cloned()
+        } else {
+            self.rpc(
+                store,
+                "thread/read",
+                json!({"threadId":child,"includeTurns":true}),
+            )?
+            .pointer("/thread/turns")
+            .and_then(Value::as_array)
+            .and_then(|turns| turns.last())
+            .and_then(|turn| turn.get("id"))
+            .cloned()
+        };
+        turn.as_ref()
+            .and_then(Value::as_str)
+            .map(Into::into)
+            .context("Active Codex child has no interruptible turn")
+    }
+
     fn settle_children(&mut self, store: &mut Store) -> Result<()> {
         let children: Vec<_> = self
             .owned_children
@@ -366,10 +395,11 @@ impl CodexAttempt {
             .map(|(id, _)| id.clone())
             .collect();
         for child in children {
+            // Read status only: a child's full history can exceed the frame limit.
             let current = self.rpc(
                 store,
                 "thread/read",
-                json!({"threadId":child,"includeTurns":true}),
+                json!({"threadId":child,"includeTurns":false}),
             )?;
             ensure!(
                 current.pointer("/thread/id").and_then(Value::as_str) == Some(&child),
@@ -380,13 +410,7 @@ impl CodexAttempt {
                 .and_then(Value::as_str)
                 != Some("idle")
             {
-                let turn = current
-                    .pointer("/thread/turns")
-                    .and_then(Value::as_array)
-                    .and_then(|turns| turns.last())
-                    .and_then(|turn| turn.get("id"))
-                    .and_then(Value::as_str)
-                    .context("Active Codex child has no interruptible turn")?;
+                let turn = self.latest_turn(store, &child)?;
                 self.rpc(
                     store,
                     "turn/interrupt",

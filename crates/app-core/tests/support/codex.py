@@ -40,7 +40,7 @@ if 'generate-json-schema' in sys.argv:
  def schema(methods, definitions={}):
   return {'oneOf':[{'properties':{'method':{'enum':[method]},'params':{'$ref':'#/definitions/'+{'thread/start':'ThreadStartParams','thread/resume':'ThreadResumeParams','turn/start':'TurnStartParams'}.get(method,'MetadataParams')}}} for method in methods], 'definitions':{name:{'properties':{field:({'type':'boolean'} if field in ['allowProviderModelFallback','ephemeral'] else {'type':'array','items':{'type':'string'}} if field=='runtimeWorkspaceRoots' else {'type':'string'}) for field in fields}} for name,fields in definitions.items()}}
  fields=['approvalPolicy','approvalsReviewer','permissions','model','modelProvider','runtimeWorkspaceRoots']
- requests=schema(['account/read','account/rateLimits/read','model/list','config/read','hooks/list','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
+ requests=schema(['account/read','account/rateLimits/read','model/list','config/read','hooks/list','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/turns/list','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
  approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
  if fixture_mode != 'no-crew-tools':
   requests['definitions']['ThreadStartParams']['properties']['dynamicTools']={'type':'array'}
@@ -49,6 +49,7 @@ if 'generate-json-schema' in sys.argv:
  if fixture_mode=='missing-approval-protocol': approvals['oneOf'] = [v for v in approvals['oneOf'] if v['properties']['method']['enum'] != ['item/permissions/requestApproval']]
  if fixture_mode=='missing-stop-protocol': requests['oneOf'].pop()
  if fixture_mode=='missing-hook-protocol': requests['oneOf'] = [v for v in requests['oneOf'] if v['properties']['method']['enum'] != ['hooks/list']]
+ if fixture_mode=='missing-turns-list': requests['oneOf'] = [v for v in requests['oneOf'] if v['properties']['method']['enum'] != ['thread/turns/list']]
  if fixture_mode=='missing-hidden-protocol': del requests['definitions']['ThreadStartParams']['properties']['threadSource']
  if fixture_mode=='missing-fallback-protocol': del requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']
  if fixture_mode=='missing-resume-model': del requests['definitions']['ThreadResumeParams']['properties']['model']
@@ -135,6 +136,7 @@ background_processes = []
 detached_workers = []
 interrupted = threading.Event()
 child_status = {}
+child_history = [0]
 def complete(state):
     global status
     status = 'idle'
@@ -249,7 +251,8 @@ def native_work(plan):
     time.sleep(plan.get('delay', 0))
     for item in plan.get('platform_items', []):
         if item.get('tool') == 'spawnAgent':
-            for child in item.get('receiverThreadIds', []): child_status[child] = 'active'
+            for child in item.get('receiverThreadIds', []): child_status[child] = plan.get('child_status', 'active')
+            child_history[0] = plan.get('child_history_bytes', 0)
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item | {'status':'completed'}})
     if plan.get("native_plan"):
@@ -692,8 +695,17 @@ for line in sys.stdin:
             if (root/'cleanup-read-error').exists(): send({'id':i,'error':{'code':-32600,'message':'permission denied'}})
             elif p['threadId'] in thread_records: reply(i, {'thread':thread_records[p['threadId']]})
             else: send({'id':i,'error':{'code':-32600,'message':'thread not loaded: '+p['threadId']}})
-        elif p['threadId'] in child_status: reply(i, {'thread':{'id':p['threadId'],'status':{'type':child_status[p['threadId']]},'turns':[{'id':'child-turn'}]}})
+        elif p['threadId'] in child_status:
+            with (root/'child-reads').open('a') as log: log.write(json.dumps(p)+'\n')
+            thread = {'id':p['threadId'],'status':{'type':child_status[p['threadId']]}}
+            # `child_history_bytes` of earlier turn text can exceed the frame limit.
+            if p.get('includeTurns'): thread['turns'] = [{'id':'old-turn','items':[{'type':'agentMessage','text':'x'*child_history[0]}]}, {'id':'child-turn'}]
+            reply(i, {'thread':thread})
         else: reply(i, {'thread':{'id':thread_id,'status':{'type':status}}})
+    elif method == 'thread/turns/list':
+        assert p == {'threadId':p['threadId'],'limit':1,'sortDirection':'desc','itemsView':'notLoaded'}
+        with (root/'child-reads').open('a') as log: log.write(json.dumps({'turnsList':p['threadId']})+'\n')
+        reply(i, {'data':[{'id':'child-turn','items':[],'itemsView':'notLoaded'}],'nextCursor':None})
     elif method == 'thread/delete':
         with (root/'delete-requests').open('a') as log: log.write(json.dumps({'id':p['threadId'],'home':str(profile or root)})+'\n')
         if (root/'cleanup-delete-error').exists():
