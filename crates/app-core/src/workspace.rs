@@ -146,6 +146,12 @@ fn run_git(workspace: &Path, user_ignores: bool, args: &[&str]) -> Result<Output
     if let Some(home_directory) = std::env::var_os("HOME") {
         command.env("HOME", home_directory);
     }
+    // A managed task's new commits stay in its own object store until Bremen
+    // imports them (`git_workspace::task_objects`). These calls never write an
+    // object, so they may read that store too.
+    if let Some(store) = crate::git_workspace::store_alternate(workspace) {
+        command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", store);
+    }
     Ok(command.output()?)
 }
 

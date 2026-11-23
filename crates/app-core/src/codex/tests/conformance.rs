@@ -185,3 +185,53 @@ fn codex_task_lead_runs_without_subagents_or_commands() -> Result<()> {
     ensure!(status.contains("offer no command tool"), "{status}");
     Ok(())
 }
+
+/// A role command keeps the folder Bremen puts first on the PATH: the Codex
+/// command tool, driven by a scripted local model, runs without a login shell,
+/// whose startup files would move that folder behind the system ones.
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn codex_commands_find_the_git_bremen_puts_first_on_the_path() -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    let c = Codex::try_new()?;
+    let first = c.f.base.join("bremen-bin");
+    std::fs::create_dir(&first)?;
+    let git = first.join("git");
+    std::fs::write(&git, "#!/bin/sh\nexec /usr/bin/git \"$@\"\n")?;
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755))?;
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(first).chain(std::env::split_paths(&inherited)))?;
+    let job = serde_json::json!({
+        "program": "codex",
+        "args": ["-c", crate::codex::codex_attempt::NO_LOGIN_SHELL],
+        "env": {"PATH": path.to_str().context("non-UTF-8 PATH")?, "CODEX_HOME": c.home},
+        "cwd": c.f.workspace,
+        "command": "command -v git",
+    });
+    let mut driver = Command::new("/usr/bin/python3")
+        .args([
+            "-I",
+            "-c",
+            include_str!("../../../tests/support/codex_exec.py"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    driver
+        .stdin
+        .take()
+        .context("missing driver input")?
+        .write_all(job.to_string().as_bytes())?;
+    let output = driver.wait_with_output()?;
+    ensure!(output.status.success(), "the Codex command driver failed");
+    let log: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let shown = log["output"].as_str().context("no command output")?;
+    ensure!(
+        shown.lines().any(|line| line == git.to_str().unwrap()),
+        "{shown}"
+    );
+    Ok(())
+}

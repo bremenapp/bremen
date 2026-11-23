@@ -196,6 +196,7 @@ impl Store {
         } else {
             None
         };
+        let mut settled_command = false;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -278,6 +279,9 @@ impl Store {
                 "completed agent tool changed"
             );
             if previous.status == AgentToolStatus::Running {
+                settled_command = matches!(run.tool, AgentTool::Command { .. })
+                    && run.status != AgentToolStatus::Running
+                    && owner.assignment.writes_workspace;
                 let mut data = serde_json::to_value(&run)?;
                 if let Some(observations) = observations {
                     data["observed_files"] = serde_json::to_value(observations)?;
@@ -301,6 +305,12 @@ impl Store {
         }
         crate::timeline::audit(&tx, owner.task_id, Some(owner.id), "agent_tool", &run)?;
         tx.commit()?;
+        // A finished command may have committed in a managed worktree. Import
+        // now so the repository's own Git sees the task branch; a busy lock or
+        // a failure leaves it to the next import.
+        if settled_command {
+            self.try_import_task_objects(owner.task_id);
+        }
         Ok(run)
     }
 

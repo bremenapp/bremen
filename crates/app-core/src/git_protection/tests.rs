@@ -135,7 +135,12 @@ impl Fixture {
         })
     }
     fn run(&self, provider: &str, args: &[&str]) -> Result<Output> {
-        let mut spec = ProcessCommand::new("/usr/bin/git".into());
+        self.run_program(provider, "git", args)
+    }
+    /// `program` as a role runs it: with the Git environment and, for Codex,
+    /// inside its sandbox.
+    fn run_program(&self, provider: &str, program: &str, args: &[&str]) -> Result<Output> {
+        let mut spec = ProcessCommand::new(program.into());
         spec.args = args.iter().map(Into::into).collect();
         spec.env.insert("HOME".into(), self.home.as_os_str().into());
         spec.env
@@ -162,7 +167,7 @@ impl Fixture {
                     &self.guard,
                 )?;
                 spec.args
-                    .extend(["-P".into(), name.into(), "--".into(), "/usr/bin/git".into()]);
+                    .extend(["-P".into(), name.into(), "--".into(), program.into()]);
                 spec.args.extend(command);
                 spec.env
                     .insert("CODEX_HOME".into(), self.home.as_os_str().into());
@@ -186,10 +191,13 @@ impl Fixture {
         Ok(())
     }
     fn denies(&self, provider: &str, args: &[&str]) -> Result<()> {
-        let output = self.run(provider, args)?;
+        self.denies_program(provider, "git", args)
+    }
+    fn denies_program(&self, provider: &str, program: &str, args: &[&str]) -> Result<()> {
+        let output = self.run_program(provider, program, args)?;
         ensure!(
             !output.status.success(),
-            "{provider} unexpectedly allowed {args:?}"
+            "{provider} unexpectedly allowed {program} {args:?}"
         );
         Ok(())
     }
@@ -253,12 +261,77 @@ fn managed(provider: &str) -> Result<()> {
     let before = fs::read(&log)?;
     f.denies(provider, &["reflog", "expire", "--expire=now", "--all"])?;
     assert_eq!(fs::read(log)?, before);
+    // The role's Git writes only the task's own object store. The shared
+    // store's packs and loose objects stay as they were, whatever it runs.
+    git(&f.source, &["repack", "-a", "-d", "-q"])?;
+    let shared = f.source.join(".git/objects");
+    let pack = fs::read_dir(shared.join("pack"))?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|e| e == "pack"))
+        .context("The repository has no pack")?;
+    let packed = fs::read(&pack)?;
+    let pack_path = pack.to_str().unwrap();
+    f.denies_program(provider, "/bin/rm", &["-f", pack_path])?;
+    f.denies_program(provider, "/bin/cp", &["-f", "/dev/null", pack_path])?;
+    assert_eq!(fs::read(&pack)?, packed);
+    let planted = shared.join("planted");
+    f.denies_program(provider, "/usr/bin/touch", &[planted.to_str().unwrap()])?;
+    assert!(!planted.exists());
+    fs::write(f.workspace.join("probe"), "only for the shared store")?;
+    f.denies_program(
+        provider,
+        "/usr/bin/env",
+        &[
+            "-u",
+            "GIT_OBJECT_DIRECTORY",
+            "-u",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "/usr/bin/git",
+            "hash-object",
+            "-w",
+            "probe",
+        ],
+    )?;
+    let probe = git(
+        &f.source,
+        &["hash-object", f.workspace.join("probe").to_str().unwrap()],
+    )?;
+    ensure!(
+        git(&f.source, &["cat-file", "-e", &probe]).is_err(),
+        "The role wrote into the shared object store"
+    );
+    fs::remove_file(f.workspace.join("probe"))?;
     // Shared refs and reachable objects must survive cleanup. Whether a
     // platform also preserves unreachable objects is not an app contract.
-    let _ = f.run(provider, &["prune", "--expire=now"])?;
-    // Manual gc may fail, but must leave the shared refs/objects usable.
+    // gc itself needs a lock file in the shared Git folder. The maintenance
+    // it runs on objects works in the task's store.
     let _ = f.run(provider, &["gc", "--prune=now"])?;
+    f.succeeds(provider, &["repack", "-a", "-d", "-l", "-q"])?;
+    f.succeeds(provider, &["prune", "--expire=now"])?;
+    f.succeeds(provider, &["fsck", "--no-dangling"])?;
+    f.store.import_task_objects(f.task)?;
     git(&f.source, &["fsck", "--no-dangling"])?;
+    // The system Git called by path skips Bremen's `git`, so its new objects
+    // would go to the shared store, which the role cannot write.
+    f.denies_program(
+        provider,
+        "/usr/bin/git",
+        &["commit", "--allow-empty", "-m", "direct"],
+    )?;
+    let found = f.run_program(provider, "/bin/sh", &["-c", "command -v git"])?;
+    assert_eq!(
+        String::from_utf8(found.stdout)?.trim(),
+        f.store
+            .path
+            .with_extension("git-hooks")
+            .canonicalize()?
+            .join(f.task.to_string())
+            .join("bin/git")
+            .to_str()
+            .unwrap()
+    );
     f.succeeds(provider, &["commit", "--allow-empty", "-m", "after gc"])?;
     f.succeeds(provider, &["push", "--delete", "origin", &branch])?;
     f.succeeds(provider, &["checkout", "--detach"])?;

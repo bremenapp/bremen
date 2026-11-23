@@ -203,6 +203,61 @@ fn boundaries_capture_untracked_skip_ignored_and_leave_user_git_state_unchanged(
 }
 
 #[test]
+fn a_finished_role_command_imports_its_commits() {
+    let mut p = Project::new();
+    let task = p.create();
+    let a = start(&mut p, &task, true);
+    let mut run = crate::AgentToolRun {
+        started_ms: None,
+        display: None,
+        id: 0,
+        attempt_id: a.id,
+        turn_id: "turn".into(),
+        item_id: "commit".into(),
+        status: crate::AgentToolStatus::Running,
+        tool: crate::AgentTool::Command {
+            command: "git commit".into(),
+            directory: ".".into(),
+            exit_code: None,
+            output: None,
+            output_truncated: false,
+        },
+    };
+    run = p.store.record_agent_tool(run).unwrap();
+    let tip = super::objects::role_commit(&p, &task, "committed");
+    assert!(!p.try_git(&["cat-file", "-e", &tip]).status.success());
+    run.status = crate::AgentToolStatus::Completed;
+    p.store.record_agent_tool(run).unwrap();
+    p.git(&["cat-file", "-e", &tip]);
+    finish(&mut p, &a);
+}
+
+#[test]
+fn the_end_snapshot_follows_a_role_commit_from_the_task_store() {
+    let mut p = Project::new();
+    let task = p.create();
+    let a = start(&mut p, &task, true);
+    let tip = super::objects::role_commit(&p, &task, "committed");
+    fs::write(task.workspace.join("after.txt"), "after\n").unwrap();
+    finish(&mut p, &a);
+    let end = p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .end
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(p.git(&["rev-parse", &format!("{}^", commit(&end))])).unwrap(),
+        format!("{tip}\n")
+    );
+    p.git(&["fsck", "--no-dangling"]);
+    let diff = p.store.attempt_diff(task.id, a.id).unwrap();
+    let mut paths: Vec<_> = diff.files.iter().map(|f| f.display_path.clone()).collect();
+    paths.sort();
+    assert_eq!(paths, ["after.txt", "committed.txt", "tracked.txt"]);
+}
+
+#[test]
 fn edits_between_calls_do_not_enter_the_next_calls_diff() {
     let mut p = Project::new();
     let task = p.create();

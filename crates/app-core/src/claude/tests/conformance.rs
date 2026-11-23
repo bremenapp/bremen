@@ -15,6 +15,8 @@ struct Claude {
     f: Fixture,
     config: PathBuf,
     runtime: TempDir,
+    /// A folder put first on the CLI's PATH, as `GitProtection` puts its `git`.
+    path: Option<PathBuf>,
 }
 
 impl Claude {
@@ -54,6 +56,7 @@ impl Claude {
             f,
             config,
             runtime,
+            path: None,
         })
     }
 
@@ -96,6 +99,15 @@ impl Claude {
             native::restrict_tools(&mut spec, disallowed);
         }
         let forced = sandbox::apply(&mut spec, &self.f.workspace, &[], runtime, writes)?;
+        if let Some(first) = &self.path {
+            let inherited = spec
+                .env
+                .get(std::ffi::OsStr::new("PATH"))
+                .cloned()
+                .unwrap_or_default();
+            let paths = std::iter::once(first.clone()).chain(std::env::split_paths(&inherited));
+            spec.env.insert("PATH".into(), std::env::join_paths(paths)?);
+        }
         let text = |v: &std::ffi::OsStr| v.to_str().map(str::to_owned).context("non-UTF-8 fixture");
         let job = json!({
             "program": spec.program,
@@ -423,6 +435,27 @@ fn claude_d_task_work_runs_freely() -> Result<()> {
     assert!(c.f.workspace.join("written").exists());
     assert!(c.runtime().join("scratch").exists());
     assert!(requests(&log).is_empty(), "{log}");
+    Ok(())
+}
+
+/// Claude's shell keeps the folder Bremen puts first on its PATH, so a role in
+/// an app-managed worktree runs Bremen's `git`.
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn claude_commands_find_the_git_bremen_puts_first_on_the_path() -> Result<()> {
+    let mut c = Claude::try_new()?;
+    let first = c.f.base.join("bremen-bin");
+    fs::create_dir(&first)?;
+    let git = first.join("git");
+    fs::write(&git, "#!/bin/sh\nexec /usr/bin/git \"$@\"\n")?;
+    fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    c.path = Some(first);
+    let log = c.run(
+        true,
+        json!([bash("toolu_git", "command -v git".into(), false)]),
+    )?;
+    // The CLI may append its own notes to a tool result.
+    assert_eq!(output(&log, "toolu_git").lines().next(), git.to_str());
     Ok(())
 }
 
