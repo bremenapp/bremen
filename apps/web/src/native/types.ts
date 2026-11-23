@@ -310,9 +310,12 @@ export const ControlSnapshot = obj({
   // uncertain input delivery, sign-out or unconfirmed cleanup.
   retrying_connection: optional(bool),
   connection_retry_at_ms: optional(int),
-  // A live run sends a turn that Codex rejected as overloaded again at this
-  // time. Only Codex reports overload; null once it is sent or the run ends.
-  overload_retry_at_ms: optional(int),
+  // A live run's model request failed and goes again at `at_ms`: Claude Code
+  // retries after an API error, and Bremen resends a turn Codex rejected as
+  // overloaded. `provider` names the retrying attempt's provider. The earliest
+  // wait of the task's attempts; null once the request goes again or the run
+  // ends.
+  request_retry: optional(obj({ provider: str, at_ms: int })),
   cancelling: bool,
   recovering: bool,
   recovery: nullable(ProcessOwner),

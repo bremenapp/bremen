@@ -2176,6 +2176,40 @@ fn unknown_system_banner_is_recorded_without_stopping_the_turn() {
     assert!(s.state.settled_turn.is_some());
 }
 
+#[test]
+fn a_request_retry_shows_its_time_until_the_turn_answers() {
+    let mut p = Project::new();
+    let mut s = p.connect();
+    p.mode("api-retry");
+    let before = now().unwrap();
+    s.start_turn(&mut p.store, "Respond without tools.")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // Retry notices and streamed text in arrival order, until the turn ends.
+    let mut seen = Vec::new();
+    loop {
+        assert!(Instant::now() < deadline, "the turn did not end: {seen:?}");
+        match s
+            .next_event(&mut p.store, Duration::from_millis(20))
+            .unwrap()
+        {
+            Some(ClaudeEvent::RequestRetry { at_ms }) => seen.push(Some(at_ms)),
+            Some(ClaudeEvent::Message { .. }) => seen.push(None),
+            Some(ClaudeEvent::Turn { status, .. }) if status != TurnStatus::Running => break,
+            _ => {}
+        }
+    }
+    // The malformed second report shows nothing; the answer clears the first.
+    let [Some(Some(at)), Some(None), None] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert!((before + 60_000..now().unwrap() + 60_000 + 1).contains(&at));
+    assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
+    assert!(!s.state.protocol_failed);
+    finished(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
 // A real account (2026-10-19): after a Pro to Max upgrade reset the weekly
 // window, a saved block and a 64% high-water kept every Claude run out until
 // the old weekly reset, while get_usage read 9% and 25% with nothing locked.

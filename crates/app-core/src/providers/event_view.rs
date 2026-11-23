@@ -38,9 +38,9 @@ pub(crate) enum EventView<'a> {
         item_id: &'a str,
         text: &'a str,
     },
-    /// The provider rejected the turn as overloaded and resends it at `at_ms`;
-    /// None once the wait ended.
-    OverloadRetry {
+    /// A model request failed and goes again at `at_ms`, sent by the CLI or by
+    /// the adapter; None once the wait ended.
+    RequestRetry {
         at_ms: Option<i64>,
     },
     /// Nothing to record yet: partial text whose complete form comes in another
@@ -105,7 +105,7 @@ fn codex_view(event: &CodexEvent) -> EventView<'_> {
         | CodexEvent::Usage(_)
         | CodexEvent::Quota(_)
         | CodexEvent::RequestDenied { .. } => EventView::Other,
-        CodexEvent::OverloadRetry { at_ms } => EventView::OverloadRetry { at_ms: *at_ms },
+        CodexEvent::OverloadRetry { at_ms } => EventView::RequestRetry { at_ms: *at_ms },
     }
 }
 
@@ -151,6 +151,7 @@ fn claude_view(event: &ClaudeEvent) -> EventView<'_> {
         | ClaudeEvent::Quota(_)
         | ClaudeEvent::Usage(_)
         | ClaudeEvent::RequestDenied { .. } => EventView::Other,
+        ClaudeEvent::RequestRetry { at_ms } => EventView::RequestRetry { at_ms: *at_ms },
     }
 }
 

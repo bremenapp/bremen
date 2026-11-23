@@ -6,6 +6,8 @@
 //! unresponsive CLI, so the Lead retries on a new process. A resumed run keeps
 //! its session's temporary directory and waits for MCP servers before the
 //! first request, so the CLI does not add its sandbox or MCP notices again.
+//! While the CLI waits to send a failed model request again, the attempt
+//! reports when, until the turn produces anything else or ends.
 use super::display;
 use super::native;
 use super::protocol;
@@ -780,6 +782,8 @@ pub struct ClaudeAttempt {
     inherit_extensions: bool,
     /// Until this process's first turn reports `system/init`: when it must.
     pub(super) first_turn_start: Option<Instant>,
+    /// Whether the last `RequestRetry` event showed a retry time.
+    retrying: bool,
     pub(super) _runtime: RuntimeDirectory,
 }
 impl ClaudeAttempt {
@@ -966,6 +970,7 @@ impl ClaudeAttempt {
             session_instruction_bytes: addition.len() as u64,
             inherit_extensions,
             first_turn_start: None,
+            retrying: false,
             tools,
         };
         store.save_provider_state(id, &this.state)?;
@@ -1204,7 +1209,17 @@ impl ClaudeAttempt {
     /// polled until the role ends; the first request after that reads what the
     /// lead sent meanwhile, and all of it stays queued, in order.
     pub(super) fn emit(&mut self, e: ClaudeEvent) {
+        if matches!(e, ClaudeEvent::Turn { .. }) {
+            self.end_retry();
+        }
         self.events.push_back(e);
+    }
+    /// Clears a shown retry time.
+    fn end_retry(&mut self) {
+        if std::mem::take(&mut self.retrying) {
+            self.events
+                .push_back(ClaudeEvent::RequestRetry { at_ms: None });
+        }
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<ClaudeEvent>> {
@@ -1296,7 +1311,13 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn handle(&mut self, store: &mut Store, value: Value) -> Result<()> {
-        match protocol::text(&value, "type")? {
+        let kind = protocol::text(&value, "type")?;
+        // Turn output shows the retried request got through. Keep-alives,
+        // replies to the app's own requests and system reports do not.
+        if !matches!(kind, "keep_alive" | "control_response" | "system") {
+            self.end_retry();
+        }
+        match kind {
             "control_request" => return self.control_request(store, value),
             "control_response" => {
                 if let Some(id) = wire::response_id(&value)
@@ -1476,6 +1497,18 @@ impl ClaudeAttempt {
                         billing: None,
                     },
                 )?;
+            }
+            // The CLI waits `retry_delay_ms` before it sends a failed model
+            // request again. A report without a usable delay shows nothing.
+            "api_retry" => {
+                if let Some(delay) = v.get("retry_delay_ms").and_then(Value::as_i64) {
+                    if delay >= 0 && self.state.turn_status == Some(TurnStatus::Running) {
+                        self.retrying = true;
+                        self.emit(ClaudeEvent::RequestRetry {
+                            at_ms: Some(now()?.saturating_add(delay)),
+                        });
+                    }
+                }
             }
             "status" | "compact_boundary" => {}
             // Native hooks and status banners are platform lifecycle reports,

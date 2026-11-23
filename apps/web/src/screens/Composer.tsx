@@ -452,10 +452,11 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   }
   const stall = transportStop(control?.lead_stop_reason, providerName);
   const stallLine = stall && <>{stall.network ? <Icon name="wifiSlash" size={11} /> : <ProblemMark />}<span>{stall.text}</span></>;
-  if (control?.overload_retry_at_ms != null) {
+  const retry = control?.request_retry;
+  if (retry) {
     return (
-      <StopRow line={<><ProblemMark /><span>{providers.name("codex")} is overloaded</span></>}
-        action={<RetryClock at={control.overload_retry_at_ms} />} />
+      <StopRow line={<><ProblemMark /><span>{requestRetryText(providers.name(retry.provider))}</span></>}
+        action={<RetryClock at={retry.at_ms} />} />
     );
   }
   if (control?.retrying_connection) {
@@ -501,6 +502,11 @@ export function transportStop(reason: LeadStopReason | null | undefined, provide
   if (reason === "disconnected") return { network: true, text: "Connection lost" };
   if (reason === "unresponsive") return { network: false, text: `${providerName} not responding` };
   return null;
+}
+// The row while a failed model request waits to go again, named for the
+// provider whose attempt retries it.
+export function requestRetryText(providerName: string): string {
+  return `${providerName} request failed`;
 }
 function StopRow({ line, action }: { line: preact.ComponentChildren; action: preact.ComponentChildren }) {
   return (
