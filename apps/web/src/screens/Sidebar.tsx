@@ -3,7 +3,7 @@
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { capitalized, clock, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, providers, type AppState } from "../app/model";
+import { AppModel, providers, type AppState, type SidebarNote } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
@@ -119,18 +119,25 @@ function TaskTile({ task, size }: { task: TaskRow; size: number }) {
   return task.alone ? <RoleTile symbol={task.alone.symbol} size={size} /> : <TeamTile size={size} />;
 }
 
-// Product decision: a task archived from its row leaves a line above Usage for
-// 8 seconds with Undo; a rule along its top drains over that time, so the line
-// shows how long Undo stays. Reduce Motion keeps the rule still.
-const UNDO_MS = 8000;
-function ArchivedNote({ name, undo, gone }: { name: string; undo: () => void; gone: () => void }) {
-  // Once per note: the row's key gives each archive its own note and time.
-  useEffect(() => { const timer = setTimeout(gone, UNDO_MS); return () => clearTimeout(timer); }, []);
+// Product decision: a task archived from its row, or started from the floating
+// New task, leaves a line above Usage for 8 seconds with Undo or Open; a rule
+// along its top drains over that time, so the line shows how long the button
+// stays. The newest line replaces the one before. Reduce Motion keeps the rule still.
+const NOTE_MS = 8000;
+const NOTES = {
+  archived: { verb: "Archived", action: "Undo", run: (model: AppModel, id: number) => model.archiveTask(id, false) },
+  started: { verb: "Started", action: "Open", run: (model: AppModel, id: number) => model.openTask(id) },
+} as const;
+function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
+  const gone = () => { if (model.store.state.note === note) model.setNote(null); };
+  // Once per note: its key gives each one its own line and time.
+  useEffect(() => { const timer = setTimeout(gone, NOTE_MS); return () => clearTimeout(timer); }, []);
+  const kind = NOTES[note.kind];
   return (
-    <div class="sidebar-undo" role="status">
-      <span class="sidebar-undo-time" style={{ animationDuration: `${UNDO_MS}ms` }} />
-      <span class="sidebar-undo-text">Archived <span class="sidebar-undo-name">{name}</span></span>
-      <Button tactile="ghost" class="sidebar-undo-button" onClick={undo}>Undo</Button>
+    <div class="sidebar-note" role="status">
+      <span class="sidebar-note-time" style={{ animationDuration: `${NOTE_MS}ms` }} />
+      <span class="sidebar-note-text">{kind.verb} <span class="sidebar-note-name">{note.name}</span></span>
+      <Button tactile="ghost" class="sidebar-note-button" onClick={() => { kind.run(model, note.id); gone(); }}>{kind.action}</Button>
     </div>
   );
 }
@@ -173,7 +180,7 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "selected", "panes", "creation",
-  "workspaceRetry", "usageAsked",
+  "workspaceRetry", "usageAsked", "note",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search field (⌘K finds a task).
@@ -188,7 +195,6 @@ export function Sidebar({ model }: { model: AppModel }) {
   const keys = groups.flatMap((g) => rows(g.id, g.members)).slice(0, TASK_KEYS);
   const keyed = JSON.stringify(keys.map(rowTitle));
   const held = useCommandHeld();
-  const [archived, setArchived] = useState<{ id: number; name: string } | null>(null);
   useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
   const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null) || model.newTaskFloats(s);
   // In split view both tasks look selected; the focused pane's row is stronger.
@@ -216,7 +222,10 @@ export function Sidebar({ model }: { model: AppModel }) {
                 open={(split) => openTask(model, task, split)}
                 drop={(side) => dropTask(model, task, side)}
                 rename={(title) => model.renameTask(task.id, title)}
-                archive={() => { model.archiveTask(task.id); setArchived({ id: task.id, name: rowTitle(task) }); }}
+                archive={() => {
+                  model.archiveTask(task.id);
+                  model.setNote({ kind: "archived", id: task.id, name: rowTitle(task) });
+                }}
                 trash={() => confirmTrash(model, task.id)}
               />
               {roles ? (
@@ -256,10 +265,7 @@ export function Sidebar({ model }: { model: AppModel }) {
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
           : null}
       </div>
-      {archived ? (
-        <ArchivedNote key={archived.id} name={archived.name} gone={() => setArchived(null)}
-          undo={() => { model.archiveTask(archived.id, false); setArchived(null); }} />
-      ) : null}
+      {s.note ? <NoteLine key={`${s.note.kind}-${s.note.id}`} model={model} note={s.note} /> : null}
       {usage.length > 0 ? <UsageMeters model={model} usage={usage} /> : null}
     </nav>
   );
