@@ -22,7 +22,6 @@
 .effort.still { padding: 0; background: none; box-shadow: none; }
 .effort.still .effort-segment { min-width: 64px; cursor: default; color: var(--fog); }
 .effort.still .effort-segment.on:not(.top) { background: var(--soft); color: var(--ink); box-shadow: none; }
-.effort-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* The model's highest level: charged. The segment fills with the provider's
    colour, deepened so white text keeps 4.5 to 1. Where it can be changed, a
    brass-and-provider ring turns around it and light sweeps across. */

@@ -1,8 +1,8 @@
 // What the work produced, under the Lead's last message: its pull requests and
-// the changed files with their branch, drawn as every changed-file list is. A
-// file opens its diff and stays marked while it shows; the header opens
-// Changes, where Finder and Terminal are. Below them, a rewind's state, where
-// the user can tell the Lead why they rewound.
+// the changed files with their branch, drawn as one card. A file opens its
+// diff and stays marked while it shows; the summary row opens Changes, where
+// Finder and Terminal are. Below them, a rewind's state, where the user can
+// tell the Lead why they rewound.
 import { lineCounts } from "../../app/diff";
 import { restoreAction, restoreFailed, restoreText } from "../../app/model";
 import type { TaskView } from "../../app/taskView";
@@ -19,13 +19,17 @@ import { tipped } from "../../ui/tips";
 export function Result({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
   return (
     <div class="result">
-      <ResultChips task={task} openFile={openFile} />
+      <ResultCard task={task} openFile={openFile} />
       <WorkspaceRestoreLine task={task} />
     </div>
   );
 }
 
-function ResultChips({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
+// Product decision: one card holds the result. Its pull requests lead as
+// title rows that open GitHub; a summary row with a done check, the file count,
+// line counts and branch opens Changes; each changed file is one 28pt row.
+// "Task complete" is read with the summary row, not shown as words.
+function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const stopped = useStore(task.store, (s) => s.control?.running === false);
   const files = useStore(task.store, (s) => s.changes?.files);
@@ -33,20 +37,21 @@ function ResultChips({ task, openFile }: { task: TaskView; openFile: (path: stri
   const shown = useStore(task.panel, (p) => (p.open && p.file && "path" in p.file ? p.file.path : null));
   if (!stopped || row?.status?.kind !== "done") return null;
   const prs = row.pull_requests;
+  const changed = files ?? [];
+  if (prs.length === 0 && changed.length === 0) return null;
   return (
-    <div class="result-chips">
-      {prs.length > 0 ? (
-        <div class="pr-chips">
-          {prs.map((pr) => (
-            <button key={pr.url} type="button" class="tactile row pr-chip" onClick={() => void native.openURL(pr.url)}>
-              <PullRequestGlyph state={pr.state ?? null} size={12} />
-              <span class="pr-number">#{pr.number}</span>
-              {pr.title ? <span class="pr-title">{pr.title}</span> : null}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {files && files.length > 0 ? <ChangedFiles files={files} branch={branch} shown={shown} open={openFile} /> : null}
+    <div class="result-card">
+      {prs.map((pr) => (
+        <button key={pr.url} type="button" class="tactile row result-pr" onClick={() => void native.openURL(pr.url)}
+          aria-description="Opens on GitHub">
+          <PullRequestGlyph state={pr.state ?? null} size={13} />
+          <span class="pr-number">#{pr.number}</span>
+          {pr.title ? <span class="pr-title">{pr.title}</span> : null}
+          <span class="spacer" />
+          <span class="fog"><Icon name="external" size={10} /></span>
+        </button>
+      ))}
+      {changed.length > 0 ? <ChangedFiles files={changed} branch={branch} shown={shown} open={openFile} /> : null}
     </div>
   );
 }
@@ -57,13 +62,12 @@ function ChangedFiles({ files, branch, shown, open }: {
   files: readonly FileChange[]; branch: string | null; shown: string | null; open: (path: string | null) => void;
 }) {
   const lines = lineCounts(files);
+  const count = files.length === 1 ? "1 file" : `${files.length} files`;
   return (
     <div class="changed-files">
       <button type="button" class="tactile row changed-head" onClick={() => open(null)} aria-description="Opens Changes">
-        {/* The task's closing line leads the card instead of a line of its own above it. */}
         <Icon name="checkmark" size={10} />
-        <span class="changed-title">Task complete</span>
-        <span class="changed-count">{files.length === 1 ? "1 file changed" : `${files.length} files changed`}</span>
+        <span class="changed-count"><span class="hidden-label">Task complete, </span>{count}</span>
         <FileCounts file={lines} />
         <span class="spacer" />
         {branch ? <><span class="fog"><Glyph kind="branch" size={12} /></span><span class="changed-branch">{branch}</span></> : null}

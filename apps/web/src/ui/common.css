@@ -35,6 +35,8 @@
 
 .icon, .glyph { display: inline-block; flex: none; vertical-align: middle; }
 .spacer { flex: 1; min-width: 0; }
+/* Words read aloud but not shown. */
+.hidden-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Work in progress: an arc that turns, on the compositor. */
 .spinner { flex: none; animation: spin 0.9s linear infinite; }
