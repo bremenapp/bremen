@@ -96,11 +96,12 @@ impl Prompt {
     }
 }
 
-/// A failed model request that the provider's attempt sends again at `at_ms`.
+/// A failed model request that the provider's attempt sends again at `at_ms`,
+/// or now when the provider gives no time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct RequestRetry {
     pub provider: crate::providers::Provider,
-    pub at_ms: i64,
+    pub at_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -111,7 +112,8 @@ pub struct Snapshot {
     pub running: bool,
     pub retrying_connection: bool,
     pub connection_retry_at_ms: Option<i64>,
-    /// The earliest wait of a run before it sends a failed model request again.
+    /// The earliest wait of a run before it sends a failed model request
+    /// again. A retry without a time goes now, so it comes first.
     pub request_retry: Option<RequestRetry>,
     pub cancelling: bool,
     pub recovering: bool,
@@ -1602,19 +1604,17 @@ impl flow::Host for InteractiveHost {
     fn activity(&mut self, activity: flow::Activity<'_>) {
         use crate::providers::{EventView, Provider, ProviderEvent};
         let (attempt, retry) = match activity {
-            flow::Activity::Provider { attempt, event } => {
-                let EventView::RequestRetry { at_ms } = event.view() else {
-                    return;
-                };
-                let provider = match event {
-                    ProviderEvent::Codex(_) => Provider::Codex,
-                    ProviderEvent::Claude(_) => Provider::Claude,
-                };
-                (
-                    attempt.id,
-                    at_ms.map(|at_ms| RequestRetry { provider, at_ms }),
-                )
-            }
+            flow::Activity::Provider { attempt, event } => match event.view() {
+                EventView::RequestRetry { at_ms } => {
+                    let provider = match event {
+                        ProviderEvent::Codex(_) => Provider::Codex,
+                        ProviderEvent::Claude(_) => Provider::Claude,
+                    };
+                    (attempt.id, Some(RequestRetry { provider, at_ms }))
+                }
+                EventView::RequestRetryEnded => (attempt.id, None),
+                _ => return,
+            },
             flow::Activity::Stopped { attempt, .. } => (attempt.id, None),
             _ => return,
         };

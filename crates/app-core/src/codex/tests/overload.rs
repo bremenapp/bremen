@@ -28,7 +28,7 @@ fn wait_for_retry(session: &mut CodexAttempt, store: &mut Store) {
         session
             .next_event(store, Duration::from_millis(50))
             .unwrap(),
-        Some(CodexEvent::OverloadRetry { at_ms: Some(_) })
+        Some(CodexEvent::RequestRetry { at_ms: Some(_) })
     ) {
         assert!(Instant::now() < deadline, "no overload wait");
     }
@@ -52,7 +52,8 @@ fn run(session: &mut CodexAttempt, store: &mut Store) -> Vec<Option<i64>> {
             .next_event(store, Duration::from_millis(50))
             .unwrap()
         {
-            Some(CodexEvent::OverloadRetry { at_ms }) => notices.push(at_ms),
+            Some(CodexEvent::RequestRetry { at_ms }) => notices.push(at_ms),
+            Some(CodexEvent::RequestRetryEnded) => notices.push(None),
             Some(CodexEvent::Turn { status, .. }) if status != TurnStatus::Running => {
                 return notices
             }
@@ -165,6 +166,39 @@ fn new_input_during_the_overload_wait_ends_the_turn_for_the_next_one() {
         Some(Outcome::Fallback)
     );
     assert_eq!(sends(&p), 1);
+    finished(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn a_stream_retry_shows_without_a_time_until_the_turn_answers() {
+    let mut p = Project::new("");
+    p.mode("stream-retry");
+    let mut session = p.connect();
+    session.start_turn(&mut p.store, "answer").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // Retry notices, usage and the answer in arrival order, until the turn ends.
+    let mut seen = Vec::new();
+    loop {
+        assert!(Instant::now() < deadline, "the turn did not end: {seen:?}");
+        match session
+            .next_event(&mut p.store, Duration::from_millis(20))
+            .unwrap()
+        {
+            Some(CodexEvent::RequestRetry { at_ms }) => seen.push(format!("retry {at_ms:?}")),
+            Some(CodexEvent::RequestRetryEnded) => seen.push("ended".into()),
+            Some(CodexEvent::Usage(_)) => seen.push("usage".into()),
+            Some(CodexEvent::Message {
+                final_answer: true, ..
+            }) => seen.push("answer".into()),
+            Some(CodexEvent::Turn { status, .. }) if status != TurnStatus::Running => break,
+            _ => {}
+        }
+    }
+    // The other turn's report shows nothing, and usage does not clear the retry.
+    assert_eq!(seen, ["retry None", "usage", "ended", "answer"]);
+    assert_eq!(session.state.turn_status, Some(TurnStatus::Completed));
+    assert!(!session.state.protocol_failed);
     finished(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
 }

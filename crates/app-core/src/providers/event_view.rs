@@ -38,11 +38,13 @@ pub(crate) enum EventView<'a> {
         item_id: &'a str,
         text: &'a str,
     },
-    /// A model request failed and goes again at `at_ms`, sent by the CLI or by
-    /// the adapter; None once the wait ended.
+    /// A model request failed and goes again, sent by the CLI or by the
+    /// adapter: at `at_ms`, or now when the CLI gives no time.
     RequestRetry {
         at_ms: Option<i64>,
     },
+    /// The request retry this attempt showed got through or ended.
+    RequestRetryEnded,
     /// Nothing to record yet: partial text whose complete form comes in another
     /// event, or a turn that is still running.
     Pending,
@@ -105,7 +107,8 @@ fn codex_view(event: &CodexEvent) -> EventView<'_> {
         | CodexEvent::Usage(_)
         | CodexEvent::Quota(_)
         | CodexEvent::RequestDenied { .. } => EventView::Other,
-        CodexEvent::OverloadRetry { at_ms } => EventView::RequestRetry { at_ms: *at_ms },
+        CodexEvent::RequestRetry { at_ms } => EventView::RequestRetry { at_ms: *at_ms },
+        CodexEvent::RequestRetryEnded => EventView::RequestRetryEnded,
     }
 }
 
@@ -151,7 +154,10 @@ fn claude_view(event: &ClaudeEvent) -> EventView<'_> {
         | ClaudeEvent::Quota(_)
         | ClaudeEvent::Usage(_)
         | ClaudeEvent::RequestDenied { .. } => EventView::Other,
-        ClaudeEvent::RequestRetry { at_ms } => EventView::RequestRetry { at_ms: *at_ms },
+        ClaudeEvent::RequestRetry { at_ms } => EventView::RequestRetry {
+            at_ms: Some(*at_ms),
+        },
+        ClaudeEvent::RequestRetryEnded => EventView::RequestRetryEnded,
     }
 }
 

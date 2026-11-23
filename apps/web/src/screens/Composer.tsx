@@ -520,7 +520,11 @@ function StopRow({ line, action }: { line: preact.ComponentChildren; action: pre
 }
 function RetryClock({ at }: { at: number | null }) {
   const now = useClock(1000);
-  return <span class="stop-countdown">{at && at > now ? `Trying again in ${clock(at - now)}` : "Trying again"}</span>;
+  return <span class="stop-countdown">{retryClockText(at, now)}</span>;
+}
+// A retry without a time, or past it, is going now.
+export function retryClockText(at: number | null, now: number): string {
+  return at && at > now ? `Trying again in ${clock(at - now)}` : "Trying again";
 }
 function Countdown({ until }: { until: number }) {
   useClock(30_000);

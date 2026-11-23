@@ -1217,8 +1217,7 @@ impl ClaudeAttempt {
     /// Clears a shown retry time.
     fn end_retry(&mut self) {
         if std::mem::take(&mut self.retrying) {
-            self.events
-                .push_back(ClaudeEvent::RequestRetry { at_ms: None });
+            self.events.push_back(ClaudeEvent::RequestRetryEnded);
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -1505,7 +1504,7 @@ impl ClaudeAttempt {
                     if delay >= 0 && self.state.turn_status == Some(TurnStatus::Running) {
                         self.retrying = true;
                         self.emit(ClaudeEvent::RequestRetry {
-                            at_ms: Some(now()?.saturating_add(delay)),
+                            at_ms: now()?.saturating_add(delay),
                         });
                     }
                 }
