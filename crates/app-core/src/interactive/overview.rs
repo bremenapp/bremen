@@ -245,19 +245,17 @@ impl TaskRuntime {
             .collect::<HashMap<_, _>>();
         let tx = self.store.db.unchecked_transaction()?;
         // Scan only compact task/control facts for the global badge. Do not load
-        // every transcript, provider state, plan, catalog or project tree.
-        let mut scan = tx.prepare(&format!("SELECT t.id,t.state,o.task_id,
-            json_extract(o.data,'$.action.kind'),json_extract(o.data,'$.action.question'),
-            json_type(o.data,'$.active') IS NOT NULL AND json_type(o.data,'$.active')!='null',
+        // every saved workflow, transcript, provider state, plan, catalog or
+        // project tree.
+        let mut scan = tx.prepare(&format!("SELECT t.id,t.state,f.task_id,f.action,f.question,coalesce(f.active,0),
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
-            EXISTS(SELECT 1 FROM json_each(o.data,'$.pull_requests') WHERE json_extract(value,'$.state')='open'),
-            json_extract(o.data,'$.pull_requests'),substr(t.request,1,180),
+            coalesce(f.pr_open,0),f.pull_requests,substr(t.request,1,180),
             1,
-            coalesce((SELECT title FROM task_details WHERE task_id=t.id),json_extract(o.data,'$.title')),json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
+            coalesce((SELECT title FROM task_details WHERE task_id=t.id),f.title),coalesce(f.workspace_conflict,0),
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending'),
-            coalesce(json_type(o.data,'$.paused_for')='integer',0)
-            FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
+            coalesce(f.paused,0)
+            FROM tasks t LEFT JOIN orchestration_facts f ON f.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)
             AND t.id NOT IN ({}) ORDER BY t.id DESC", self.store.legacy_conversation_tasks()))?;
         let rows = scan.query_map([], |r| {
@@ -683,6 +681,141 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(1, "merged", true), (2, "open", true)]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn home_facts_match_the_saved_workflow_json_through_raw_writes_and_reopen() -> Result<()> {
+        use crate::orchestration::storage::stale_facts;
+        let (root, original, flow) = super::super::tests::fixture()?;
+        let mut store = Store::open(&original.store.path)?;
+        let workspace = root.path().join("workspace");
+        let pr = |number: u64, state: &str| {
+            json!({"tool_id":number,"attempt_id":1,"observed_ms":number,"number":number,
+                "url":format!("https://github.com/example/repo/pull/{number}"),"state":state,
+                "head_commit":"a".repeat(40),"base":"main"})
+        };
+        let variant = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = flow.clone();
+            change(&mut value);
+            value.to_string()
+        };
+        let workflows = [
+            variant(&|_| {}),
+            variant(&|v| v["action"] = json!({"kind":"model","request":{}})),
+            variant(&|v| v["action"] = json!({"kind":"complete"})),
+            variant(&|v| v["action"]["question"] = json!(7)),
+            variant(&|v| v["active"] = json!({"Model":1})),
+            variant(&|v| v["active"] = json!("Dispatching")),
+            variant(&|v| {
+                v.as_object_mut().unwrap().remove("active");
+            }),
+            variant(&|v| v["paused_for"] = json!(3)),
+            variant(&|v| v["paused_for"] = json!(null)),
+            variant(&|v| v["paused_for"] = json!("3")),
+            variant(&|v| v["workspace_conflict"] = json!(2)),
+            variant(&|v| v["workspace_conflict"] = json!(null)),
+            variant(&|v| v["pull_requests"] = json!([pr(1, "merged"), pr(2, "open")])),
+            variant(&|v| v["pull_requests"] = json!([pr(3, "merged")])),
+            variant(&|v| v["pull_requests"] = json!([])),
+            variant(&|v| v["title"] = json!("Saved title")),
+            "{}".into(),
+            "[]".into(),
+        ];
+        let mut ids = vec![original.task_id];
+        for data in &workflows {
+            let id = store.create_task("Raw workflow", &workspace)?.id;
+            store.db.execute(
+                "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+                rusqlite::params![id, data],
+            )?;
+            ids.push(id);
+        }
+        // A task without a saved workflow has no facts.
+        let bare = store.create_task("No workflow yet", &workspace)?.id;
+        assert_eq!(stale_facts(&store.db)?, Vec::<i64>::new());
+        let facts = |id: i64| -> Result<(Option<String>, bool, bool, bool, bool)> {
+            Ok(store.db.query_row(
+                "SELECT action,active,pr_open,workspace_conflict,paused FROM orchestration_facts WHERE task_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?)
+        };
+        // The matrix reaches every fact, so equality is not trivially empty.
+        assert!(facts(ids[5])?.1);
+        assert!(facts(ids[8])?.4);
+        assert!(facts(ids[11])?.3);
+        assert!(facts(ids[13])?.2);
+        assert_eq!(facts(ids[2])?.0.as_deref(), Some("model"));
+        let absent: bool = store.db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM orchestration_facts WHERE task_id=?1)",
+            [bare],
+            |r| r.get(0),
+        )?;
+        assert!(absent);
+
+        // Each raw writer keeps the facts in step.
+        store.db.execute(
+            "UPDATE orchestrations SET data=json_set(data,'$.paused_for',5,'$.title','Edited') WHERE task_id=?1",
+            [ids[1]],
+        )?;
+        store.db.execute(
+            "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+            rusqlite::params![ids[8], workflows[0]],
+        )?;
+        store.db.execute(
+            "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data",
+            rusqlite::params![ids[13], workflows[10]],
+        )?;
+        store
+            .db
+            .execute("DELETE FROM orchestrations WHERE task_id=?1", [ids[3]])?;
+        store.db.execute(
+            "UPDATE orchestrations SET revision=revision+1 WHERE task_id=?1",
+            [ids[4]],
+        )?;
+        assert_eq!(stale_facts(&store.db)?, Vec::<i64>::new());
+        assert!(facts(ids[1])?.4);
+        assert!(facts(ids[13])?.3);
+
+        // Invalid JSON keeps a facts row with no facts, so the task stays prepared.
+        store.db.execute(
+            "UPDATE orchestrations SET data='invalid JSON' WHERE task_id=?1",
+            [ids[6]],
+        )?;
+        assert_eq!(facts(ids[6])?, (None, false, false, false, false));
+
+        // A save with the same facts does not write the facts row.
+        store.db.execute_batch("CREATE TEMP TABLE fact_writes(task_id);
+            CREATE TEMP TRIGGER count_fact_writes AFTER UPDATE ON main.orchestration_facts BEGIN INSERT INTO fact_writes VALUES(NEW.task_id); END;")?;
+        store.db.execute(
+            "UPDATE orchestrations SET data=json_set(data,'$.feedback','More text') WHERE task_id=?1",
+            [ids[1]],
+        )?;
+        let writes: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM fact_writes", [], |r| r.get(0))?;
+        assert_eq!(writes, 0);
+
+        // A store saved before the facts existed gets them, and their
+        // triggers, on its next open.
+        store.db.execute_batch(
+            "DROP TABLE temp.fact_writes; DROP TRIGGER orchestration_facts_insert;
+             DROP TRIGGER orchestration_facts_update; DROP TRIGGER orchestration_facts_delete;
+             DROP TABLE orchestration_facts;",
+        )?;
+        store.db.execute(
+            "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+            rusqlite::params![bare, workflows[12]],
+        )?;
+        drop(store);
+        let store = Store::open(&original.store.path)?;
+        assert_eq!(stale_facts(&store.db)?, Vec::<i64>::new());
+        store.db.execute(
+            "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+            rusqlite::params![bare, workflows[4]],
+        )?;
+        assert_eq!(stale_facts(&store.db)?, Vec::<i64>::new());
         Ok(())
     }
 }

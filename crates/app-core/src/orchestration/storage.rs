@@ -8,6 +8,96 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 pub(crate) const WORKSPACE_CHANGED: &str =
     "Files changed outside the saved work. Review them and choose Use current files.";
 
+// The facts Home's task list needs from a saved workflow, computed from `d`:
+// the `orchestrations` row's data, or NULL when it is not valid JSON. The
+// columns are untyped, so each keeps the JSON value's own SQL type.
+const FACT_COLUMNS: [&str; 8] = [
+    "action",
+    "question",
+    "active",
+    "pr_open",
+    "pull_requests",
+    "title",
+    "workspace_conflict",
+    "paused",
+];
+const FACT_VALUES: &str = "json_extract(d,'$.action.kind'),json_extract(d,'$.action.question'),
+    json_type(d,'$.active') IS NOT NULL AND json_type(d,'$.active')!='null',
+    EXISTS(SELECT 1 FROM json_each(d,'$.pull_requests') WHERE json_extract(value,'$.state')='open'),
+    json_extract(d,'$.pull_requests'),json_extract(d,'$.title'),
+    json_extract(d,'$.workspace_conflict') IS NOT NULL,
+    coalesce(json_type(d,'$.paused_for')='integer',0)";
+
+/// Keep an `orchestration_facts` row beside every `orchestrations` row, so
+/// Home scans a few small columns instead of parsing each task's whole
+/// workflow, which holds every role report. Triggers cover every writer,
+/// raw SQL included. A save that leaves the facts as they were does not
+/// write the facts row. Rows saved before the table existed are filled when
+/// it is created.
+pub(crate) fn install_facts(db: &rusqlite::Connection) -> Result<()> {
+    let installed = |db: &rusqlite::Connection| -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='orchestration_facts')",
+            [],
+            |r| r.get(0),
+        )
+    };
+    // Most opens find the table; only the first takes the write lock.
+    if installed(db)? {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    if installed(&tx)? {
+        return Ok(());
+    }
+    let columns = FACT_COLUMNS.join(",");
+    let set = FACT_COLUMNS.map(|c| format!("{c}=excluded.{c}")).join(",");
+    let changed = FACT_COLUMNS
+        .map(|c| format!("{c} IS NOT excluded.{c}"))
+        .join(" OR ");
+    // `WHERE true` keeps SQLite from reading ON CONFLICT as a join constraint.
+    let upsert = |rows: &str| {
+        format!("INSERT INTO orchestration_facts(task_id,{columns}) SELECT task_id,{FACT_VALUES} FROM ({rows}) WHERE true ON CONFLICT(task_id) DO UPDATE SET {set} WHERE {changed};")
+    };
+    let saved = upsert(
+        "SELECT NEW.task_id AS task_id,CASE WHEN json_valid(NEW.data) THEN NEW.data END AS d",
+    );
+    let existing =
+        upsert("SELECT task_id,CASE WHEN json_valid(data) THEN data END AS d FROM orchestrations");
+    tx.execute_batch(&format!(
+        "CREATE TABLE orchestration_facts(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,{columns});
+        CREATE TRIGGER orchestration_facts_insert AFTER INSERT ON orchestrations BEGIN {saved} END;
+        CREATE TRIGGER orchestration_facts_update AFTER UPDATE OF data ON orchestrations BEGIN {saved} END;
+        CREATE TRIGGER orchestration_facts_delete AFTER DELETE ON orchestrations BEGIN
+            DELETE FROM orchestration_facts WHERE task_id=OLD.task_id; END;
+        {existing}"
+    ))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Tasks whose facts, as Home's scan reads them, differ from the expressions
+/// it once evaluated on the workflow JSON itself. A task without a workflow
+/// must have no facts row. Invalid JSON, which that scan could not read, is
+/// skipped.
+#[cfg(test)]
+pub(crate) fn stale_facts(db: &rusqlite::Connection) -> Result<Vec<i64>> {
+    let mut query = db.prepare("SELECT t.id FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
+        LEFT JOIN orchestration_facts f ON f.task_id=t.id
+        WHERE (o.data IS NULL OR json_valid(o.data)) AND (o.task_id,
+            json_extract(o.data,'$.action.kind'),json_extract(o.data,'$.action.question'),
+            json_type(o.data,'$.active') IS NOT NULL AND json_type(o.data,'$.active')!='null',
+            EXISTS(SELECT 1 FROM json_each(o.data,'$.pull_requests') WHERE json_extract(value,'$.state')='open'),
+            json_extract(o.data,'$.pull_requests'),json_extract(o.data,'$.title'),
+            json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
+            coalesce(json_type(o.data,'$.paused_for')='integer',0))
+        IS NOT (f.task_id,f.action,f.question,coalesce(f.active,0),coalesce(f.pr_open,0),
+            f.pull_requests,f.title,coalesce(f.workspace_conflict,0),coalesce(f.paused,0))
+        ORDER BY t.id")?;
+    let rows = query.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
     let raw: Option<(i64, String)> = db
         .query_row(

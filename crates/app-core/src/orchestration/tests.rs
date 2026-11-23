@@ -1856,6 +1856,53 @@ fn a_direct_turn_whose_record_does_not_fit_names_where_to_read_it() -> Result<()
     Ok(())
 }
 
+#[test]
+fn every_workflow_save_keeps_home_facts_in_step() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let in_step = |f: &Fixture| -> Result<(Option<String>, bool, bool, bool, bool)> {
+        assert_eq!(storage::stale_facts(&f.store.db)?, Vec::<i64>::new());
+        Ok(f.store.db.query_row(
+            "SELECT action,active,pr_open,workspace_conflict,paused FROM orchestration_facts WHERE task_id=?1",
+            [task],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?)
+    };
+    assert_eq!(in_step(&f)?.0.as_deref(), Some("model"));
+    f.store.claim_workflow(&mut f.flow)?;
+    assert!(in_step(&f)?.1);
+    f.flow.active = None;
+    f.flow.title = Some("Saved title".into());
+    f.flow.paused_for = Some(1);
+    f.flow.workspace_conflict = Some(latest(&f.store, task));
+    f.flow.pull_requests = serde_json::from_value(json!([{"tool_id":1,"attempt_id":1,
+        "observed_ms":1,"number":1,"url":"https://github.com/example/repo/pull/1",
+        "state":"open","head_commit":"a".repeat(40),"base":"main"}]))?;
+    f.flow.action = Action::Ask {
+        question: "Which layout?".into(),
+    };
+    f.store.save_workflow(&mut f.flow)?;
+    assert_eq!(in_step(&f)?, (Some("ask".into()), false, true, true, true));
+    f.store.cancel_task(task)?;
+    in_step(&f)?;
+    f.reload()?;
+    f.store.resume_workflow(task, f.flow.revision)?;
+    in_step(&f)?;
+    f.reload()?;
+    f.flow.workspace_conflict = None;
+    f.flow.paused_for = None;
+    f.flow.action = Action::Ask {
+        question: "Ready?".into(),
+    };
+    f.store.save_workflow(&mut f.flow)?;
+    f.store.answer_workflow(task, "Yes")?;
+    in_step(&f)?;
+    f.reload()?;
+    f.store.finish_workflow(&mut f.flow)?;
+    assert_eq!(in_step(&f)?.0.as_deref(), Some("complete"));
+    Ok(())
+}
+
 fn latest(store: &Store, task: i64) -> i64 {
     crate::store::latest_checkpoint(&store.db, task)
         .unwrap()
