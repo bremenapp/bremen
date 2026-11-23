@@ -83,7 +83,7 @@ impl Store {
     pub fn trashed_tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<TrashedTask>> {
         ensure!((1..=100).contains(&limit), "Invalid Trash page size");
         let tx = self.db.unchecked_transaction()?;
-        let mut q = tx.prepare("SELECT d.task_id,d.deleted_ms,d.expires_ms,d.purging,coalesce(t.title,json_extract(o.data,'$.title')) FROM task_trash d LEFT JOIN task_details t ON t.task_id=d.task_id LEFT JOIN orchestrations o ON o.task_id=d.task_id WHERE d.task_id<?1 ORDER BY d.task_id DESC LIMIT ?2")?;
+        let mut q = tx.prepare("SELECT d.task_id,d.deleted_ms,d.expires_ms,d.purging,coalesce(t.title,f.title) FROM task_trash d LEFT JOIN task_details t ON t.task_id=d.task_id LEFT JOIN orchestration_facts f ON f.task_id=d.task_id WHERE d.task_id<?1 ORDER BY d.task_id DESC LIMIT ?2")?;
         let result = q
             .query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
                 Ok((

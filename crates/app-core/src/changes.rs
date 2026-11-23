@@ -167,11 +167,14 @@ impl Touched {
 
 const TOUCH: &str = "bremen_touch";
 // These tables supply Home's task status, account usage and crew data.
-const OVERVIEW_TABLES: [&str; 16] = [
+// Every workflow save also records the activity time Home shows, so
+// `orchestrations` stays beside the facts Home reads from it.
+const OVERVIEW_TABLES: [&str; 17] = [
     "tasks",
     "task_teams",
     "git_workspaces",
     "orchestrations",
+    "orchestration_facts",
     "task_details",
     "leases",
     "command_leases",
