@@ -59,6 +59,8 @@ pub use git_workspace::{
 pub mod identity;
 #[cfg(target_os = "macos")]
 pub mod interactive;
+#[cfg(target_os = "macos")]
+mod kqueue;
 mod limits;
 #[cfg(target_os = "macos")]
 mod login_shell;

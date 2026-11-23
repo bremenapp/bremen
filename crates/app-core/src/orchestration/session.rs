@@ -27,6 +27,21 @@ impl Session {
     pub fn awaiting_approval(&self) -> bool {
         self.answer.is_some() || (self.run.running() && self.run.pending_approval_count() != 0)
     }
+    /// The CLI sent everything before an approval the user has not answered,
+    /// and nothing else is under way: only an answer, a stop, a message or
+    /// the CLI itself can move the turn on.
+    pub fn waiting_for_user(&self) -> bool {
+        self.answer.is_none()
+            && self.role_calls_ready
+            && self.run.running()
+            && self.run.pending_approval_count() != 0
+            && self.pending_terminal.is_none()
+            && !self.waiting_for_message_boundary
+            && !self.handoff_requested
+    }
+    pub fn wait_output(&self, wake: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> Result<()> {
+        self.run.wait_output(wake, timeout)
+    }
     pub fn take_role_call(&mut self, store: &mut Store) -> Result<Option<crate::role_tools::Call>> {
         if !self.role_calls_ready {
             return Ok(None);

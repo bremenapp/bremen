@@ -3,7 +3,7 @@ use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
@@ -397,6 +397,40 @@ impl JsonLines {
                 return Ok(None);
             }
         }
+    }
+
+    /// Wait until the provider writes or closes its output, `wake` becomes
+    /// readable, or `timeout` passes. Reads nothing; the next `next` does.
+    pub(crate) fn wait_output(&self, wake: BorrowedFd<'_>, timeout: Duration) -> Result<()> {
+        if !self.frames.is_empty() || self.stdout.is_none() {
+            return Ok(());
+        }
+        let watch = |fd: RawFd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut fds = [
+            watch(self.stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
+            watch(self.stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
+            watch(wake.as_raw_fd()),
+        ];
+        // SAFETY: the poll descriptor buffer is live and writable for the
+        // reported element count, and poll does not retain it.
+        let ready = unsafe {
+            libc::poll(
+                fds.as_mut_ptr(),
+                fds.len() as libc::nfds_t,
+                timeout.as_millis().min(i32::MAX as u128) as i32,
+            )
+        };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error).context("cannot wait for provider pipes");
+            }
+        }
+        Ok(())
     }
 
     pub fn has_partial_frame(&self) -> bool {
