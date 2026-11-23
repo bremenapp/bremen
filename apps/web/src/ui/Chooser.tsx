@@ -52,6 +52,8 @@ interface Open {
 }
 const popover = new Store<{ open: Open | null }>({ open: null });
 const close = () => popover.set({ open: null });
+// Whether a chooser is open, so keys meant for the list stay there.
+export const chooserOpen = (): boolean => popover.state.open !== null;
 
 type Show = { width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean };
 function show(anchor: DOMRect, o: Show): void {

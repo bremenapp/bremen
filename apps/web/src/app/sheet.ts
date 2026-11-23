@@ -126,6 +126,23 @@ export function declineChoice(choices: readonly ApprovalChoice[]): ApprovalChoic
         && Object.keys(permissions).length === 0);
   });
 }
+// How the approval sheet lays out the platform's choices: the ones that allow
+// (the first is the main button, the rest open from its menu) and the ones that
+// refuse as buttons beside it. A choice refuses as the core reads it (cancel,
+// decline, no permissions granted, a denying network rule) or as Claude's deny.
+// Indices into the choices, in the platform's order.
+export function approvalLayout(choices: readonly ApprovalChoice[]): { allow: number[]; refuse: number[] } {
+  const refuses = (c: ApprovalChoice) => {
+    const response = c.response ?? undefined;
+    const decision = text(at(response, "decision"));
+    const permissions = at(response, "permissions");
+    return decision === "decline" || decision === "cancel" || text(at(response, "behavior")) === "deny"
+      || (permissions !== null && typeof permissions === "object" && !Array.isArray(permissions) && Object.keys(permissions).length === 0)
+      || text(at(at(at(at(response, "decision"), "applyNetworkPolicyAmendment"), "network_policy_amendment"), "action")) === "deny";
+  };
+  const indices = choices.map((_, index) => index);
+  return { allow: indices.filter((i) => !refuses(choices[i]!)), refuse: indices.filter((i) => refuses(choices[i]!)) };
+}
 // The action an approval sheet sends: the user's words with the decline, else
 // the chosen platform choice, else plain allow or deny when the platform gave
 // no choices. Null until there is something to send.

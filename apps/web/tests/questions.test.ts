@@ -93,6 +93,28 @@ test("an approval sends the user's words with the plain decline, else the chosen
   assert.equal(declineChoice(approvalChoices({ choices: [{ label: "Allow", response: { decision: "accept" } }] })), undefined);
 });
 
+test("the approval sheet puts allowing choices on its main button and refusing ones beside it", async () => {
+  const { approvalChoices, approvalLayout } = await import("../src/app/sheet");
+  assert.deepEqual(approvalLayout(approvalChoices({ choices: [
+    { label: "Allow once", response: { decision: "accept" } }, { label: "Allow for this session", response: { decision: "acceptForSession" } },
+    { label: "Decline", response: { decision: "decline" } }, { label: "Cancel", response: { decision: "cancel" } },
+  ] })), { allow: [0, 1], refuse: [2, 3] });
+  assert.deepEqual(approvalLayout(approvalChoices({ choices: [
+    { label: "Allow", response: { behavior: "allow" } }, { label: "Deny and stop", response: { behavior: "deny", interrupt: true } },
+    { label: "Deny", response: { behavior: "deny" } },
+  ] })), { allow: [0], refuse: [1, 2] });
+  assert.deepEqual(approvalLayout(approvalChoices({ choices: [
+    { label: "Grant", response: { permissions: { network: true } } }, { label: "Grant none", response: { permissions: {} } },
+  ] })), { allow: [0], refuse: [1] });
+  // Saved rules carry the decision as an object; a denying network rule refuses.
+  assert.deepEqual(approvalLayout(approvalChoices({ choices: [
+    { label: "Allow once", response: { decision: "accept" } },
+    { label: "Allow and save this command rule", response: { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["npx"] } } } },
+    { label: "Deny and save this network rule", response: { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: "a.dev", action: "deny" } } } } },
+    { label: "Decline", response: { decision: "decline" } },
+  ] })), { allow: [0, 1], refuse: [2, 3] });
+});
+
 test("a form sends only what the user entered, typed as its schema says; platform questions key their answers", async () => {
   const { formContent, parseFields, userInputContent, userQuestions } = await import("../src/app/sheet");
   const fields = parseFields({ type: "object", required: ["count"], properties: {
