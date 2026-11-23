@@ -4094,6 +4094,16 @@ fn a_damaged_task_database_names_the_file_to_move_aside() -> Result<()> {
     // Errors that are not damage keep their own text.
     let other = crate::bridge::damaged_store(anyhow::anyhow!("busy"), &database);
     assert_eq!(other.to_string(), "busy");
+    // Moving the files aside, as the message says, opens an empty store
+    // with the saved settings.
+    for suffix in ["", "-wal", "-shm"] {
+        let file = root.path().join(format!("tasks.sqlite{suffix}"));
+        if file.try_exists()? {
+            fs::rename(&file, root.path().join(format!("moved{suffix}")))?;
+        }
+    }
+    let host = AppHost::open(root.path())?;
+    host.home(None)?;
     Ok(())
 }
 
