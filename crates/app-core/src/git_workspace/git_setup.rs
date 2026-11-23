@@ -148,6 +148,9 @@ fn make_repository(run: &dyn Fn(&[&str]) -> Result<Capture>, git_directory: &Pat
     Ok(())
 }
 
+/// The repository that holds `source`. A Git failure means no repository
+/// only when no folder up to the root has `.git`; otherwise Git refused one,
+/// and setting up another inside it would hide its files.
 fn enclosing_repository(lock: &Lock, source: &Path) -> Result<Option<PathBuf>> {
     let found = git_in(
         lock,
@@ -158,8 +161,16 @@ fn enclosing_repository(lock: &Lock, source: &Path) -> Result<Option<PathBuf>> {
         None,
         METADATA_LIMIT,
     );
-    let Ok(found) = found else {
-        return Ok(None);
+    let found = match found {
+        Ok(found) => found,
+        Err(_)
+            if !source
+                .ancestors()
+                .any(|folder| fs::symlink_metadata(folder.join(".git")).is_ok()) =>
+        {
+            return Ok(None)
+        }
+        Err(error) => return Err(error),
     };
     let root = std::str::from_utf8(&found.bytes)?.trim_end_matches('\n');
     Ok(Some(PathBuf::from(root).canonicalize()?))
@@ -230,5 +241,38 @@ mod tests {
                 root: folder.canonicalize().expect("a folder")
             }
         );
+    }
+
+    #[test]
+    fn a_repository_git_refuses_is_an_error_not_a_plain_folder() {
+        let root = tempfile::tempdir().expect("a test directory");
+        let store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
+        let repository = root.path().join("repository");
+        fs::create_dir_all(repository.join("src")).expect("a folder");
+        store.set_up_git(&repository).expect("a repository");
+        // Git refuses a repository format it does not know, as it refuses one
+        // with dubious ownership.
+        let config = repository.join(".git/config");
+        let text = fs::read_to_string(&config).expect("the config");
+        fs::write(
+            &config,
+            text.replace(
+                "repositoryformatversion = 0",
+                "repositoryformatversion = 99",
+            ),
+        )
+        .expect("a config");
+
+        let subfolder = repository.join("src");
+        assert!(store.git_setup_preview(&subfolder).is_err());
+        assert!(store.set_up_git(&subfolder).is_err());
+        assert!(!subfolder.join(".git").exists());
+
+        let plain = root.path().join("plain");
+        fs::create_dir(&plain).expect("a folder");
+        assert!(matches!(
+            store.git_setup_preview(&plain).expect("a preview"),
+            GitSetup::New { .. }
+        ));
     }
 }
