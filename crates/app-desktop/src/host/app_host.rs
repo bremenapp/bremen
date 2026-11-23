@@ -784,7 +784,7 @@ impl AppHost {
             .chain(project_preferences.keys().copied())
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter(|path| folder_missing(path))
+            .filter(|path| folder_gone(path))
             .collect();
         let usage = self.store.usage_windows()?;
         let current_policy = self.runtime.policy()?;
@@ -878,7 +878,7 @@ impl AppHost {
             "Choose a folder outside Bremen's data"
         );
         let mut next = self.settings.clone();
-        next.projects.retain(|p| p != &to);
+        next.projects.retain(|p| p != &to || p == project);
         match next.projects.iter().position(|p| p == project) {
             Some(index) => next.projects[index] = to.clone(),
             None => {
@@ -2416,7 +2416,7 @@ fn view_mut(views: &mut [(i64, TaskController)], task_id: i64) -> Result<&mut Ta
 // not mounted. One lstat looks only at the path, never inside the folder, and
 // a folder macOS refused or still asks about is skipped. Any other error, such
 // as a denied lookup, is not called missing.
-fn folder_missing(path: &Path) -> bool {
+fn folder_gone(path: &Path) -> bool {
     if app_core::folder_access::refused_or_pending(path) {
         return false;
     }

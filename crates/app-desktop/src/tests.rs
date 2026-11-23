@@ -558,6 +558,9 @@ fn relocating_a_project_moves_its_settings_but_not_its_tasks() -> Result<()> {
         home["project_preferences"][key(&elsewhere)]["display_name"],
         "Elsewhere"
     );
+    // A folder that came back at the same path keeps its place.
+    let home = host.dispatch(relocate(&first, &first))?;
+    assert_eq!(home["projects"], json!([elsewhere, first, moved]));
 
     host.dispatch(Request::Shutdown {})?;
     drop(host);
