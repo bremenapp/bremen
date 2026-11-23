@@ -27,3 +27,5 @@
 /* Product decision: the reason box is as wide as the result card above the line. */
 .result .comment-card { margin-left: 40px; max-width: 560px; }
 .restore-action { flex: none; height: 24px; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--ink); white-space: nowrap; }
+/* The rewind line's long name gives way in a narrow pane. */
+.restore-line .mark-title { flex: 0 1 auto; min-width: 0; font-size: 12px; }
