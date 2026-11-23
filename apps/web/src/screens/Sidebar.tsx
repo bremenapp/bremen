@@ -538,40 +538,36 @@ function OlderLoader({ loading, load }: { loading: boolean; load: () => void }) 
 const FIGURE_FROM = 80;
 type Window = ProviderUsage["windows"][number];
 
-// Each provider's shared windows as strands of one gauge, 5h over 7d, and a
-// model's own window, such as Fable's weekly allowance, on a line below. Each
-// strand and figure names its window; the popover adds resets and caps.
+// Each provider's shared windows as strands of one gauge, 5h over 7d, beside
+// its name, and a model's own window, such as Fable's weekly allowance, beside
+// its name on the next line. The figure names its window; the popover adds
+// resets and caps.
 function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[] }) {
   const [open, setOpen] = useState(false);
   return (
     <div class="usage">
-      <Button class="usage-button" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <div class="usage-title">Usage</div>
+      <Button class="usage-button" tip="Usage" onClick={() => setOpen(!open)} aria-expanded={open}>
         {usage.map((reading) => {
           const shared = model.sharedWindows(reading);
           const own = reading.windows.filter((w) => w.scope != null && w.used_percent != null);
           return (
             // An old read fades instead of passing for the current value.
             <div key={`${reading.provider}/${reading.account}`} class="usage-provider"
-              style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}
-              aria-label={model.usageName(reading)}>
+              style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}>
               <div class="usage-line">
                 <ProviderMark provider={reading.provider} size={7} />
                 <span class="usage-name">{model.usageName(reading)}</span>
                 {/* The last read failed; the popover says why. */}
                 {model.usageReadHelp(reading) ? <ProblemMark /> : null}
-                <span class="spacer" />
-                <Figure model={model} usage={reading} windows={shared} />
               </div>
-              {shared.length > 0 ? <Gauge model={model} usage={reading} windows={shared} labeled /> : null}
+              {/* Empty spans keep each line's three grid cells when a gauge or figure is absent. */}
+              {shared.length > 0 ? <Gauge model={model} usage={reading} windows={shared} /> : <span />}
+              <span><Figure model={model} usage={reading} windows={shared} /></span>
               {own.map((window) => (
                 <Fragment key={window.window}>
-                  <div class="usage-line own">
-                    <span class="usage-scope">{window.scope}</span>
-                    <span class="spacer" />
-                    <Figure model={model} usage={reading} windows={[window]} />
-                  </div>
-                  <Gauge model={model} usage={reading} windows={[window]} labeled />
+                  <div class="usage-line"><span class="usage-scope">{window.scope}</span></div>
+                  <Gauge model={model} usage={reading} windows={[window]} />
+                  <span><Figure model={model} usage={reading} windows={[window]} /></span>
                 </Fragment>
               ))}
             </div>
@@ -589,7 +585,7 @@ function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
   return window.used_percent >= Math.min(100, model.cap(usage.provider, usage.account, window.window) ?? 100);
 }
 
-// A window's length alone, as "5h"; the line above names a model's own window.
+// A window's length alone, as "5h"; the name column names a model's own window.
 function windowSpan(window: Window): string {
   return spanLabel(window.duration_minutes ?? null, window.window);
 }
@@ -606,10 +602,11 @@ function Figure({ model, usage, windows }: { model: AppModel; usage: ProviderUsa
 // One gauge per provider: a row of cells per window, shortest first and
 // thinner. Product decision: every row lights at full strength, so the short
 // window, usually the first to run out, reads as well as the long one. A lit
-// cell touching the saved cap, or of a used-up window, is red. labeled puts
-// each row's window length before it, where no other text names it.
-function Gauge({ model, usage, windows, cells = 20, height = 5, labeled = false }: {
-  model: AppModel; usage: ProviderUsage; windows: Window[]; cells?: number; height?: number; labeled?: boolean;
+// cell touching the saved cap, or of a used-up window, is red. A cell per
+// tenth keeps the sidebar's gauge legible when a figure near the cap takes
+// part of its line.
+function Gauge({ model, usage, windows, cells = 10, height = 5 }: {
+  model: AppModel; usage: ProviderUsage; windows: Window[]; cells?: number; height?: number;
 }) {
   const tint = providerColors(usage.provider)[0];
   return (
@@ -619,7 +616,7 @@ function Gauge({ model, usage, windows, cells = 20, height = 5, labeled = false 
         const lit = cells * Math.min(1, Math.max(0, (window.used_percent ?? 0) / 100));
         const cap = model.cap(usage.provider, usage.account, window.window);
         const isOver = over(model, usage, window);
-        const row = (
+        return (
           <div key={window.window} class="gauge-row" style={{ height: thin ? Math.max(3.5, height - 1.5) : height }}>
             {Array.from({ length: cells }, (_, i) => {
               // A cell partly reached lights dimly.
@@ -631,13 +628,6 @@ function Gauge({ model, usage, windows, cells = 20, height = 5, labeled = false 
               const opacity = amount > 0 ? 0.35 + 0.65 * amount : 1;
               return <span key={i} class="gauge-cell" style={{ background: fill, opacity }} />;
             })}
-          </div>
-        );
-        if (!labeled) return row;
-        return (
-          <div key={window.window} class="gauge-line">
-            <span class="gauge-label">{windowSpan(window)}</span>
-            {row}
           </div>
         );
       })}
