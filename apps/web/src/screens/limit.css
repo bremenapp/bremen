@@ -10,11 +10,8 @@
 .limit-reason { -webkit-user-select: text; user-select: text; }
 .limit-meter { display: flex; align-items: center; gap: 10px; }
 .limit-meter-label { width: 30px; flex: none; color: var(--fog); white-space: nowrap; overflow: hidden; }
-.limit-meter-bar { position: relative; flex: 1; height: 14px; }
-.limit-meter-track, .limit-meter-fill { position: absolute; left: 0; top: 4px; height: 6px; border-radius: 3px; }
-.limit-meter-track { right: 0; background: var(--soft); }
-.limit-meter-fill { background: var(--ink); }
-.limit-meter-fill.over { background: var(--red); }
+.limit-meter-bar { position: relative; flex: 1; height: 14px; display: flex; align-items: center; }
+.limit-meter-bar .gauge-row { flex: 1; }
 .limit-meter-cap { position: absolute; top: 0; width: 2px; height: 14px; border-radius: 1px; background: var(--red); }
 .limit-meter-percent { width: 40px; flex: none; text-align: right; font-size: 12px; }
 .limit-option {

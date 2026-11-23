@@ -20,7 +20,7 @@ import type { TaskUsageReport } from "../../native/types";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { ModelName } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
-import { Button, providerColors, Spinner } from "../../ui/common";
+import { Button, providerTint, Spinner } from "../../ui/common";
 import { useClock } from "../paneHooks";
 
 // Product decision: the tallest column is 150pt and any column with tokens at least 4pt.
@@ -163,7 +163,7 @@ function Since({ start }: { start: number }) {
 
 // Usage meters may take the provider's color (theme.css).
 function color(role: RecordRole): string {
-  return role.model ? providerColors(role.model.provider)[0]! : "var(--fog)";
+  return role.model ? providerTint(role.model.provider) : "var(--fog)";
 }
 
 // Each role's files from the calls read so far. Choosing a role reads its
