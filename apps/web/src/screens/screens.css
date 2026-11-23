@@ -133,22 +133,19 @@
 .older-loader { min-height: 24px; display: grid; place-items: center; }
 
 .usage { position: relative; flex: none; border-top: 1px solid var(--rule); }
-.usage-button { width: 100%; padding: 16px 10px 20px; display: flex; flex-direction: column; gap: 6px; border-radius: 8px; }
-.usage-title { height: 18px; margin-bottom: -1px; font-size: 12px; font-weight: 500; color: var(--fog); }
-.usage-provider { display: flex; flex-direction: column; gap: 2px; }
-.usage-line { height: 22px; display: flex; align-items: center; gap: 7px; }
-.usage-line.own { padding-left: 14px; }
-.usage-name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.usage-scope { font-size: 14px; color: var(--quiet); }
+/* Product decision: one line per account or model window, its name in a 76pt
+   column, the gauge beside it, and the figure after it only near the cap, so
+   Usage takes about a quarter of the height it took with a title and a line
+   above each gauge. The popover names the windows and gives the numbers. */
+.usage-button { width: 100%; padding: 10px 10px 12px; display: flex; flex-direction: column; gap: 4px; border-radius: 8px; }
+.usage-provider { display: grid; grid-template-columns: 76px 1fr auto; column-gap: 10px; row-gap: 3px; align-items: center; }
+.usage-line { height: 18px; min-width: 0; display: flex; align-items: center; gap: 7px; }
+.usage-name, .usage-scope { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.usage-scope { padding-left: 14px; color: var(--quiet); }
 .usage-figure { font-size: 12px; font-weight: 500; }
 .usage-figure.over, .usage-popover-percent.over { color: var(--red); }
 .gauge { display: flex; flex-direction: column; gap: 2px; flex: 1; }
 .gauge-row { display: flex; gap: 2px; }
-.gauge:has(.gauge-line) { gap: 0; }
-/* Product decision: each strand names its window at the gauge's left, sized to sit in the strand's own line. */
-.gauge-line { display: flex; align-items: center; gap: 6px; min-height: 11px; }
-.gauge-line .gauge-row { flex: 1; }
-.gauge-label { width: 16px; flex: none; font-size: 10px; line-height: 11px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .gauge-cell { flex: 1; border-radius: 1.5px; }
 .usage-popover {
   position: absolute;
