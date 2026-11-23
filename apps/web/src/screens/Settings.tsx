@@ -8,9 +8,10 @@ import { useStore, useStoreKeys } from "../app/store";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ClientConfiguration, TrashReply } from "../native/types";
-import { Button, Copyable, CopyButton, Icon, ProviderMark, Spinner } from "../ui/common";
+import { Button, CopyButton, Icon, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
+import { MarkLine } from "../ui/MarkLine";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
 
@@ -196,7 +197,9 @@ function Trash({ model }: { model: AppModel }) {
   return (
     <>
       {body}
-      {storageError ? <Copyable class="settings-storage-error selectable" text={storageError} /> : null}
+      {storageError ? <div class="settings-storage-error"><MarkLine title="Couldn't clear all of Trash" text={storageError}>
+        <CopyButton text={() => storageError} tip="Copy error" reveal />
+      </MarkLine></div> : null}
     </>
   );
 }

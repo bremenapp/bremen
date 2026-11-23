@@ -35,6 +35,18 @@
 
 .icon, .glyph { display: inline-block; flex: none; vertical-align: middle; }
 .spacer { flex: 1; min-width: 0; }
+/* A problem as one line (MarkLine.tsx). */
+.mark-line { display: flex; align-items: baseline; gap: 7px; min-width: 0; line-height: 22px; }
+/* (22 − 11) / 2 centres the mark on the first line, closed or open. */
+.mark-line .problem-mark { flex: none; align-self: flex-start; margin-top: 5.5px; }
+.mark-title { flex: none; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; gap: 4px; font-size: 14px; font-weight: 500; color: var(--red); white-space: nowrap; }
+/* The name stays whole; a long one (the rewind line) gives way where its owner allows. */
+.mark-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mark-title[aria-disabled="true"] { cursor: default; }
+.mark-text { flex: 0 1000 auto; min-width: 0; font: 12px/22px var(--mono); color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mark-line.open .mark-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Centred on the first line, closed or open. */
+.mark-actions { flex: none; height: 22px; display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; }
 /* Words read aloud but not shown. */
 .hidden-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 

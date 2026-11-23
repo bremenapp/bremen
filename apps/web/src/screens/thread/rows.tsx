@@ -3,7 +3,7 @@
 // below, where that role's progress and report stay.
 import type { ComponentChildren, JSX } from "preact";
 import { memo } from "preact/compat";
-import { useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import { replyFlight } from "../../app/flight";
 import { basename, clock, counted } from "../../app/format";
 import { previewKind } from "../../app/preview";
@@ -11,7 +11,8 @@ import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../a
 import { assetURL, native } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
 import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { Button, Chevron, Copyable, CopyButton, Icon, ProblemMark } from "../../ui/common";
+import { Button, Chevron, Copyable, CopyButton, Icon } from "../../ui/common";
+import { MarkLine } from "../../ui/MarkLine";
 import { PaneContext, useClock } from "../paneHooks";
 import { useStore } from "../../app/store";
 import { DiffView } from "../../ui/DiffView";
@@ -149,36 +150,6 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
 // the report folds after two lines and opens in place.
 const REPORT_LINES = 2;
 
-// Product decision: a failed call says so with the red mark and "Failed"; the
-// CLI's own words follow in quiet mono on one line, and Failed opens them in
-// full when they run longer. Only the mark and the word are red.
-function FailedLine({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const [long, setLong] = useState(false);
-  const words = useRef<HTMLSpanElement>(null);
-  const id = useId();
-  useLayoutEffect(() => {
-    const element = words.current;
-    if (!element || open) return;
-    // One line shows; more lines or a cut-off end can open.
-    const measure = () => setLong(text.includes("\n") || element.scrollWidth > element.clientWidth + 1);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [open, text]);
-  return (
-    <div class={`relay-failed${open ? " open" : ""}`}>
-      <ProblemMark />
-      {/* Always a button, so a row that changes width never drops focus. */}
-      <button type="button" class="relay-failed-title" disabled={!long && !open} aria-expanded={long || open ? open : undefined}
-        aria-controls={id} aria-description={long || open ? "Shows the full error" : undefined} onClick={() => setOpen(!open)}>
-        Failed{long || open ? <Chevron open={open} /> : null}
-      </button>
-      {text ? <span ref={words} id={id} class="relay-failed-text selectable">{text}</span> : null}
-    </div>
-  );
-}
 function BranchView({ id, branch, summary, render, openRole, caught, refold, rewound }: {
   id: string; branch: TrunkBranch; summary: string | null; render: ThreadRender; openRole: (id: string) => void;
   caught?: Catch; refold: () => void; rewound: boolean;
@@ -207,7 +178,10 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
             <span class="relay-doing">{doing(branch, render)}</span>
             {branch.startedMs != null ? <Elapsed since={branch.startedMs} /> : null}
           </div>
-        ) : failed ? <FailedLine text={branch.summary ?? ""} />
+        ) : failed ? (
+          // Product decision: a failed call is named "Failed"; the CLI's words follow it.
+          <MarkLine title="Failed" text={branch.summary ?? ""} />
+        )
         : (summary ?? branch.summary) ? (
           <Folded lines={REPORT_LINES} ground={open ? "var(--soft)" : undefined}>
             {summary

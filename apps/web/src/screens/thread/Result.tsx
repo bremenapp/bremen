@@ -14,6 +14,7 @@ import type { FileChange, TaskPullRequest } from "../../native/types";
 import { Button, Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
+import { MarkLine } from "../../ui/MarkLine";
 import { tipped } from "../../ui/tips";
 
 export function Result({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
@@ -126,12 +127,11 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
     body = <><Spinner size={10} color="var(--quiet)" /><span>Restoring files…</span></>;
   } else if (failure) {
     body = (
-      <>
-        <span {...tipped(failure.message, true)}>Couldn't rewind files before {failure.role}'s {point}</span>
+      <MarkLine title={`Couldn't rewind files before ${failure.role}'s ${point}`} text={failure.message}>
         <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>
           {failure.undo === null ? "Try again" : "Undo"}
         </Button>
-      </>
+      </MarkLine>
     );
   } else if (status) {
     const action = restoreAction(status);

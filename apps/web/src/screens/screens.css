@@ -294,17 +294,10 @@
 .relay-doing { font-size: 14px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .elapsed { font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .relay-report { font-size: 14px; line-height: 1.6; }
-/* A failed call; see FailedLine in rows.tsx. */
-.relay-failed { display: flex; align-items: baseline; gap: 7px; min-width: 0; line-height: 22px; }
-/* (22 − 11) / 2 centres the mark on the first line, closed or open. */
-.relay-failed .problem-mark { flex: none; align-self: flex-start; margin-top: 5.5px; }
-.relay-failed-title { flex: none; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; gap: 4px; font-size: 14px; font-weight: 500; color: var(--red); }
-.relay-failed-text { min-width: 0; font: 12px/22px var(--mono); color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.relay-failed.open .relay-failed-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A queued work call has not started; its tile stays still and faint. */
 .relay.queued .relay-tile { opacity: 0.5; }
 /* A call whose file changes a rewind took back. */
-.relay.rewound .relay-report, .relay.rewound .relay-question, .relay.rewound .relay-failed-text { color: var(--fog); }
+.relay.rewound .relay-report, .relay.rewound .relay-question, .relay.rewound .mark-text { color: var(--fog); }
 .relay-rewound { font-size: 12px; color: var(--quiet); }
 .relay-replies { all: unset; align-self: flex-start; margin-top: 4px; font-size: 12px; color: var(--quiet); cursor: default; }
 /* What a Review call caught: lines and type only, no box and no status colour;
