@@ -9,7 +9,7 @@ import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
 import { appliedRewind, byLead, FOLLOWING, rewound, replyAttempts, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
 import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
-import { controlsIn } from "../../ui/focus";
+import { controlsIn, editable } from "../../ui/focus";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
 import { call, native } from "../../native/host";
@@ -678,11 +678,6 @@ function livePart(items: readonly TrunkEntry[]): { symbol: RoleSymbol; name: str
 // Whether the selection is the whole conversation, as ⌘A in the thread makes it.
 function wholeSelection(selection: Selection, column: HTMLElement): boolean {
   return !selection.isCollapsed && selection.anchorNode === column && selection.focusNode === column;
-}
-
-function editable(element: Element | null): boolean {
-  return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-    || (element instanceof HTMLElement && element.isContentEditable);
 }
 
 // The controls the keyboard reaches in the drawn rows, in order.
