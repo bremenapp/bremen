@@ -17,6 +17,7 @@ use app_core::{
     TaskState, UnavailableSpeed, Usage,
 };
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
