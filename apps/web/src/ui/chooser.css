@@ -3,7 +3,7 @@
   position: fixed;
   padding: 6px;
   background: var(--card);
-  border-radius: 10px;
+  border-radius: var(--radius-m);
   box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
   outline: none;
   animation: chooser-in var(--quick) ease-out;
@@ -16,7 +16,7 @@
   height: 30px;
   padding: 0 10px;
   margin-bottom: 4px;
-  border-radius: 8px;
+  border-radius: var(--radius-s);
   background: var(--soft);
   color: var(--fog);
 }
@@ -33,14 +33,14 @@
   gap: 8px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: var(--radius-s);
 }
 .chooser-row.active { background: var(--soft); }
 .chooser-row:disabled { opacity: 0.45; }
 .chooser-title { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chooser-title.mono { font: 12px var(--mono); }
 .chooser-title.recommended { color: var(--brass); }
-.chooser-tag { font-size: 12px; color: var(--fog); padding: 0 5px; height: 16px; line-height: 16px; border-radius: 4px; background: var(--soft); }
+.chooser-tag { font-size: 12px; color: var(--fog); padding: 0 5px; height: 16px; line-height: 16px; border-radius: var(--radius-xs); background: var(--soft); }
 .chooser-detail { font-size: 12px; color: var(--fog); white-space: nowrap; }
 .chooser-check { width: 12px; display: inline-flex; color: var(--ink); }
 .chooser-empty { font-size: 12px; color: var(--fog); padding: 10px; }
