@@ -89,7 +89,7 @@ impl GitProtection {
                 original = previous.original;
             }
             let state = HookState { branch, original };
-            fs::write(&state_path, serde_json::to_vec(&state)?)?;
+            crate::durable_file::replace(&state_path, &serde_json::to_vec(&state)?)?;
             state
         };
         if let Some(managed) = &managed {
@@ -98,7 +98,7 @@ impl GitProtection {
             let branch = format!("refs/heads/{}", managed.branch);
             if state.branch != branch {
                 state.branch = branch;
-                fs::write(&state_path, serde_json::to_vec(&state)?)?;
+                crate::durable_file::replace(&state_path, &serde_json::to_vec(&state)?)?;
             }
         }
         // Preserve the user's other hooks. The pre-push hook receives the same

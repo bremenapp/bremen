@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -700,11 +699,7 @@ impl AppHost {
             bytes.len() <= 1024 * 1024,
             "The app settings file is too large"
         );
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        file.write_all(&bytes)?;
-        file.as_file().sync_all()?;
-        file.persist(directory.join("settings.json"))?;
-        File::open(directory)?.sync_all()?;
+        app_core::durable_file::replace(&directory.join("settings.json"), &bytes)?;
         crate::bridge::changed();
         Ok(())
     }

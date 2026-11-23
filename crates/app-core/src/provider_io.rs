@@ -213,11 +213,16 @@ impl JsonLines {
                 match stdout.read(&mut buffer) {
                     Ok(0) => {
                         self.stdout.take();
+                        // A CLI killed mid-line lost its connection like one
+                        // that exited between lines.
                         if !self.bytes.is_empty() {
                             return Err(frame_failure(
                                 "truncated provider frame",
                                 self.bytes.len(),
-                            ));
+                            )
+                            .context(crate::providers::ConnectionLost(
+                                "truncated provider frame",
+                            )));
                         }
                     }
                     Ok(n) => {
@@ -432,6 +437,8 @@ impl JsonLines {
 #[cfg(test)]
 mod tests {
     use super::{stderr_note, JsonLines};
+    use crate::providers::compatibility::FailureCause;
+    use crate::LeadStopReason;
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
@@ -488,5 +495,39 @@ mod tests {
         assert!(text.contains(
             "provider event stream closed; stderr: Error: failed to initialize sqlite state runtime under fixture-home"
         ));
+    }
+
+    fn exit_error(script: &str) -> anyhow::Error {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = JsonLines::try_new(
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+        )
+        .unwrap();
+        child.wait().unwrap();
+        lines.next(Duration::from_secs(5)).unwrap_err()
+    }
+
+    #[test]
+    fn a_cli_that_exits_mid_line_lost_its_connection_like_a_clean_exit() {
+        for script in ["exit 0", r#"printf '%s' '{"type":'"#] {
+            let error = exit_error(script);
+            assert!(
+                LeadStopReason::retryable_error(&error),
+                "{script}: {error:#}"
+            );
+            assert_eq!(
+                FailureCause::of(&error),
+                FailureCause::Disconnected,
+                "{script}: {error:#}"
+            );
+        }
     }
 }

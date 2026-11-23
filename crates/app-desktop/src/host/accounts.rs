@@ -1,6 +1,6 @@
 use super::{
     ensure, fs, json, AccountLabel, AccountUse, AppHost, Client, Context, Deserialize, File, Path,
-    Provider, Result, Serialize, Settings, SystemTime, Value, Write, UNIX_EPOCH,
+    Provider, Result, Serialize, Settings, SystemTime, Value, UNIX_EPOCH,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -180,13 +180,12 @@ impl AppHost {
                 }
                 let persist = || -> Result<()> {
                     if new_intent {
-                        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
-                        file.write_all(&serde_json::to_vec(&RemovalIntent {
-                            client: client.clone(),
-                        })?)?;
-                        file.as_file().sync_all()?;
-                        file.persist(&path)?;
-                        File::open(&self.directory)?.sync_all()?;
+                        app_core::durable_file::replace(
+                            &path,
+                            &serde_json::to_vec(&RemovalIntent {
+                                client: client.clone(),
+                            })?,
+                        )?;
                     }
                     Ok(())
                 };

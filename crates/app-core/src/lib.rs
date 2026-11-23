@@ -43,6 +43,8 @@ pub mod commands;
 pub mod content;
 mod crews;
 pub mod diagnostics;
+#[cfg(target_os = "macos")]
+pub mod durable_file;
 pub mod folder_access;
 #[cfg(target_os = "macos")]
 mod git_protection;
