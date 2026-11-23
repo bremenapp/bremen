@@ -2633,6 +2633,7 @@ fn begin_creation(host: &mut AppHost, project: &Path, base: Option<&str>) -> Res
     )?;
     assert_eq!(response["state"], "preparing");
     assert_eq!(response["progress"]["phase"], "preparing");
+    assert_eq!(response["progress"]["stage"], "prepare");
     Ok(response["operation_id"].as_str().unwrap().to_owned())
 }
 /// The saved Lead role, working alone.
@@ -2760,7 +2761,12 @@ fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
         },
     )?;
     let invalid = begin_creation(&mut host, &project, Some("refs/heads/missing"))?;
-    assert_eq!(finish_creation(&mut host, &invalid)?["state"], "failed");
+    let failed = finish_creation(&mut host, &invalid)?;
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["progress"]["stage"], "prepare", "{failed}");
+    let git_error = failed["git_error"].as_str().unwrap_or_default();
+    assert_eq!(git_error, "fatal: Needed a single revision", "{failed}");
+    assert!(failed["error"].as_str().unwrap().contains(git_error));
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     let original_view = host.views.last().map(|v| v.0);
     let id = begin_creation(&mut host, &p.workspace, None)?;

@@ -1482,9 +1482,13 @@ impl AppHost {
         })();
         let response = match result {
             Ok(value) => value,
-            Err(error) => {
-                json!({"operation_id": id, "state": "failed", "error": format!("{error:#}"), "retained_task_id": retained_task_id})
-            }
+            // The snapshot's stage is where creation stopped; a host failure
+            // after the worker finished is in start_lead.
+            Err(error) => json!({
+                "operation_id": id, "state": "failed", "error": format!("{error:#}"),
+                "git_error": app_core::GitCommandError::text(&error),
+                "retained_task_id": retained_task_id, "progress": snapshot,
+            }),
         };
         creation.response = Some(response.clone());
         self.creation = Some(creation);

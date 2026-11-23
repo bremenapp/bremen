@@ -1335,12 +1335,28 @@ export type CreatedTaskReply = Infer<typeof CreatedTaskReply>;
 // notification is a reason to poll, not a result. progress.task_id may name a
 // saved task that cannot be opened until ready. preparing, creating and stopping
 // are active.
+// progress.stage, sent while active and on failure: prepare (branch, fetch and
+// worktree registration), checkout (writing the files), then start_lead (files
+// ready; the host starts the Lead). A plain-folder or chat creation stays in
+// prepare. phase is the older name for the same step. progress.percent is set
+// only in checkout, once Git reports it, and only rises; a checkout that ends
+// within Git's progress delay of about two seconds never gets one.
+// On failed, progress.stage names the step that failed and git_error holds
+// Git's own message when a Git command failed; error is the full text.
+// A Lead that fails to start after its task was saved arrives as ready with
+// result.run_error.
 export const TaskCreation = obj({
   operation_id: str,
   state: str,
-  progress: optional(obj({ phase: lit("preparing", "checking_out", "ready"), task_id: optional(int) })),
+  progress: optional(obj({
+    phase: lit("preparing", "checking_out", "ready"),
+    stage: lit("prepare", "checkout", "start_lead"),
+    percent: nullable(int),
+    task_id: optional(int),
+  })),
   result: optional(CreatedTaskReply),
   error: optional(str),
+  git_error: optional(str),
   retained_task_id: optional(int),
 });
 export type TaskCreation = Infer<typeof TaskCreation>;

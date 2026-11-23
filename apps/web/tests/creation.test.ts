@@ -4,8 +4,9 @@ import { test } from "node:test";
 import { home, sleep, task, waitFor } from "./support/shell";
 import { Scope, every, hidden, opened, quiet, setup, shutdownStatus, taskView, pane } from "./support/app";
 
+const stages: Record<string, string> = { preparing: "prepare", checking_out: "checkout", ready: "start_lead" };
 const creation = (id: string, state: string, extra: Record<string, unknown> = {}, phase = "preparing") =>
-  ({ operation_id: id, state, progress: { phase, task_id: 9 }, ...extra });
+  ({ operation_id: id, state, progress: { phase, stage: stages[phase], percent: null, task_id: 9 }, ...extra });
 
 test("a new task is created in the background and opens only when it is ready", async () => {
   const host = quiet(setup());

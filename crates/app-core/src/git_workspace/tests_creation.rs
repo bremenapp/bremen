@@ -1,5 +1,7 @@
 use super::*;
+use crate::git_workspace::creation::{capture_checkout, checkout_progress};
 use crate::git_workspace::workspace::copy_included_files;
+use crate::git_workspace::{GitCommandError, GitCreationStage};
 use crate::TaskState;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -733,4 +735,168 @@ fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_
     );
     assert_eq!(p.store.workflow(task.id)?.unwrap().pull_requests.len(), 1);
     Ok(())
+}
+
+#[test]
+fn checkout_progress_reads_only_git_percentages() {
+    assert_eq!(
+        checkout_progress(b"Updating files:  42% (42/100)\r"),
+        Some(42)
+    );
+    assert_eq!(
+        checkout_progress(b"Updating files: 100% (9/9), done.\n"),
+        Some(100)
+    );
+    assert_eq!(checkout_progress(b"Updating files:   0% (0/9)"), Some(0));
+    assert_eq!(checkout_progress(b"Updating files: 250% (1/1)"), Some(100));
+    for line in [
+        &b"Updating files: 1000% (1/1)"[..],
+        b"Updating files: %",
+        b"Updating files: 42 (42/100)",
+        b"error: unable to read 42%",
+        b"",
+        b"\xff\xfe",
+    ] {
+        assert_eq!(checkout_progress(line), None, "{line:?}");
+    }
+}
+
+static CHECKOUT_PERCENTS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+static CHECKOUT_PERCENT_CONTROL: std::sync::Mutex<Option<GitCreationControl>> =
+    std::sync::Mutex::new(None);
+#[test]
+fn checkout_capture_reports_percentages_and_keeps_only_git_text() {
+    fn notify() {
+        let control = CHECKOUT_PERCENT_CONTROL.lock().unwrap().clone();
+        if let Some(percent) = control.and_then(|c| c.snapshot().percent) {
+            CHECKOUT_PERCENTS.lock().unwrap().push(percent);
+        }
+    }
+    let control = GitCreationControl::new(notify);
+    *CHECKOUT_PERCENT_CONTROL.lock().unwrap() = Some(control.clone());
+    // Only a checkout reports a percentage.
+    let early = capture_checkout(&b"Updating files:  5% (1/20)\r"[..], 1024, &control).unwrap();
+    assert!(early.bytes.is_empty());
+    assert_eq!(control.snapshot().percent, None);
+    control.phase(GitCreationPhase::CheckingOut).unwrap();
+    let stream = [
+        &b"Updating files:  1"[..],
+        b"0% (1/10)\rUpdating files:  20% (2/10)\rUpdating files:  10% (1/10)\r",
+        b"error: unable to read 0123 (tracked.txt)\r\n",
+        &[b'x'; 300],
+        b"\nUpdating files: 100% (10/10), done.\nfatal: stop\n",
+    ];
+    // A reader that hands out one fragment per read, splitting lines.
+    struct Fragments<'a>(std::slice::Iter<'a, &'a [u8]>);
+    impl std::io::Read for Fragments<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let Some(next) = self.0.next() else {
+                return Ok(0);
+            };
+            buffer[..next.len()].copy_from_slice(next);
+            Ok(next.len())
+        }
+    }
+    let captured = capture_checkout(Fragments(stream.iter()), 64, &control).unwrap();
+    assert_eq!(*CHECKOUT_PERCENTS.lock().unwrap(), [10, 20, 100]);
+    assert_eq!(control.snapshot().percent, Some(100));
+    assert_eq!(
+        captured.total,
+        stream.iter().map(|s| s.len() as u64).sum::<u64>()
+    );
+    // Bounded, and without progress lines.
+    assert_eq!(captured.bytes.len(), 64);
+    assert!(captured
+        .bytes
+        .starts_with(b"error: unable to read 0123 (tracked.txt)\r\n"));
+    assert!(!String::from_utf8_lossy(&captured.bytes).contains("Updating"));
+    // A new phase starts without a percentage.
+    control.phase(GitCreationPhase::Ready).unwrap();
+    assert_eq!(control.snapshot().percent, None);
+    assert_eq!(control.snapshot().stage, GitCreationStage::StartLead);
+    *CHECKOUT_PERCENT_CONTROL.lock().unwrap() = None;
+}
+
+type Observed = (GitCreationStage, Option<u8>);
+static STAGES: std::sync::Mutex<(Option<GitCreationControl>, Vec<Observed>)> =
+    std::sync::Mutex::new((None, Vec::new()));
+#[test]
+fn creation_reports_each_stage_and_a_rising_checkout_percent() {
+    let mut p = Project::new();
+    for i in 0..200 {
+        fs::write(p.source.join(format!("file-{i}.txt")), format!("{i}\n")).unwrap();
+    }
+    p.git(&["add", "."]);
+    p.git(&["commit", "--quiet", "-m", "many"]);
+    let start = start(&p, "");
+    fn notify() {
+        let mut stages = STAGES.lock().unwrap();
+        if let Some(control) = stages.0.clone() {
+            let snapshot = control.snapshot();
+            let observed = (snapshot.stage, snapshot.percent);
+            if stages.1.last() != Some(&observed) {
+                stages.1.push(observed);
+            }
+        }
+    }
+    let control = GitCreationControl::new(notify);
+    STAGES.lock().unwrap().0 = Some(control.clone());
+    let initial = control.snapshot();
+    assert_eq!(
+        (initial.stage, initial.percent),
+        (GitCreationStage::Prepare, None)
+    );
+    create(&mut p, &start, &control).unwrap();
+    let observed = std::mem::take(&mut *STAGES.lock().unwrap()).1;
+    let stages: Vec<_> =
+        observed
+            .iter()
+            .map(|(stage, _)| *stage)
+            .fold(Vec::new(), |mut stages, stage| {
+                if stages.last() != Some(&stage) {
+                    stages.push(stage);
+                }
+                stages
+            });
+    assert_eq!(
+        stages,
+        [
+            GitCreationStage::Prepare,
+            GitCreationStage::Checkout,
+            GitCreationStage::StartLead
+        ],
+        "{observed:?}"
+    );
+    let percents: Vec<u8> = observed
+        .iter()
+        .filter(|(stage, _)| *stage == GitCreationStage::Checkout)
+        .filter_map(|(_, percent)| *percent)
+        .collect();
+    assert!(percents.windows(2).all(|w| w[0] < w[1]), "{percents:?}");
+    assert_eq!(percents.last(), Some(&100), "{observed:?}");
+    assert_eq!(control.snapshot().percent, None);
+}
+
+#[test]
+fn a_failed_checkout_keeps_its_stage_and_git_text() {
+    let mut p = Project::new();
+    let blob = String::from_utf8(p.git(&["rev-parse", "HEAD:tracked.txt"])).unwrap();
+    let blob = blob.trim();
+    fs::remove_file(
+        p.source
+            .join(".git/objects")
+            .join(&blob[..2])
+            .join(&blob[2..]),
+    )
+    .unwrap();
+    let start = start(&p, "");
+    let control = control();
+    let error = create(&mut p, &start, &control).unwrap_err();
+    assert_eq!(control.snapshot().stage, GitCreationStage::Checkout);
+    let text = GitCommandError::text(&error).expect("Git's error text");
+    assert!(text.contains(blob), "{text}");
+    assert!(!text.contains("Updating files"), "{text}");
+    assert!(format!("{error:#}").contains(text));
+    let task = control.snapshot().task_id.unwrap();
+    p.store.trash_task(task).unwrap();
 }
