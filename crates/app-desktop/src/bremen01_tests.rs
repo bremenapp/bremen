@@ -737,10 +737,10 @@ fn overloaded_lead_turn_shows_its_retry_then_runs_in_the_same_attempt() -> Resul
     let (p, mut host) = fixture()?;
     fs::write(p.root.path().join("codex/overload"), b"1")?;
     run(&mut host)?;
-    let waiting = wait(&host, |s| s.overload_retry_at_ms.is_some())?;
+    let waiting = wait(&host, |s| s.request_retry.is_some())?;
     assert!(waiting.running);
     let done = wait(&host, |s| !s.running)?;
-    assert!(done.overload_retry_at_ms.is_none());
+    assert!(done.request_retry.is_none());
     assert_eq!(
         fs::read_to_string(p.root.path().join("codex/account-turns"))?
             .lines()

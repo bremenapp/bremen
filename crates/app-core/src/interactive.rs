@@ -24,6 +24,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self};
 mod task_controller;
 pub use task_controller::{
-    Action, ElicitationDecision, Prompt, RuntimeConfig, Snapshot, TaskController,
+    Action, ElicitationDecision, Prompt, RequestRetry, RuntimeConfig, Snapshot, TaskController,
 };
 use task_controller::{Execution, InteractiveHost, RuntimeSettings, Shared, State};

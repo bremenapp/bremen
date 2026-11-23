@@ -96,6 +96,13 @@ impl Prompt {
     }
 }
 
+/// A failed model request that the provider's attempt sends again at `at_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct RequestRetry {
+    pub provider: crate::providers::Provider,
+    pub at_ms: i64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
     pub session: String,
@@ -104,9 +111,8 @@ pub struct Snapshot {
     pub running: bool,
     pub retrying_connection: bool,
     pub connection_retry_at_ms: Option<i64>,
-    /// The earliest time a run sends a turn again that Codex rejected as
-    /// overloaded.
-    pub overload_retry_at_ms: Option<i64>,
+    /// The earliest wait of a run before it sends a failed model request again.
+    pub request_retry: Option<RequestRetry>,
     pub cancelling: bool,
     pub recovering: bool,
     pub recovery: Option<ProcessOwner>,
@@ -346,8 +352,8 @@ pub(super) struct State {
     pub(super) waiting_until: Option<i64>,
     pub(super) retrying_connection: bool,
     pub(super) connection_retry_at_ms: Option<i64>,
-    /// Overload resend times by attempt.
-    pub(super) overload_retries: std::collections::BTreeMap<i64, i64>,
+    /// Request retry waits by attempt.
+    pub(super) request_retries: std::collections::BTreeMap<i64, RequestRetry>,
     pub(super) reset_ms: Option<i64>,
 }
 impl State {
@@ -465,7 +471,11 @@ impl TaskController {
             running: state.running,
             retrying_connection: state.retrying_connection,
             connection_retry_at_ms: state.connection_retry_at_ms,
-            overload_retry_at_ms: state.overload_retries.values().min().copied(),
+            request_retry: state
+                .request_retries
+                .values()
+                .min_by_key(|retry| retry.at_ms)
+                .copied(),
             running_roles: if roles_working {
                 store.running_roles(self.task_id)?
             } else {
@@ -1177,7 +1187,7 @@ impl TaskController {
                         }
                     }
                     state.running = false;
-                    state.overload_retries.clear();
+                    state.request_retries.clear();
                     state.waiting_until = None;
                     state.reset_ms = None;
                     state.pending = None;
@@ -1590,18 +1600,28 @@ impl InteractiveHost {
 }
 impl flow::Host for InteractiveHost {
     fn activity(&mut self, activity: flow::Activity<'_>) {
-        let (attempt, at_ms) = match activity {
-            flow::Activity::Provider { attempt, event } => match event.view() {
-                crate::providers::EventView::OverloadRetry { at_ms } => (attempt.id, at_ms),
-                _ => return,
-            },
+        use crate::providers::{EventView, Provider, ProviderEvent};
+        let (attempt, retry) = match activity {
+            flow::Activity::Provider { attempt, event } => {
+                let EventView::RequestRetry { at_ms } = event.view() else {
+                    return;
+                };
+                let provider = match event {
+                    ProviderEvent::Codex(_) => Provider::Codex,
+                    ProviderEvent::Claude(_) => Provider::Claude,
+                };
+                (
+                    attempt.id,
+                    at_ms.map(|at_ms| RequestRetry { provider, at_ms }),
+                )
+            }
             flow::Activity::Stopped { attempt, .. } => (attempt.id, None),
             _ => return,
         };
         let mut state = self.shared.lock();
-        let changed = match at_ms {
-            Some(at) => state.overload_retries.insert(attempt, at) != Some(at),
-            None => state.overload_retries.remove(&attempt).is_some(),
+        let changed = match retry {
+            Some(retry) => state.request_retries.insert(attempt, retry) != Some(retry),
+            None => state.request_retries.remove(&attempt).is_some(),
         };
         if changed {
             state.changed();
