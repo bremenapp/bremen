@@ -137,6 +137,28 @@ fn an_import_sends_only_commits_no_earlier_import_brought() -> Result<()> {
 }
 
 #[test]
+fn an_import_skipped_for_a_busy_lock_runs_once_it_frees() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let tip = role_commit(&p, &task, "change");
+    let held = foreign_lock(&p.store);
+    p.store.try_import_task_objects(task.id);
+    // A second finished command shares the waiting import.
+    p.store.try_import_task_objects(task.id);
+    assert!(!shared_has(&p, &tip));
+    drop(held);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !shared_has(&p, &tip) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no import after the lock freed"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+#[test]
 fn an_object_stored_under_another_name_never_enters_the_repository() -> Result<()> {
     let mut p = Project::new();
     let task = p.create();

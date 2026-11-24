@@ -19,6 +19,8 @@ use std::fs;
 use std::io::{ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Object checks that `index-pack --strict` would fail on and that a plain
 /// fetch accepts: malformed dates, names and emails in an author or
@@ -295,16 +297,88 @@ impl Store {
         }
     }
 
-    /// `import_task_objects` where a later import can catch up: a busy lock
-    /// is skipped and a failure is only recorded.
+    /// `import_task_objects` without blocking the caller: a busy lock moves
+    /// the import to a thread that waits for it, and a failure is only
+    /// recorded.
     pub(crate) fn try_import_task_objects(&self, task_id: i64) {
-        if let Err(error) = self.import_task_objects(task_id) {
-            if error.downcast_ref::<GitWorkspaceBusy>().is_none() {
-                crate::diagnostic!(
-                    "git",
-                    "task {task_id}: could not import the task's Git objects: {error:#}"
-                );
-            }
+        match self.import_task_objects(task_id) {
+            Err(error) if error.is::<GitWorkspaceBusy>() => self.import_when_free(task_id),
+            Err(error) => crate::diagnostic!(
+                "git",
+                "task {task_id}: could not import the task's Git objects: {error:#}"
+            ),
+            Ok(()) => {}
         }
+    }
+
+    /// Import on a thread once the Git lock frees, so the repository's own
+    /// Git does not miss the task's commits until the next command or run.
+    /// One thread per task waits. It stops counting as waiting when it takes
+    /// the lock, so a command that finishes later starts another.
+    fn import_when_free(&self, task_id: i64) {
+        if !waiting(|tasks| tasks.insert(task_id)) {
+            return;
+        }
+        crate::diagnostic!(
+            "git",
+            "task {task_id}: the Git lock is busy; the task's Git objects are imported once it frees"
+        );
+        let database = self.path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("git-import".into())
+            .spawn(move || {
+                if let Err(error) = import_after_wait(&database, task_id) {
+                    crate::diagnostic!(
+                        "git",
+                        "task {task_id}: could not import the task's Git objects: {error:#}"
+                    );
+                }
+            });
+        if let Err(error) = spawned {
+            waiting(|tasks| tasks.remove(&task_id));
+            crate::diagnostic!(
+                "git",
+                "task {task_id}: could not start the task's Git object import: {error}"
+            );
+        }
+    }
+}
+
+/// Tasks whose import waits for the Git lock on a thread.
+static WAITING: Mutex<BTreeSet<i64>> = Mutex::new(BTreeSet::new());
+
+fn waiting(change: impl FnOnce(&mut BTreeSet<i64>) -> bool) -> bool {
+    change(
+        &mut WAITING
+            .lock()
+            .expect("waiting imports are only inserted and removed"),
+    )
+}
+
+/// Product decision: a deferred import waits this long for the Git lock, so
+/// a long diff or snapshot of another task delays it but a lock held by a
+/// stuck process does not keep a thread forever.
+const IMPORT_WAIT: Duration = Duration::from_secs(10 * 60);
+const IMPORT_RETRY: Duration = Duration::from_secs(1);
+
+fn import_after_wait(database: &Path, task_id: i64) -> Result<()> {
+    let deadline = Instant::now() + IMPORT_WAIT;
+    let lock = loop {
+        // Waits for this host's threads; another process refuses at once.
+        match Lock::at_waiting(&database.with_extension("git-lock")) {
+            Err(error) if error.is::<GitWorkspaceBusy>() && Instant::now() < deadline => {
+                std::thread::sleep(IMPORT_RETRY);
+            }
+            lock => break lock,
+        }
+    };
+    waiting(|tasks| tasks.remove(&task_id));
+    let lock = lock?;
+    // Read under the lock: removal may have retired the worktree meanwhile.
+    let db = rusqlite::Connection::open(database)?;
+    db.busy_timeout(Duration::from_secs(3))?;
+    match load(&db, task_id)? {
+        Some(workspace) => import(&lock, &workspace),
+        None => Ok(()),
     }
 }
