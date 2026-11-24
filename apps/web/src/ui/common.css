@@ -165,6 +165,10 @@
 .copy-button:hover, .line-icon:hover, .line-icon:focus-visible { color: var(--ink); }
 .copy-host { position: relative; }
 .copy-button.corner { position: absolute; top: 4px; right: 4px; background: var(--paper); border-radius: var(--radius-s); }
+/* A terminal command with its copy mark, as a Mark Line's fix. */
+.copy-button.command-copy { width: auto; height: 22px; padding: 0 6px; display: inline-flex; gap: 6px; border-radius: var(--radius-s);
+  background: var(--soft); color: var(--quiet); }
+.command-copy code { font: 12px var(--mono); color: var(--ink); }
 .copy-button.reveal { opacity: 0; transition: opacity var(--quick); }
 .copy-host:hover .copy-button.reveal, .copy-host:focus-within .copy-button.reveal { opacity: 1; }
 

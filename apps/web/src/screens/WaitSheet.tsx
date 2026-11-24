@@ -541,7 +541,8 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
             <span class="proposal-side">
               {editing ? (
                 <ModelChooser capabilities={capabilities} model={row.model} effort={row.effort} label={`Model for ${row.name}`}
-                  choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })} />
+                  choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })}
+                  problem={model.accountProblemTitle} />
               ) : <ModelName model={row.model} />}
               {levels.length > 1 ? (
                 <EffortControl compact label={`Effort for ${row.name}`} levels={levels} model={row.model} value={effortLevel(row.effort)}

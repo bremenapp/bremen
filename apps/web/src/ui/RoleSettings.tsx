@@ -22,13 +22,14 @@ export function effortLevelsFor(capabilities: readonly ModelCapability[], model:
 }
 
 // Picking a model keeps the effort when the new model supports it.
-export function ModelChooser({ capabilities, model, effort, label, choose }: {
+export function ModelChooser({ capabilities, model, effort, label, choose, problem }: {
   capabilities: readonly ModelCapability[]; model: ModelIdentity | null; effort: Effort | null | undefined;
   label: string; choose: (model: ModelIdentity, effort: Effort | null) => void;
+  problem?: (provider: string, account: string) => string | null;
 }) {
   return (
     <Chooser width={260} filterPrompt="Filter models" tactile="ghost" label={label}
-      sections={() => modelSections(capabilities, model, (chosen) => choose(chosen.model, effortForModel(chosen, effort)))}>
+      sections={() => modelSections(capabilities, model, (chosen) => choose(chosen.model, effortForModel(chosen, effort)), problem)}>
       <span class="model-choice">
         <ModelName model={model} />
         <span class="quiet"><Icon name="chevronDown" size={8} /></span>

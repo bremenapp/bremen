@@ -18,7 +18,7 @@ import type {
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { basename, observedAt, usageFresh } from "./format";
-import { rowTitle } from "./text";
+import { connectionProblemTitle, rowTitle } from "./text";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
@@ -456,6 +456,21 @@ export class AppModel {
   accounts(provider: string): ClientConfiguration[] {
     return (this.s.home?.clients ?? []).filter((c) => providers.usage(c.provider) === provider && c.account != null);
   }
+  // What keeps a usage provider's account (anthropic, openai) from running now:
+  // its saved client, the problem and the short name the sidebar and model
+  // choosers show. null while it works.
+  accountProblem(usageProvider: string, account: string): { client: ClientConfiguration; problem: ConnectionProblem; title: string } | null {
+    const state = this.s;
+    const client = state.home?.clients.find((c) => providers.usage(c.provider) === usageProvider && c.account === account);
+    if (!client) return null;
+    const problem = connectionProblem(state, client.provider, client);
+    if (!problem) return null;
+    const cli = providers.info(client.provider)?.cli_name ?? providers.name(usageProvider);
+    return { client, problem, title: connectionProblemTitle(problem.failure, cli) };
+  }
+  // That short name alone, for a model chooser's greyed rows.
+  readonly accountProblemTitle = (usageProvider: string, account: string): string | null =>
+    this.accountProblem(usageProvider, account)?.title ?? null;
   // The name a user gave an account; the CLI's own login has none.
   accountLabel(provider: string, account: string): string {
     return this.s.home?.clients.find((c) => providers.usage(c.provider) === provider && c.account === account)?.label ?? "Default";
