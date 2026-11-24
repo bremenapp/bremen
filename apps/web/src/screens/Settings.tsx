@@ -5,13 +5,13 @@ import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
 import { type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
-import { CONNECTION_STAGE, connectionProblemTitle, rowTitle } from "../app/text";
+import { connectionProblemTitle, rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { CLIConnectionProgress, ClientConfiguration, TrashReply } from "../native/types";
-import { Button, CopyButton, Icon, IconAction, ProviderMark, Spinner } from "../ui/common";
+import { Button, CopyButton, Icon, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
-import { ConnectionProblemLine } from "../ui/ConnectionProblemLine";
+import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
 import { MarkLine } from "../ui/MarkLine";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
@@ -113,8 +113,6 @@ function AccountLine({ model, provider, client, many, running }: {
   model: AppModel; provider: string; client: ClientConfiguration | null; many: boolean; running: CLIConnectionProgress | null;
 }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
-  const [cancelling, setCancelling] = useState(false);
-  useEffect(() => { if (!running) setCancelling(false); }, [running === null]);
   const usageID = providers.usage(provider);
   const info = providers.info(provider);
   // The CLI's own name, as the failure under it and the task rows say it.
@@ -133,13 +131,7 @@ function AccountLine({ model, provider, client, many, running }: {
   const check = () => model.beginConnection(provider, client?.account ?? undefined);
   let end;
   if (running) {
-    end = (
-      <>
-        <Spinner size={11} />
-        <span class="account-state">{cancelling ? "Cancelling" : CONNECTION_STAGE[running.stage] ?? "Connecting"}</span>
-        <IconAction icon="xmark" title="Cancel" disabled={cancelling} onClick={() => { setCancelling(true); model.cancelConnection(provider); }} />
-      </>
-    );
+    end = <ConnectionRunning model={model} check={running} />;
   } else if (client === null) {
     end = <Button tactile="ghost" class="settings-action" disabled={s.busy} onClick={check}>Connect</Button>;
   } else {

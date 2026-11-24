@@ -32,7 +32,7 @@ export function App({ model }: { model: AppModel }) {
     content = <TeamsScreen model={model} />;
   } else if (screen === "newTask" || selected === null) {
     place = "newTask";
-    content = <NewTaskScreen model={model} connect={() => model.setScreen("settings")} />;
+    content = <NewTaskScreen model={model} />;
   } else {
     content = <TaskPanes model={model} />;
   }
@@ -66,7 +66,7 @@ function FloatingNewTask({ model }: { model: AppModel }) {
     }}>
       <div class="modal-backdrop float-backdrop" onMouseDown={() => model.closeNewTask()} />
       <Caught title="Couldn't show this screen">
-        <NewTaskScreen model={model} connect={() => model.setScreen("settings")} floating />
+        <NewTaskScreen model={model} floating />
       </Caught>
     </div>
   );

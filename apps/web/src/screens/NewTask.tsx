@@ -1,13 +1,15 @@
 // New task: the goal, who works and where it works. Who and where are
 // independent: Auto, a saved team or one saved role, with or without a folder.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { AppModel, AUTO, creationActive, type AppState } from "../app/model";
+import { AppModel, AUTO, checkForAccount, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
 import { counted } from "../app/format";
-import { useStore } from "../app/store";
+import { useStore, useStoreKeys } from "../app/store";
+import { connectionProblemTitle } from "../app/text";
+import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
 import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation } from "../native/types";
 import { showDialog } from "../ui/Modal";
 import { Chooser, folderChoice, type ChoiceSection } from "../ui/Chooser";
-import { Button, CopyButton, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
+import { Button, CopyButton, Glyph, Icon, IconAction, ProviderMark, SendButton, Spinner } from "../ui/common";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip, TeamTile } from "../ui/Who";
 import { ProductMark } from "../ui/ProductMark";
@@ -22,7 +24,7 @@ function sendable(state: AppState): boolean {
 }
 
 // floating: the composer alone, without the mark and question, over the task on screen.
-export function NewTaskScreen({ model, connect, floating = false }: { model: AppModel; connect: () => void; floating?: boolean }) {
+export function NewTaskScreen({ model, floating = false }: { model: AppModel; floating?: boolean }) {
   const s = useStore(model.store, (state) => state);
   const field = useRef<HTMLTextAreaElement>(null);
   const send = () => { if (sendable(model.store.state)) model.createTask(() => {}); };
@@ -188,8 +190,8 @@ export function NewTaskScreen({ model, connect, floating = false }: { model: App
               </div>
             </div>
           )}
-          {s.home?.clients.length === 0 ? (
-            <Button tactile="ghost" class="connect-hint" onClick={connect}>Connect Claude or Codex</Button>
+          {s.home && !hasWorkingAccount(s.home) ? (
+            <ConnectLines model={model} />
           ) : s.project !== "" && s.projectInfo?.setup ? (
             <FolderSetup model={model} path={s.project} setup={s.projectInfo.setup} busy={s.busy} />
           ) : s.project !== "" && !s.creation && uncommitted > 0 ? (
@@ -197,6 +199,39 @@ export function NewTaskScreen({ model, connect, floating = false }: { model: App
           ) : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+// The CLIs Settings lists, in its order.
+const CLIS = ["claude", "codex"];
+
+// Product decision: until one account works, New task lists each CLI under
+// the box with the one thing it needs: Connect, its check under way, or its
+// problem with the fix to copy. A first run starts here without a trip to
+// Settings, which stays the place for accounts.
+function ConnectLines({ model }: { model: AppModel }) {
+  const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
+  const infos = CLIS.flatMap((provider) => s.home?.connections?.find((c) => c.provider === provider) ?? []);
+  return (
+    <div class="connect-lines">
+      {infos.map((info) => {
+        const client = s.home?.clients.find((c) => c.provider === info.provider) ?? null;
+        const check = checkForAccount(connectionCheck(s.home, info.provider), client);
+        const problem = connectionProblem(s, info.provider, client);
+        const connect = () => model.beginConnection(info.provider, client?.account ?? undefined);
+        return (
+          <div key={info.provider} class="connect-line">
+            <ProviderMark provider={info.usage_provider} size={7} />
+            <span class="connect-name">{info.cli_name}</span>
+            {check && connectionRunning(check) ? <ConnectionRunning model={model} check={check} /> : problem ? (
+              <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={connect} disabled={s.busy} />
+            ) : (
+              <Button tactile="ghost" class="settings-action" disabled={s.busy} onClick={connect}>Connect</Button>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

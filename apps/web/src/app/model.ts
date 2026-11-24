@@ -1447,6 +1447,10 @@ export function connectionRunning(connection: CLIConnectionProgress | null | und
 export function connectionCheck(home: HomeReply | null, provider: string): CLIConnectionProgress | null {
   return home?.connection_checks?.find((check) => check.provider === provider) ?? null;
 }
+// Some saved account is signed in and passed its last check.
+export function hasWorkingAccount(home: HomeReply): boolean {
+  return home.clients.some((c) => c.account != null && !c.connection_error);
+}
 // The provider's check, when it is about this account: one with no account
 // yet, or for no account in particular, covers every line.
 export function checkForAccount(check: CLIConnectionProgress | null, client: ClientConfiguration | null): CLIConnectionProgress | null {
