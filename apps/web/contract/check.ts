@@ -148,5 +148,7 @@ const built = [
   requests.terminalResize(taskID, running.session, terminal.id, 100, 30),
   requests.terminalRestart(taskID, running.session, terminal.id, 80, 24),
   requests.terminalClose(taskID, running.session, terminal.id),
+  requests.relocateProject("/tmp/offline-contract", "/tmp/offline-contract-moved"),
+  requests.removeProject("/tmp/offline-contract"),
 ];
 process.stdout.write(JSON.stringify(built.map((r) => r.body)));

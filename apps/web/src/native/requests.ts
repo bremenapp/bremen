@@ -115,6 +115,14 @@ export const requests = {
   // Saves extension inheritance for newly created tasks and returns fresh Home.
   // Existing task snapshots and running executions keep their original value.
   setTaskExtensions: (enabled: boolean) => request("set_task_extensions", HomeReply, { enabled }),
+  // Points a saved project at the folder it moved to, which must exist. Its
+  // place in projects, its preferences (unless `to` has its own) and the New
+  // task default follow. Tasks keep the old folder and its preferences.
+  relocateProject: (project: string, to: string) =>
+    request("relocate_project", HomeReply, { project, to }),
+  // Takes a project out of projects and clears it as the New task default.
+  // Its preferences and tasks stay.
+  removeProject: (project: string) => request("remove_project", HomeReply, { project }),
   storage: () => request("storage", StorageStatus),
   openTask: (taskID: number) => request("open_task", TaskViewReply, { task_id: taskID }),
   prepareTask: (taskID: number) => request("prepare_task", TaskViewReply, { task_id: taskID }),

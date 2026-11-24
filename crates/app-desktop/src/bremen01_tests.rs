@@ -471,7 +471,7 @@ fn native_contract_matches_the_page() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 23);
+    assert_eq!(requests.len(), 25);
     assert!(!requests.iter().any(Request::only_in_tests));
     assert!(matches!(
         &requests[17],
@@ -498,6 +498,10 @@ fn native_contract_matches_the_page() -> Result<()> {
     ));
     assert!(matches!(&requests[21], Request::TerminalRestart { .. }));
     assert!(matches!(&requests[22], Request::TerminalClose { .. }));
+    assert!(
+        matches!(&requests[23], Request::RelocateProject { project, to } if project.as_os_str() == "/tmp/offline-contract" && to.as_os_str() == "/tmp/offline-contract-moved")
+    );
+    assert!(matches!(&requests[24], Request::RemoveProject { .. }));
     assert!(
         matches!(&requests[16], Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
     );

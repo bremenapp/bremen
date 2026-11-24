@@ -71,6 +71,7 @@ export function home(extra: Record<string, unknown> = {}): Record<string, unknow
     catalog: [],
     projects: [],
     project_preferences: {},
+    folder_missing: [],
     policy: { revision: "1", models: [], windows: [] },
     storage: { error: null },
     ...extra,
