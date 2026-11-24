@@ -1,11 +1,12 @@
 //! A managed task's own Git object store, `objects` in its worktree's Git
 //! folder. A writing role's Git commands add objects there and only read the
 //! repository's shared store, so a role cannot delete or replace the user's
-//! history. Bremen imports the task's commits into the shared store with
-//! `index-pack --strict`, which names every object by its content and refuses
-//! a pack that links to an object neither it nor the repository has. No object
-//! file is copied by name. Until the import, the repository's own Git sees the
-//! task branch as a missing object.
+//! history. Bremen imports the task's commits, and the task's objects that
+//! shared references such as the stash or a tag name, into the shared store
+//! with `index-pack --strict`, which names every object by its content and
+//! refuses a pack that links to an object neither it nor the repository has.
+//! No object file is copied by name. Until the import, the repository's own
+//! Git sees the task branch and those references as missing objects.
 use super::workspace::{
     admin_file, alternate_path, args, connection, git_in, git_io, input_file, load, oid,
     GitContext, GitFiles, GitWorkspaceBusy, Lock, METADATA_LIMIT,
@@ -117,16 +118,10 @@ fn lines<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
     text
 }
 
-fn names(bytes: &[u8]) -> BTreeSet<String> {
-    bytes
-        .split(|b| *b == b'\n')
-        .filter_map(|line| oid(line).ok())
-        .collect()
-}
-
-/// Import the commits the task's branch, its remote-tracking branches, a
-/// detached HEAD and their reflogs name into the repository's shared store.
-/// Nothing is written when the repository already has them all.
+/// Import into the repository's shared store the commits the task's branch,
+/// its remote-tracking branches, a detached HEAD and their reflogs name, and
+/// the task's objects any other reference, its reflog or the stash's reflog
+/// names. Nothing is written when the repository already has them all.
 pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     let Some(worktree) = workspace.worktree.as_ref().filter(|_| !workspace.retired) else {
         return Ok(());
@@ -153,28 +148,42 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     });
     let branch = format!("refs/heads/{}", worktree.branch);
     let suffix = format!("/{}", worktree.branch);
+    // Every reference the task sees. Its Git may also move shared references
+    // other than the task branch, such as the stash, a tag or a fetched
+    // remote-tracking branch, to objects only the task's store has. A
+    // reference whose object neither store has, such as another task's
+    // unimported branch, is dropped below with the other unknown names.
     let listed = query(
         lock,
         &worktree.git_directory,
         task_view,
-        &[
-            "for-each-ref",
-            "--format=%(objectname) %(refname)",
-            &branch,
-            "refs/remotes/",
-        ],
+        &["for-each-ref", "--format=%(objectname) %(refname)"],
         None,
     )?;
-    let mut tips = BTreeSet::new();
-    let mut logs = vec![worktree.git_directory.join("logs/HEAD")];
+    let mut references = Vec::new();
     for line in String::from_utf8_lossy(&listed).lines() {
-        let Some((name, reference)) = line.split_once(' ') else {
-            continue;
-        };
-        if reference == branch
-            || (reference.starts_with("refs/remotes/") && reference.ends_with(&suffix))
+        // A reference Git cannot resolve names no object to import.
+        if let Some((Ok(name), reference)) = line
+            .split_once(' ')
+            .map(|(name, reference)| (oid(name.as_bytes()), reference))
         {
-            tips.insert(oid(name.as_bytes())?);
+            references.push((name, reference.to_owned()));
+        }
+    }
+    let named: BTreeSet<_> = references.iter().map(|(name, _)| name.clone()).collect();
+    let absent = missing(lock, common, None, &named)?;
+    let mut tips = BTreeSet::new();
+    let mut logs = vec![
+        worktree.git_directory.join("logs/HEAD"),
+        common.join("logs/refs/stash"),
+    ];
+    for (name, reference) in &references {
+        let task_branch = *reference == branch
+            || (reference.starts_with("refs/remotes/") && reference.ends_with(&suffix));
+        if task_branch {
+            tips.insert(name.clone());
+        }
+        if task_branch || absent.contains(name) {
             logs.push(common.join("logs").join(reference));
         }
     }
@@ -188,7 +197,7 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     // Commits a reset or rebase left behind stay in these reflogs, which the
     // repository's own Git checks. The role writes them, so a name in them
     // counts only when the task's store has it.
-    let mut wanted = tips.clone();
+    let mut wanted: BTreeSet<_> = tips.union(&absent).cloned().collect();
     for log in &logs {
         let Ok(bytes) = admin_file(log, METADATA_LIMIT) else {
             continue;
@@ -216,20 +225,12 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     if wanted.is_empty() {
         return Ok(());
     }
-    // Everything reachable from the repository's intact references is already
-    // shared. Another task's unimported branch is not intact here.
-    let others = names(&query(
-        lock,
-        common,
-        None,
-        &["for-each-ref", "--format=%(objectname)"],
-        None,
-    )?);
-    let broken = missing(lock, common, None, &others)?;
+    // Everything reachable from the references the shared store has is
+    // already shared.
     let revisions = format!(
         "{}--not\n{}",
         lines(&wanted),
-        lines(others.difference(&broken))
+        lines(named.difference(&absent))
     );
     // An unnamed file: the role may still write the store folder by path.
     let mut pack = tempfile::tempfile_in(&store)?;

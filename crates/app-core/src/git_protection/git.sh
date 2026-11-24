@@ -37,18 +37,36 @@ done
 # which Git shows only to a terminal. Git does not translate its ref status
 # markers, which Bremen classifies.
 push() {
-    # A dry run or help pushes nothing, so it leaves no result.
+    # A dry run or help pushes nothing, so it leaves no result. A porcelain
+    # push prints its ref status to standard output, which the role reads
+    # unchanged, so it keeps the previous result too.
     for arg in "${args[@]:$((i + 1))}"; do
-        case $arg in -n | --dry-run | -h | --help) exec "$real" "$@" ;; esac
+        case $arg in -n | --dry-run | -h | --help | --porcelain) exec "$real" "$@" ;; esac
     done
     record=$task/bremen-push
     partial=$record.$$ detached=0 no_remote=0 named=0
-    trap '/bin/rm -f "$partial" "$partial.err"' EXIT
+    trap '/bin/rm -f "$partial" "$partial.err" "$partial.fifo"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    { "$real" "$@" 2>&1 1>&3 3>&- | /usr/bin/tee "$partial.err" >&2 3>&-; } 3>&1
-    status=${PIPESTATUS[0]}
+    # A hook or credential helper may leave a child holding Git's error
+    # output, so the shim waits for Git, not for that stream to end. tee reads
+    # a FIFO as a background job, whose PID bash 3.2 reports. Without a FIFO,
+    # Git's error output would go to a plain file, so Git runs unrecorded.
+    /usr/bin/mkfifo -m 600 "$partial.fifo" 2>/dev/null || exec "$real" "$@"
+    /usr/bin/tee "$partial.err" <"$partial.fifo" >&2 &
+    tee=$!
+    "$real" "$@" 2>"$partial.fifo"
+    status=$?
+    # tee writes each read at once and exits within a few checks after Git,
+    # so the first checks do not sleep. While such a child keeps the stream
+    # open, the shim waits up to about a second more for tee to write Git's
+    # last lines, then leaves tee forwarding the child's output to the role.
+    waited=0
+    while [ "$waited" -lt 250 ] && kill -0 "$tee" 2>/dev/null; do
+        [ "$waited" -ge 200 ] && /bin/sleep 0.01
+        waited=$((waited + 1))
+    done
     if [ "$status" -ne 0 ]; then
         # A word after `push` names the remote, then the refspecs. An option's
         # value counts as one too, which errs toward `other`.

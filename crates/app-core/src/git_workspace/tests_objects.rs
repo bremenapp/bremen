@@ -313,3 +313,55 @@ fn the_system_git_called_by_path_writes_the_shared_store() -> Result<()> {
     assert!(shared_has(&p, &commit));
     Ok(())
 }
+
+#[test]
+fn the_import_keeps_shared_references_the_role_moved() -> Result<()> {
+    let mut p = Project::new();
+    let upstream = p.root.path().join("upstream");
+    let upstream = upstream.to_str().unwrap();
+    p.git(&["init", "-q", "-b", "main", upstream]);
+    p.git(&[
+        "-C",
+        upstream,
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "upstream",
+    ]);
+    p.git(&["remote", "add", "origin", upstream]);
+    let task = p.create();
+    let other = p.create();
+    // Two stashes, a tag object and a fetch, all written to the task's store
+    // while they move references the whole repository shares.
+    for text in ["first", "second"] {
+        fs::write(task.workspace.join("tracked.txt"), text)?;
+        role_ok(&p, &task, &["stash", "push", "-q", "-m", text]);
+    }
+    role_ok(&p, &task, &["tag", "-a", "v1", "-m", "tagged"]);
+    role_ok(&p, &task, &["fetch", "-q", "origin"]);
+    // Another task's branch, not yet imported, names an object only its own
+    // store has. It comes after the fetch, whose connectivity check reads
+    // every reference.
+    let other_tip = role_commit(&p, &other, "other");
+    let names: Vec<_> = ["refs/stash", "stash@{1}", "v1", "origin/main"]
+        .iter()
+        .map(|name| role_ok(&p, &task, &["rev-parse", name]))
+        .collect();
+    assert!(names.iter().all(|name| !shared_has(&p, name)));
+    p.store.import_task_objects(task.id)?;
+    assert!(names.iter().all(|name| shared_has(&p, name)));
+    assert!(!shared_has(&p, &other_tip));
+    // The repository keeps them after the task's store is gone.
+    assert!(p.store.retire_git_workspace(task.id)?);
+    assert!(!store(&p, &task).exists());
+    let stashes = String::from_utf8(p.git(&["stash", "list"]))?;
+    assert!(
+        stashes.contains("first") && stashes.contains("second"),
+        "{stashes}"
+    );
+    p.git(&["stash", "show", "-p", "stash@{1}"]);
+    p.git(&["cat-file", "-e", "v1^{tag}"]);
+    p.git(&["log", "-1", "origin/main"]);
+    Ok(())
+}
