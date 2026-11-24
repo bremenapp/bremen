@@ -252,8 +252,9 @@ export function useNow(interval: number, on = true): number {
 // has one. `reveal` shows it only while the pointer is over its `.copy-host`
 // or focus is in it, for text that repeats down a list; `corner` sets it in
 // the host's top right corner over the text.
-export function CopyButton({ text, tip = "Copy", label = tip, reveal = false, corner = false }: {
-  text: () => string; tip?: string; label?: string; reveal?: boolean; corner?: boolean;
+// `children` show before the icon, as a command beside its copy mark; `class` sizes that wider button.
+export function CopyButton({ text, tip = "Copy", label = tip, reveal = false, corner = false, class: extra, children }: {
+  text: () => string; tip?: string; label?: string; reveal?: boolean; corner?: boolean; class?: string; children?: ComponentChildren;
 }) {
   const [done, setDone] = useState(false);
   useEffect(() => {
@@ -262,9 +263,11 @@ export function CopyButton({ text, tip = "Copy", label = tip, reveal = false, co
     return () => clearTimeout(timer);
   }, [done]);
   return (
-    <Button tactile="ghost" class={`copy-button${reveal ? " reveal" : ""}${corner ? " corner" : ""}`} tip={done ? "Copied" : tip} aria-label={label}
+    <Button tactile={children ? "row" : "ghost"} class={`copy-button${reveal ? " reveal" : ""}${corner ? " corner" : ""}${extra ? ` ${extra}` : ""}`}
+      tip={done ? "Copied" : tip} aria-label={label}
       onClick={(event) => { event.stopPropagation(); void native.copy(text()); setDone(true); }}>
-      <Icon name={done ? "checkmark" : "copy"} size={12} />
+      {children}
+      <Icon name={done ? "checkmark" : "copy"} size={children ? 11 : 12} />
     </Button>
   );
 }

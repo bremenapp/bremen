@@ -9,7 +9,7 @@
 .settings-group { border-bottom: 1px solid var(--rule); }
 .settings-group > * { border-top: 1px solid var(--rule); }
 .account-row { height: 42px; display: flex; align-items: center; gap: 10px; }
-/* Product decision: a failed check's reason sits under the name, 24pt in, two lines at most. */
+/* Product decision: a problem's Mark Line sits under the name, 24pt in. */
 .account-failure { margin: -6px 0 0 24px; padding-bottom: 12px; }
 /* Product decision: the account's own switch is its last line, under a rule
    that starts at the account's name, 24pt in. */
@@ -20,6 +20,9 @@
 .account-plan { font-size: 12px; color: var(--fog); }
 .account-check { display: inline-flex; color: var(--quiet); }
 .account-state { font-size: 12px; color: var(--quiet); }
+.copy-button.account-command { width: auto; height: 22px; padding: 0 6px; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--radius-s);
+  background: var(--soft); color: var(--quiet); }
+.account-command code { font: 12px var(--mono); color: var(--ink); }
 .account-disconnect { margin-left: 6px; }
 .settings-action { font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; }
 .settings-quiet-action { font-size: 14px; color: var(--fog); white-space: nowrap; }

@@ -3,12 +3,12 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
-import { type AppModel, connectionCheck, connectionFailure, connectionRunning, providers } from "../app/model";
+import { type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
-import { rowTitle } from "../app/text";
+import { CONNECTION_STAGE, connectionProblemText, connectionProblemTitle, rowTitle } from "../app/text";
 import { native } from "../native/host";
-import type { ClientConfiguration, TrashReply } from "../native/types";
-import { Button, CopyButton, Icon, ProviderMark, Spinner } from "../ui/common";
+import type { CLIConnectionProgress, ClientConfiguration, TrashReply } from "../native/types";
+import { Button, CopyButton, Icon, IconAction, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { MarkLine } from "../ui/MarkLine";
@@ -83,16 +83,43 @@ export function SettingsScreen({ model }: { model: AppModel }) {
   );
 }
 
-// `children` are the account's own settings, shown only while an account is saved.
+// A provider's saved accounts, one line each, or one line to connect it.
+// `children` are the provider's own settings, shown while an account is saved.
+//
+// Product decision: each line is a dot, the account and one thing to do. A
+// working account shows only a quiet check; a problem puts a Mark Line under
+// it named by the kind, with the fix as a command to
+// copy when the CLI has one, and the check run again from the refresh icon.
 function AccountRow({ model, provider, children }: { model: AppModel; provider: string; children?: ComponentChildren }) {
+  const home = useStore(model.store, (s) => s.home);
+  const clients = home?.clients.filter((c) => c.provider === provider) ?? [];
+  const check = connectionCheck(home, provider);
+  const running = connectionRunning(check) ? check : null;
+  const lines = clients.length > 0 ? clients : [null];
+  return (
+    <div class="account">
+      {lines.map((client) => (
+        <AccountLine key={client?.account ?? client?.profile ?? "none"} model={model} provider={provider} client={client}
+          many={clients.length > 1}
+          running={checkForAccount(running, client)} />
+      ))}
+      {clients.some((c) => c.account != null) ? children : null}
+    </div>
+  );
+}
+
+function AccountLine({ model, provider, client, many, running }: {
+  model: AppModel; provider: string; client: ClientConfiguration | null; many: boolean; running: CLIConnectionProgress | null;
+}) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
-  const client = s.home?.clients.find((c) => c.provider === provider) ?? null;
+  const [cancelling, setCancelling] = useState(false);
+  useEffect(() => { if (!running) setCancelling(false); }, [running === null]);
   const usageID = providers.usage(provider);
-  const usage = model.activeUsage(s).find((u) => u.provider === usageID);
-  const connecting = connectionRunning(connectionCheck(s.home, provider));
+  const info = providers.info(provider);
   // The CLI's own name, as the failure under it and the task rows say it.
-  const name = providers.info(provider)?.cli_name ?? providers.name(usageID);
-  const failure = connectionFailure(s, provider);
+  const name = info?.cli_name ?? providers.name(usageID);
+  const usage = client?.account != null ? model.activeUsage(s).find((u) => u.provider === usageID && u.account === client.account) : undefined;
+  const problem = connectionProblem(s, provider, client);
   // The core first lists the roles that would lose their model; removal echoes
   // that list. The CLI itself stays signed in.
   const disconnect = (client: ClientConfiguration) => model.removeAccount(client, null, (uses) => {
@@ -102,51 +129,51 @@ function AccountRow({ model, provider, children }: { model: AppModel; provider: 
       : `Roles that use it lose their model: ${roles.join(", ")}. You stay signed in to the ${name} CLI.`,
     "Disconnect", () => model.removeAccount(client, uses));
   });
-  const connect = (
-    <Button tactile="ghost" class="settings-action" disabled={s.busy}
-      onClick={() => model.beginConnection(provider)}>
-      {client === null ? "Connect" : "Reconnect"}
-    </Button>
-  );
+  const check = () => model.beginConnection(provider, client?.account ?? undefined);
   let end;
-  if (connecting) {
-    end = <><Spinner size={11} /><span class="account-state">Connecting</span></>;
-  } else if (client?.account != null) {
-    // A saved account whose latest check failed offers the check again, not Connected.
+  if (running) {
     end = (
       <>
-        {failure ? connect : (
-          <>
-            <span class="account-check"><Icon name="checkmark" size={10} /></span>
-            <span class="account-state">Connected</span>
-          </>
-        )}
+        <Spinner size={11} />
+        <span class="account-state">{cancelling ? "Cancelling" : CONNECTION_STAGE[running.stage] ?? "Connecting"}</span>
+        <IconAction icon="xmark" title="Cancel" disabled={cancelling} onClick={() => { setCancelling(true); model.cancelConnection(provider); }} />
+      </>
+    );
+  } else if (client === null) {
+    end = <Button tactile="ghost" class="settings-action" disabled={s.busy} onClick={check}>Connect</Button>;
+  } else {
+    end = (
+      <>
+        {problem ? null : <span class="account-check" aria-label="Connected"><Icon name="checkmark" size={10} /></span>}
         <Button tactile="ghost" class="settings-quiet-action account-disconnect" disabled={s.busy} onClick={() => disconnect(client)}>Disconnect</Button>
       </>
     );
-  } else {
-    end = connect;
   }
+  const title = many ? client?.label ?? client?.account_email ?? name : name;
   return (
-    <div class="account">
+    <>
       <div class="account-row">
         <ProviderMark provider={usageID} size={7} />
-        <span class="account-name">{name}</span>
-        {client?.account_email ? <span class="account-email">{client.account_email}</span> : null}
+        <span class="account-name">{title}</span>
+        {client?.account_email && title !== client.account_email ? <span class="account-email">{client.account_email}</span> : null}
         {usage?.plan ? <span class="account-plan">{capitalized(usage.plan)}</span> : null}
         <span class="spacer" />
         {end}
       </div>
-      {/* The CLI's own reason under the name; the full text is copied. */}
-      {failure ? (
-        <div class="account-failure error-line copy-host">
-          <Icon name="triangle" size={12} />
-          <span class="error-text selectable">{failure}</span>
-          <CopyButton text={() => failure} tip="Copy error" reveal />
+      {problem ? (
+        <div class="account-failure">
+          <MarkLine title={connectionProblemTitle(problem.failure, name)} text={connectionProblemText(problem.failure, problem.text)}>
+            {problem.failure?.command ? (
+              <CopyButton text={() => problem.failure!.command!} tip="Copy command" label={`Copy ${problem.failure.command}`} class="account-command">
+                <code>{problem.failure.command}</code>
+              </CopyButton>
+            )
+              : problem.text ? <CopyButton text={() => problem.text} tip="Copy error" /> : null}
+            {problem.failure?.cli_newer ? null : <IconAction icon="refresh" title="Check again" disabled={s.busy} onClick={check} />}
+          </MarkLine>
         </div>
       ) : null}
-      {client?.account != null ? children : null}
-    </div>
+    </>
   );
 }
 
