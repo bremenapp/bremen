@@ -11,7 +11,8 @@ import { useDetailCard } from "./DetailCard";
 import { TeamsScreen } from "./Teams";
 import { ChooserHost } from "../ui/Chooser";
 import { ModalHost } from "../ui/Modal";
-import { Caught, Failure } from "../ui/Caught";
+import { Caught } from "../ui/Caught";
+import { StartupFailureScreen } from "./StartupFailure";
 import { useLayerFocus } from "../ui/focus";
 
 export function App({ model }: { model: AppModel }) {
@@ -24,7 +25,7 @@ export function App({ model }: { model: AppModel }) {
   let place: string = screen;
   let content;
   if (failure) {
-    content = <Failure screen title="Couldn't open app data" text={failure} retry={() => void model.open()} />;
+    content = <StartupFailureScreen model={model} failure={failure} />;
   } else if (screen === "settings") {
     content = <SettingsScreen model={model} />;
   } else if (screen === "teams") {

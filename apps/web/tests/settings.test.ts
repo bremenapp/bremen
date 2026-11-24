@@ -310,7 +310,7 @@ test("a failed start keeps recovery on screen, and a retry opens", async () => {
   assert.equal(model.store.state.opened, false);
   assert.equal(model.store.state.busy, false);
   assert.equal(model.store.state.error, null);
-  assert.match(model.store.state.startupFailure ?? "", /tasks\.sqlite/);
+  assert.match(model.store.state.startupFailure?.text ?? "", /tasks\.sqlite/);
   const retry = model.open();
   await waitFor(() => host.count("open") === 1, "open");
   assert.equal(model.store.state.busy, true);

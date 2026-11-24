@@ -40,6 +40,13 @@
 .caught h1 { margin: 0; font-size: 24px; font-weight: 600; }
 .caught p { margin: 0; }
 .caught button { align-self: flex-start; }
+.startup-failure { max-width: 560px; }
+.startup-facts { color: var(--quiet); }
+.startup-path { font: 12px var(--mono); color: var(--fog); }
+.startup-actions { display: flex; align-items: center; gap: 18px; }
+.startup-actions button { align-self: auto; }
+.startup-finder { display: inline-flex; align-items: center; gap: 6px; }
+.startup-last { order: 1; }
 /* In the sidebar's place: its width, under the window buttons. */
 .window > .caught { width: 232px; flex: none; padding: 44px 20px 0; border-right: 1px solid var(--rule); }
 .window > .caught h1 { font-size: 16px; }
