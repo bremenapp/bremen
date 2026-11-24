@@ -478,6 +478,7 @@ pub(crate) struct AppHost {
     pub(super) connection: crate::connections::Connection,
     pub(super) cli_checks: crate::cli_checks::Checks,
     pub(super) usage_refresh: crate::usage_refresh::UsageRefresh,
+    pub(super) folder_probe: crate::folder_probe::FolderProbe,
     pub(super) maintenance: Option<crate::storage::Maintenance>,
     pub(super) _changes: app_core::changes::ChangeSubscription,
 }
@@ -682,6 +683,7 @@ impl AppHost {
             connection: Default::default(),
             cli_checks: Default::default(),
             usage_refresh: Default::default(),
+            folder_probe: Default::default(),
             _changes: changes,
             maintenance,
             directory,
@@ -791,6 +793,22 @@ impl AppHost {
         Ok(working)
     }
 
+    // Saved clients with the kind of a failed check, which is not saved.
+    fn clients_value(&self) -> Result<Vec<Value>> {
+        self.settings
+            .runtime
+            .clients
+            .iter()
+            .map(|client| {
+                let mut value = serde_json::to_value(client)?;
+                if let Some(failure) = &client.connection_failure {
+                    value["connection_failure"] = serde_json::to_value(failure)?;
+                }
+                Ok(value)
+            })
+            .collect()
+    }
+
     pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
         let mut overview = self.runtime.overview(before, 51)?;
         let (tasks, next_before) = self.page(std::mem::take(&mut overview.tasks));
@@ -812,14 +830,14 @@ impl AppHost {
             .iter()
             .filter(|(path, _)| !self.internal_workspace(path))
             .collect();
-        let folder_missing: Vec<_> = projects
+        let listed: BTreeSet<_> = projects
             .iter()
             .copied()
             .chain(project_preferences.keys().copied())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter(|path| folder_gone(path))
             .collect();
+        self.folder_probe
+            .probe(listed.iter().copied().cloned().collect());
+        let folder_missing = self.folder_probe.gone(listed);
         let usage = self.store.usage_windows()?;
         let current_policy = self.runtime.policy()?;
         let mut policy = serde_json::to_value(&current_policy)?;
@@ -827,7 +845,7 @@ impl AppHost {
         Ok(
             json!({ "tasks": tasks, "next_before": next_before, "working_roles": working_roles, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
-            "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
+            "clients": self.clients_value()?, "catalog": self.catalog_value()?,
             "new_task_defaults": {"who": self.settings.new_task_defaults.who(), "project": self.settings.new_task_defaults.project},
             "task_execution": self.settings.task_execution,
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
@@ -2452,21 +2470,4 @@ fn view_mut(views: &mut [(i64, TaskController)], task_id: i64) -> Result<&mut Ta
         .find(|(id, _)| *id == task_id)
         .map(|(_, controller)| controller)
         .context(VIEW_CLOSED)
-}
-
-// A saved project folder that is gone: deleted, moved, or on a volume that is
-// not mounted. One lstat looks only at the path, never inside the folder, and
-// a folder macOS refused or still asks about is skipped. Any other error, such
-// as a denied lookup, is not called missing.
-fn folder_gone(path: &Path) -> bool {
-    if app_core::folder_access::refused_or_pending(path) {
-        return false;
-    }
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => !(metadata.is_dir() || metadata.is_symlink()),
-        Err(e) => matches!(
-            e.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-        ),
-    }
 }

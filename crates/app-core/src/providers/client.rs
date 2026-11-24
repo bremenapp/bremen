@@ -81,9 +81,11 @@ pub struct Client {
     pub connection_evidence: Option<Box<super::ConnectionEvidence>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_error: Option<String>,
-    /// The kind of `connection_error`, set and cleared with it. None beside
-    /// an error saved before kinds existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The kind of `connection_error`, set and cleared with it. Held in
+    /// memory only: an older build refuses a settings field it does not know,
+    /// and the launch check finds the kind again. A saved one is read and
+    /// dropped, so None beside a saved error until that check finishes.
+    #[serde(default, skip_serializing, deserialize_with = "drop_saved")]
     pub connection_failure: Option<Box<ConnectionFailure>>,
     /// Orders completed metadata checks so an older settings edit cannot replace newer evidence.
     #[serde(default)]
@@ -91,6 +93,15 @@ pub struct Client {
     /// Last accepted catalog diagnostics, used without launching the CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_catalog: Option<ModelCatalogDiagnostics>,
+}
+
+// Builds before the kind stayed in memory saved it in settings.
+fn drop_saved<'de, D>(deserializer: D) -> Result<Option<Box<ConnectionFailure>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::de::IgnoredAny::deserialize(deserializer)?;
+    Ok(None)
 }
 
 /// Retired connections are ignored on load and omitted on the next settings save.
