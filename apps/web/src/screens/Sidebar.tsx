@@ -205,13 +205,17 @@ export function Sidebar({ model }: { model: AppModel }) {
   const shown = new Set(s.panes.map((pane) => pane.id));
   const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"
     && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
-  const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[]) => {
+  const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[], project: string | null = null) => {
     const closed = folded.includes(id);
     const visible = rows(id, members);
+    const missing = project !== null && model.folderMissing(project, s) ? {
+      locate: () => void model.locateProject(project),
+      remove: s.home?.projects.includes(project) ? () => model.removeProject(project) : null,
+    } : null;
     return (
       <div key={id}>
         <GroupHeader name={name} folded={closed} mark={closed ? urgent(members.filter((task) => !visible.includes(task))) : null}
-          newLabel={label} add={add} fold={() => toggleFold(id)} />
+          newLabel={label} add={add} fold={() => toggleFold(id)} missing={missing} />
         {visible.map((task) => {
           const roles = working[task.id];
           return (
@@ -268,7 +272,7 @@ export function Sidebar({ model }: { model: AppModel }) {
         {groups.map(({ id, project, members }) => project === null
           ? group(folderName(model, project), id, "New task with no folder", () => model.startNewTask(""), members)
           : group(folderName(model, project), id, `New task in ${folderName(model, project)}`,
-            () => model.startNewTask(project), members))}
+            () => model.startNewTask(project), members, project))}
         {/* Older tasks load once the end of the list comes into view. */}
         {(s.older.pages === 0 && s.home?.next_before != null) || s.older.more
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
@@ -318,22 +322,44 @@ function urgent(members: readonly TaskRow[]): TaskStatus | null {
 
 // A folder or No folder: fold its rows, or start another task in it. Folded,
 // it carries its rows' most urgent mark where a row's mark sits.
-function GroupHeader({ name, folded, mark, newLabel, add, fold }: {
+//
+// Product decision: a folder that is gone shows a red folder in place of the
+// add button, since no task can start there; a folded group's mark stays
+// beside it. The shape keeps it apart from a failed task's triangle below. The mark and a right-click on the
+// header open Locate Folder… and, while New task lists the folder, Remove from
+// Folder List. Its tasks stay under it either way.
+function GroupHeader({ name, folded, mark, newLabel, add, fold, missing }: {
   name: string; folded: boolean; mark: TaskStatus | null; newLabel: string; add: () => void; fold: () => void;
+  missing: { locate: () => void; remove: (() => void) | null } | null;
 }) {
+  const menu = missing ? (event: MouseEvent) => {
+    event.stopPropagation();
+    showMenu(event, [
+      { title: "Locate Folder…", run: missing.locate },
+      ...(missing.remove ? [{ title: "Remove from Folder List", run: missing.remove }] : []),
+    ]);
+  } : undefined;
   return (
-    <div class="group-header">
+    <div class="group-header" onContextMenu={menu}>
       <button type="button" class="group-fold" onClick={fold}
         aria-label={`${name}, ${folded ? "collapsed" : "expanded"}${mark ? `, ${statusLabel(mark)}` : ""}`}>
         <span class={`group-chevron${folded ? " folded" : ""}`}><Icon name="chevronDown" size={8} /></span>
         <span class="group-name">{name}</span>
       </button>
-      <span class="group-end">
-        {mark ? <span class="status-icon"><StatusIcon status={mark} /></span> : null}
-        <Button tactile="ghost" class="group-add" tip={newLabel} aria-label={newLabel} onClick={add}>
-          <Icon name="plus" size={11} />
+      {missing ? (mark ? <span class="status-icon"><StatusIcon status={mark} /></span> : null) : (
+        <span class="group-end">
+          {mark ? <span class="status-icon"><StatusIcon status={mark} /></span> : null}
+          <Button tactile="ghost" class="group-add" tip={newLabel} aria-label={newLabel} onClick={add}>
+            <Icon name="plus" size={11} />
+          </Button>
+        </span>
+      )}
+      {missing ? (
+        <Button tactile="ghost" class="group-missing" tip="Folder not found" aria-label={`${name} folder not found`}
+          aria-haspopup="menu" onClick={menu}>
+          <Glyph kind="folder" size={12} />
         </Button>
-      </span>
+      ) : null}
     </div>
   );
 }

@@ -744,6 +744,20 @@ export class AppModel {
     const path = await this.askForFolder();
     if (path) this.selectProject(path);
   }
+  // A saved folder that was gone at the last Home read: moved, deleted or on
+  // an unplugged volume. It comes back on its own when the folder does.
+  folderMissing(path: string, state: Pick<AppState, "home"> = this.s): boolean {
+    return state.home?.folder_missing.includes(path) ?? false;
+  }
+  // Points a missing folder's project at where it moved; its tasks keep the old path.
+  async locateProject(project: string): Promise<void> {
+    const to = await this.askForFolder();
+    if (to) this.submit(requests.relocateProject(project, to), {}, (home) => this.updateHome(home));
+  }
+  // Takes a folder out of New task's list; its tasks stay in the sidebar.
+  removeProject(project: string): void {
+    this.submit(requests.removeProject(project), {}, (home) => this.updateHome(home));
+  }
 
   // ---- Panes ----------------------------------------------------------------
 

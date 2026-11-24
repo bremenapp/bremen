@@ -86,8 +86,10 @@
 .group-chevron { display: inline-flex; color: var(--fog); transition: transform var(--quick) ease-out; }
 .group-chevron.folded { transform: rotate(-90deg); }
 .group-name { font-size: 12px; font-weight: 500; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.group-add { width: 22px; height: 22px; display: grid; place-items: center; color: var(--fog); opacity: 0; }
+.group-add, .group-missing { width: 22px; height: 22px; display: grid; place-items: center; }
+.group-add { color: var(--fog); opacity: 0; }
 .group-header:hover .group-add, .group-add:focus-visible { opacity: 1; }
+.group-missing { color: var(--red); }
 .group-end { display: grid; place-items: center; }
 .group-end > * { grid-area: 1 / 1; }
 .task-row-wrap { position: relative; }
@@ -127,7 +129,7 @@
 .task-row-wrap:hover .task-menu, .task-menu:focus-visible { opacity: 1; }
 /* The row's menu, or a folded group's add button, takes the status mark's place at the end while hovered or focused. */
 .task-row-wrap:hover .task-row .status-icon, .task-row-wrap:has(.task-menu:focus-visible) .task-row .status-icon,
-.group-header:hover .status-icon, .group-end:has(.group-add:focus-visible) .status-icon { opacity: 0; }
+.group-header:hover .group-end .status-icon, .group-end:has(.group-add:focus-visible) .status-icon { opacity: 0; }
 .task-row-wrap:hover .task-name { padding-right: 6px; }
 .older-loader { min-height: 24px; display: grid; place-items: center; }
 
