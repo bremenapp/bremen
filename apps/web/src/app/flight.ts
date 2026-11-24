@@ -38,7 +38,5 @@ export function fly(update: () => void, current: () => boolean): void {
   transition.ready.catch(() => {});
 }
 
-// Web Animations cannot read CSS variables. EASE is theme.css's --ease, and
-// SPRING is the short overshoot other moves use in common.css.
+// Web Animations cannot read CSS variables. EASE is theme.css's --ease.
 export const EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
-export const SPRING = "cubic-bezier(0.34, 1.3, 0.64, 1)";

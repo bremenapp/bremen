@@ -170,8 +170,7 @@ export function ProviderMark({ provider, size = 6 }: { provider: string; size?: 
 }
 
 // Every clickable thing answers the pointer: a quiet fill on hover, a deeper one
-// while pressed, and nothing when disabled. Small controls also give a short
-// press; Reduce Motion keeps the fills and drops the scale.
+// while pressed, and nothing when disabled; nothing shrinks, as on macOS.
 // row: rows, cards and other large targets, fill only. ghost: text and icon
 // buttons without their own box. solid: filled ink buttons, which lighten.
 export type Tactile = "row" | "ghost" | "solid" | "plain";

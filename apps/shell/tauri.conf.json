@@ -14,7 +14,6 @@
         "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: blob: attachment: http://attachment.localhost preview:",
-        "font-src": "'self'",
         "connect-src": "ipc: http://ipc.localhost preview:",
         "frame-src": "preview:",
         "base-uri": "'none'",

@@ -1,6 +1,6 @@
 /* Every clickable thing answers the pointer: a quiet fill on hover, a deeper
-   one while pressed, and nothing when disabled. Small controls also give a
-   short press; Reduce Motion keeps the fills and drops the scale. */
+   one while pressed, and nothing when disabled. Product decision: nothing
+   shrinks when pressed, as macOS controls don't. */
 .tactile {
   position: relative;
   border: 0;
@@ -10,7 +10,7 @@
   font: inherit;
   color: inherit;
   text-align: inherit;
-  transition: transform var(--quick) ease-out, opacity var(--quick) ease-out, background-color var(--quick) ease-out;
+  transition: opacity var(--quick) ease-out, background-color var(--quick) ease-out;
 }
 .tactile:disabled { cursor: default; }
 /* Rows, cards and other large targets: fill only, over any selection fill. */
@@ -26,12 +26,10 @@
 }
 .tactile.ghost:hover:not(:disabled)::before { background: color-mix(in srgb, var(--ink) 5.5%, transparent); }
 .tactile.ghost:active:not(:disabled)::before { background: color-mix(in srgb, var(--ink) 10%, transparent); }
-.tactile.ghost:active:not(:disabled), .tactile.solid:active:not(:disabled) { transform: scale(0.96); }
 .tactile.ghost:disabled { opacity: 0.4; }
 /* Filled ink buttons lighten instead of taking a fill. */
 .tactile.solid:hover:not(:disabled) { opacity: 0.88; }
 .tactile.solid:active:not(:disabled) { opacity: 0.78; }
-@media (prefers-reduced-motion: reduce) { .tactile:active { transform: none !important; } }
 
 .icon, .glyph { display: inline-block; flex: none; vertical-align: middle; }
 .spacer { flex: 1; min-width: 0; }
@@ -39,7 +37,7 @@
 .mark-line { display: flex; align-items: baseline; gap: 7px; min-width: 0; line-height: 22px; }
 /* (22 − 11) / 2 centres the mark on the first line, closed or open. */
 .mark-line .problem-mark { flex: none; align-self: flex-start; margin-top: 5.5px; }
-.mark-title { flex: none; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; gap: 4px; font-size: 14px; font-weight: 500; color: var(--red); white-space: nowrap; }
+.mark-title { flex: none; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 500; color: var(--red); white-space: nowrap; }
 /* The name stays whole; a long one (the rewind line) gives way where its owner allows. */
 .mark-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mark-title[aria-disabled="true"] { cursor: default; }
@@ -136,17 +134,17 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
+  height: 28px;
   padding: 0 11px;
   border-radius: var(--radius-s);
   background: var(--soft);
-  font-size: 14px;
+  font-size: 13px;
   white-space: nowrap;
 }
 
 /* Dialog-weight buttons on cards. */
 .card-button {
-  height: 30px;
+  height: 28px;
   padding: 0 14px;
   border-radius: var(--radius-s);
   font-size: 12px;
@@ -208,8 +206,8 @@
   border-radius: calc(var(--radius-m) - 2px);
   background: var(--segment-pill);
   box-shadow: var(--elevation-card);
-  /* Product decision: a spring (response 0.32, damping 0.72), a short overshoot. */
-  transition: transform 320ms cubic-bezier(0.34, 1.3, 0.64, 1);
+  /* Product decision: the pill slides without overshoot, as a macOS segmented control does. */
+  transition: transform var(--standard) ease-out;
 }
 .segment {
   position: relative;
@@ -225,8 +223,8 @@
 @media (prefers-reduced-motion: reduce) { .segments-pill { transition: none; } }
 
 /* A delivered queued message moving into the thread (app/flight.ts).
-   Product decision: the same spring as other moves, a short overshoot. */
+   Product decision: it eases in without overshoot, as every move does. */
 ::view-transition-group(*.reply) {
   animation-duration: 320ms;
-  animation-timing-function: cubic-bezier(0.34, 1.3, 0.64, 1);
+  animation-timing-function: var(--ease);
 }

@@ -154,8 +154,8 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
       term = new Terminal({
         // Shell prompts draw their icons from a Nerd Font. The user's own one
         // fills those glyphs before the Korean font, whose private-use glyphs
-        // differ, while Geist Mono keeps the cell size.
-        fontFamily: mono.replace(/^("Geist Mono"),/, '$1, "MesloLGS NF", "Symbols Nerd Font Mono",'),
+        // differ, while the system mono font keeps the cell size.
+        fontFamily: mono.replace(/^(ui-monospace, "SF Mono", Menlo),/, '$1, "MesloLGS NF", "Symbols Nerd Font Mono",'),
         fontSize: 12,
         lineHeight: 1.4,
         cursorBlink: false,

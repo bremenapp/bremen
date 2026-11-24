@@ -23,7 +23,7 @@
   border: 0;
   background: none;
   color: var(--fog);
-  font-size: 14px;
+  font-size: 13px;
   box-shadow: none;
 }
 .panel-tab.on { color: var(--ink); font-weight: 500; box-shadow: inset 0 -1.5px var(--ink); }
@@ -42,7 +42,7 @@
 .pane-button {
   position: relative;
   width: 30px;
-  height: 30px;
+  height: 28px;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -67,13 +67,13 @@
 .panel-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .panel-label { padding: 12px 0 4px; font-size: 12px; color: var(--fog); }
 .plan { padding: 4px 22px 16px; }
-.plan-goal { font-size: 14px; font-weight: 500; line-height: 1.55; }
+.plan-goal { font-size: 13px; font-weight: 500; line-height: 1.55; }
 .plan-item { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 3px 0; border-bottom: 1px solid var(--hair); }
 .plan-mark { flex: none; width: 16px; display: flex; justify-content: center; }
 /* Product decision: a step's mark, running, done or waiting, is 14pt. */
 .plan-done { width: 14px; height: 14px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--brand); color: var(--on-brand); }
 .plan-open { width: 14px; height: 14px; border-radius: 50%; border: 1.2px solid color-mix(in srgb, var(--ink) 30%, transparent); }
-.plan-text { flex: 1; min-width: 0; font-size: 14px; }
+.plan-text { flex: 1; min-width: 0; font-size: 13px; }
 .plan-text.done { color: var(--fog); }
 .plan-text.running { font-weight: 500; }
 /* Product decision: a row's comment button sits left of its copy button, and
@@ -101,7 +101,7 @@
 /* Saved run evidence or the task's changes. Product decision: 760 by 560pt. */
 .detail-card { width: 760px; height: 560px; display: flex; flex-direction: column; }
 .detail-bar { flex: none; height: 48px; padding: 0 18px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--rule); }
-.detail-title { font-size: 16px; font-weight: 500; }
+.detail-title { font-size: 15px; font-weight: 500; }
 .detail-body { flex: 1; min-height: 0; overflow: auto; padding: 18px; }
 .detail-text { margin: 0; font: 11px/1.5 var(--mono); white-space: pre; }
 
@@ -128,10 +128,7 @@
 .terminal-pane { position: relative; flex: 1; min-height: 0; flex-basis: 0; display: flex; flex-direction: column; padding: 10px 0 0 22px; }
 .terminal-pane.below { padding-top: 12px; border-top: 1px solid var(--rule); }
 .terminal-screen { flex: 1; min-height: 0; }
-.terminal-screen .xterm { height: 100%; letter-spacing: normal; }
-/* xterm spaces its cells on each row; the app's size-based letter-spacing on
-   every element would widen the glyphs past their cells. */
-.terminal-screen .xterm * { letter-spacing: inherit; }
+.terminal-screen .xterm { height: 100%; }
 .terminal-screen .xterm-viewport { background: transparent !important; }
 /* Product decision: dim text in the terminal's own color is ink at 62%, which
    keeps 4.5:1 on the sheet; xterm draws it at 50% and exempts dim from its
@@ -148,8 +145,8 @@
 .record { padding: 16px 22px 20px; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
 .record > * { flex: none; }
 .record-sum { display: flex; align-items: baseline; gap: 6px; }
-.record-total { font-size: 16px; font-weight: 600; }
-.record-unit { font-size: 14px; color: var(--quiet); }
+.record-total { font-size: 15px; font-weight: 600; }
+.record-unit { font-size: 13px; color: var(--quiet); }
 .record-side { margin-left: auto; font-size: 12px; color: var(--fog); }
 .record-columns { display: flex; justify-content: space-between; align-items: flex-end; padding: 12px 0 16px; margin-bottom: 6px; border-bottom: 1px solid var(--rule); }
 .record-column { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 44px; transition: opacity var(--standard) var(--ease); }
@@ -166,12 +163,12 @@
 .record-bar.live::before { inset: 0 0 auto; height: 10px; }
 .record-meter .live::before { inset: 0 0 0 auto; width: 10px; }
 @keyframes record-tip { 50% { opacity: .4; } }
-.record-row { display: flex; align-items: center; gap: 8px; height: 36px; border-bottom: 1px solid var(--hair); font-size: 14px; text-align: left; }
+.record-row { display: flex; align-items: center; gap: 8px; height: 36px; border-bottom: 1px solid var(--hair); font-size: 13px; text-align: left; }
 .record-row.idle .record-name { color: var(--fog); }
 .record .model-name { font-size: 12px; color: var(--fog); }
 .record-calls { min-width: 44px; font-size: 12px; color: var(--fog); text-align: right; }
-.record-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 0 2px; font-size: 14px; font-weight: 500; }
-.record-call { display: grid; grid-template-columns: 14px 88px 1fr 60px; align-items: center; gap: 8px; height: 30px; border-bottom: 1px solid var(--hair); font-size: 12px; color: var(--quiet); }
+.record-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 0 2px; font-size: 13px; font-weight: 500; }
+.record-call { display: grid; grid-template-columns: 14px 88px 1fr 60px; align-items: center; gap: 8px; height: 28px; border-bottom: 1px solid var(--hair); font-size: 12px; color: var(--quiet); }
 .record-n { color: var(--fog); }
 .record-dot { margin: 0 5px; color: var(--faint); }
 .record-meter { height: 6px; overflow: hidden; border-radius: 999px; background: var(--gauge); }

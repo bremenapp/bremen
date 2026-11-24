@@ -465,7 +465,7 @@ function RoleTime({ model, since }: { model: AppModel; since: number }) {
 // Four states: an arc while work moves; the red triangle every error shows when
 // the task stopped on one; one dot when it otherwise needs the user, whether a
 // question, an approval or a stop; and nothing otherwise. A state change swaps
-// the mark with a short spring; the first render does not.
+// the mark with a short ease; the first render does not.
 export function StatusIcon({ status }: { status: TaskStatus | null }) {
   if (runs(status)) return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
   if (failed(status)) return <span class="mark-in" key="error"><ProblemMark size={10} /></span>;
