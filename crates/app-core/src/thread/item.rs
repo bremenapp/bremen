@@ -211,6 +211,11 @@ pub enum Item {
     Problem {
         id: String,
         text: String,
+        // None in items saved before problems had names.
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        detail: Option<String>,
     },
     Question {
         id: String,
@@ -250,6 +255,8 @@ pub struct Lead {
     pub blocks: Vec<Block>,
     pub live: bool,
     pub live_label: Option<String>,
+    #[serde(default)]
+    pub last_output_ms: Option<i64>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -282,6 +289,8 @@ pub struct Branch {
     pub redo: usize,
     pub blocks: Vec<Block>,
     pub live_label: Option<String>,
+    #[serde(default)]
+    pub last_output_ms: Option<i64>,
 }
 /// An accepted question remains visible even before any provider attempt exists.
 #[derive(Clone, Debug, Serialize, Deserialize)]

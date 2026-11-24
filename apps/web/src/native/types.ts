@@ -559,6 +559,8 @@ export interface TrunkBranch {
   readonly blocks: readonly TrunkBlock[];
   // What the running attempt is doing now, from its latest running tool.
   readonly liveLabel?: string | null;
+  // See TrunkLead.lastOutputMs.
+  readonly lastOutputMs?: number | null;
 }
 const RoleReplySchema: Schema<RoleReply> = obj({ id: int, question: str, attempts: arr(lazy(() => TrunkBranch)) });
 export const TrunkBranch: Schema<TrunkBranch> = obj({
@@ -578,6 +580,7 @@ export const TrunkBranch: Schema<TrunkBranch> = obj({
   redo: int,
   blocks: arr(TrunkBlock),
   liveLabel: optional(str),
+  lastOutputMs: optional(int),
 });
 
 export const TrunkLead = obj({
@@ -595,6 +598,16 @@ export const TrunkLead = obj({
   live: bool,
   // What the running Lead is doing now, from its latest running tool.
   liveLabel: optional(str),
+  // Unix milliseconds of the call's latest output in this item: new thinking,
+  // commentary, answer or output text, its plan, a tool or subagent step, a
+  // role call, or an approval request or answer. Bremen's own notes,
+  // keep-alives and retries do not count. Text is saved in chunks, so it can
+  // trail the provider by up to about a second. A command running in a tool
+  // adds nothing until it ends, so check liveLabel too. Nil before the first
+  // output (count from startedMs) and in items saved before it was recorded.
+  // A Lead turn split by role calls has an item per stretch; the attempt's
+  // latest output is the largest value among its items.
+  lastOutputMs: optional(int),
 });
 export type TrunkLead = Infer<typeof TrunkLead>;
 
@@ -604,8 +617,13 @@ export const TrunkItem = cases({
   lead: obj({ _0: TrunkLead }),
   branch: obj({ _0: TrunkBranch }),
   notice: obj({ id: str, text: str }),
-  // A failure outside any attempt, drawn as a red node on the trunk.
-  problem: obj({ id: str, text: str }),
+  // A failure outside any attempt, drawn as a red node on the trunk. title
+  // names it in a few words ("Signed out", "Interrupted by restart"); detail
+  // explains it and what to do, nil when the entry holds no explanation (a
+  // pause right after the failure that already says why). text is detail,
+  // or the entry's label without one, as before titles. Items saved before
+  // titles have neither field.
+  problem: obj({ id: str, text: str, title: optional(str), detail: optional(str) }),
   question: obj({ id: str, text: str, author: optional(ProseAuthor) }),
 });
 export type TrunkItem = Infer<typeof TrunkItem>;

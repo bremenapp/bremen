@@ -50,6 +50,61 @@ pub enum TimelinePayload {
     Approval {
         answer: ApprovalAnswer,
     },
+    /// What went wrong, on an Error entry. The thread names it in words.
+    Problem {
+        cause: ProblemCause,
+    },
+}
+/// Why an Error entry was recorded, decided where it is produced from typed
+/// facts, never from its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemCause {
+    SignedOut,
+    Disconnected,
+    /// The CLI stopped answering.
+    Unresponsive,
+    /// The subscription has no included usage left.
+    UsageLimit,
+    /// Not the subscription sign-in Bremen runs on.
+    SignInMethod,
+    /// A subscription plan Bremen does not support.
+    Plan,
+    /// The CLI did not start.
+    NotStarted,
+    /// The CLI did not give the answer Bremen expected.
+    Unverified,
+    /// The usage limit could not be checked before a call went on.
+    QuotaAuthorization,
+    /// The model's response ended before it finished.
+    Interrupted,
+    /// The app closed while the run was working.
+    Restarted,
+    /// Bremen could not confirm that file writes stopped.
+    StopUnconfirmed,
+    /// Any other failure that stopped the task.
+    Stopped,
+}
+impl ProblemCause {
+    /// The cause of an error that stopped a task. Only typed connection
+    /// facts name a cause; any other error is a plain stop.
+    pub(crate) fn of(error: &anyhow::Error) -> Self {
+        use crate::providers::compatibility::{FailureCause, Refusal};
+        match FailureCause::of(error) {
+            FailureCause::SignedOut => Self::SignedOut,
+            FailureCause::Disconnected => Self::Disconnected,
+            FailureCause::Unresponsive => Self::Unresponsive,
+            FailureCause::Refused(Refusal::UsageLimit) => Self::UsageLimit,
+            FailureCause::Refused(Refusal::SignInMethod) => Self::SignInMethod,
+            FailureCause::Refused(Refusal::Plan) => Self::Plan,
+            FailureCause::NotStarted => Self::NotStarted,
+            // Unverified is also what an untyped error classifies as.
+            FailureCause::Unverified if error.is::<crate::providers::CompatibilityError>() => {
+                Self::Unverified
+            }
+            FailureCause::Unverified => Self::Stopped,
+        }
+    }
 }
 /// What a native request asked and the answer it got.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

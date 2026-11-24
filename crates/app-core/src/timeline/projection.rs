@@ -1,8 +1,8 @@
 use super::{
     params, presentation, store, AgentTool, AgentToolRun, AgentToolStatus, AttemptEndReason,
-    CommandRun, Connection, Context, Outcome, ProcessOwner, ProcessPhase, ProcessRecord,
-    PullRequestObservation, Result, StopEvidence, TimelineKind, TimelinePayload, TimelineReference,
-    ToolActivity, ToolMetadata,
+    CommandRun, Connection, Context, Outcome, ProblemCause, ProcessOwner, ProcessPhase,
+    ProcessRecord, PullRequestObservation, Result, StopEvidence, TimelineKind, TimelinePayload,
+    TimelineReference, ToolActivity, ToolMetadata,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -51,6 +51,9 @@ pub(crate) fn audit(
     let mut e = match kind {
         "quota_authorization_failed" => {
             let mut e = super::entry(TimelineKind::Error, "Quota authorization failed".into());
+            e.payload = Some(TimelinePayload::Problem {
+                cause: ProblemCause::QuotaAuthorization,
+            });
             e.detail = serde_json::from_value(raw)?;
             e
         }
@@ -142,6 +145,9 @@ pub(crate) fn audit(
                 TimelineKind::Error,
                 "Interrupted because the app restarted".into(),
             );
+            e.payload = Some(TimelinePayload::Problem {
+                cause: ProblemCause::Restarted,
+            });
             // This note stands for the stop; the thread hides the stop's own rows.
             e.detail = if raw["released"].as_bool() == Some(true) {
                 "The app closed while this run was working. Bremen stopped any CLI processes \
@@ -182,12 +188,15 @@ pub(crate) fn audit(
                 e.detail.push_str(
                     " The next execution cannot start until all file writes are confirmed stopped.",
                 );
+                e.payload = Some(TimelinePayload::Problem {
+                    cause: ProblemCause::StopUnconfirmed,
+                });
             }
             e
         }
         "stop_reconciled" => {
             let evidence: StopEvidence = serde_json::from_value(raw)?;
-            super::entry(
+            let mut e = super::entry(
                 if evidence.confirmed() {
                     TimelineKind::Cleanup
                 } else {
@@ -201,7 +210,13 @@ pub(crate) fn audit(
                     "Stop confirmed"
                 })
                 .into(),
-            )
+            );
+            if !evidence.confirmed() {
+                e.payload = Some(TimelinePayload::Problem {
+                    cause: ProblemCause::StopUnconfirmed,
+                });
+            }
+            e
         }
         "task_finished" => {
             if crate::task_plan::is_chat(db, task_id)? {

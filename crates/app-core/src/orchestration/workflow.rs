@@ -252,8 +252,9 @@ pub enum Status {
     Advanced,
     AwaitingInput(String),
     Interrupted,
-    /// The caller may refresh/reconnect and explicitly retry. No automatic spin.
-    Paused(String),
+    /// The caller may refresh/reconnect and explicitly retry. No automatic
+    /// spin. The cause names the stop; the text explains it.
+    Paused(crate::timeline::ProblemCause, String),
     /// The user explicitly chose to wait. Only the current live worker may
     /// wait; reopening a stored task never starts execution.
     QuotaWait {
@@ -513,7 +514,17 @@ pub(super) fn failed(
         store.save_workflow(flow)?;
         store.ask_limit(flow, catalog, limit)
     } else {
-        Ok(Status::Paused(stopped_detail(error)))
+        Ok(Status::paused(error))
+    }
+}
+
+impl Status {
+    /// A stop on an error, with its cause and what the task shows.
+    pub(crate) fn paused(error: &anyhow::Error) -> Self {
+        Self::Paused(
+            crate::timeline::ProblemCause::of(error),
+            stopped_detail(error),
+        )
     }
 }
 

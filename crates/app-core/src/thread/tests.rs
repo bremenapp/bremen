@@ -895,6 +895,158 @@ fn a_running_multi_line_command_shows_its_first_line() {
         ("Running", "cat <<'EOF' > notes.md")
     );
 }
+#[test]
+fn a_problem_names_its_cause_and_keeps_its_text() {
+    // A saved stop: the producer recorded its cause.
+    let (_root, store, task) = project();
+    crate::store::audit(
+        &store.db,
+        task,
+        None,
+        "restart_stopped",
+        &serde_json::json!({ "released": true }),
+    )
+    .unwrap();
+    let page = store.thread_open(task, 40).unwrap();
+    let Some(Item::Problem {
+        title,
+        detail,
+        text,
+        ..
+    }) = page
+        .items
+        .iter()
+        .map(|i| &i.value)
+        .find(|v| matches!(v, Item::Problem { .. }))
+    else {
+        panic!("a restart stop shows as a problem");
+    };
+    assert_eq!(title.as_deref(), Some("Interrupted by restart"));
+    assert!(detail.as_deref().unwrap().starts_with("The app closed"));
+    assert_eq!(Some(text), detail.as_ref());
+
+    let problem = |entry: &TimelineEntry| {
+        let mut row = Row::new(entry);
+        row.apply(entry);
+        match Input::default().trunk_level(&row) {
+            Some(Item::Problem {
+                title,
+                detail,
+                text,
+                ..
+            }) => (title, detail, text),
+            other => panic!("expected a problem, got {other:?}"),
+        }
+    };
+    // A sign-out that paused the task: the name comes from the cause, the
+    // explanation stays whole.
+    let signed_out = crate::providers::Provider::Claude.signed_out();
+    let mut paused = timeline::entry(TimelineKind::Error, "Task paused".into());
+    paused.detail = signed_out.clone();
+    paused.payload = Some(TimelinePayload::Problem {
+        cause: ProblemCause::SignedOut,
+    });
+    assert_eq!(
+        problem(&paused),
+        (
+            Some("Signed out".into()),
+            Some(signed_out.clone()),
+            signed_out
+        )
+    );
+    // A pause right after the failure it follows keeps no explanation.
+    paused.detail.clear();
+    paused.payload = Some(TimelinePayload::Problem {
+        cause: ProblemCause::Stopped,
+    });
+    assert_eq!(
+        problem(&paused),
+        (Some("Task stopped".into()), None, "Task paused".into())
+    );
+    // An entry saved before causes keeps its own label as the name.
+    paused.payload = None;
+    assert_eq!(problem(&paused).0.as_deref(), Some("Task paused"));
+    // An item saved before names still decodes, with neither field.
+    let saved: Item =
+        serde_json::from_value(serde_json::json!({"problem":{"id":"event-1","text":"Stopped"}}))
+            .unwrap();
+    let Item::Problem { title, detail, .. } = saved else {
+        panic!("a saved problem decodes as a problem");
+    };
+    assert_eq!((title, detail), (None, None));
+}
+#[test]
+fn last_output_counts_only_what_the_call_said_or_did() {
+    let at = |mut entry: TimelineEntry, ms: i64| {
+        entry.at_ms = ms;
+        entry
+    };
+    let stream = |operation, text: &str, ms| {
+        let mut entry = at(row_fixture(0, 2, TimelineKind::Output, text), ms);
+        entry.stream = Some(TimelineStream {
+            started_ms: Some(1),
+            ended_ms: None,
+            turn_id: "t".into(),
+            item_id: "out".into(),
+            part: 0,
+            operation,
+            status: ContentStatus::Streaming,
+        });
+        entry
+    };
+    let assembled = |entries: &[TimelineEntry]| {
+        let mut row = Row::new(&entries[0]);
+        for entry in entries {
+            row.apply(entry);
+        }
+        row
+    };
+    // Bremen's own notes about the call carry its source but are not output.
+    let started = assembled(&[at(
+        row_fixture(1, 2, TimelineKind::Task, "Role session started"),
+        10,
+    )]);
+    // A repeated snapshot and the end mark add no output.
+    let output = assembled(&[
+        stream(ContentOperation::Append, "Hello", 20),
+        stream(ContentOperation::Replace, "Hello", 30),
+        stream(ContentOperation::End, "", 40),
+    ]);
+    let cleanup = assembled(&[at(
+        row_fixture(
+            3,
+            2,
+            TimelineKind::Cleanup,
+            "Confirming tool and write termination",
+        ),
+        50,
+    )]);
+    let chapter = chapter_fixture(2, "worker", Some(1));
+    let input = Input {
+        chapters: BTreeMap::from([(2, chapter.clone())]),
+        running: true,
+        ..Default::default()
+    };
+    let Item::Branch { mut branch } = input.section(&chapter, &[&started], true, true) else {
+        panic!("a role call projects as a branch");
+    };
+    assert_eq!(branch.last_output_ms, None);
+    input.merge(&mut branch, &[&output, &cleanup]);
+    assert_eq!(branch.last_output_ms, Some(20));
+    // A tool step is output; a later merge of notes alone keeps the latest.
+    let mut tool = at(row_fixture(4, 2, TimelineKind::Tool, ""), 60);
+    tool.payload = Some(
+        serde_json::from_value(serde_json::json!({"kind":"tool","activity":{
+            "turn_id":"t","item_id":"c","status":"Running","metadata":{"kind":"command",
+            "targets":[],"working_directory":".","command":"cargo test"}
+        }}))
+        .unwrap(),
+    );
+    input.merge(&mut branch, &[&assembled(&[tool])]);
+    assert_eq!(branch.last_output_ms, Some(60));
+    input.merge(&mut branch, &[&cleanup]);
+    assert_eq!(branch.last_output_ms, Some(60));
+}
 #[path = "contract_tests.rs"]
 mod contracts;
 

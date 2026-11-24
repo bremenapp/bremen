@@ -1,8 +1,8 @@
 use super::{
     AttemptChapter, AttemptEndReason, BTreeMap, Block, Branch, BranchState, CommandRecord,
-    Deserialize, Item, Lead, LeadKind, MessageDelivery, MessageDeliveryState, ProseAuthor,
-    Serialize, TimelineCheck, TimelineEntry, TimelineKind, TimelinePayload, TimelineReference,
-    TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget,
+    Deserialize, Item, Lead, LeadKind, MessageDelivery, MessageDeliveryState, ProblemCause,
+    ProseAuthor, Serialize, TimelineCheck, TimelineEntry, TimelineKind, TimelinePayload,
+    TimelineReference, TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget,
 };
 use crate::content::{ContentOperation, ContentStatus};
 use crate::{AgentToolStatus, RoleSymbol};
@@ -35,6 +35,9 @@ pub(super) struct Row {
     pub last_sequence: i64,
     pub parts: BTreeMap<u32, String>,
     pub bytes: usize,
+    /// When the row last recorded output from its call; see `Row::is_output`.
+    #[serde(default)]
+    pub output_ms: Option<i64>,
 }
 impl Row {
     pub fn key(entry: &TimelineEntry) -> String {
@@ -90,10 +93,14 @@ impl Row {
             last_sequence: 0,
             parts: BTreeMap::new(),
             bytes: 0,
+            output_ms: None,
         }
     }
     pub fn apply(&mut self, entry: &TimelineEntry) {
         self.last_sequence = entry.seq;
+        if self.is_output(entry) {
+            self.output_ms = self.output_ms.max(Some(entry.at_ms));
+        }
         if let Some(mut payload) = entry.payload.clone() {
             if let (
                 Some(TimelinePayload::Tool { activity: previous }),
@@ -144,6 +151,27 @@ impl Row {
             .join("\n\n");
         self.status = Some(stream.status);
         self.truncated |= entry.truncated;
+    }
+    // What a call said or did, as opposed to Bremen's own notes about it:
+    // new thinking, commentary, answers or output text (not a repeated
+    // snapshot, nor the end marks Bremen adds when a turn stops), its work
+    // plan, tool and subagent progress, role calls and approval requests and
+    // answers. Keep-alives and retries never reach the journal.
+    fn is_output(&self, entry: &TimelineEntry) -> bool {
+        if entry.source.is_none() {
+            return false;
+        }
+        if let Some(stream) = &entry.stream {
+            return match stream.operation {
+                ContentOperation::Replace => entry.text != self.text,
+                ContentOperation::End => false,
+                _ => !entry.text.is_empty(),
+            };
+        }
+        matches!(
+            entry.kind,
+            TimelineKind::Tool | TimelineKind::Approval | TimelineKind::Explanation
+        ) || matches!(entry.payload, Some(TimelinePayload::RoleCall { .. }))
     }
     fn author(&self) -> Option<ProseAuthor> {
         Some(ProseAuthor {
@@ -317,7 +345,12 @@ impl Input {
                 }
             }
             TimelineKind::Waiting => Some(Item::Notice { id, text }),
-            TimelineKind::Error => Some(Item::Problem { id, text }),
+            TimelineKind::Error => Some(Item::Problem {
+                id,
+                text,
+                title: Some(problem_title(row)),
+                detail: (!row.detail.is_empty()).then(|| row.detail.clone()),
+            }),
             TimelineKind::Gap => Some(Item::Gap {
                 id,
                 text: row.text.clone(),
@@ -388,6 +421,7 @@ impl Input {
                     ),
                     live,
                     live_label: if live { live_label(&rows) } else { None },
+                    last_output_ms: last_output(&rows),
                 },
             }
         } else {
@@ -423,6 +457,7 @@ impl Input {
                         false,
                     ),
                     live_label: if live { live_label(rows) } else { None },
+                    last_output_ms: last_output(rows),
                 },
             }
         }
@@ -448,6 +483,7 @@ impl Input {
         if branch.state == BranchState::Now {
             branch.live_label = live_label(rows).or(branch.live_label.take());
         }
+        branch.last_output_ms = branch.last_output_ms.max(last_output(rows));
     }
 }
 
@@ -515,6 +551,32 @@ fn matches_question(row: &Row, question: Option<&str>) -> bool {
             && [8192, BLOCK_BYTES].iter().any(|limit| {
                 question.len() > *limit && row.text == crate::timeline::clip(question, *limit).0
             }))
+}
+fn last_output(rows: &[&Row]) -> Option<i64> {
+    rows.iter().filter_map(|r| r.output_ms).max()
+}
+// A problem's name. Entries saved before causes were recorded keep the
+// label they were saved with.
+fn problem_title(row: &Row) -> String {
+    let Some(TimelinePayload::Problem { cause }) = row.payload else {
+        return row.text.clone();
+    };
+    match cause {
+        ProblemCause::SignedOut => "Signed out",
+        ProblemCause::Disconnected => "Connection lost",
+        ProblemCause::Unresponsive => "CLI stopped responding",
+        ProblemCause::UsageLimit => "Usage limit reached",
+        ProblemCause::SignInMethod => "Not a subscription sign-in",
+        ProblemCause::Plan => "Plan not supported",
+        ProblemCause::NotStarted => "CLI didn't start",
+        ProblemCause::Unverified => "Unexpected CLI response",
+        ProblemCause::QuotaAuthorization => "Usage check failed",
+        ProblemCause::Interrupted => "Response interrupted",
+        ProblemCause::Restarted => "Interrupted by restart",
+        ProblemCause::StopUnconfirmed => "Stop not confirmed",
+        ProblemCause::Stopped => "Task stopped",
+    }
+    .into()
 }
 fn delivery_label(state: Option<MessageDeliveryState>) -> Option<String> {
     (state == Some(MessageDeliveryState::Cancelled)).then(|| "Not sent".into())
