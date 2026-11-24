@@ -650,6 +650,7 @@
   padding: 0 4px 0 14px; font-size: 12px; color: var(--quiet); }
 .folder-setup > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-setup .tactile { gap: 6px; flex: none; }
+.uncommitted-note .icon { margin-right: 7px; vertical-align: -2px; color: var(--fog); }
 
 /* Under a finished Lead turn, aligned with its words. */
 .turn-footer { display: flex; align-items: center; gap: 8px; padding-left: 40px; margin-top: -10px; min-height: 22px;

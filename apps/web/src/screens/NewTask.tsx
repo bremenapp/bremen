@@ -2,6 +2,7 @@
 // independent: Auto, a saved team or one saved role, with or without a folder.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AppModel, AUTO, creationActive, type AppState } from "../app/model";
+import { counted } from "../app/format";
 import { useStore } from "../app/store";
 import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation } from "../native/types";
 import { showDialog } from "../ui/Modal";
@@ -100,7 +101,9 @@ export function NewTaskScreen({ model, connect, floating = false }: { model: App
     { choices: [{ id: "pick", title: "Choose folder…", pick: () => void model.pickFolder() }] },
   ];
   const branches = s.projectInfo?.git?.branches ?? [];
-  const branch = (s.base === "" ? branches.find((b) => b.default) : branches.find((b) => b.reference === s.base))?.name ?? "Default branch";
+  const branchKnown = (s.base === "" ? branches.find((b) => b.default) : branches.find((b) => b.reference === s.base))?.name;
+  const branch = branchKnown ?? "Default branch";
+  const uncommitted = s.projectInfo?.git?.uncommitted ?? 0;
   const branchChoices = (): ChoiceSection[] => [{
     choices: branches.map((b) => ({ id: b.reference, title: b.name, selected: b.name === branch, pick: () => model.setBase(b.reference) })),
   }];
@@ -189,9 +192,22 @@ export function NewTaskScreen({ model, connect, floating = false }: { model: App
             <Button tactile="ghost" class="connect-hint" onClick={connect}>Connect Claude or Codex</Button>
           ) : s.project !== "" && s.projectInfo?.setup ? (
             <FolderSetup model={model} path={s.project} setup={s.projectInfo.setup} busy={s.busy} />
+          ) : s.project !== "" && !s.creation && uncommitted > 0 ? (
+            <UncommittedNote files={uncommitted} branch={branchKnown ?? null} />
           ) : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+// Product decision: a Git folder with uncommitted changes says, under the box,
+// that they stay behind: the task's worktree starts from the branch's last
+// commit. Quiet and informational; nothing blocks sending.
+function UncommittedNote({ files, branch }: { files: number; branch: string | null }) {
+  return (
+    <div class="folder-setup uncommitted-note" role="note">
+      <span><Icon name="doc" size={12} />{`${counted(files, "uncommitted file")} ${files === 1 ? "stays" : "stay"} in your folder. The task starts from ${branch ? `${branch}'s` : "the"} last commit.`}</span>
     </div>
   );
 }
