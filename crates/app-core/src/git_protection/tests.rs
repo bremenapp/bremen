@@ -140,6 +140,9 @@ impl Fixture {
     /// `program` as a role runs it: with the Git environment and, for Codex,
     /// inside its sandbox.
     fn run_program(&self, provider: &str, program: &str, args: &[&str]) -> Result<Output> {
+        Ok(self.command(provider, program, args)?.output()?)
+    }
+    fn command(&self, provider: &str, program: &str, args: &[&str]) -> Result<Command> {
         let mut spec = ProcessCommand::new(program.into());
         spec.args = args.iter().map(Into::into).collect();
         spec.env.insert("HOME".into(), self.home.as_os_str().into());
@@ -174,12 +177,12 @@ impl Fixture {
             }
             _ => unreachable!(),
         }
-        let output = Command::new(&spec.program)
+        let mut command = Command::new(&spec.program);
+        command
             .args(&spec.args)
             .envs(&spec.env)
-            .current_dir(&self.workspace)
-            .output()?;
-        Ok(output)
+            .current_dir(&self.workspace);
+        Ok(command)
     }
     fn succeeds(&self, provider: &str, args: &[&str]) -> Result<()> {
         let output = self.run(provider, args)?;
@@ -434,6 +437,40 @@ fn check_current_folder_hooks_do_not_persist_into_terminal_git(provider: &str) -
 #[test]
 fn push_results_are_recorded() -> Result<()> {
     check_push_results_are_recorded("claude")
+}
+
+#[test]
+fn a_hook_child_holding_git_errors_does_not_hold_the_push() -> Result<()> {
+    let f = Fixture::try_new(true, true)?;
+    let worktree = f.store.git_workspace(f.task)?.unwrap().worktree.unwrap();
+    let hook = f.source.join(".git/hooks/pre-push");
+    fs::write(&hook, "#!/bin/sh\n(sleep 10) &\n")?;
+    let receive = f.workspace.join("remote.git/hooks/pre-receive");
+    fs::write(&receive, "#!/bin/sh\necho protected branch >&2\nexit 1\n")?;
+    for path in [&hook, &receive] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    f.succeeds("claude", &["commit", "--allow-empty", "-m", "task"])?;
+    // A pipe would stay open with the child, so the role's error output goes
+    // to a file.
+    let errors = tempfile::NamedTempFile::new()?;
+    let started = std::time::Instant::now();
+    let status = f
+        .command(
+            "claude",
+            "git",
+            &["push", "origin", &format!("HEAD:{}", worktree.branch)],
+        )?
+        .stdout(std::process::Stdio::null())
+        .stderr(errors.reopen()?)
+        .status()?;
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(status.code(), Some(1));
+    assert!(fs::read_to_string(errors.path())?.contains("remote: protected branch"));
+    let result = push_result::read(&worktree.git_directory.join(push_result::RECORD))?;
+    assert_eq!(result.outcome, PushOutcome::Rejected, "{result:?}");
+    assert!(result.text.unwrap().contains("remote: protected branch"));
+    Ok(())
 }
 
 #[test]
