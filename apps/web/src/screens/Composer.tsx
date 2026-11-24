@@ -379,7 +379,7 @@ function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIden
     <>
       <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
         label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
-        sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c))}>
+        sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c), model.accountProblemTitle)}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
       {noFolder ? (

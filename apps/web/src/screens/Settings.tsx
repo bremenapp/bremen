@@ -5,12 +5,13 @@ import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
 import { type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
-import { CONNECTION_STAGE, connectionProblemText, connectionProblemTitle, rowTitle } from "../app/text";
+import { CONNECTION_STAGE, connectionProblemTitle, rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { CLIConnectionProgress, ClientConfiguration, TrashReply } from "../native/types";
 import { Button, CopyButton, Icon, IconAction, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
+import { ConnectionProblemLine } from "../ui/ConnectionProblemLine";
 import { MarkLine } from "../ui/MarkLine";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
@@ -162,15 +163,7 @@ function AccountLine({ model, provider, client, many, running }: {
       </div>
       {problem ? (
         <div class="account-failure">
-          <MarkLine title={connectionProblemTitle(problem.failure, name)} text={connectionProblemText(problem.failure, problem.text)}>
-            {problem.failure?.command ? (
-              <CopyButton text={() => problem.failure!.command!} tip="Copy command" label={`Copy ${problem.failure.command}`} class="account-command">
-                <code>{problem.failure.command}</code>
-              </CopyButton>
-            )
-              : problem.text ? <CopyButton text={() => problem.text} tip="Copy error" /> : null}
-            {problem.failure?.cli_newer ? null : <IconAction icon="refresh" title="Check again" disabled={s.busy} onClick={check} />}
-          </MarkLine>
+          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, name)} check={check} disabled={s.busy} />
         </div>
       ) : null}
     </>

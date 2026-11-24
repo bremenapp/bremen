@@ -105,9 +105,12 @@ export function folderChoice(path: string, title: string, missing: boolean, pick
   return { id: path, title, pick, ...(missing ? { enabled: false, detail: "Not found" } : {}) };
 }
 
+// `problem` names what keeps an account from running, as "Signed out"; its
+// models stay listed but greyed, with that name at the end of each row.
 export function modelSections(
   capabilities: readonly ModelCapability[], checked: ModelCapability["model"] | null | undefined,
   choose: (capability: ModelCapability) => void,
+  problem: (provider: string, account: string) => string | null = () => null,
 ): ChoiceSection[] {
   const keys: [string, string][] = [];
   for (const c of capabilities) {
@@ -118,6 +121,7 @@ export function modelSections(
     const items = capabilities.filter((c) => c.model.provider === provider && c.model.account === account);
     const several = keys.filter(([p]) => p === provider).length > 1;
     const name = providers.name(provider);
+    const broken = problem(provider, account);
     return {
       title: several ? `${name} · ${items[0]?.account_label ?? "Default"}` : name,
       choices: items.map((capability) => ({
@@ -125,6 +129,7 @@ export function modelSections(
         title: modelTitle(capability.model.model),
         provider,
         selected: sameModel(checked, capability.model),
+        ...(broken ? { enabled: false, detail: broken } : {}),
         pick: () => choose(capability),
       })),
     };

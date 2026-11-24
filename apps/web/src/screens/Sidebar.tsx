@@ -21,6 +21,7 @@ import { UsageCells, usageOver } from "../ui/UsageCells";
 import { TeamTile } from "../ui/Who";
 import { composingKey } from "../ui/sendsOnReturn";
 import { tipped } from "../ui/tips";
+import { ConnectionProblemLine } from "../ui/ConnectionProblemLine";
 
 // The sidebar's remembered choices, kept in user defaults under the native
 // app's keys: when each finished task was last opened, and folded groups.
@@ -183,7 +184,7 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "selected", "panes", "creation",
-  "workspaceRetry", "usageAsked", "note", "focus",
+  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search field (⌘K finds a task).
@@ -584,8 +585,10 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
               <div class="usage-line">
                 <ProviderMark provider={reading.provider} size={7} />
                 <span class="usage-name">{model.usageName(reading)}</span>
-                {/* The last read failed; the popover says why. */}
-                {model.usageReadHelp(reading) ? <ProblemMark /> : null}
+                {/* The account needs the user (signed out, an update): the amber dot of a
+                    task waiting on them. Else a failed read: the popover says why. */}
+                {model.accountProblem(reading.provider, reading.account) ? <TurnDot />
+                  : model.usageReadHelp(reading) ? <ProblemMark /> : null}
               </div>
               {/* Empty spans keep each line's three grid cells when a gauge or figure is absent. */}
               {shared.length > 0 ? <Gauge model={model} usage={reading} windows={shared} /> : <span />}
@@ -665,6 +668,8 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
       {usage.map((reading) => {
         const seenAt = observedAt(reading);
         const failure = model.usageReadHelp(reading);
+        // An account that needs the user says so first; its read failing is the same story.
+        const problem = model.accountProblem(reading.provider, reading.account);
         return (
           <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
             <div class="usage-popover-head">
@@ -679,7 +684,12 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
               {seenAt !== null ? <span class="usage-age">{usageAge(seenAt)}</span> : null}
               <UsageRefreshButton model={model} usages={[reading]} />
             </div>
-            {failure ? (
+            {problem ? (
+              <div class="usage-account-problem">
+                <ConnectionProblemLine problem={problem.problem} title={problem.title}
+                  check={() => model.beginConnection(problem.client.provider, problem.client.account ?? undefined)} />
+              </div>
+            ) : failure ? (
               <div class="usage-failure error-line copy-host">
                 <Icon name="triangle" size={12} />
                 <span class="error-text selectable">{failure}</span>
@@ -708,4 +718,3 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
     </div>
   );
 }
-
