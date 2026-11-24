@@ -66,7 +66,7 @@ impl StartupFailure {
             // A damaged database fails the same way on every retry, so name
             // the files to move aside instead of showing SQLite's error alone.
             let message = format!(
-                "The task database at {} is damaged, so Bremen can't open it. To start with an empty task list, quit Bremen, then move tasks.sqlite, the attachments folder and, if present, tasks.sqlite-wal and tasks.sqlite-shm from that folder to another folder. Your tasks' worktrees and Git branches stay on disk. SQLite reported: {cause}.",
+                "The task database at {} is damaged, so Bremen can't open it. To start with an empty task list, quit Bremen, then move whichever of these are present from that folder to another folder: tasks.sqlite, tasks.sqlite-wal, tasks.sqlite-shm, tasks.git-hooks, tasks.sqlite.gemini and attachments. Your tasks' worktrees and Git branches stay on disk. SQLite reported: {cause}.",
                 database.display()
             );
             return Self {
@@ -128,16 +128,18 @@ pub(crate) fn try_open(directory: &Path) -> Result<(AppHost, Value), StartupFail
 /// `try_open`, remembering whether the failed store may move aside.
 pub(crate) fn open(directory: &Path) -> Result<(AppHost, Value)> {
     let opened = try_open(directory);
-    let movable = match &opened {
-        Err(failure) => matches!(
+    let movable = opened.as_ref().is_err_and(|failure| {
+        matches!(
             failure.kind,
             StartupKind::DamagedStore { .. } | StartupKind::NewerStore { .. }
         )
-        .then(|| directory.to_owned()),
-        Ok(_) => None,
-    };
+    });
     if let Ok(mut slot) = MOVABLE.lock() {
-        *slot = movable;
+        if movable {
+            *slot = Some(directory.to_owned());
+        } else if slot.as_deref() == Some(directory) {
+            *slot = None;
+        }
     }
     opened.map_err(Into::into)
 }
@@ -158,8 +160,9 @@ pub(crate) fn start_empty(directory: &Path) -> Result<PathBuf> {
 }
 
 /// Renames the store's files into a new folder beside them. Nothing is
-/// deleted or overwritten, and the names inside stay SQLite's, so moving the
-/// files back restores the store.
+/// deleted or overwritten, and the names inside stay the same, so moving them
+/// back restores the store. The renames are separate: a crash between them
+/// leaves the set split between the two folders, still whole.
 fn move_aside(directory: &Path) -> Result<PathBuf> {
     let directory = directory.canonicalize()?;
     // Refuse while another app instance uses the store.
@@ -170,11 +173,15 @@ fn move_aside(directory: &Path) -> Result<PathBuf> {
         .mode(0o700)
         .create(&aside)
         .with_context(|| format!("Could not create {}", aside.display()))?;
-    // Attachments go first: with an empty store, cleanup removes untracked
-    // attachment files after 30 days. The database goes last, so its WAL
-    // never sits beside the empty store the next Open creates.
+    // Folders the store's tasks own go first. With an empty store, cleanup
+    // removes untracked attachment files after 30 days, and new tasks reuse
+    // the moved tasks' numbers, which name their Git hook state and Antigravity
+    // conversations. The database goes last, so its WAL never sits beside the
+    // empty store the next Open creates.
     for name in [
         "attachments",
+        "tasks.git-hooks",
+        "tasks.sqlite.gemini",
         "tasks.sqlite-wal",
         "tasks.sqlite-shm",
         "tasks.sqlite",

@@ -4401,7 +4401,7 @@ fn a_damaged_task_database_names_the_file_to_move_aside() -> Result<()> {
         "{error}"
     );
     assert!(
-        error.contains("move tasks.sqlite, the attachments folder"),
+        error.contains("tasks.sqlite-shm, tasks.git-hooks, tasks.sqlite.gemini and attachments."),
         "{error}"
     );
     assert!(
@@ -4454,6 +4454,8 @@ fn starting_empty_moves_a_failed_store_and_its_attachments_aside() -> Result<()>
     let attachment = root.path().join("attachments/saved");
     fs::create_dir_all(root.path().join("attachments"))?;
     fs::write(&attachment, b"picture")?;
+    let hooks = root.path().join("tasks.git-hooks/1");
+    fs::create_dir_all(&hooks)?;
     // A store that opens stays in place.
     assert!(crate::startup::open(root.path()).is_ok());
     assert!(crate::startup::start_empty(root.path()).is_err());
@@ -4470,6 +4472,8 @@ fn starting_empty_moves_a_failed_store_and_its_attachments_aside() -> Result<()>
     assert_eq!(fs::read(moved.join("tasks.sqlite"))?, saved);
     assert_eq!(fs::read(moved.join("attachments/saved"))?, b"picture");
     assert!(!attachment.try_exists()?);
+    // New tasks reuse task numbers, so the moved tasks' hook state goes too.
+    assert!(moved.join("tasks.git-hooks/1").is_dir() && !hooks.try_exists()?);
     // The move happens once; the next Open starts empty with saved settings.
     assert!(crate::startup::start_empty(root.path()).is_err());
     let (_host, home) = crate::startup::open(root.path())?;

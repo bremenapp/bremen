@@ -1435,9 +1435,10 @@ export const StartupFailure = oneOf(
 );
 export type StartupFailure = Infer<typeof StartupFailure>;
 
-// `start_empty` moved the task database, its SQLite files and the attachments
-// folder into `moved_to`, a new folder beside them, under their own names.
-// Moving them back restores the store. Send `open` next.
+// `start_empty` moved the task database, its SQLite files and the folders its
+// tasks own (attachments, Git hook state, Antigravity conversations) into
+// `moved_to`, a new folder beside them, under their own names. Moving them
+// back restores the store. Send `open` next.
 export const StartEmptyReply = obj({ moved_to: str });
 export type StartEmptyReply = Infer<typeof StartEmptyReply>;
 
