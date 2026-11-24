@@ -6,13 +6,16 @@
 //! with `index-pack --strict`, which names every object by its content and
 //! refuses a pack that links to an object neither it nor the repository has.
 //! No object file is copied by name. Until the import, the repository's own
-//! Git sees the task branch and those references as missing objects.
+//! Git sees the task branch and those references as missing objects, so
+//! Bremen imports after each role command, on a thread when the Git lock is
+//! busy, and before a snapshot, a removal or a fetch for a new task.
 use super::workspace::{
-    admin_file, alternate_path, args, connection, git_in, git_io, input_file, load, oid,
-    GitContext, GitFiles, GitWorkspaceBusy, Lock, METADATA_LIMIT,
+    admin_file, alternate_path, args, connection, git_in, git_io, input_file, load, metadata, oid,
+    output_path, GitContext, GitFiles, GitWorkspaceBusy, Lock, METADATA_LIMIT,
 };
 use crate::{GitWorkspace, Store};
 use anyhow::{bail, ensure, Result};
+use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -272,7 +275,10 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
         lock,
         common,
         GitContext::Source,
-        &at(common, &["index-pack", "--stdin", LEGACY_OBJECTS, "--fix-thin"]),
+        &at(
+            common,
+            &["index-pack", "--stdin", LEGACY_OBJECTS, "--fix-thin"],
+        ),
         Stdio::from(pack),
         None,
         None,
@@ -284,6 +290,34 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
         missing(lock, common, None, &wanted)?.is_empty(),
         "The task's commits could not be imported into the repository"
     );
+    Ok(())
+}
+
+/// Import every managed task of the repository at `source`, so a fetch there
+/// finds the objects its references name. While a task's commits are only
+/// in its own store, Git's connectivity check refuses the fetch. A task that
+/// cannot import is recorded and skipped.
+pub(super) fn import_repository(lock: &Lock, db: &Connection, source: &Path) -> Result<()> {
+    let common = output_path(
+        source,
+        &metadata(lock, source, false, &["rev-parse", "--git-common-dir"])?,
+    )?;
+    let mut rows = db.prepare(
+        "SELECT data FROM git_workspaces WHERE json_extract(data,'$.worktree.common_directory')=?1",
+    )?;
+    let workspaces = rows
+        .query_map([common.to_str()], |r| r.get::<_, String>(0))?
+        .map(|raw| crate::store::decode::<GitWorkspace>(raw?))
+        .collect::<Result<Vec<_>>>()?;
+    for workspace in workspaces {
+        if let Err(error) = import(lock, &workspace) {
+            crate::diagnostic!(
+                "git",
+                "task {}: could not import the task's Git objects before a fetch: {error:#}",
+                workspace.task_id
+            );
+        }
+    }
     Ok(())
 }
 
