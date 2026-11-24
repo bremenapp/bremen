@@ -37,9 +37,11 @@ done
 # which Git shows only to a terminal. Git does not translate its ref status
 # markers, which Bremen classifies.
 push() {
-    # A dry run or help pushes nothing, so it leaves no result.
+    # A dry run or help pushes nothing, so it leaves no result. A porcelain
+    # push prints its ref status to standard output, which the role reads
+    # unchanged, so it keeps the previous result too.
     for arg in "${args[@]:$((i + 1))}"; do
-        case $arg in -n | --dry-run | -h | --help) exec "$real" "$@" ;; esac
+        case $arg in -n | --dry-run | -h | --help | --porcelain) exec "$real" "$@" ;; esac
     done
     record=$task/bremen-push
     partial=$record.$$ detached=0 no_remote=0 named=0
