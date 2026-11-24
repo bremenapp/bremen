@@ -1,18 +1,19 @@
 // New task: the goal, who works and where it works. Who and where are
 // independent: Auto, a saved team or one saved role, with or without a folder.
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AppModel, AUTO, creationActive, type AppState } from "../app/model";
 import { useStore } from "../app/store";
 import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation } from "../native/types";
 import { showDialog } from "../ui/Modal";
 import { Chooser, folderChoice, type ChoiceSection } from "../ui/Chooser";
-import { Button, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
+import { Button, CopyButton, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip, TeamTile } from "../ui/Who";
 import { ProductMark } from "../ui/ProductMark";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
+import { MarkLine } from "../ui/MarkLine";
 
 function sendable(state: AppState): boolean {
   return state.opened && !state.busy && state.home !== null && state.home.clients.length !== 0
@@ -117,12 +118,10 @@ export function NewTaskScreen({ model, connect, floating = false }: { model: App
           <ErrorLine model={model} />
           {s.creation ? (
             <div class="input-card creation">
-              {creationActive(s.creation) ? <Spinner size={12} /> : null}
               <span class="creation-words">
-                <span>{s.creation.state === "failed" ? "Couldn't create a worktree" : "Creating a worktree"}</span>
+                <CreationLine creation={s.creation} />
                 {retryOffer(s.creation) ? <RetryNote retry={retryOffer(s.creation)!} /> : null}
               </span>
-              <span class="spacer" />
               <IconAction icon={creationActive(s.creation) ? "stop" : "refresh"} title={creationActive(s.creation) ? "Stop" : "Try again"} onClick={() => {
                 const creation = s.creation!;
                 if (creationActive(creation)) {
@@ -243,4 +242,44 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
 // A team's members besides the Lead, in one line the chooser cuts short.
 function teamMembers(config: ExecutionSnapshot["config"]): string {
   return config.roles.filter((member) => member.id !== config.orchestrator).map((member) => member.name).join(", ");
+}
+
+// The steps of a worktree creation, as the core reports them.
+// In order: the words while it runs, then the words when it fails there.
+const STAGES = {
+  prepare: ["Preparing the branch", "Couldn't prepare the branch"],
+  checkout: ["Writing files", "Couldn't write the files"],
+  start_lead: ["Starting Lead", "Couldn't start Lead"],
+} as const;
+const ORDER = Object.keys(STAGES) as (keyof typeof STAGES)[];
+
+// Product decision: a creation is one line, three short segments for its steps
+// and the step in words, with Git's percent while it writes files. A failure is
+// a Mark Line named by the step that failed, Git's own message as its words.
+function CreationLine({ creation }: { creation: TaskCreation }) {
+  const id = useId();
+  const stage = creation.progress?.stage ?? "prepare";
+  if (creation.state === "failed") {
+    const said = creation.git_error ?? creation.error ?? "";
+    return (
+      <MarkLine title={STAGES[stage][1]} text={said}>
+        {said ? <CopyButton text={() => said} tip="Copy error" /> : null}
+      </MarkLine>
+    );
+  }
+  const percent = stage === "checkout" ? creation.progress?.percent ?? null : null;
+  const at = ORDER.indexOf(stage);
+  const words = creation.state === "stopping" ? "Stopping" : `${STAGES[stage][0]}${percent !== null ? ` ${percent}%` : ""}`;
+  return (
+    <span class="creation-line">
+      <span class="creation-steps" role="progressbar" aria-labelledby={id} aria-valuenow={percent ?? undefined}>
+        {ORDER.map((step, i) => (
+          <span key={step} class={`creation-step${i < at ? " done" : i === at && creationActive(creation) ? " now" : ""}`}>
+            {i === at && percent !== null ? <i style={{ width: `${percent}%` }} /> : null}
+          </span>
+        ))}
+      </span>
+      <span id={id}>{words}</span>
+    </span>
+  );
 }
