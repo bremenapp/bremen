@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { answersInCard } from "../app/model";
 import { basename } from "../app/format";
 import { effortLevel, level } from "../app/effort";
-import { EASE, SPRING, stillMotion } from "../app/flight";
+import { EASE, stillMotion } from "../app/flight";
 import {
   answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, parseFields,
   proposalRows, questionDraft, questionKey, teamApproval, text, userInputContent, userQuestions,
@@ -604,7 +604,7 @@ function ProposalTile({ symbol, fresh }: { symbol: RoleSymbol; fresh: boolean })
 
 // Product decision: the Lead deals its team. Each proposed role's tile leaves
 // the Lead's tile in the sheet's head and lands in its row, 70ms apart on a
-// 0.42s spring; the row's name, reason, model and hairline follow it in. A new
+// 0.42s ease; the row's name, reason, model and hairline follow it in. A new
 // role lands as an empty tile, its mark draws in over 0.64s, then its dashed
 // brass edge. The rows and their order are the proposal's; nothing moves with
 // Reduce Motion, and a proposal deals once even if the sheet is hidden and
@@ -634,7 +634,7 @@ function dealFromLead(task: TaskView, rows: HTMLElement | null): void {
       { transform: `translate(${dx}px, ${dy}px) scale(0.6)`, opacity: 0 },
       { opacity: 1, offset: 0.25 },
       { transform: "none", opacity: 1 },
-    ], { duration: DEAL_MS, delay, easing: SPRING, fill: "backwards" });
+    ], { duration: DEAL_MS, delay, easing: EASE, fill: "backwards" });
     row.querySelectorAll<HTMLElement>(".proposal-words, .proposal-side").forEach((words) => words.animate(
       [{ opacity: 0, transform: "translateX(-6px)" }, { opacity: 1, transform: "none" }],
       { duration: 260, delay: follow, easing: EASE, fill: "backwards" }));
@@ -667,7 +667,7 @@ function drawNewRole(tile: HTMLElement, delay: number): void {
 }
 
 // Product decision: on Approve the tiles fall into the "who" chip under the
-// composer, 40ms apart on a 0.32s spring, and a new role's dashed edge turns
+// composer, 40ms apart on a 0.32s ease, and a new role's dashed edge turns
 // solid on the way. When the last lands, the chip's brass plate glints once
 // and Auto becomes Auto team; roles added to a set team land in its chip as it
 // is, with no glint. The composer, and its chip, replace the sheet
@@ -698,7 +698,7 @@ function fallIntoWhoChip(rows: HTMLElement | null): Promise<void> {
         { transform: "none", opacity: 1 },
         { transform: `${to} scale(0.72)`, opacity: 0.85, offset: 0.8 },
         { transform: `${to} scale(0.6)`, opacity: 0 },
-      ], { duration: FALL_MS, delay: index * FALL_STAGGER_MS, easing: "cubic-bezier(0.34, 1.36, 0.64, 1)", fill: "both" });
+      ], { duration: FALL_MS, delay: index * FALL_STAGGER_MS, easing: EASE, fill: "both" });
       return fall.finished.finally(() => ghost.remove());
     });
     // A cancelled fall still lands the team.

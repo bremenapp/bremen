@@ -15,20 +15,20 @@
   border: 1px solid var(--rule);
   border-radius: var(--radius-l);
   box-shadow: var(--elevation-modal);
-  animation: rise 320ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  animation: rise 200ms var(--ease);
 }
 @keyframes fade { from { opacity: 0; } }
-@keyframes rise { from { opacity: 0; transform: scale(0.96); } }
+@keyframes rise { from { opacity: 0; transform: scale(0.98); } }
 @media (prefers-reduced-motion: reduce) {
   .modal-backdrop, .modal-card { animation: none; }
 }
 
 .dialog { width: 380px; padding: 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
-.dialog-title { font-size: 16px; font-weight: 500; }
+.dialog-title { font-size: 15px; font-weight: 500; }
 .dialog-message { font-size: 12px; line-height: 1.5; }
 .dialog-buttons { align-self: stretch; display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
 .dialog-button {
-  height: 30px;
+  height: 28px;
   padding: 0 12px;
   border-radius: var(--radius-s);
   border: 1px solid transparent;
@@ -36,7 +36,7 @@
   font-weight: 500;
   transition: transform var(--quick) ease-out, opacity var(--quick) ease-out;
 }
-.dialog-button:active { opacity: 0.8; transform: scale(0.97); }
+.dialog-button:active { opacity: 0.8; }
 .dialog-button:disabled { opacity: 0.4; }
 .dialog-button.primary { background: var(--brand); color: var(--on-brand); }
 .dialog-button.secondary { background: var(--sheet); color: var(--ink); border-color: var(--rule); }

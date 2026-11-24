@@ -4,7 +4,7 @@
 /* The result card (Result.tsx ResultCard), in the text column: pull
    request rows, then the summary row and one line per changed file. */
 .result-card { margin-left: 40px; max-width: 560px; display: flex; flex-direction: column; border-radius: var(--radius-m); border: 1px solid var(--rule); background: var(--card); overflow: hidden; }
-.result-pr { height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; font-size: 14px; }
+.result-pr { height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; font-size: 13px; }
 .result-card > * + * { border-top: 1px solid var(--hair); }
 /* A failed push, between the pull requests and the files. */
 .result-push { padding: 9px 12px; }

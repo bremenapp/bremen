@@ -1,7 +1,7 @@
 // Usage: node build.mjs [--debug] | --tests | --contract
 //
 // Bundles the page into target/web (index.html, app.js, app.css, the chunks
-// app.js imports on first use, fonts and licenses.txt), which apps/shell
+// app.js imports on first use, and licenses.txt), which apps/shell
 // embeds when it builds. --debug keeps names
 // readable and validates every host reply against the Native schemas. --tests
 // bundles tests/*.test.ts into target/web-tests for `node --test`, and
@@ -59,19 +59,12 @@ if (args.has("--tests")) {
     minify: !debug,
     sourcemap: debug ? "inline" : false,
     legalComments: "none",
-    // Fonts are copied next to the page, not inlined.
-    external: ["fonts/*"],
     define: { __VALIDATE__: debug ? "true" : "false" },
     metafile: true,
   });
   const files = new Map(result.outputFiles.map((file) => [relative(out, file.path), file.contents]));
   files.set("index.html", readFileSync(join(here, "index.html")));
-  const fontsFolder = join(root, "apps/web/fonts");
-  const fonts = readdirSync(fontsFolder);
-  for (const name of fonts.filter((name) => name.endsWith(".ttf"))) {
-    files.set(join("fonts", name), readFileSync(join(fontsFolder, name)));
-  }
-  // One license file for the page: each bundled package, then the fonts.
+  // One license file for the page: each bundled package.
   const packages = new Set();
   for (const input of Object.keys(result.metafile.inputs)) {
     const match = /node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(input);
@@ -82,9 +75,6 @@ if (args.has("--tests")) {
     const file = join(here, "licenses", `${name.replace("/", "__")}.txt`);
     if (!existsSync(file)) throw new Error(`${name} is bundled into the page but apps/web/licenses has no license for it.`);
     notices.push(`${name}\n\n${readFileSync(file, "utf8").trim()}\n`);
-  }
-  for (const name of fonts.filter((name) => name.endsWith(".txt")).sort()) {
-    notices.push(`${name.replace(/-OFL\.txt$/, "")} font\n\n${readFileSync(join(fontsFolder, name), "utf8").trim()}\n`);
   }
   files.set("licenses.txt", Buffer.from(notices.join("\n" + "-".repeat(72) + "\n\n")));
   sync(out, files);

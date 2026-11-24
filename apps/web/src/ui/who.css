@@ -77,7 +77,7 @@
 .chooser-row.plate { height: 52px; margin: 2px 0 4px; padding: 0 12px; border-radius: var(--radius-s); }
 /* The keyboard's row keeps the plate's face, so a brass ring marks it. */
 .chooser-row.plate.active { background: var(--plate); box-shadow: var(--plate-edge), inset 0 0 0 1.5px var(--plate-glyph); }
-.chooser-row.plate .chooser-title { font-size: 14px; }
+.chooser-row.plate .chooser-title { font-size: 13px; }
 .chooser-stack { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .plate-note { font-size: 12px; color: var(--plate-quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chooser-title:has(+ .chooser-note) { flex: none; }

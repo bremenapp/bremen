@@ -32,8 +32,12 @@
   /* Keyboard focus. Product decision: at least 3 to 1 on the sheet in both appearances. */
   --focus-ring: color-mix(in srgb, var(--ink) 55%, transparent);
   --soft: #EFF0F3;
-  /* The chosen row in the sidebar, and a quieter one inside a screen, both on
-     the sheet. Product decision: the sidebar's is about 1.3 to 1 on the sheet
+  /* The sidebar's own ground, a step below the sheet so the content sits on
+     top of it. Product decision: a light gray, opaque, as in Claude's and
+     Codex's windows; it never changes with the desktop behind the window. */
+  --sidebar: #F1F2F4;
+  /* The chosen row in the sidebar, and a quieter one inside a screen on the
+     sheet. Product decision: the sidebar's is about 1.25 to 1 on the sidebar
      in both appearances, well above the hover fill, so the choice shows
      without a bolder name. */
   --selection: #D9DBE0;
@@ -137,17 +141,18 @@
   --radius-s: 6px;
   --radius-m: 8px;
   --radius-l: 10px;
-  /* Every font goes through these tokens. Geist and Geist Mono carry Latin text
-     and Pretendard carries Hangul; numbers are tabular, as on the canvas.
-     Product decision: text uses three sizes, 12 for secondary lines, 14 for body
-     and 16 for headings; 20 and 24 are only for empty-state and error titles.
+  /* Every font goes through these tokens: the system's own, as macOS apps use,
+     so text looks and weighs like the rest of the Mac; numbers are tabular.
+     Product decision: text uses three sizes at macOS density, 12 for secondary
+     lines, 13 for body and 15 for headings; 18 and 22 are only for empty-state
+     and error titles.
      Mono uses 12 for commands and paths in a line and 11 for dense blocks:
      output, logs, details and key labels.
-     Names and emphasis are medium. Semibold is only for titles of 20pt and up and
+     Names and emphasis are medium. Semibold is only for titles of 18pt and up and
      for an unread task's title in the sidebar. */
-  --text: "Geist", "Pretendard Variable", -apple-system, system-ui, sans-serif;
+  --text: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
   /* Paths, commands and numbers only, never Korean prose. */
-  --mono: "Geist Mono", "Pretendard Variable", ui-monospace, monospace;
+  --mono: ui-monospace, "SF Mono", Menlo, "Apple SD Gothic Neo", monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -156,10 +161,11 @@
     --card: #232428;
     --ink: #ECECEA;
     --soft: #2A2B2F;
+    --sidebar: #202124;
     --selection: #2D2E31;
     --sheet-selection: #313236;
     --segment-pill: #404145;
-    --gauge: #1F2022;
+    --gauge: #303135;
     --red: #F26A55;
     --on-red: #18191C;
     --added: #52C985;
@@ -210,19 +216,13 @@
   :root { --quick: 0ms; --standard: 0ms; }
 }
 
-@font-face { font-family: "Geist"; src: url("fonts/Geist.ttf") format("truetype"); font-weight: 100 900; }
-@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono.ttf") format("truetype"); font-weight: 100 900; }
-@font-face { font-family: "Pretendard Variable"; src: url("fonts/PretendardVariable.ttf") format("truetype"); font-weight: 45 920; }
-
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
-  background: var(--sheet);
+  background: var(--sidebar);
   color: var(--ink);
-  font: 14px/1.45 var(--text);
+  font: 13px/1.45 var(--text);
   font-variant-numeric: tabular-nums;
-  /* Product decision: text is antialiased without the system's extra weight, as drawn on the canvas. */
-  -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
@@ -231,9 +231,4 @@ body {
 /* Prose and code can be selected; chrome cannot. */
 .selectable { -webkit-user-select: text; user-select: text; cursor: auto; }
 button { font: inherit; color: inherit; }
-/* Product decision: tracking follows the size, wider below 14 and tighter above
-   it (12 +0.01em, 16 -0.0075em, 24 -0.025em), clamped at the ends. It is set on
-   every element because letter-spacing inherits as a length; 14px body text,
-   and so Korean prose, keeps 0. */
-* { letter-spacing: clamp(-0.025em, calc((14px - 1em) * 0.06), 0.03em); }
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
