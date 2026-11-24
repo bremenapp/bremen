@@ -10,8 +10,8 @@ import { useCanAct } from "../paneHooks";
 import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
-import type { FileChange, TaskPullRequest } from "../../native/types";
-import { Button, Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
+import type { FileChange, PushResult, TaskPullRequest } from "../../native/types";
+import { Button, CopyButton, Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { MarkLine } from "../../ui/MarkLine";
@@ -36,10 +36,13 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const files = useStore(task.store, (s) => s.changes?.files);
   const branch = useStore(task.store, (s) => s.workspace?.branch ?? null);
   const shown = useStore(task.panel, (p) => (p.open && p.file && "path" in p.file ? p.file.path : null));
+  const push = useStore(task.store, (s) => s.control?.push ?? null);
   if (!stopped || row?.status?.kind !== "done") return null;
   const prs = row.pull_requests;
   const changed = files ?? [];
-  if (prs.length === 0 && changed.length === 0) return null;
+  const outcome = push?.outcome;
+  const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
+  if (prs.length === 0 && changed.length === 0 && !failedPush) return null;
   return (
     <div class="result-card">
       {prs.map((pr) => (
@@ -52,8 +55,30 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <span class="fog"><Icon name="external" size={10} /></span>
         </button>
       ))}
+      {failedPush ? (
+        <div class="result-push">
+          <PushLine outcome={failedPush.outcome} text={failedPush.text} />
+        </div>
+      ) : null}
       {changed.length > 0 ? <ChangedFiles files={changed} branch={branch} shown={shown} open={openFile} /> : null}
     </div>
+  );
+}
+
+// Product decision: a push that failed is a Mark Line under the pull requests,
+// named by how it failed, with Git's own lines after it to open and copy.
+const PUSH_FAILED: Record<Exclude<PushResult["outcome"], "ok">, string> = {
+  behind: "Push behind the remote",
+  rejected: "Push rejected",
+  no_remote: "No remote to push to",
+  detached: "Push from no branch",
+  other: "Push failed",
+};
+function PushLine({ outcome, text }: { outcome: keyof typeof PUSH_FAILED; text: string | null }) {
+  return (
+    <MarkLine title={PUSH_FAILED[outcome]} text={text ?? ""}>
+      {text ? <CopyButton text={() => text} tip="Copy error" /> : null}
+    </MarkLine>
   );
 }
 
