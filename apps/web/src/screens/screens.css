@@ -660,8 +660,6 @@
 .folder-setup { display: flex; align-items: center; gap: 12px;
   padding: 0 4px 0 14px; font-size: 12px; color: var(--quiet); }
 .folder-setup .tactile { gap: 6px; flex: none; }
-.dirty-count { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
-.dirty-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 /* Under a finished Lead turn, aligned with its words. */
 .turn-footer { display: flex; align-items: center; gap: 8px; padding-left: 40px; margin-top: -10px; min-height: 22px;
