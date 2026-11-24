@@ -165,6 +165,9 @@ impl Store {
             &serde_json::json!({ "text": text }),
         )?;
         let mut entry = crate::timeline::entry(crate::timeline::TimelineKind::Error, text);
+        entry.payload = Some(crate::timeline::TimelinePayload::Problem {
+            cause: crate::timeline::ProblemCause::SignedOut,
+        });
         entry.source = Some(crate::timeline::source(&self.db, attempt_id)?);
         self.observe_timeline(attempt.task_id, entry)
     }

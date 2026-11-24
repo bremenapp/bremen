@@ -5,8 +5,8 @@
 //! merges duplicate tool rows left by older caches; the journal stays as it is.
 use crate::timeline::{
     AttemptChapter, AttemptEndReason, CheckState, MessageDelivery, MessageDeliveryState,
-    TimelineCheck, TimelineEntry, TimelineKind, TimelinePayload, TimelineReference, TimelineTask,
-    ToolActivity, ToolKind, ToolTarget,
+    ProblemCause, TimelineCheck, TimelineEntry, TimelineKind, TimelinePayload, TimelineReference,
+    TimelineTask, ToolActivity, ToolKind, ToolTarget,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

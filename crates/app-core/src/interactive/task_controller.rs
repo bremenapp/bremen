@@ -1099,7 +1099,7 @@ impl TaskController {
                         continue;
                     }
                     let mut result_reason = match &result {
-                        Ok(Ok(flow::Status::Paused(_))) | Ok(Err(_)) | Err(_) => {
+                        Ok(Ok(flow::Status::Paused(..))) | Ok(Err(_)) | Err(_) => {
                             Some(TaskStatusReason::Error)
                         }
                         Ok(Ok(flow::Status::Interrupted)) => Some(TaskStatusReason::Interrupted),
@@ -1110,7 +1110,7 @@ impl TaskController {
                             flow::Status::Completed => "Task completed".into(),
                             flow::Status::Interrupted => "Task interrupted".into(),
                             flow::Status::AwaitingInput(_) => "Awaiting a response".into(),
-                            flow::Status::Paused(detail) => detail,
+                            flow::Status::Paused(_, detail) => detail,
                             flow::Status::QuotaWait { reason, .. } => {
                                 format!("Usage limit wait stopped: {reason}")
                             }
@@ -1389,7 +1389,7 @@ pub(super) fn run(
         )
         .unwrap_or_else(|error| {
             let _ = store.record_lead_error(task_id, &error);
-            flow::Status::Paused(flow::stopped_detail(&error))
+            flow::Status::paused(&error)
         });
         // Input can arrive after the last boundary check, including during a
         // completion transaction. Drain it only after the old owner has stopped.

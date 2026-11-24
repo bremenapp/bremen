@@ -1126,7 +1126,7 @@ fn a_lead_runs_again_after_its_failed_run_is_confirmed_stopped() -> Result<()> {
         )?;
         let failed = models.advance(&mut p, &mut Host::new())?;
         ensure!(
-            matches!(&failed, flow::Status::Paused(error) if error.contains("cleanup remains unconfirmed")),
+            matches!(&failed, flow::Status::Paused(_, error) if error.contains("cleanup remains unconfirmed")),
             "{which:?}: {failed:?}"
         );
         let lead = p.store.report(p.task.id)?.attempts[0].attempt.id;
@@ -1789,7 +1789,7 @@ fn missing_tool_protocol_keeps_connection_and_worker_capabilities() -> Result<()
         start(&mut p, first, &[])?;
         let status = models.advance(&mut p, &mut Host::new())?;
         assert!(
-            matches!(status,flow::Status::Paused(ref reason) if reason.contains("This CLI cannot lead")),
+            matches!(status,flow::Status::Paused(_, ref reason) if reason.contains("This CLI cannot lead")),
             "{which:?}: {status:?}"
         );
         assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
@@ -2058,7 +2058,7 @@ fn external_edits_before_an_initial_run_offer_explicit_reconciliation() -> Resul
         }]}),
     )?;
     let status = models.advance(&mut p, &mut Host::new())?;
-    assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
+    assert!(matches!(status, flow::Status::Paused(..)), "{status:?}");
     assert_eq!(p.store.pending_messages(p.task.id)?, 0);
     assert!(p.store.report(p.task.id)?.attempts.is_empty());
     p.reopen()?;
@@ -2740,7 +2740,7 @@ fn a_lead_message_waits_for_a_direct_turn_that_failed_to_start() -> Result<()> {
         assert!(
             matches!(
                 disconnected.advance(&mut p, &mut Host::new())?,
-                flow::Status::Paused(_)
+                flow::Status::Paused(..)
             ),
             "{which:?}"
         );
@@ -3119,7 +3119,7 @@ fn claude_task_lead_init_mismatch_stops_the_execution_as_failed() -> Result<()> 
         let mut host = Host::new();
         let status = models.advance(&mut p, &mut host)?;
         assert!(
-            matches!(&status, flow::Status::Paused(error) if error.contains("excluded Task Lead tool Workflow")),
+            matches!(&status, flow::Status::Paused(_, error) if error.contains("excluded Task Lead tool Workflow")),
             "{status:?}"
         );
         let report = p.store.report(p.task.id)?;
@@ -3220,7 +3220,10 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
             } else {
                 assert_eq!(
                     status,
-                    flow::Status::Paused(format!("Execution stopped: {reason}"))
+                    flow::Status::Paused(
+                        app_core::timeline::ProblemCause::Stopped,
+                        format!("Execution stopped: {reason}")
+                    )
                 );
             }
             assert!(p
@@ -4012,7 +4015,7 @@ fn outside_edits_during_a_lead_turn_wait_for_use_current_files() -> Result<()> {
                 );
             } else {
                 ensure!(
-                    matches!(status, Ok(flow::Status::Paused(_))),
+                    matches!(status, Ok(flow::Status::Paused(..))),
                     "{case}: {status:?}"
                 );
             }

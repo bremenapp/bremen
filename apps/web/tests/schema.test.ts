@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { arr, int, nullable, obj, optional, str, validate } from "../src/native/schema";
-import { ThreadItem } from "../src/native/types";
+import { ThreadItem, TrunkItem } from "../src/native/types";
 
 test("plain fields are required, nullable ones present, optional ones free", () => {
   const schema = obj({ a: int, b: nullable(str), c: optional(str) });
@@ -24,5 +24,12 @@ test("a recorded Rust thread decodes with the thread schemas", () => {
     id: `item-${i}`, ordinal: i, revision: 1, value, summary_text: null,
     render: { activity: [], work: {}, files: [], streaming: false },
   }));
-  validate(arr(ThreadItem), items);
+  const thread = validate(arr(ThreadItem), items);
+  // A problem names its cause beside the text it always had; role and Lead
+  // items say when the call last produced output.
+  const problem = thread.find((item) => "problem" in item.value)?.value;
+  assert.ok(problem && "problem" in problem && typeof problem.problem.title === "string");
+  assert.ok(thread.some((item) => "branch" in item.value && typeof item.value.branch._0.lastOutputMs === "number"));
+  // Items saved before titles keep only their text.
+  assert.doesNotThrow(() => validate(TrunkItem, { problem: { id: "event-1", text: "Stopped" } }));
 });

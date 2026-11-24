@@ -351,9 +351,10 @@ impl Store {
             }
             Activity::Status {
                 task_id,
-                status: Status::Paused(reason),
+                status: Status::Paused(cause, reason),
             } => {
                 let mut e = super::entry(TimelineKind::Error, "Task paused".into());
+                e.payload = Some(TimelinePayload::Problem { cause: *cause });
                 // The diagnostic log carries the reason too, for reports without the task.
                 crate::diagnostic!("task", "task {task_id} paused: {reason}");
                 // A candidate failure just before already says why; say it once.

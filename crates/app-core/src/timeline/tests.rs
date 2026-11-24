@@ -988,14 +988,17 @@ fn a_pause_does_not_repeat_the_failure_it_follows() {
     failed.detail = "claude-opus-5-5: Claude usage is blocked: a reset changed".into();
     store.observe_timeline(task.id, failed).unwrap();
     let reason = "Claude usage is blocked: a reset changed".to_string();
-    let paused = crate::orchestration::Status::Paused(reason);
+    let paused = crate::orchestration::Status::Paused(ProblemCause::UsageLimit, reason);
     store
         .capture_activity(&crate::orchestration::Activity::Status {
             task_id: task.id,
             status: &paused,
         })
         .unwrap();
-    let other = crate::orchestration::Status::Paused("Something else stopped it".into());
+    let other = crate::orchestration::Status::Paused(
+        ProblemCause::Stopped,
+        "Something else stopped it".into(),
+    );
     store
         .capture_activity(&crate::orchestration::Activity::Status {
             task_id: task.id,
@@ -1011,6 +1014,13 @@ fn a_pause_does_not_repeat_the_failure_it_follows() {
     assert_eq!(pauses.len(), 2);
     assert_eq!(pauses[0].detail, "");
     assert_eq!(pauses[1].detail, "Something else stopped it");
+    // The cause travels with the pause even when its words are left out.
+    assert!(matches!(
+        pauses[0].payload,
+        Some(TimelinePayload::Problem {
+            cause: ProblemCause::UsageLimit
+        })
+    ));
 }
 
 #[cfg(target_os = "macos")]
