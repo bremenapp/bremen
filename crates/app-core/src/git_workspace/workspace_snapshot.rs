@@ -75,8 +75,12 @@ pub(super) fn snapshot_index(database: &Path, directory: &Path) -> Result<PathBu
 
 /// The hashing rules the kept index was built under, beside it.
 pub(super) fn rules_path(index: &Path) -> PathBuf {
+    beside(index, ".rules")
+}
+
+fn beside(index: &Path, suffix: &str) -> PathBuf {
     let mut path = index.as_os_str().to_owned();
-    path.push(".rules");
+    path.push(suffix);
     PathBuf::from(path)
 }
 
@@ -282,8 +286,16 @@ fn kept_index_tree(
     Ok(tree)
 }
 
+/// Remove the kept index, its rules and a lock file Git left on it. Only Git
+/// run under `Lock` writes this index, and `Lock` refuses while a Git child of
+/// an earlier holder may still run, so a lock file found here is stale, such
+/// as one left by a power loss during `update-index`.
 pub(super) fn remove_kept_index(index: &Path) -> Result<()> {
-    for file in [index.to_path_buf(), rules_path(index)] {
+    for file in [
+        index.to_path_buf(),
+        rules_path(index),
+        beside(index, ".lock"),
+    ] {
         match fs::remove_file(&file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
