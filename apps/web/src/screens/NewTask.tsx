@@ -261,8 +261,8 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
   if (setup.kind === "nested") {
     return (
       <div class="folder-setup">
-        <span>{name} is inside {model.projectName(setup.root)}</span>
-        <Button tactile="ghost" class="card-button small" onClick={() => model.selectProject(setup.root)}>Use {model.projectName(setup.root)}</Button>
+        <Button tactile="ghost" class="card-button small" tip={`${name} is inside ${model.projectName(setup.root)}`}
+          onClick={() => model.selectProject(setup.root)}><Glyph kind="folder" size={12} />Use {model.projectName(setup.root)}</Button>
       </div>
     );
   }
@@ -277,8 +277,7 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
   }).then((choice) => { if (choice === "go") model.setUpGit(path); });
   return (
     <div class="folder-setup">
-      <span>{name} isn't a Git repository</span>
-      <Button tactile="ghost" class="card-button small" disabled={busy} onClick={start}>
+      <Button tactile="ghost" class="card-button small" disabled={busy} onClick={start} tip={`${name} isn't a Git repository`}>
         {busy ? <Spinner size={10} /> : null}Set up Git
       </Button>
     </div>

@@ -4,7 +4,9 @@ import { useState } from "preact/hooks";
 import type { AppModel, TaskAttachment } from "../app/model";
 import { useStore, type Store } from "../app/store";
 import { assetURL, native } from "../native/host";
-import { Button, CopyButton, Icon } from "./common";
+import { Button, CopyButton, Glyph, Icon } from "./common";
+import { basename } from "../app/format";
+import { tipped } from "./tips";
 
 // Grows with its text up to a limit, then scrolls.
 export function autosize(element: HTMLTextAreaElement | null, max = 160): void {
@@ -96,13 +98,21 @@ export function ErrorLine({ model }: {
   );
 }
 
-// What a checkout retry keeps and where it starts, shown before the user agrees.
+// What a checkout retry keeps and where it starts, shown before the user
+// agrees. Product decision: two quiet marks, the kept folder's name and the
+// commit, as Finder and Git show them; the tips say keeps and starts from.
 export function RetryNote({ retry }: { retry: { preserved_path?: string | null; checkout_commit: string } }) {
-  const note = (retry.preserved_path ? `Keeps ${retry.preserved_path}. ` : "") + `Starts from ${retry.checkout_commit.slice(0, 7)}.`;
+  const commit = retry.checkout_commit.slice(0, 7);
   return (
-    <span class="retry-note copy-host">
-      <span class="selectable">{note}</span>
-      <CopyButton text={() => note} reveal />
+    <span class="retry-note">
+      {retry.preserved_path ? (
+        <span class="retry-mark" {...tipped(`Keeps ${retry.preserved_path}`, true)}>
+          <Glyph kind="folder" size={12} />{basename(retry.preserved_path)}
+        </span>
+      ) : null}
+      <span class="retry-mark mono" {...tipped(`Starts from commit ${commit}`, true)}>
+        <Glyph kind="branch" size={12} />{commit}
+      </span>
     </span>
   );
 }

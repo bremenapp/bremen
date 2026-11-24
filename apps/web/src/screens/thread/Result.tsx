@@ -11,7 +11,7 @@ import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { FileChange, PushResult, TaskPullRequest } from "../../native/types";
-import { Button, CopyButton, Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, Spinner, lineWidth } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { MarkLine } from "../../ui/MarkLine";
@@ -160,11 +160,20 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
     );
   } else if (status) {
     const action = restoreAction(status);
+    const failed = restoreFailed(status);
     const tip = status.checkpoint.workspace_snapshot?.error
-      ?? (restoreFailed(status) ? "File restoration did not finish. Recover before continuing." : "Model conversations are unchanged.");
+      ?? (failed ? "File restoration did not finish. Recover before continuing." : "Model conversations are unchanged.");
     body = (
       <>
-        <span {...tipped(tip, true)}>{restoreText(status, alone)}</span>
+        {/* Product decision: the rewind as a mark: the rewind icon, whose
+            call it went back before, and +N for later calls it took too; the
+            words, and why it failed, are the tip. */}
+        <span class="restore-what" {...tipped(`${restoreText(status, alone)}. ${tip}`, true)}>
+          {failed ? <ProblemMark size={10} /> : <Icon name="rewind" size={11} />}
+          <span>{status.role}</span>
+          {!alone && status.later_calls > 0 ? <span class="restore-more">+{status.later_calls}</span> : null}
+          {status.checkpoint.workspace_snapshot?.phase === "undo" ? <span class="restore-more">Undone</span> : null}
+        </span>
         {action && s.control?.running !== true ? (
           <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</Button>
         ) : null}
