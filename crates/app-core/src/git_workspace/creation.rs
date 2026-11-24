@@ -1,5 +1,7 @@
+use super::workspace::Capture;
 use super::{ensure, Context, CrewSelection, GitContext, Lock, Path, Result, Store, Task};
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,9 +15,31 @@ pub enum GitCreationPhase {
     Ready,
 }
 
+/// The progress screen's name for a phase. `start_lead` begins when the files
+/// are ready and lasts until the host has started the Lead or failed to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitCreationStage {
+    Prepare,
+    Checkout,
+    StartLead,
+}
+impl From<GitCreationPhase> for GitCreationStage {
+    fn from(phase: GitCreationPhase) -> Self {
+        match phase {
+            GitCreationPhase::Preparing => Self::Prepare,
+            GitCreationPhase::CheckingOut => Self::Checkout,
+            GitCreationPhase::Ready => Self::StartLead,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitCreationSnapshot {
     pub phase: GitCreationPhase,
+    pub stage: GitCreationStage,
+    /// Checkout only, once Git reports it. It never decreases.
+    pub percent: Option<u8>,
     pub task_id: Option<i64>,
     pub stop_requested: bool,
 }
@@ -33,6 +57,8 @@ impl GitCreationControl {
         Self {
             state: Arc::new(Mutex::new(GitCreationSnapshot {
                 phase: GitCreationPhase::Preparing,
+                stage: GitCreationStage::Prepare,
+                percent: None,
                 task_id: None,
                 stop_requested: false,
             })),
@@ -71,12 +97,112 @@ impl GitCreationControl {
     }
     pub(super) fn phase(&self, phase: GitCreationPhase) -> Result<()> {
         self.check()?;
-        self.state
-            .lock()
-            .expect("Workspace creation state must not be poisoned")
-            .phase = phase;
+        {
+            let mut state = self
+                .state
+                .lock()
+                .expect("Workspace creation state must not be poisoned");
+            state.phase = phase;
+            state.stage = phase.into();
+            state.percent = None;
+        }
         (self.notify)();
         Ok(())
+    }
+    /// Record a checkout percentage, notifying only when it rises.
+    fn checkout_percent(&self, percent: u8) {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .expect("Workspace creation state must not be poisoned");
+            if state.phase != GitCreationPhase::CheckingOut
+                || state.percent.is_some_and(|p| p >= percent)
+            {
+                return;
+            }
+            state.percent = Some(percent);
+        }
+        (self.notify)();
+    }
+}
+
+/// A Git command that exited unsuccessfully. `stderr` is Git's own text,
+/// without checkout progress lines.
+#[derive(Debug)]
+pub struct GitCommandError {
+    pub stderr: String,
+}
+impl std::fmt::Display for GitCommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Git operation failed: {}", self.stderr)
+    }
+}
+impl std::error::Error for GitCommandError {}
+impl GitCommandError {
+    /// Git's trimmed error text when a failed Git command caused `error`.
+    #[must_use]
+    pub fn text(error: &anyhow::Error) -> Option<&str> {
+        error
+            .chain()
+            .find_map(|e| e.downcast_ref::<Self>())
+            .map(|e| e.stderr.trim())
+            .filter(|text| !text.is_empty())
+    }
+}
+
+const CHECKOUT_PROGRESS: &[u8] = b"Updating files:";
+/// Longer than any progress line. A longer fragment is kept as diagnostics.
+const PROGRESS_LINE_LIMIT: usize = 256;
+
+/// The percentage in one of `read-tree -v`'s "Updating files:  42% (n/m)"
+/// lines. Git ends each with a carriage return and the last with ", done.".
+pub(super) fn checkout_progress(line: &[u8]) -> Option<u8> {
+    let rest = line.strip_prefix(CHECKOUT_PROGRESS)?.trim_ascii_start();
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if !(1..=3).contains(&digits) || rest.get(digits) != Some(&b'%') {
+        return None;
+    }
+    let value: u16 = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
+    Some(u8::try_from(value.min(100)).expect("A clamped percentage fits in u8"))
+}
+
+/// Read a checkout's stderr like `capture`, but send its progress lines to
+/// `control` instead of keeping them, so a failure shows only Git's message.
+pub(super) fn capture_checkout(
+    mut reader: impl Read,
+    limit: usize,
+    control: &GitCreationControl,
+) -> std::io::Result<Capture> {
+    let mut result = Capture {
+        bytes: Vec::new(),
+        total: 0,
+    };
+    let mut line = Vec::with_capacity(PROGRESS_LINE_LIMIT);
+    let end_line = |line: &mut Vec<u8>, kept: &mut Vec<u8>| {
+        match checkout_progress(line) {
+            Some(percent) => control.checkout_percent(percent),
+            None => {
+                let room = limit.saturating_sub(kept.len());
+                kept.extend_from_slice(&line[..line.len().min(room)]);
+            }
+        }
+        line.clear();
+    };
+    let mut buffer = [0; 16384];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            end_line(&mut line, &mut result.bytes);
+            return Ok(result);
+        }
+        result.total += count as u64;
+        for &byte in &buffer[..count] {
+            line.push(byte);
+            if matches!(byte, b'\r' | b'\n') || line.len() >= PROGRESS_LINE_LIMIT {
+                end_line(&mut line, &mut result.bytes);
+            }
+        }
     }
 }
 

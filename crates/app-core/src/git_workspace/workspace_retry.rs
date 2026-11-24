@@ -4,7 +4,7 @@
 //! checkout that a continuation after a merge left in place. The commit to check
 //! out is kept apart from `source_head`, the base of the task's whole diff.
 use super::workspace::{identity, load, metadata, relative, retired_commit, save, validate};
-use super::{GitCreationControl, Lock};
+use super::{GitCreationControl, GitCreationPhase, Lock};
 use crate::{store, GitWorkspacePhase, Store, Task};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -221,6 +221,7 @@ impl Store {
         tx.commit()?;
         let _ = directory.keep();
         self.prepare_git(&lock, &mut next, &selected)?;
+        control.phase(GitCreationPhase::Ready)?;
         self.task(task_id)
     }
 }

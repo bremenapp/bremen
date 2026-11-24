@@ -389,6 +389,9 @@ pub(super) fn git(
 
 pub(super) enum GitContext {
     Managed,
+    /// A managed `read-tree -v` whose progress lines go to the lock's creation
+    /// control instead of its diagnostics.
+    Checkout,
     Source,
     CurrentFolder,
     /// A fetch is stopped at `deadline`, for a caller that cannot cancel it.
@@ -439,7 +442,8 @@ pub(super) fn git_io(
 ) -> Result<Capture> {
     // The user's folders may wait on macOS consent. An app worktree's Git
     // data lives in the user's repository, so its link target is checked.
-    if matches!(context, GitContext::Managed) {
+    let managed = matches!(context, GitContext::Managed | GitContext::Checkout);
+    if managed {
         // A role can replace `.git`; a FIFO there must not block this read.
         if let Ok(link) = admin_file(&directory.join(".git"), 16384) {
             if let Some(data) = link.strip_prefix(b"gitdir: ") {
@@ -512,6 +516,11 @@ pub(super) fn git_io(
             command.env("SSH_AUTH_SOCK", agent);
         }
     }
+    // Fixtures check out too quickly to pass Git's progress delay.
+    #[cfg(test)]
+    if matches!(context, GitContext::Checkout) {
+        command.env("GIT_PROGRESS_DELAY", "0");
+    }
     if matches!(context, GitContext::CurrentFolder) {
         // Report Git's interpretation of pre-existing changes. Raw task file
         // comparisons separately retain the actual bytes and permission bits.
@@ -532,7 +541,7 @@ pub(super) fn git_io(
     if let Some(home_directory) = std::env::var_os("HOME") {
         command.env("HOME", home_directory);
     }
-    if matches!(context, GitContext::Managed) {
+    if managed {
         let mut cached = lock.excludes.borrow_mut();
         if cached.as_ref().is_none_or(|(path, _)| path != directory) {
             let excludes = crate::workspace::user_excludes(directory);
@@ -549,7 +558,7 @@ pub(super) fn git_io(
             .arg("--work-tree")
             .arg(directory);
     }
-    if !matches!(context, GitContext::Managed) {
+    if !managed {
         // Standard global/system ignore rules are part of the source file list.
         // These operations do not run filters; hooks/fsmonitor are disabled.
         command
@@ -620,7 +629,14 @@ pub(super) fn git_io(
                     total: 0,
                 }),
             });
-            let err = scope.spawn(|| capture(stderr, 64 * 1024));
+            let progress = match (&context, &lock.creation) {
+                (GitContext::Checkout, Some(control)) => Some(control),
+                _ => None,
+            };
+            let err = scope.spawn(move || match progress {
+                Some(control) => creation::capture_checkout(stderr, 64 * 1024, control),
+                None => capture(stderr, 64 * 1024),
+            });
             let status = child.wait();
             (
                 out.join()
@@ -635,11 +651,12 @@ pub(super) fn git_io(
     lock.child_running.set(false);
     let out = out?;
     let err = err?;
-    ensure!(
-        status.success(),
-        "Git operation failed: {}",
-        String::from_utf8_lossy(&err.bytes)
-    );
+    if !status.success() {
+        return Err(creation::GitCommandError {
+            stderr: String::from_utf8_lossy(&err.bytes).into_owned(),
+        }
+        .into());
+    }
     Ok(out)
 }
 pub(super) fn metadata(lock: &Lock, root: &Path, own: bool, values: &[&str]) -> Result<Vec<u8>> {
@@ -1628,8 +1645,17 @@ impl Store {
         }
         let mut checkout = without_filters(lock, &value.directory, true)?;
         checkout.extend(parallel_checkout(lock, &value.directory));
-        checkout.extend(args(&["read-tree", "--reset", "-u", &commit]));
-        git(lock, &value.directory, true, &checkout, None, None, 1024)?;
+        // Product decision: Git prints a percentage only once a checkout
+        // outlasts its default delay, so a quick checkout shows none.
+        checkout.push("read-tree".into());
+        let context = if lock.creation.is_some() {
+            checkout.push("-v".into());
+            GitContext::Checkout
+        } else {
+            GitContext::Managed
+        };
+        checkout.extend(args(&["--reset", "-u", &commit]));
+        git_in(lock, &value.directory, context, &checkout, None, None, 1024)?;
         if let Some(control) = &lock.creation {
             control.check()?;
         }
