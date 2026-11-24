@@ -474,12 +474,63 @@ fn home_lists_saved_project_folders_that_are_gone() -> Result<()> {
     }
     // A lookup macOS or the file system refuses is not a missing folder.
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
-    let home = host.home(None);
+    let home = probed_home(&host, None);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
     assert_eq!(home?["folder_missing"], json!([deleted, file, named]));
     fs::create_dir(&deleted)?;
     // An older page checks the same saved folders again.
-    assert_eq!(host.home(Some(1))?["folder_missing"], json!([file, named]));
+    assert_eq!(
+        probed_home(&host, Some(1))?["folder_missing"],
+        json!([file, named])
+    );
+    Ok(())
+}
+
+/// Home once the folder check it asks for has finished.
+fn probed_home(host: &AppHost, before: Option<i64>) -> Result<Value> {
+    host.home(before)?;
+    host.folder_probe.wait();
+    host.home(before)
+}
+
+#[test]
+fn a_folder_check_that_hangs_never_holds_home() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    let folders = tempfile::tempdir()?;
+    let [kept, gone] = ["kept", "gone"].map(|name| folders.path().join(name));
+    host.settings.projects = vec![kept, gone.clone()];
+    // Each stat waits until the test drops `release`, as on a dropped volume.
+    let (release, hold) = mpsc::channel::<()>();
+    let hold = Mutex::new(hold);
+    let (stats, notices) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (counted, noticed) = (stats.clone(), notices.clone());
+    host.folder_probe = crate::folder_probe::FolderProbe::new(
+        move |path| {
+            let _ = hold.lock().unwrap().recv();
+            counted.fetch_add(1, Ordering::SeqCst);
+            path.ends_with("gone")
+        },
+        move || {
+            noticed.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    // Home answers while the stat hangs and lists no folder it has not seen.
+    for _ in 0..3 {
+        let home = host.dispatch(Request::Home { before: None })?;
+        assert_eq!(home["folder_missing"], json!([]));
+    }
+    drop(release);
+    host.folder_probe.wait();
+    // The requests during the first pass ran one more pass, not three.
+    assert_eq!(stats.load(Ordering::SeqCst), 4);
+    assert_eq!(notices.load(Ordering::SeqCst), 1);
+    assert_eq!(host.home(None)?["folder_missing"], json!([gone]));
+    // A pass that finds the same folders sends no notice.
+    host.folder_probe.wait();
+    assert_eq!(notices.load(Ordering::SeqCst), 1);
     Ok(())
 }
 
@@ -549,7 +600,10 @@ fn relocating_a_project_moves_its_settings_but_not_its_tasks() -> Result<()> {
     );
     assert_eq!(home["tasks"][0]["id"], task.id);
     assert_eq!(home["tasks"][0]["project"], json!(old));
-    assert_eq!(home["folder_missing"], json!([named_only, old]));
+    assert_eq!(
+        probed_home(&host, None)?["folder_missing"],
+        json!([named_only, old])
+    );
     // A folder with its own preferences keeps them, and a project known only
     // by its preferences joins the front of the list.
     let home = host.dispatch(relocate(&named_only, &elsewhere))?;
@@ -609,7 +663,10 @@ fn removing_a_project_keeps_its_preferences_and_tasks() -> Result<()> {
     assert!(home["new_task_defaults"]["project"].is_null());
     let key = gone.to_str().unwrap();
     assert_eq!(home["project_preferences"][key]["display_name"], "Gone");
-    assert_eq!(home["folder_missing"], json!([gone, kept]));
+    assert_eq!(
+        probed_home(&host, None)?["folder_missing"],
+        json!([gone, kept])
+    );
     assert_eq!(home["tasks"][0]["id"], task.id);
     // Removing it again changes nothing.
     assert_eq!(host.dispatch(remove())?["projects"], home["projects"]);

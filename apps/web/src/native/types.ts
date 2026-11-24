@@ -1054,10 +1054,11 @@ export const HomeReply = obj({
   // Separate from the unchanged recent-path menu above; includes overrides for
   // projects outside that menu and every task page. Requests return a fresh Home.
   project_preferences: record(ProjectPreferences),
-  // Paths from projects and project_preferences whose folder was gone at this
-  // read: deleted, moved, replaced by a file, or on an unplugged volume. A
-  // folder macOS refused or still asks about is not listed. Each Home read
-  // checks again, so a folder that comes back drops out. A path the
+  // Paths from projects and project_preferences whose folder was gone at the
+  // last background check: deleted, moved, replaced by a file, or on an
+  // unplugged volume. A folder not checked yet, or one macOS refused or still
+  // asks about, is not listed. Each Home read starts a check without waiting
+  // for it, and a change notice follows when the list changes. A path the
   // remove_project request took out of projects stays here while it still has
   // preferences, because its tasks keep it.
   folder_missing: arr(str),
