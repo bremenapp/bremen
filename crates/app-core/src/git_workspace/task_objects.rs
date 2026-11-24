@@ -20,6 +20,17 @@ use std::io::{ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+/// Object checks that `index-pack --strict` would fail on and that a plain
+/// fetch accepts: malformed dates, names and emails in an author or
+/// committer line, and zero-padded tree modes. Old or converted history has
+/// them, so a role that fetches or merges it could otherwise never import.
+/// Checks that guard checkouts, such as `.gitmodules` and `.git` paths, and
+/// the connectivity check stay.
+const LEGACY_OBJECTS: &str = "--strict=badDate=ignore,badDateOverflow=ignore,badEmail=ignore,\
+badName=ignore,badTimezone=ignore,missingEmail=ignore,missingNameBeforeEmail=ignore,\
+missingSpaceBeforeDate=ignore,missingSpaceBeforeEmail=ignore,nulInCommit=ignore,\
+zeroPaddedDate=ignore,zeroPaddedFilemode=ignore";
+
 /// The store inside a linked worktree's Git folder. Git reads that path only
 /// for a repository's main worktree, so it is free for the task.
 pub(crate) fn store_path(git_directory: &Path) -> PathBuf {
@@ -259,7 +270,7 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
         lock,
         common,
         GitContext::Source,
-        &at(common, &["index-pack", "--stdin", "--strict", "--fix-thin"]),
+        &at(common, &["index-pack", "--stdin", LEGACY_OBJECTS, "--fix-thin"]),
         Stdio::from(pack),
         None,
         None,

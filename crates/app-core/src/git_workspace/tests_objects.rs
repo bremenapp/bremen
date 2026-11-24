@@ -365,3 +365,71 @@ fn the_import_keeps_shared_references_the_role_moved() -> Result<()> {
     p.git(&["log", "-1", "origin/main"]);
     Ok(())
 }
+
+/// `values` run by the plain Git in `directory`, trimmed.
+fn git_at(p: &Project, directory: &Path, values: &[&str]) -> String {
+    let mut all = vec!["-C", directory.to_str().unwrap()];
+    all.extend(values);
+    String::from_utf8(p.git(&all)).unwrap().trim().to_owned()
+}
+
+#[test]
+fn legacy_history_imports_and_a_checkout_hazard_does_not() -> Result<()> {
+    let mut p = Project::new();
+    let upstream = p.root.path().join("upstream");
+    let up = upstream.to_str().unwrap();
+    p.git(&["init", "-q", "-b", "main", up]);
+    fs::create_dir(upstream.join("sub"))?;
+    fs::write(upstream.join("sub/x"), "legacy\n")?;
+    git_at(&p, &upstream, &["add", "."]);
+    git_at(&p, &upstream, &["commit", "-qm", "plain"]);
+    let sub = git_at(&p, &upstream, &["rev-parse", "HEAD:sub"]);
+    // A tree with a zero-padded mode and a commit with a bad time zone, as
+    // old or converted history has them. Git writes neither by itself.
+    let mut tree = b"040000 sub\0".to_vec();
+    tree.extend(
+        (0..sub.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&sub[i..i + 2], 16).unwrap()),
+    );
+    let object = p.root.path().join("object");
+    let path = object.to_str().unwrap();
+    let literally = ["hash-object", "-w", "--literally", "-t"];
+    fs::write(&object, tree)?;
+    let tree = git_at(&p, &upstream, &[&literally[..], &["tree", path]].concat());
+    fs::write(
+        &object,
+        format!(
+            "tree {tree}\nauthor u <e> 1600000000 +99999\n\
+             committer u <e> 1600000000 +0000\n\nlegacy\n"
+        ),
+    )?;
+    let legacy = git_at(&p, &upstream, &[&literally[..], &["commit", path]].concat());
+    git_at(&p, &upstream, &["update-ref", "refs/heads/main", &legacy]);
+    let task = p.create();
+    role_ok(&p, &task, &["fetch", "-q", up, "main"]);
+    role_ok(
+        &p,
+        &task,
+        &[
+            "merge",
+            "-q",
+            "--allow-unrelated-histories",
+            "-m",
+            "merge",
+            "FETCH_HEAD",
+        ],
+    );
+    let tip = role_ok(&p, &task, &["rev-parse", "HEAD"]);
+    p.store.import_task_objects(task.id)?;
+    assert!(shared_has(&p, &tip));
+    assert!(shared_has(&p, &legacy));
+    // A `.gitmodules` that is a folder could still break a checkout.
+    fs::create_dir(task.workspace.join(".gitmodules"))?;
+    fs::write(task.workspace.join(".gitmodules/x"), "x\n")?;
+    role_ok(&p, &task, &["add", ".gitmodules/x"]);
+    role_ok(&p, &task, &["commit", "-qm", "hazard"]);
+    let error = p.store.import_task_objects(task.id).unwrap_err();
+    assert!(format!("{error:#}").contains("gitmodulesBlob"), "{error:#}");
+    Ok(())
+}
