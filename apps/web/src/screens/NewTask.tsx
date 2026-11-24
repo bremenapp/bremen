@@ -2,7 +2,6 @@
 // independent: Auto, a saved team or one saved role, with or without a folder.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AppModel, AUTO, checkForAccount, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
-import { counted } from "../app/format";
 import { useStore, useStoreKeys } from "../app/store";
 import { connectionProblemTitle } from "../app/text";
 import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
@@ -17,7 +16,6 @@ import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { MarkLine } from "../ui/MarkLine";
-import { tipped } from "../ui/tips";
 
 function sendable(state: AppState): boolean {
   return state.opened && !state.busy && state.home !== null && state.home.clients.length !== 0
@@ -105,7 +103,6 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
   ];
   const branches = s.projectInfo?.git?.branches ?? [];
   const branch = (s.base === "" ? branches.find((b) => b.default) : branches.find((b) => b.reference === s.base))?.name ?? "Default branch";
-  const uncommitted = s.projectInfo?.git?.uncommitted ?? 0;
   const branchChoices = (): ChoiceSection[] => [{
     choices: branches.map((b) => ({ id: b.reference, title: b.name, selected: b.name === branch, pick: () => model.setBase(b.reference) })),
   }];
@@ -181,14 +178,6 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                     <Chooser width={300} filterPrompt="Filter branches" sections={branchChoices} tactile="plain" label="Starting branch">
                       <span class="branch-choice"><span>{branch}</span><Icon name="chevronDown" size={8} /></span>
                     </Chooser>
-                  ) : null}
-                  {/* Product decision: uncommitted changes the task leaves behind are a
-                      count beside the branch, like Git's own marker; the tip says the rest. */}
-                  {s.project !== "" && uncommitted > 0 ? (
-                    <span class="dirty-count" {...tipped(`${counted(uncommitted, "uncommitted file")} ${uncommitted === 1 ? "stays" : "stay"} in your folder; the task starts from the last commit`, true)}
-                      aria-label={`${counted(uncommitted, "uncommitted file")} not included`}>
-                      <span class="dirty-dot" />{uncommitted}
-                    </span>
                   ) : null}
                 </span>
                 <span class="spacer" />
