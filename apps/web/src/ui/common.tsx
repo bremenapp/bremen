@@ -56,6 +56,8 @@ const ICONS = {
   pause: "",
   magnifier: "M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.3 10.3l3.4 3.4",
   return: "M13 3v5.5H4M6.5 6 4 8.5 6.5 11",
+  // A counterclockwise turn back: rewinding files to before a turn.
+  rewind: "M3.5 6.2h6.2a3.1 3.1 0 0 1 0 6.2H6.5M6 3.5 3.3 6.2 6 8.9",
   refresh: "M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5",
   square: "M3.5 3.5h9v9h-9z",
   checkSquare: "M3.5 3.5h9v9h-9zM5.6 8.1l1.7 1.7 3.1-3.3",
