@@ -5,7 +5,7 @@ import { AppModel, AUTO, creationActive, type AppState } from "../app/model";
 import { useStore } from "../app/store";
 import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation } from "../native/types";
 import { showDialog } from "../ui/Modal";
-import { Chooser, type ChoiceSection } from "../ui/Chooser";
+import { Chooser, folderChoice, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip, TeamTile } from "../ui/Who";
@@ -93,9 +93,7 @@ export function NewTaskScreen({ model, connect, floating = false }: { model: App
     {
       choices: [
         { id: "none", title: "No folder", selected: s.project === "", pick: () => model.selectNoFolder() },
-        ...(s.home?.projects ?? []).map((path) => ({
-          id: path, title: model.projectName(path), selected: s.project === path, pick: () => model.selectProject(path),
-        })),
+        ...(s.home?.projects ?? []).map((path) => ({ ...folderChoice(path, model.projectName(path), model.folderMissing(path, s), () => model.selectProject(path)), selected: s.project === path })),
       ],
     },
     { choices: [{ id: "pick", title: "Choose folder…", pick: () => void model.pickFolder() }] },

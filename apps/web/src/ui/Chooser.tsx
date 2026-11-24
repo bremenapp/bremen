@@ -100,6 +100,11 @@ export function Chooser(props: {
 }
 
 // Models grouped by provider and account, in the order every model list uses.
+// A saved folder; one that is gone is shown but can't be picked.
+export function folderChoice(path: string, title: string, missing: boolean, pick: () => void): Choice {
+  return { id: path, title, pick, ...(missing ? { enabled: false, detail: "Not found" } : {}) };
+}
+
 export function modelSections(
   capabilities: readonly ModelCapability[], checked: ModelCapability["model"] | null | undefined,
   choose: (capability: ModelCapability) => void,

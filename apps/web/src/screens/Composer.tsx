@@ -10,7 +10,7 @@ import { recall } from "../app/text";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
-import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
+import { Chooser, folderChoice, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
@@ -366,9 +366,7 @@ function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIden
   const places = (): ChoiceSection[] => [
     { choices: [{ id: "here", title: "No folder", pick: () => task.promoteChat() }] },
     {
-      choices: (app.home?.projects ?? []).map((path) => ({
-        id: path, title: model.projectName(path), pick: () => task.promoteChat(path),
-      })),
+      choices: (app.home?.projects ?? []).map((path) => folderChoice(path, model.projectName(path), model.folderMissing(path, app), () => task.promoteChat(path))),
     },
     {
       choices: [{
