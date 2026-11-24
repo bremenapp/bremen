@@ -148,8 +148,9 @@ impl FailureCause {
     }
 }
 
-/// A deliberately bounded user-facing error: never append raw CLI output,
-/// account data, paths, or a transport error chain to the connection result.
+/// A deliberately bounded user-facing error: its message never carries raw
+/// CLI output, account data, paths, or a transport error chain. The error it
+/// replaced reaches a screen only masked, as `ConnectionFailure::cli_text`.
 #[derive(Debug)]
 pub struct CompatibilityError {
     pub version: String,
@@ -161,15 +162,21 @@ pub struct CompatibilityError {
     pub(crate) retryable: bool,
     /// With no included usage left: the window that ran out and its reset.
     pub(crate) exhausted: Option<UsageExhausted>,
+    /// The replaced error, masked as diagnostics mask CLI stderr.
+    detail: String,
 }
 impl CompatibilityError {
     /// Only a failure the CLI version could explain names the tested versions.
     /// Every other cause has its own remedy, and a tested version already
-    /// matches the list.
-    fn version_may_explain(&self) -> bool {
-        self.cause == FailureCause::Unverified
+    /// matches the list. Some(true) when the CLI is newer than every tested
+    /// version, Some(false) when it is older, None when the version does
+    /// not explain the failure.
+    fn version_gap(&self) -> Option<bool> {
+        (self.cause == FailureCause::Unverified
             && !self.retryable
-            && !self.provider.is_tested_version(&self.version)
+            && !self.provider.is_tested_version(&self.version))
+        .then(|| newer(&self.version, self.provider.tested_versions()))
+        .flatten()
     }
 }
 impl std::fmt::Display for CompatibilityError {
@@ -215,7 +222,7 @@ impl std::fmt::Display for CompatibilityError {
                 let tested = self.provider.tested_versions();
                 let latest = tested.last().copied().unwrap_or_default();
                 let version = &self.version;
-                match self.version_may_explain().then(|| newer(version, tested)).flatten() {
+                match self.version_gap() {
                     Some(false) => write!(
                         f,
                         "{name} {version} is older than Bremen's tested {latest}. Run \"{}\" in Terminal, then connect again.",
@@ -239,13 +246,126 @@ impl std::error::Error for CompatibilityError {}
 
 /// The CLI answered for another account than the one Bremen connected.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AccountChanged(pub Provider);
+pub struct AccountChanged(pub Provider);
 impl std::fmt::Display for AccountChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0.changed_account())
     }
 }
 impl std::error::Error for AccountChanged {}
+
+/// No executable was found for the CLI, or the path the user chose does not
+/// run.
+#[derive(Clone, Debug)]
+pub struct CliMissing {
+    pub provider: Provider,
+    pub chosen: Option<std::path::PathBuf>,
+}
+impl std::fmt::Display for CliMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.chosen {
+            Some(path) => write!(
+                f,
+                "The selected CLI path is missing or not executable: {}",
+                path.display()
+            ),
+            None => write!(
+                f,
+                "Could not find {}. Install it, then connect again.",
+                self.provider.properties().cli_name
+            ),
+        }
+    }
+}
+impl std::error::Error for CliMissing {}
+
+/// What a failed connection check asks of the user, read beside its prose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionFailureKind {
+    CliMissing,
+    SignedOut,
+    VersionUnsupported,
+    /// Signed in to another account than the connected one, or to one
+    /// Bremen cannot run on: an API key or an unsupported plan.
+    WrongAccount,
+    CheckFailed,
+}
+
+/// A failed connection check's kind, decided from typed errors only, like
+/// its prose; text is never classified.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionFailure {
+    pub kind: ConnectionFailureKind,
+    /// With `version_unsupported`: the CLI's version and the newest version
+    /// Bremen was tested with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<String>,
+    /// With `version_unsupported`: true when the CLI is newer than Bremen
+    /// supports, so Bremen needs the update and no CLI command helps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cli_newer: bool,
+    /// The official command the user runs in a terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The error the CLI check ran into, masked as diagnostics mask CLI
+    /// stderr. Bremen's own words when the CLI gave none, such as a timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_text: Option<String>,
+}
+impl ConnectionFailure {
+    fn new(kind: ConnectionFailureKind) -> Self {
+        Self {
+            kind,
+            found: None,
+            required: None,
+            cli_newer: false,
+            command: None,
+            cli_text: None,
+        }
+    }
+    fn with_command(mut self, command: &str) -> Self {
+        self.command = Some(command.into());
+        self
+    }
+
+    #[must_use]
+    pub fn of(provider: Provider, error: &anyhow::Error) -> Self {
+        use ConnectionFailureKind as Kind;
+        if error.is::<CliMissing>() {
+            return Self::new(Kind::CliMissing);
+        }
+        if error.is::<AccountChanged>() {
+            return Self::new(Kind::WrongAccount).with_command(provider.login_command());
+        }
+        let checked = error.downcast_ref::<CompatibilityError>();
+        let mut failure = match FailureCause::of(error) {
+            FailureCause::SignedOut => {
+                Self::new(Kind::SignedOut).with_command(provider.login_command())
+            }
+            FailureCause::Refused(Refusal::SignInMethod | Refusal::Plan) => {
+                Self::new(Kind::WrongAccount).with_command(provider.login_command())
+            }
+            _ => match checked.and_then(|e| Some((e, e.version_gap()?))) {
+                Some((checked, newer)) => Self {
+                    found: Some(checked.version.clone()),
+                    required: provider.tested_versions().last().map(|v| (*v).into()),
+                    cli_newer: newer,
+                    command: (!newer).then(|| provider.update_command().into()),
+                    ..Self::new(Kind::VersionUnsupported)
+                },
+                None => Self::new(Kind::CheckFailed),
+            },
+        };
+        failure.cli_text = checked
+            .map(|e| e.detail.clone())
+            .filter(|text| !text.is_empty());
+        failure
+    }
+}
 
 /// What a failed usage read tells the user, decided from typed errors only:
 /// neither CLI output nor a credential reaches the screen.
@@ -336,6 +456,11 @@ impl Check {
             cause,
             retryable: crate::LeadStopReason::retryable_error(error),
             exhausted: error.downcast_ref::<UsageExhausted>().cloned(),
+            // A check that wraps another keeps the first error's text.
+            detail: error.downcast_ref::<CompatibilityError>().map_or_else(
+                || provider_io::masked_text(&format!("{error:#}")),
+                |inner| inner.detail.clone(),
+            ),
         }
         .into()
     }
@@ -596,6 +721,100 @@ mod tests {
                 "Claude Code stopped responding. Connect again. Stopped at: account identity."
             );
         }
+    }
+
+    #[test]
+    fn a_connection_failure_kind_follows_the_same_typed_cause_as_its_prose() {
+        use ConnectionFailureKind as Kind;
+        let p = Provider::Claude;
+        let tested = crate::claude::CLI_VERSION;
+        let checked = |version: &str, error: anyhow::Error| {
+            let error = Check::new(p, version)
+                .require::<()>("account identity", Err(error))
+                .unwrap_err();
+            ConnectionFailure::of(p, &error)
+        };
+        let kind = |failure: ConnectionFailure| (failure.kind, failure.command);
+        let login = Some("claude auth login".to_owned());
+        assert_eq!(
+            kind(checked(tested, crate::LeadStopReason::SignedOut.into())),
+            (Kind::SignedOut, login.clone())
+        );
+        for refusal in [Refusal::SignInMethod, Refusal::Plan] {
+            assert_eq!(
+                kind(checked("0.1.0", refusal.into())),
+                (Kind::WrongAccount, login.clone())
+            );
+        }
+        assert_eq!(
+            kind(ConnectionFailure::of(p, &AccountChanged(p).into())),
+            (Kind::WrongAccount, login)
+        );
+        let missing = CliMissing {
+            provider: p,
+            chosen: None,
+        };
+        assert_eq!(
+            ConnectionFailure::of(p, &missing.into()),
+            ConnectionFailure::new(Kind::CliMissing)
+        );
+        // Only an untested version names one; the prose says the same.
+        let older = checked("2.1.305", anyhow::anyhow!("missing field"));
+        assert_eq!(
+            (
+                older.kind,
+                older.found.as_deref(),
+                older.required.as_deref()
+            ),
+            (Kind::VersionUnsupported, Some("2.1.305"), Some(tested))
+        );
+        assert!(!older.cli_newer);
+        assert_eq!(older.command.as_deref(), Some("claude update"));
+        let newer = checked("9.0.0", anyhow::anyhow!("missing field"));
+        assert_eq!(newer.kind, Kind::VersionUnsupported);
+        assert!(newer.cli_newer);
+        assert_eq!(newer.command, None);
+        for (version, error) in [
+            (tested, anyhow::anyhow!("missing field")),
+            (
+                "2.1.305",
+                std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+            ),
+            ("2.1.305", Refusal::UsageLimit.into()),
+        ] {
+            assert_eq!(checked(version, error).kind, Kind::CheckFailed);
+        }
+        // Text is never classified.
+        assert_eq!(
+            ConnectionFailure::of(p, &anyhow::anyhow!("signed out; another account")),
+            ConnectionFailure::new(Kind::CheckFailed)
+        );
+    }
+
+    #[test]
+    fn a_connection_failure_shows_the_replaced_error_masked() {
+        let home = std::env::var("HOME").unwrap();
+        let check = Check::new(Provider::Codex, "0.1.0");
+        let inner = check
+            .require::<()>(
+                "account identity",
+                Err(anyhow::anyhow!(
+                    "401 for user@example.com\nkey sk_abcdefghijklmnopqrstuvwx in {home}/.codex"
+                )
+                .context("account/read failed")),
+            )
+            .unwrap_err();
+        // A check that wraps another keeps the first error's text.
+        let error = check
+            .require::<()>("connection metadata", Err(inner))
+            .unwrap_err();
+        assert!(!error.to_string().contains("401"));
+        assert_eq!(
+            ConnectionFailure::of(Provider::Codex, &error)
+                .cli_text
+                .as_deref(),
+            Some("account/read failed: 401 for <redacted> key <redacted> in ~/.codex")
+        );
     }
 
     #[test]

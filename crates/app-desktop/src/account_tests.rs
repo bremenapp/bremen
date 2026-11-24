@@ -69,7 +69,7 @@ fn completed_cli_checks_preserve_account_renames() -> Result<()> {
         let discovery = checked.discover(&mut host.store, &p.workspace)?;
         rename(&mut host, &checked, "Renamed during verification")?;
         match &required_error {
-            Some(reason) => checked.reject_connection(reason.clone())?,
+            Some(reason) => checked.reject_connection(&anyhow::anyhow!(reason.clone()))?,
             None => checked.accept_discovery(&discovery)?,
         }
         let mut row = Observation::new(Recovery::client(&checked), required_error.clone());

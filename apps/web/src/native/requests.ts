@@ -149,6 +149,8 @@ export const requests = {
     provider: a.provider, account: a.account, executable: a.executable, workspace: a.workspace,
     max_percent: a.maxPercent, limits: a.limits ?? {},
   }),
+  // Stops the provider's queued and running connection checks; see CLIConnectionProgress.
+  cancelConnection: (provider: string) => request("cancel_connection", HomeReply, { provider }),
   // Omitting confirmedUses only previews. After confirmation, echo uses
   // unchanged, including [].
   removeAccount: (a: { provider: string; account?: string; profile?: string; confirmedUses?: readonly AccountUse[] }) =>

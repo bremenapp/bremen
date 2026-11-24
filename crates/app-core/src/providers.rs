@@ -12,8 +12,8 @@ pub use catalog::{
 mod inheritance;
 pub(crate) use compatibility::Refusal;
 pub use compatibility::{
-    connection_stalled, usage_read_failure, CliCompatibility, CompatibilityError,
-    CompatibilityStatus,
+    connection_stalled, usage_read_failure, AccountChanged, CliCompatibility, CliMissing,
+    CompatibilityError, CompatibilityStatus, ConnectionFailure, ConnectionFailureKind,
 };
 pub(crate) mod launcher;
 pub use launcher::user_path;

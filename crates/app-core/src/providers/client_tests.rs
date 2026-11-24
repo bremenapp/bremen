@@ -338,7 +338,7 @@ fn invalid_connection_evidence_retries_full_discovery_once_then_returns_to_thin_
             let full_processes = metadata_probe::process_count();
             drop(probe);
             if failed {
-                client.reject_connection("The metadata request timed out.".into())?;
+                client.reject_connection(&anyhow::anyhow!("The metadata request timed out."))?;
             } else {
                 client.compatibility = None;
             }
@@ -379,7 +379,7 @@ fn recovered_claude_connection_keeps_optional_hook_checks_optional_on_the_next_s
     client.accept_discovery(&discovery)?;
     let assignment = assignment(&discovery);
     let policy = policy(&discovery, &assignment);
-    client.reject_connection("The metadata request timed out.".into())?;
+    client.reject_connection(&anyhow::anyhow!("The metadata request timed out."))?;
     project.mode(Provider::Claude, "hooks")?;
     let recovered =
         client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
@@ -438,7 +438,7 @@ fn failed_execution_rechecks_keep_identity_and_settings_denials_and_update_the_r
             } else {
                 project.mode(provider, mode)?;
             }
-            client.reject_connection("The metadata request timed out.".into())?;
+            client.reject_connection(&anyhow::anyhow!("The metadata request timed out."))?;
             let error = client
                 .discover_for_execution(&mut project.store, &project.workspace, &assignment)
                 .err()
@@ -484,7 +484,7 @@ fn thin_execution_read_rechecks_connection_evidence_invalidated_during_io() -> R
     let metadata = crate::MetadataPolicy::new(
         Arc::new(RwLock::new(policy(&discovery, &assignment))),
         Box::new(move |_, _| {
-            connections.write().unwrap().clients[0].reject_connection(reason.into())
+            connections.write().unwrap().clients[0].reject_connection(&anyhow::anyhow!(reason))
         }),
     );
     metadata.set_connection_writer(Box::new(|_, _, _| Ok(())))?;
@@ -564,7 +564,9 @@ fn execution_fallback_cannot_replace_a_newer_failed_connection_check() -> Result
         connections.catalog = discovery.capabilities();
     }
     let mut rejected = client.clone();
-    rejected.reject_connection("Required subscription settings could not be verified.".into())?;
+    rejected.reject_connection(&anyhow::anyhow!(
+        "Required subscription settings could not be verified."
+    ))?;
     // Model a check completed after the fallback but published before it takes the cache lock.
     rejected.connection_checked_at_ns = u128::from(u64::MAX);
     let expected = serde_json::to_value(&rejected)?;
@@ -788,7 +790,7 @@ fn failed_cached_discovery_rechecks_metadata_but_still_rejects_an_unknown_model(
     let discovery = client.discover(&mut project.store, &project.workspace)?;
     client.accept_discovery(&discovery)?;
     client.connection_evidence = None;
-    client.reject_connection("The previous metadata request timed out".into())?;
+    client.reject_connection(&anyhow::anyhow!("The previous metadata request timed out"))?;
     project
         .store
         .connections
@@ -877,7 +879,7 @@ fn a_sign_out_holds_until_its_account_passes_a_later_check() -> Result<()> {
     // Neither does a later check that failed.
     {
         let mut connections = project.store.connections.write().unwrap();
-        connections.clients[0].reject_connection("signed out".into())?;
+        connections.clients[0].reject_connection(&anyhow::anyhow!("signed out"))?;
     }
     assert_eq!(project.store.sign_out(task.id)?, (true, account));
     // A later passing check of the same account does.

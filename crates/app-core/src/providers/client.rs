@@ -1,6 +1,6 @@
 use super::catalog::ModelCatalogDiagnostics;
 use super::compatibility;
-use super::compatibility::CliCompatibility;
+use super::compatibility::{CliCompatibility, ConnectionFailure};
 use super::launcher;
 use super::metadata_probe::MetadataProbe;
 use super::state::{Ledger, State};
@@ -81,6 +81,10 @@ pub struct Client {
     pub connection_evidence: Option<Box<super::ConnectionEvidence>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_error: Option<String>,
+    /// The kind of `connection_error`, set and cleared with it. None beside
+    /// an error saved before kinds existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_failure: Option<Box<ConnectionFailure>>,
     /// Orders completed metadata checks so an older settings edit cannot replace newer evidence.
     #[serde(default)]
     pub connection_checked_at_ns: u128,
@@ -121,8 +125,7 @@ impl Client {
             self.account
                 .as_deref()
                 .is_none_or(|id| id == discovery.account()),
-            "{}",
-            self.provider.changed_account()
+            super::AccountChanged(self.provider)
         );
         let provider = match discovery {
             Discovery::Codex(_) => Provider::Codex,
@@ -156,6 +159,7 @@ impl Client {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         self.connection_error = None;
+        self.connection_failure = None;
         self.account = Some(discovery.account().to_owned());
         self.account_email = discovery.account_email().map(str::to_owned);
         self.cli_version = Some(discovery.cli_version().to_owned());
@@ -166,9 +170,10 @@ impl Client {
     }
 
     /// Remember a failed required connection check without discarding its diagnostic reason.
-    pub fn reject_connection(&mut self, reason: String) -> Result<()> {
+    pub fn reject_connection(&mut self, error: &anyhow::Error) -> Result<()> {
         self.compatibility = None;
-        self.connection_error = Some(reason);
+        self.connection_error = Some(error.to_string());
+        self.connection_failure = Some(Box::new(ConnectionFailure::of(self.provider, error)));
         self.connection_checked_at_ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
@@ -228,6 +233,7 @@ impl Client {
             rehearsal: None,
             connection_evidence: None,
             connection_error: None,
+            connection_failure: None,
             connection_checked_at_ns: 0,
             model_catalog: None,
         }
@@ -457,7 +463,7 @@ impl Client {
             let catalog = match &result {
                 Ok(discovery) => Some(discovery.capabilities()),
                 Err(error) => {
-                    updated.reject_connection(error.to_string())?;
+                    updated.reject_connection(error)?;
                     None
                 }
             };
@@ -553,8 +559,7 @@ impl Client {
             self.account
                 .as_deref()
                 .is_none_or(|id| id == discovery.account()),
-            "{}",
-            self.provider.changed_account()
+            super::AccountChanged(self.provider)
         );
         Ok(discovery)
     }
