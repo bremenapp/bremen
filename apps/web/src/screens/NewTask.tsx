@@ -17,6 +17,7 @@ import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { MarkLine } from "../ui/MarkLine";
+import { tipped } from "../ui/tips";
 
 function sendable(state: AppState): boolean {
   return state.opened && !state.busy && state.home !== null && state.home.clients.length !== 0
@@ -103,8 +104,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
     { choices: [{ id: "pick", title: "Choose folder…", pick: () => void model.pickFolder() }] },
   ];
   const branches = s.projectInfo?.git?.branches ?? [];
-  const branchKnown = (s.base === "" ? branches.find((b) => b.default) : branches.find((b) => b.reference === s.base))?.name;
-  const branch = branchKnown ?? "Default branch";
+  const branch = (s.base === "" ? branches.find((b) => b.default) : branches.find((b) => b.reference === s.base))?.name ?? "Default branch";
   const uncommitted = s.projectInfo?.git?.uncommitted ?? 0;
   const branchChoices = (): ChoiceSection[] => [{
     choices: branches.map((b) => ({ id: b.reference, title: b.name, selected: b.name === branch, pick: () => model.setBase(b.reference) })),
@@ -182,6 +182,14 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                       <span class="branch-choice"><span>{branch}</span><Icon name="chevronDown" size={8} /></span>
                     </Chooser>
                   ) : null}
+                  {/* Product decision: uncommitted changes the task leaves behind are a
+                      count beside the branch, like Git's own marker; the tip says the rest. */}
+                  {s.project !== "" && uncommitted > 0 ? (
+                    <span class="dirty-count" {...tipped(`${counted(uncommitted, "uncommitted file")} ${uncommitted === 1 ? "stays" : "stay"} in your folder; the task starts from the last commit`, true)}
+                      aria-label={`${counted(uncommitted, "uncommitted file")} not included`}>
+                      <span class="dirty-dot" />{uncommitted}
+                    </span>
+                  ) : null}
                 </span>
                 <span class="spacer" />
                 <Button tactile="solid" class="send" disabled={!sendable(s)} aria-label="Send" onClick={send}>
@@ -194,8 +202,6 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
             <ConnectLines model={model} />
           ) : s.project !== "" && s.projectInfo?.setup ? (
             <FolderSetup model={model} path={s.project} setup={s.projectInfo.setup} busy={s.busy} />
-          ) : s.project !== "" && !s.creation && uncommitted > 0 ? (
-            <UncommittedNote files={uncommitted} branch={branchKnown ?? null} />
           ) : null}
         </div>
       </div>
@@ -232,17 +238,6 @@ function ConnectLines({ model }: { model: AppModel }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-// Product decision: a Git folder with uncommitted changes says, under the box,
-// that they stay behind: the task's worktree starts from the branch's last
-// commit. Quiet and informational; nothing blocks sending.
-function UncommittedNote({ files, branch }: { files: number; branch: string | null }) {
-  return (
-    <div class="folder-setup uncommitted-note" role="note">
-      <span><Icon name="doc" size={12} />{`${counted(files, "uncommitted file")} ${files === 1 ? "stays" : "stay"} in your folder. The task starts from ${branch ? `${branch}'s` : "the"} last commit.`}</span>
     </div>
   );
 }

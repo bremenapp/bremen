@@ -1092,7 +1092,7 @@ export const ProjectInfoReply = obj({
   git: nullable(obj({
     branches: arr(GitBranchRow),
     // Tracked and untracked changed paths in the folder (ignored files excluded).
-    // New worktrees do not copy them; New task says they stay behind.
+    // New worktrees do not copy them; New task counts them beside the branch.
     uncommitted: int,
   })),
   // With no repository: what Set up Git would commit, or the repository the
