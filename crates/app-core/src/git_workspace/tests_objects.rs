@@ -111,6 +111,32 @@ fn an_import_with_nothing_new_writes_nothing() -> Result<()> {
 }
 
 #[test]
+fn an_import_sends_only_commits_no_earlier_import_brought() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let first = role_commit(&p, &task, "first");
+    p.store.import_task_objects(task.id)?;
+    let before: std::collections::BTreeSet<_> = fs::read_dir(p.source.join(".git/objects/pack"))?
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let second = role_commit(&p, &task, "second");
+    p.store.import_task_objects(task.id)?;
+    let added: Vec<_> = fs::read_dir(p.source.join(".git/objects/pack"))?
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| !before.contains(path) && path.extension() == Some("idx".as_ref()))
+        .collect();
+    let [index] = &added[..] else {
+        panic!("{added:?}");
+    };
+    let listed = String::from_utf8(p.git(&["verify-pack", "-v", index.to_str().unwrap()]))?;
+    let first_blob = String::from_utf8(p.git(&["rev-parse", &format!("{first}:first.txt")]))?;
+    assert!(listed.contains(&second), "{listed}");
+    assert!(!listed.contains(&first), "{listed}");
+    assert!(!listed.contains(first_blob.trim()), "{listed}");
+    Ok(())
+}
+
+#[test]
 fn an_object_stored_under_another_name_never_enters_the_repository() -> Result<()> {
     let mut p = Project::new();
     let task = p.create();

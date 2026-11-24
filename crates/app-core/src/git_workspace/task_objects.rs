@@ -208,7 +208,7 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     // Commits a reset or rebase left behind stay in these reflogs, which the
     // repository's own Git checks. The role writes them, so a name in them
     // counts only when the task's store has it.
-    let mut wanted: BTreeSet<_> = tips.union(&absent).cloned().collect();
+    let mut listed: BTreeSet<_> = tips.union(&absent).cloned().collect();
     for log in &logs {
         let Ok(bytes) = admin_file(log, METADATA_LIMIT) else {
             continue;
@@ -217,16 +217,22 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
             for field in line.split(|b| *b == b' ').take(2) {
                 if let Ok(name) = oid(field) {
                     if name.bytes().any(|b| b != b'0') {
-                        wanted.insert(name);
+                        listed.insert(name);
                     }
                 }
             }
         }
     }
-    let wanted = missing(lock, common, None, &wanted)?;
+    let wanted = missing(lock, common, None, &listed)?;
     if wanted.is_empty() {
         return Ok(());
     }
+    // Everything reachable from what the shared store has is already shared:
+    // the references it has and what an earlier import brought, such as the
+    // branch's earlier tips in its reflog. Without the latter, each import
+    // would send every task commit since the base again.
+    let mut shared: BTreeSet<_> = named.difference(&absent).cloned().collect();
+    shared.extend(listed.difference(&wanted).cloned());
     let unknown = missing(lock, &worktree.git_directory, task_view, &wanted)?;
     ensure!(
         unknown.is_disjoint(&tips),
@@ -236,13 +242,7 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     if wanted.is_empty() {
         return Ok(());
     }
-    // Everything reachable from the references the shared store has is
-    // already shared.
-    let revisions = format!(
-        "{}--not\n{}",
-        lines(&wanted),
-        lines(named.difference(&absent))
-    );
+    let revisions = format!("{}--not\n{}", lines(&wanted), lines(&shared));
     // An unnamed file: the role may still write the store folder by path.
     let mut pack = tempfile::tempfile_in(&store)?;
     git_io(
