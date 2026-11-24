@@ -1,10 +1,10 @@
 //! Discover existing executables and report metadata-only connection progress.
 //! A connection uses the account the CLI is already signed in to; the app does
 //! not sign in itself.
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use app_core::providers::{
-    CliCompatibility, Client, CompatibilityError, ConnectionStage, Discovery, InheritanceItem,
-    ModelCatalogDiagnostics, Provider,
+    CliCompatibility, CliMissing, Client, CompatibilityError, ConnectionFailure, ConnectionStage,
+    Discovery, InheritanceItem, ModelCatalogDiagnostics, Provider,
 };
 use app_core::Store;
 use serde::Serialize;
@@ -32,6 +32,8 @@ pub(super) struct Snapshot {
     #[serde(skip)]
     pub model_catalog: Option<ModelCatalogDiagnostics>,
     pub error: Option<String>,
+    /// The kind of `error`, set and cleared with it.
+    pub failure: Option<ConnectionFailure>,
     pub inheritance: Vec<InheritanceItem>,
 }
 impl Snapshot {
@@ -58,6 +60,7 @@ impl Snapshot {
             compatibility: None,
             model_catalog: None,
             error: None,
+            failure: None,
             inheritance: provider.inheritance(true),
         }
     }
@@ -205,6 +208,7 @@ impl Connection {
                     rehearsal: pending.rehearsal.clone(),
                     connection_evidence: None,
                     connection_error: None,
+                    connection_failure: None,
                     connection_checked_at_ns: 0,
                     model_catalog: None,
                 };
@@ -322,6 +326,7 @@ impl Connection {
                     snapshot.stage = ConnectionStage::Cancelled;
                     snapshot.failed_stage = None;
                     snapshot.error = None;
+                    snapshot.failure = None;
                 }
                 Ok(()) => snapshot.stage = ConnectionStage::Connected,
                 Err(error) => {
@@ -334,6 +339,7 @@ impl Connection {
                     snapshot.failed_stage = Some(snapshot.stage);
                     snapshot.stage = ConnectionStage::Failed;
                     snapshot.error = Some(format!("{error:#}"));
+                    snapshot.failure = Some(ConnectionFailure::of(snapshot.provider, error));
                 }
             }
             snapshot.stages.push(snapshot.stage);
@@ -343,6 +349,24 @@ impl Connection {
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+    }
+    /// Drop the provider's queued checks and stop its running one. A running
+    /// check ends once its current CLI read returns, saves nothing and ends
+    /// Cancelled; the next queued check then starts.
+    pub fn cancel_provider(&mut self, provider: Provider) {
+        let queued = self.queued.len();
+        self.queued
+            .retain(|queued| queued.pending.provider != provider);
+        if self.worker.is_some() && self.current == Some(provider) {
+            self.cancel();
+        } else if self.queued.len() != queued {
+            // The dropped request owned the provider's entry.
+            if let Some(snapshot) = self.lock().get_mut(&provider) {
+                snapshot.stage = ConnectionStage::Cancelled;
+                snapshot.stages.push(ConnectionStage::Cancelled);
+            }
+            crate::bridge::changed();
+        }
     }
     pub fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
@@ -383,8 +407,10 @@ fn resolve(
     if let Some(path) = explicit {
         ensure!(
             executable(path),
-            "The selected CLI path is missing or not executable: {}",
-            path.display()
+            CliMissing {
+                provider,
+                chosen: Some(path.to_path_buf()),
+            }
         );
         // Keep launcher symlinks: Node and native distributions may resolve
         // companion resources relative to the launcher or its installation.
@@ -419,11 +445,12 @@ fn resolve(
     candidates
         .into_iter()
         .find(|p| executable(p))
-        .with_context(|| {
-            format!(
-                "Could not find {}. Install it, then connect again.",
-                provider.properties().cli_name
-            )
+        .ok_or_else(|| {
+            CliMissing {
+                provider,
+                chosen: None,
+            }
+            .into()
         })
 }
 pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Result<PathBuf> {

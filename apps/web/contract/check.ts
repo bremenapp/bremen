@@ -150,5 +150,6 @@ const built = [
   requests.terminalClose(taskID, running.session, terminal.id),
   requests.relocateProject("/tmp/offline-contract", "/tmp/offline-contract-moved"),
   requests.removeProject("/tmp/offline-contract"),
+  requests.cancelConnection("codex"),
 ];
 process.stdout.write(JSON.stringify(built.map((r) => r.body)));

@@ -28,7 +28,7 @@ fn late_failed_connection_updates_preserve_a_verified_email() -> Result<()> {
     let mut stale = current;
     stale.account_email = None;
     let reason = "Delayed metadata check failed";
-    stale.reject_connection(reason.into())?;
+    stale.reject_connection(&anyhow::anyhow!(reason))?;
     let mut row = Observation::new(Recovery::client(&stale), Some(reason.into()));
     row.connection = Some(stale.clone());
     host.cli_checks.rows.push(row);
@@ -111,6 +111,12 @@ fn cli_checks_preserves_account_mismatch_from_checks_and_reconnection() -> Resul
         .unwrap()
         .contains("signed in to a different account"));
     assert_eq!(host.cli_checks.rows[0].recovery.account, client.account);
+    // Settings shows the saved account as signed in elsewhere.
+    host.finish_cli_checks()?;
+    assert_eq!(
+        serde_json::to_value(&host.settings.runtime.clients[0].connection_failure)?,
+        json!({"kind": "wrong_account", "command": "codex login"})
+    );
 
     // The explicit connection path records the same plain account-check error.
     host.cli_checks.rows.clear();
@@ -128,6 +134,10 @@ fn cli_checks_preserves_account_mismatch_from_checks_and_reconnection() -> Resul
     assert_eq!(
         host.cli_checks.rows[0].required_error.as_deref(),
         rechecked["connection_checks"][0]["error"].as_str()
+    );
+    assert_eq!(
+        rechecked["connection_checks"][0]["failure"],
+        json!({"kind": "wrong_account", "command": "codex login"})
     );
     assert_eq!(host.cli_checks.rows[0].recovery.account, client.account);
     assert_eq!(host.settings.runtime.clients[0].account, client.account);
@@ -220,6 +230,13 @@ fn a_cli_that_stopped_running_fails_the_launch_check_instead_of_skipping_it() ->
     assert_eq!(
         client.connection_error.as_deref(),
         Some("Codex could not be started. Reinstall it, then connect again.")
+    );
+    assert_eq!(
+        client
+            .connection_failure
+            .as_ref()
+            .map(|failure| failure.kind),
+        Some(app_core::providers::ConnectionFailureKind::CheckFailed)
     );
     assert!(client.compatibility.is_none());
     Ok(())

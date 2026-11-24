@@ -471,7 +471,13 @@ fn native_contract_matches_the_page() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 25);
+    assert_eq!(requests.len(), 26);
+    assert!(matches!(
+        &requests[25],
+        Request::CancelConnection {
+            provider: Provider::Codex
+        }
+    ));
     assert!(!requests.iter().any(Request::only_in_tests));
     assert!(matches!(
         &requests[17],

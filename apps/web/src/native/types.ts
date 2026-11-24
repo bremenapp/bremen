@@ -741,6 +741,31 @@ export type Who = Infer<typeof Who>;
 export const TeamRow = obj({ reference: ExecutionReference, config: json });
 export type TeamRow = Infer<typeof TeamRow>;
 
+// What a failed connection check asks of the user, read beside its prose.
+// The core decides the kind from typed errors, never from text.
+// cli_missing: no executable was found, or the chosen path does not run.
+// signed_out: the CLI is signed out; command signs it in.
+// version_unsupported: the CLI's version explains the failure. found is the
+// CLI's version and required the newest version Bremen was tested with. With
+// cli_newer the CLI is newer than Bremen supports, so Bremen needs the update
+// and command is nil; otherwise command updates the CLI.
+// wrong_account: signed in to another account than the connected one, or to
+// one Bremen cannot run on (an API key or an unsupported plan); command signs in.
+// check_failed: anything else, including a stalled CLI and a used-up plan.
+// command is the official terminal command, verified against the locked CLIs.
+// cli_text is the error the check ran into, masked like diagnostics (accounts,
+// tokens and the home folder) and at most 300 characters; it is Bremen's own
+// wording when the CLI gave none, such as a timeout, and never the CLI's stderr.
+export const ConnectionFailure = obj({
+  kind: lit("cli_missing", "signed_out", "version_unsupported", "wrong_account", "check_failed"),
+  found: optional(str),
+  required: optional(str),
+  cli_newer: optional(bool),
+  command: optional(str),
+  cli_text: optional(str),
+});
+export type ConnectionFailure = Infer<typeof ConnectionFailure>;
+
 export const ClientConfiguration = obj({
   provider: str,
   executable: str,
@@ -761,6 +786,12 @@ export const ClientConfiguration = obj({
   // Why the latest required connection check failed, including the checks the
   // app runs on its own at launch and before a task. nil after a passing check.
   connection_error: optional(str),
+  // The kind of connection_error, set and cleared with it; nil beside an error
+  // saved before kinds existed. clients holds every saved account of every
+  // provider, so an account's state is: account nil, awaiting login; no
+  // connection_error, ok; connection_failure.kind signed_out, signed out;
+  // otherwise failed.
+  connection_failure: optional(ConnectionFailure),
 });
 export type ClientConfiguration = Infer<typeof ClientConfiguration>;
 
@@ -808,7 +839,10 @@ export type ProviderConnectionInfo = Infer<typeof ProviderConnectionInfo>;
 // BeginConnection checks the existing official CLI login and returns Home.
 // Read Home on native change notifications until terminal.
 // stages retains transitions between refreshes; no stage calls a model.
-// error explains a failed connection; existing account bindings stay intact.
+// error explains a failed connection and failure gives its kind; existing
+// account bindings stay intact. CancelConnection drops the provider's queued
+// check at once and stops its running one when the CLI's current read returns
+// (up to that read's timeout), saving nothing; Home then shows cancelled.
 // cancelled records interrupted connection metadata. Reconnection preserves
 // saved account caps, labels and model permissions. Validation stays in core.
 // Only connected, failed and cancelled are terminal (idle).
@@ -824,6 +858,7 @@ export const CLIConnectionProgress = obj({
   stages: arr(ConnectionStage),
   executable: optional(str),
   error: optional(str),
+  failure: optional(ConnectionFailure),
   inheritance: arr(CLIInheritance),
 });
 export type CLIConnectionProgress = Infer<typeof CLIConnectionProgress>;

@@ -525,7 +525,8 @@ fn failed_execution_recheck_saves_its_reason_without_discarding_the_catalog() ->
     let (p, mut host) = fixture()?;
     host.cli_checks.stop();
     let mut next = host.settings.clone();
-    next.runtime.clients[0].reject_connection("The metadata request timed out.".into())?;
+    next.runtime.clients[0]
+        .reject_connection(&anyhow::anyhow!("The metadata request timed out."))?;
     host.save_settings(&next)?;
     host.replace_settings(next)?;
     let catalog = host.settings.runtime.catalog.clone();

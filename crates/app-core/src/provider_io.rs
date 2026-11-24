@@ -62,6 +62,19 @@ fn stderr_note(tail: &[u8]) -> String {
     let Some(line) = text.lines().rev().find(|line| !line.trim().is_empty()) else {
         return "none".into();
     };
+    masked_line(line)
+}
+/// Text masked and bounded as `stderr_note` is, on one line, for a screen
+/// that shows the error underneath a failed check.
+pub(crate) fn masked_text(text: &str) -> String {
+    let lines: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    masked_line(&lines.join(" "))
+}
+fn masked_line(line: &str) -> String {
     let mut plain = String::with_capacity(line.len());
     let mut chars = line.chars();
     while let Some(c) = chars.next() {

@@ -3203,6 +3203,7 @@ fn assert_connection_update_preserves_settings(
             "connection_evidence",
             "connection_checked_at_ns",
             "connection_error",
+            "connection_failure",
             "compatibility",
         ] {
             client.remove(field);
@@ -3239,7 +3240,14 @@ fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
         "checking_login"
     );
     if cancel {
-        host.connection.cancel();
+        // Another provider's cancel leaves this check running.
+        host.dispatch(Request::CancelConnection {
+            provider: Provider::Claude,
+        })?;
+        assert!(!host.connection.cancelled());
+        host.dispatch(Request::CancelConnection {
+            provider: Provider::Codex,
+        })?;
     }
     // Closing the peer after cancellation must not turn it into a runtime failure.
     fs::write(root.join("runtime-release"), "")?;
@@ -3267,6 +3275,7 @@ fn cancelled_connection_suppresses_runtime_errors_but_failure_keeps_its_reason()
     let cancelled = runtime_check_connection_result(true)?;
     assert_eq!(cancelled["connection_checks"][0]["stage"], "cancelled");
     assert!(cancelled["connection_checks"][0]["error"].is_null());
+    assert!(cancelled["connection_checks"][0]["failure"].is_null());
     assert!(cancelled["connection_checks"][0]["failed_stage"].is_null());
     assert_eq!(
         cancelled["connection_checks"][0]["stages"],
@@ -3282,6 +3291,106 @@ fn cancelled_connection_suppresses_runtime_errors_but_failure_keeps_its_reason()
         .as_str()
         .unwrap()
         .contains("code-mode host handshake and runtime identity"));
+    // A check of the tested version that fails names no version or command,
+    // and the saved account carries the same kind.
+    assert_eq!(
+        failed["connection_checks"][0]["failure"],
+        json!({
+            "kind": "check_failed",
+            "cli_text": "Codex runtime check could not locate the running app-server: provider event stream closed: provider event stream closed",
+        })
+    );
+    assert_eq!(
+        failed["clients"][0]["connection_failure"],
+        failed["connection_checks"][0]["failure"]
+    );
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_queued_check_ends_only_that_provider() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let root = host.settings.runtime.clients[0]
+        .executable
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    fs::write(root.join("mode"), "pause-runtime-check")?;
+    let begin = |provider, executable: Option<PathBuf>| Request::BeginConnection {
+        account: None,
+        provider,
+        executable,
+        workspace: None,
+        max_percent: 50.,
+        limits: BTreeMap::new(),
+    };
+    host.dispatch(begin(Provider::Codex, None))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !root.join("runtime-ready").exists() {
+        ensure!(Instant::now() < deadline, "runtime check did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // A path that cannot run, should the queued check ever start.
+    let queued = host.dispatch(begin(Provider::Claude, Some("/nonexistent/claude".into())))?;
+    let stage = |home: &Value, provider: &str| connection_check(home, provider)["stage"].clone();
+    assert_eq!(stage(&queued, "claude"), "finding_executable");
+    let cancelled = host.dispatch(Request::CancelConnection {
+        provider: Provider::Claude,
+    })?;
+    assert_eq!(stage(&cancelled, "claude"), "cancelled");
+    assert_eq!(stage(&cancelled, "codex"), "checking_login");
+    assert!(!host.connection.cancelled());
+    fs::write(root.join("runtime-release"), "")?;
+    let done = until(&mut host, |_, home| {
+        stage(home, "codex") != "checking_login"
+    })?;
+    assert_eq!(stage(&done, "codex"), "failed");
+    assert_eq!(stage(&done, "claude"), "cancelled");
+    assert!(!host.connection.busy());
+    Ok(())
+}
+
+#[test]
+fn a_failed_connection_names_its_kind_and_the_command_that_fixes_it() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let client = host.settings.runtime.clients[0].clone();
+    let root = client.executable.parent().unwrap();
+    for (mode, kind) in [("signed-out", "signed_out"), ("apikey", "wrong_account")] {
+        fs::write(root.join("mode"), mode)?;
+        host.dispatch(Request::BeginConnection {
+            account: client.account.clone(),
+            provider: Provider::Codex,
+            executable: None,
+            workspace: None,
+            max_percent: 50.,
+            limits: BTreeMap::new(),
+        })?;
+        connection_result(&mut host)?;
+        let home = host.dispatch(Request::Home { before: None })?;
+        let failure = &home["connection_checks"][0]["failure"];
+        assert_eq!(failure["kind"], kind, "{mode}");
+        assert_eq!(failure["command"], "codex login", "{mode}");
+        assert_eq!(home["clients"][0]["connection_failure"], *failure, "{mode}");
+    }
+    // A chosen path that does not run is a missing CLI, with no command.
+    fs::write(root.join("mode"), "")?;
+    host.dispatch(Request::BeginConnection {
+        account: client.account.clone(),
+        provider: Provider::Codex,
+        executable: Some("/nonexistent/codex".into()),
+        workspace: None,
+        max_percent: 50.,
+        limits: BTreeMap::new(),
+    })?;
+    let missing = connection_result(&mut host)?;
+    assert_eq!(
+        missing["connection_checks"][0]["failure"],
+        json!({"kind": "cli_missing"})
+    );
+    assert_eq!(
+        missing["connection_checks"][0]["error"],
+        "The selected CLI path is missing or not executable: /nonexistent/codex"
+    );
     Ok(())
 }
 
@@ -4104,7 +4213,7 @@ fn claude_email_survives_usage_failure_and_timeout_without_delaying_shutdown() -
                 .clients
                 .last_mut()
                 .unwrap()
-                .reject_connection("Delayed metadata check failed".into())?;
+                .reject_connection(&anyhow::anyhow!("Delayed metadata check failed"))?;
             host.save_settings(&newer)?;
             host.replace_settings(newer)?;
         }
@@ -4424,7 +4533,6 @@ fn screen_retired_requests_are_rejected_with_complete_payloads() {
         json!({"op":"rename_account","provider":"codex","account":"saved","profile":null,"label":"Work"}),
         json!({"op":"apply_role_recommendations","roles":[1]}),
         json!({"op":"verify_cli_connection","provider":"codex","account":"saved"}),
-        json!({"op":"cancel_connection"}),
     ] {
         assert!(
             serde_json::from_value::<Request>(value.clone()).is_err(),

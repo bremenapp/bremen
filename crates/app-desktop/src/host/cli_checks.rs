@@ -90,7 +90,7 @@ impl AppHost {
         );
     }
 
-    pub(super) fn record_cli_connection(&mut self, required_error: Option<String>) {
+    pub(super) fn record_cli_connection(&mut self, required_error: Option<&anyhow::Error>) {
         let Some(snapshot) = self.connection.snapshot() else {
             return;
         };
@@ -103,8 +103,8 @@ impl AppHost {
             snapshot.profile,
             snapshot.executable,
         );
-        let mut row = Observation::new(recovery, required_error);
-        if let Some(reason) = &row.required_error {
+        let mut row = Observation::new(recovery, required_error.map(ToString::to_string));
+        if let Some(error) = required_error {
             if let Some(client) = self.settings.runtime.clients.iter().find(|client| {
                 client.provider == row.recovery.provider
                     && client.account == row.recovery.account
@@ -112,7 +112,7 @@ impl AppHost {
                     && Some(&client.executable) == row.recovery.executable.as_ref()
             }) {
                 let mut rejected = client.clone();
-                match rejected.reject_connection(reason.clone()) {
+                match rejected.reject_connection(error) {
                     Ok(()) => row.connection = Some(rejected),
                     Err(error) => app_core::diagnostic!(
                         "connection",

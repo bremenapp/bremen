@@ -4,6 +4,7 @@ use app_core::providers::{Client, Provider};
 use app_core::Store;
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
@@ -154,34 +155,31 @@ impl Checks {
                     let recovery = Recovery::client(&client);
                     // A launcher that moved since the last session is found
                     // again, as Reconnect does; the check then saves its path.
+                    // One found nowhere is a missing CLI, not a broken one.
                     let mut client = client;
-                    if crate::connections::launcher(None, Some(client.executable.clone())).is_none()
-                    {
-                        if let Ok(found) =
-                            crate::connections::find_executable(client.provider, None)
-                        {
-                            client.executable = found;
-                        }
-                    }
-                    let version = versions
-                        .entry(client.executable.clone())
-                        .or_insert_with(|| {
-                            client
-                                .installed_version(&workspace)
-                                .map_err(|e| e.to_string())
-                        })
-                        .clone();
+                    let found =
+                        match crate::connections::launcher(None, Some(client.executable.clone())) {
+                            Some(_) => Ok(()),
+                            None => crate::connections::find_executable(client.provider, None)
+                                .map(|found| client.executable = found),
+                        };
+                    let version = found.map_err(Rc::new).and_then(|()| {
+                        versions
+                            .entry(client.executable.clone())
+                            .or_insert_with(|| {
+                                client.installed_version(&workspace).map_err(Rc::new)
+                            })
+                            .clone()
+                    });
                     // A CLI that does not run is a failed check, not a skipped one,
                     // so Settings says so before a task finds out.
                     let version = match version {
                         Ok(version) => Some(version),
-                        Err(reason) => {
+                        Err(error) => {
                             let mut updated = client.clone();
-                            let connection = updated
-                                .reject_connection(reason.clone())
-                                .is_ok()
-                                .then_some(updated);
-                            let mut row = Observation::new(recovery, Some(reason));
+                            let connection =
+                                updated.reject_connection(&error).is_ok().then_some(updated);
+                            let mut row = Observation::new(recovery, Some(error.to_string()));
                             row.checked_at = checked_at;
                             row.connection = connection;
                             rows.push(row);
@@ -225,25 +223,24 @@ impl Checks {
                             }
                             result => result,
                         };
-                        match discovery {
+                        let mut updated = client.clone();
+                        // Another account answering fails the check like
+                        // any other refusal, so Settings shows it.
+                        match discovery.and_then(|discovery| {
+                            updated.accept_discovery(&discovery)?;
+                            Ok(discovery)
+                        }) {
                             Ok(discovery) => {
-                                let mut updated = client.clone();
-                                match updated.accept_discovery(&discovery) {
-                                    Ok(()) => {
-                                        catalog = discovery.capabilities();
-                                        connection = Some(updated);
-                                        None
-                                    }
-                                    Err(error) => Some(error.to_string()),
-                                }
+                                catalog = discovery.capabilities();
+                                connection = Some(updated);
+                                None
                             }
                             Err(error) => {
-                                let reason = error.to_string();
-                                let mut updated = client.clone();
-                                if updated.reject_connection(reason.clone()).is_ok() {
-                                    connection = Some(updated);
+                                let mut rejected = client.clone();
+                                if rejected.reject_connection(&error).is_ok() {
+                                    connection = Some(rejected);
                                 }
-                                Some(reason)
+                                Some(error.to_string())
                             }
                         }
                     } else {

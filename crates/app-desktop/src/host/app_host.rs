@@ -215,6 +215,10 @@ pub(crate) enum Request {
         #[serde(default)]
         limits: BTreeMap<String, f64>,
     },
+    /// Stop the provider's running and queued connection checks.
+    CancelConnection {
+        provider: Provider,
+    },
     RemoveAccount {
         provider: Provider,
         account: Option<String>,
@@ -1081,8 +1085,7 @@ impl AppHost {
         let account = discovery.account();
         ensure!(
             client.account.as_deref().is_none_or(|id| id == account),
-            "{}",
-            client.provider.changed_account()
+            app_core::providers::AccountChanged(client.provider)
         );
         let provider_clients = self
             .settings
@@ -1279,7 +1282,9 @@ impl AppHost {
         let Some(result) = self.connection.take_finished() else {
             return;
         };
-        let required_error = result.as_ref().err().map(ToString::to_string);
+        // Only a failed discovery is a failed required check, not a refused
+        // acceptance; the error passes through `and_then` unchanged.
+        let check_failed = result.is_err();
         let mut connected_account = None;
         let mut version = None;
         let mut compatibility = None;
@@ -1320,7 +1325,7 @@ impl AppHost {
         }
         self.connection
             .finish(&result, version, compatibility, model_catalog);
-        self.record_cli_connection(required_error);
+        self.record_cli_connection(result.as_ref().err().filter(|_| check_failed));
         if let Err(error) = self.connection.start_next() {
             self.connection.finish(&Err(error), None, None, None);
         }
@@ -2188,6 +2193,10 @@ impl AppHost {
                 max_percent,
                 limits,
             ),
+            Request::CancelConnection { provider } => {
+                self.connection.cancel_provider(provider);
+                self.home(None)
+            }
             Request::RemoveAccount {
                 provider,
                 account,
