@@ -12,7 +12,7 @@ import type {
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
-  StorageStatus, TaskCreation, TaskRow, TaskViewReply,
+  StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
@@ -82,7 +82,8 @@ export interface AppState {
   readonly closing: boolean;
   // A state-changing request is running; one runs at a time.
   readonly busy: boolean;
-  readonly startupFailure: string | null;
+  // A failed open: its words, and what the core knows of the cause (damaged or newer data).
+  readonly startupFailure: { readonly text: string; readonly detail: StartupFailure | null } | null;
   readonly error: string | null;
   // The error is about folder access, which System Settings grants.
   readonly errorOpensSettings: boolean;
@@ -488,7 +489,7 @@ export class AppModel {
     this.set({ error: null, busy: true });
     const boot = await native.bootstrap();
     if (!boot) {
-      this.set({ busy: false, startupFailure: "The app host isn't available" });
+      this.set({ busy: false, startupFailure: { text: "The app host isn't available", detail: null } });
       return;
     }
     try {
@@ -502,9 +503,28 @@ export class AppModel {
       this.openPendingNotificationTask();
     } catch (error) {
       this.finishedRequest();
-      this.set({ startupFailure: message(error) });
+      this.set({ startupFailure: { text: message(error), detail: error instanceof NativeFailure ? error.detail.startup ?? null : null } });
     }
   }
+  // After damaged or newer data: moves the task store aside, deleting nothing,
+  // and opens again on an empty one. Resolves with the folder the data went to.
+  async startEmpty(): Promise<string | null> {
+    if (this.s.busy || this.s.opened) return null;
+    // Busy first, as open is, so a second press sends nothing.
+    this.set({ busy: true });
+    try {
+      const boot = await native.bootstrap();
+      if (!boot) throw new Error("The app host isn't available");
+      const { moved_to } = await call(requests.startEmpty(boot.dataDirectory));
+      this.set({ busy: false });
+      await this.open();
+      return moved_to;
+    } catch (error) {
+      this.set({ busy: false, startupFailure: { text: message(error), detail: null } });
+      return null;
+    }
+  }
+
 
   // The window was shown or hidden, or the app changed activity.
   visibility(visible: boolean, active: boolean): void {
