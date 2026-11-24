@@ -165,13 +165,13 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
       ?? (failed ? "File restoration did not finish. Recover before continuing." : "Model conversations are unchanged.");
     body = (
       <>
-        {/* Product decision: the rewind as a mark: the rewind icon, whose
-            call it went back before, and +N for later calls it took too; the
-            words, and why it failed, are the tip. */}
+        {/* Product decision: the rewind as a short label: the rewind icon,
+            whose call it went back before, and +N later calls it took too;
+            why it failed is the tip. */}
         <span class="restore-what" {...tipped(`${restoreText(status, alone)}. ${tip}`, true)}>
           {failed ? <ProblemMark size={10} /> : <Icon name="rewind" size={11} />}
-          <span>{status.role}</span>
-          {!alone && status.later_calls > 0 ? <span class="restore-more">+{status.later_calls}</span> : null}
+          <span>{alone ? "Rewound a turn" : `Rewound before ${status.role}`}</span>
+          {!alone && status.later_calls > 0 ? <span class="restore-more">{`+${status.later_calls} later`}</span> : null}
           {status.checkpoint.workspace_snapshot?.phase === "undo" ? <span class="restore-more">Undone</span> : null}
         </span>
         {action && s.control?.running !== true ? (

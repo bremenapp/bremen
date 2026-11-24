@@ -257,15 +257,16 @@ function size(bytes: number): string {
 // folder inside a repository points to that repository instead. Send is off
 // until then, so the action is a button rather than a quiet link.
 function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: string; setup: Setup; busy: boolean }) {
-  const name = model.projectName(path);
   if (setup.kind === "nested") {
+    const root = model.projectName(setup.root);
     return (
       <div class="folder-setup">
-        <Button tactile="ghost" class="card-button small" tip={`${name} is inside ${model.projectName(setup.root)}`}
-          onClick={() => model.selectProject(setup.root)}><Glyph kind="folder" size={12} />Use {model.projectName(setup.root)}</Button>
+        <span>Inside {root}</span>
+        <Button tactile="ghost" class="card-button small" onClick={() => model.selectProject(setup.root)}>Use {root}</Button>
       </div>
     );
   }
+  const name = model.projectName(path);
   const holds = setup.files === 0 ? "Makes an empty first commit."
     : `Commits ${count.format(setup.files)} ${setup.files === 1 ? "file" : "files"} (${size(setup.bytes)}). .env files stay out.`;
   const start = () => void showDialog({
@@ -277,7 +278,8 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
   }).then((choice) => { if (choice === "go") model.setUpGit(path); });
   return (
     <div class="folder-setup">
-      <Button tactile="ghost" class="card-button small" disabled={busy} onClick={start} tip={`${name} isn't a Git repository`}>
+      <span>Not a Git repository</span>
+      <Button tactile="ghost" class="card-button small" disabled={busy} onClick={start}>
         {busy ? <Spinner size={10} /> : null}Set up Git
       </Button>
     </div>

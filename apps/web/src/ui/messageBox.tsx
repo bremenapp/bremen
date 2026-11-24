@@ -99,19 +99,19 @@ export function ErrorLine({ model }: {
 }
 
 // What a checkout retry keeps and where it starts, shown before the user
-// agrees. Product decision: two quiet marks, the kept folder's name and the
-// commit, as Finder and Git show them; the tips say keeps and starts from.
+// agrees. Product decision: two short labels, the kept folder's name and the
+// commit; the folder's tip is its full path.
 export function RetryNote({ retry }: { retry: { preserved_path?: string | null; checkout_commit: string } }) {
   const commit = retry.checkout_commit.slice(0, 7);
   return (
     <span class="retry-note">
       {retry.preserved_path ? (
-        <span class="retry-mark" {...tipped(`Keeps ${retry.preserved_path}`, true)}>
-          <Glyph kind="folder" size={12} />{basename(retry.preserved_path)}
+        <span class="retry-mark" {...tipped(retry.preserved_path, true)}>
+          <Glyph kind="folder" size={12} />{`Keeps ${basename(retry.preserved_path)}`}
         </span>
       ) : null}
-      <span class="retry-mark mono" {...tipped(`Starts from commit ${commit}`, true)}>
-        <Glyph kind="branch" size={12} />{commit}
+      <span class="retry-mark">
+        <Glyph kind="branch" size={12} />From <code class="retry-commit">{commit}</code>
       </span>
     </span>
   );
