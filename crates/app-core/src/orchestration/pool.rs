@@ -3,15 +3,28 @@
 //! continues or ends. The Lead wakes once no role is running, with every
 //! finished report in its input as data. An execution whose step fails ends
 //! alone, with its cleanup confirmed; the failure is reported once nothing runs.
+//! The worker checks every `POLL`, except that it sleeps while the only
+//! execution waits for the user's approval.
 use super::workflow::{
     failed, pause_for_user, role_request, Live, Polled, RunResult, Runner, POLL,
 };
 use super::{observe, storage, Action, Activity, Host, Status, Workflow};
+use crate::changes::{ChangeKind, ChangeSubscription};
+use crate::kqueue::Kqueue;
 use crate::providers::Terminal;
 use crate::{store, ModelCapabilities, Purpose, Store, TaskState};
 use anyhow::{ensure, Context, Result};
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
+use std::os::fd::AsFd;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Product decision: while the only execution waits for the user's approval,
+/// checks that fall due by time alone, such as a Claude usage refresh, run at
+/// most this late. Answers, stops, messages and CLI output wake the worker at
+/// once.
+const PARKED: Duration = Duration::from_secs(1);
 
 /// A work call waiting for the running writer to finish.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,6 +50,36 @@ pub(super) struct Pool<'a, H> {
     /// A step of the pool's own bookkeeping failed while executions ran. No
     /// queued call starts after that: its save would fail the same way.
     stalled: bool,
+    /// Without it the worker checks every `POLL`, as it does while anything
+    /// but an approval wait runs.
+    wake: Option<Wake>,
+}
+
+/// Woken by any change that can concern the task: an answer, a stop, a
+/// message, a quit. Terminal output cannot.
+struct Wake {
+    queue: Arc<Kqueue>,
+    _changes: ChangeSubscription,
+}
+impl Wake {
+    fn try_new(store: &Store, task_id: i64) -> std::io::Result<Self> {
+        let queue = Arc::new(Kqueue::try_new()?);
+        let woken = queue.clone();
+        let changes = store.observe_changes(move |change| {
+            if change.kind != ChangeKind::Terminal
+                && change
+                    .tasks
+                    .as_ref()
+                    .is_none_or(|tasks| tasks.contains(&task_id))
+            {
+                let _ = woken.wake();
+            }
+        });
+        Ok(Self {
+            queue,
+            _changes: changes,
+        })
+    }
 }
 
 /// Role reports the Lead has not read, failures to start included.
@@ -62,10 +105,14 @@ impl<'a, H: Host> Pool<'a, H> {
             status: None,
             error: None,
             stalled: false,
+            wake: None,
         }
     }
 
     pub(super) fn run(mut self, store: &mut Store, flow: &mut Workflow) -> Result<Status> {
+        self.wake = Wake::try_new(store, flow.task_id)
+            .inspect_err(|error| crate::diagnostic!("orchestration", "task wake failed: {error}"))
+            .ok();
         // While roles stream events, rounds end early; read messages and the
         // task state once per poll interval, not once per event.
         let mut checked: Option<std::time::Instant> = None;
@@ -85,7 +132,10 @@ impl<'a, H: Host> Pool<'a, H> {
             if self.top.is_none() && self.roles.is_empty() {
                 break;
             }
-            self.poll(store, flow);
+            if self.poll(store, flow) {
+                // The wake may be a message or a stop that only this check reads.
+                checked = None;
+            }
         }
         self.finish(store, flow)
     }
@@ -356,9 +406,35 @@ impl<'a, H: Host> Pool<'a, H> {
             .map(|live| super::ActiveStep::Model(live.id()));
     }
 
-    fn poll(&mut self, store: &mut Store, flow: &mut Workflow) {
+    /// While the only execution waits for the user's approval, sleep until
+    /// the CLI writes, a change can concern the task, or `PARKED` passes.
+    /// Returns whether it slept, so the poll that follows need not wait.
+    fn park(&self, store: &mut Store) -> bool {
+        let (Some(wake), (Some(live), []) | (None, [live])) =
+            (&self.wake, (&self.top, self.roles.as_slice()))
+        else {
+            return false;
+        };
+        // Entries held for the next flush would otherwise wait out the sleep.
+        if live.stopping || !live.session.waiting_for_user() || store.flush_timeline().is_err() {
+            return false;
+        }
+        let slept = live.session.wait_output(wake.queue.as_fd(), PARKED);
+        // Take the trigger after the sleep and before the checks, so the next
+        // sleep ends only on a change those checks have not seen.
+        let _ = wake.queue.wait(Some(Duration::ZERO));
+        slept.is_ok()
+    }
+
+    /// Returns whether the worker slept first.
+    fn poll(&mut self, store: &mut Store, flow: &mut Workflow) -> bool {
         let count = self.roles.len() + usize::from(self.top.is_some());
-        let wait = POLL / u32::try_from(count).unwrap_or(u32::MAX).max(1);
+        let parked = self.park(store);
+        let wait = if parked {
+            Duration::ZERO
+        } else {
+            POLL / u32::try_from(count).unwrap_or(u32::MAX).max(1)
+        };
         // An execution whose step fails ends as a failed run of its own, with
         // its cleanup confirmed; the others keep working.
         if let Some(mut live) = self.top.take() {
@@ -395,6 +471,7 @@ impl<'a, H: Host> Pool<'a, H> {
                 }
             }
         }
+        parked
     }
 
     fn poll_one(

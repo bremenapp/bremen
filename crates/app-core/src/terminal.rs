@@ -1,6 +1,7 @@
 //! User-only PTY sessions. Bytes never enter SQLite, timelines or provider input.
 //! One bounded worker owns the PTY and unreaped shell independently of views.
 //! The shell leads its own session with the PTY as its controlling terminal.
+use crate::kqueue::Kqueue;
 #[cfg(not(test))]
 use crate::login_shell::login_shell;
 use crate::{role_server, store, supervisor, ProcessIdentity, RoleServer, ServerRef, Store};
@@ -10,7 +11,7 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -366,33 +367,25 @@ fn open_pty(columns: u16, rows: u16) -> Result<(File, File)> {
 
 /// The worker's only wait. An idle shell costs no wakeups: the kernel reports
 /// PTY output, shell exit and queued jobs. Darwin poll(2) does not support
-/// devices such as a PTY master, and a kqueue is close-on-exec from creation.
-struct Events(OwnedFd);
-const WAKE: usize = 0;
+/// devices such as a PTY master.
+struct Events(Kqueue);
 impl Events {
     fn try_new(master: &File) -> Result<Self> {
-        // SAFETY: kqueue takes no arguments and returns a new descriptor.
-        let queue = unsafe { libc::kqueue() };
-        if queue == -1 {
-            return Err(io::Error::last_os_error()).context("Could not watch the terminal");
-        }
-        // SAFETY: kqueue returned a new descriptor that nothing else owns.
-        let events = Self(unsafe { OwnedFd::from_raw_fd(queue) });
+        let queue = Kqueue::try_new().context("Could not watch the terminal")?;
         // EV_CLEAR reports each change once, so an end of file after the
         // shell closes its output does not repeat while the shell runs.
-        events
+        queue
             .change(
                 master.as_raw_fd() as usize,
                 libc::EVFILT_READ,
                 libc::EV_ADD | libc::EV_CLEAR,
                 0,
             )
-            .and_then(|()| events.change(WAKE, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0))
             .context("Could not watch the terminal")?;
-        Ok(events)
+        Ok(Self(queue))
     }
     fn watch_exit(&self, pid: u32) -> Result<()> {
-        match self.change(
+        match self.0.change(
             pid as usize,
             libc::EVFILT_PROC,
             libc::EV_ADD | libc::EV_ONESHOT,
@@ -405,57 +398,10 @@ impl Events {
         }
     }
     fn wake(&self) -> Result<()> {
-        self.change(WAKE, libc::EVFILT_USER, 0, libc::NOTE_TRIGGER)
-            .context("Could not wake the terminal worker")
-    }
-    fn change(&self, ident: usize, filter: i16, flags: u16, fflags: u32) -> io::Result<()> {
-        let change = libc::kevent {
-            ident,
-            filter,
-            flags,
-            fflags,
-            data: 0,
-            udata: std::ptr::null_mut(),
-        };
-        // SAFETY: one initialized change is read and no events are written.
-        let changed = unsafe {
-            libc::kevent(
-                self.0.as_raw_fd(),
-                &change,
-                1,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        };
-        if changed == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        self.0.wake().context("Could not wake the terminal worker")
     }
     fn wait(&self, timeout: Option<Duration>) {
-        let timeout = timeout.map(|timeout| libc::timespec {
-            tv_sec: timeout.as_secs() as libc::time_t,
-            tv_nsec: timeout.subsec_nanos().into(),
-        });
-        // SAFETY: kevent is plain data; the zeroed value is only written to.
-        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
-        // SAFETY: no changes are read, at most one event is written, and the
-        // timeout is null or a live timespec.
-        let waited = unsafe {
-            libc::kevent(
-                self.0.as_raw_fd(),
-                std::ptr::null(),
-                0,
-                &mut event,
-                1,
-                timeout
-                    .as_ref()
-                    .map_or(std::ptr::null(), std::ptr::from_ref),
-            )
-        };
-        if waited == -1 {
-            let error = io::Error::last_os_error();
+        if let Err(error) = self.0.wait(timeout) {
             if error.kind() != io::ErrorKind::Interrupted {
                 // Never spin: degrade to a slow refresh if the queue breaks.
                 crate::diagnostic!("terminal", "terminal wait failed: {error}");

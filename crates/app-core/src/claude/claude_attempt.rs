@@ -1225,6 +1225,15 @@ impl ClaudeAttempt {
         Ok(self.poll_event(store, wait, false)?.0)
     }
 
+    /// Wait until the CLI writes, `wake` becomes readable, or `timeout` passes.
+    pub(crate) fn wait_output(
+        &self,
+        wake: std::os::fd::BorrowedFd<'_>,
+        timeout: Duration,
+    ) -> Result<()> {
+        self.wire.wait_output(wake, timeout)
+    }
+
     /// `idle` means the open transport reached a complete-frame boundary with
     /// no ready input. Consuming an ignored frame is progress, not proof of idle.
     /// While draining an accepted approval, wait only for an unfinished frame;
