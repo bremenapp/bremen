@@ -1048,8 +1048,8 @@ export type GitBranchRow = Infer<typeof GitBranchRow>;
 export const ProjectInfoReply = obj({
   git: nullable(obj({
     branches: arr(GitBranchRow),
-    // Legacy source metadata. New worktrees do not copy dirty files; 0.1 screens
-    // do not display a warning or offer to import them.
+    // Tracked and untracked changed paths in the folder (ignored files excluded).
+    // New worktrees do not copy them; New task says they stay behind.
     uncommitted: int,
   })),
   // With no repository: what Set up Git would commit, or the repository the
@@ -1353,7 +1353,7 @@ export const ActionReply = obj({ control: ControlSnapshot });
 // Where a new worktree started. source: refreshed (latest remote), local_only
 // (no remote), or local_fallback (the fetch failed; fetch_error says why, and
 // Lead is told the start may be behind the remote).
-// uncommitted is legacy source metadata, not a 0.1 warning or import choice.
+// uncommitted counts the folder's changed paths that the new worktree left behind.
 export const GitStart = obj({
   base_branch: str,
   base_reference: str,
