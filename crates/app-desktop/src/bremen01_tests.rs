@@ -449,6 +449,14 @@ fn native_contract_matches_the_page() -> Result<()> {
     reconnecting["retrying_connection"] = json!(true);
     reconnecting["connection_retry_at_ms"] = json!(1_900_000_000_000_i64);
     reconnecting["lead_stop_reason"] = json!("disconnected");
+    let mut pushed = serde_json::to_value(&running)?;
+    pushed["push"] = serde_json::to_value(app_core::PushResult {
+        outcome: app_core::PushOutcome::Behind,
+        remote: Some("https://github.com/example/repository.git".into()),
+        branch: Some("bremen/task".into()),
+        text: Some("! [rejected] HEAD -> bremen/task (fetch first)".into()),
+        at_ms: 1_900_000_000_000,
+    })?;
     let damaged = tempfile::tempdir()?;
     drop(AppHost::open(damaged.path())?);
     super::damage(&damaged.path().join("tasks.sqlite"))?;
@@ -460,7 +468,7 @@ fn native_contract_matches_the_page() -> Result<()> {
             "isolated_home":isolated_home,
             "changes":changes, "call_snapshots":call_snapshots, "call_diff":call_diff, "workspace_restore":workspace_restore,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
-            "reconnecting":reconnecting,"workspace_retry":workspace_retry,
+            "reconnecting":reconnecting,"pushed":pushed,"workspace_retry":workspace_retry,
             "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,
             "terminal": app_core::TerminalState { id: "offline-terminal".into(), running: true, exit_code: None, signal: None, error: None },
             "terminal_read": app_core::TerminalRead { state: app_core::TerminalState { id: "offline-terminal".into(), running: true, exit_code: None, signal: None, error: None }, offset: 0, next_offset: 8, bytes: vec![240,159,154,128,27,91,48,109], truncated: false },

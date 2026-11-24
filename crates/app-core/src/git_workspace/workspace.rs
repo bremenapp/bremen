@@ -714,7 +714,7 @@ pub(super) fn regular_identity(path: &Path) -> Result<FileIdentity> {
 }
 /// Open a regular file for reading without following a final link or waiting
 /// on a FIFO that replaced it.
-pub(super) fn open_regular(path: &Path) -> Result<File> {
+pub(crate) fn open_regular(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

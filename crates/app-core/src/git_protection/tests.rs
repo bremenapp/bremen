@@ -430,3 +430,145 @@ fn check_current_folder_hooks_do_not_persist_into_terminal_git(provider: &str) -
     }
     Ok(())
 }
+
+#[test]
+fn push_results_are_recorded() -> Result<()> {
+    check_push_results_are_recorded("claude")
+}
+
+#[test]
+fn the_workflow_keeps_the_last_push() -> Result<()> {
+    let mut f = Fixture::try_new(true, true)?;
+    // A task whose Lead has a model, so it can start a workflow.
+    let saved = f.store.default_crew()?;
+    let mut config = saved.config;
+    config.preferences.model = crate::Preference::Fixed(crate::ModelId {
+        provider: "fixture".into(),
+        account: "local".into(),
+        product: "fixture".into(),
+        model: "fixture".into(),
+    });
+    config.preferences.effort = crate::Preference::Fixed(crate::Effort::ModelDefined);
+    for role in &mut config.roles {
+        role.definition = None;
+        role.execution = crate::ExecutionOverrides::default();
+    }
+    let crew = f.store.update_crew(saved.reference, config)?;
+    let task = f.store.create_git_task_with_saved_crew(
+        "Push",
+        &f.source,
+        "HEAD",
+        Some(crew.reference.id),
+    )?;
+    let request = crate::orchestration::ModelRequest::configured(
+        &crew,
+        crew.config.orchestrator.as_deref().unwrap(),
+        None,
+        "Push".into(),
+        "Fixture".into(),
+    )?;
+    let mut flow = f.store.start_workflow(task.id, request)?;
+    let gitdir = f
+        .store
+        .git_workspace(task.id)?
+        .unwrap()
+        .worktree
+        .unwrap()
+        .git_directory;
+    fs::write(
+        gitdir.join(push_result::RECORD),
+        "bremen-push 1\nexit 0\ndetached 0\nno_remote 0\n\nTo remote.git\n * [new branch] HEAD -> task\n",
+    )?;
+    refresh_push(&f.store, &mut flow)?;
+    let saved = flow.push.clone().context("The push was not saved")?;
+    assert_eq!(saved.outcome, PushOutcome::Ok);
+    // A record Bremen cannot read leaves the saved result in place.
+    fs::write(gitdir.join(push_result::RECORD), "forged")?;
+    refresh_push(&f.store, &mut flow)?;
+    fs::remove_file(gitdir.join(push_result::RECORD))?;
+    refresh_push(&f.store, &mut flow)?;
+    assert_eq!(flow.push, Some(saved));
+    Ok(())
+}
+
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn codex_push_results_are_recorded() -> Result<()> {
+    check_push_results_are_recorded("codex")
+}
+
+fn check_push_results_are_recorded(provider: &str) -> Result<()> {
+    use push_result::{read, RECORD};
+    let f = Fixture::try_new(true, true)?;
+    let worktree = f.store.git_workspace(f.task)?.unwrap().worktree.unwrap();
+    let (branch, gitdir) = (worktree.branch, worktree.git_directory);
+    let push = |args: &[&str]| -> Result<(PushResult, Output)> {
+        let output = f.run(provider, args)?;
+        let result = read(&gitdir.join(RECORD))?;
+        fs::remove_file(gitdir.join(RECORD))?;
+        Ok((result, output))
+    };
+    let to_branch = format!("HEAD:{branch}");
+    f.succeeds(provider, &["commit", "--allow-empty", "-m", "task"])?;
+    // A dry run pushes nothing and leaves no result.
+    f.succeeds(provider, &["push", "--dry-run", "origin", &to_branch])?;
+    assert!(fs::symlink_metadata(gitdir.join(RECORD)).is_err());
+    let (ok, output) = push(&["push", "origin", &to_branch])?;
+    assert!(output.status.success());
+    // The role still sees Git's own report.
+    assert!(String::from_utf8(output.stderr)?.contains("[new branch]"));
+    assert_eq!(ok.outcome, PushOutcome::Ok);
+    assert_eq!(ok.branch.as_deref(), Some(branch.as_str()));
+    assert!(ok.remote.unwrap().ends_with("remote.git") && ok.text.is_none());
+
+    // The remote's branch moves on without the task's commit.
+    git(&f.source, &["commit", "--allow-empty", "-m", "user"])?;
+    git(
+        &f.source,
+        &["push", "--force", "origin", &format!("main:{branch}")],
+    )?;
+    let (behind, output) = push(&["push", "origin", &to_branch])?;
+    assert!(!output.status.success());
+    assert_eq!(behind.outcome, PushOutcome::Behind, "{behind:?}");
+    assert!(behind.text.unwrap().contains("[rejected]"));
+
+    let hook = f.workspace.join("remote.git/hooks/pre-receive");
+    fs::write(&hook, "#!/bin/sh\necho protected branch >&2\nexit 1\n")?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    let (rejected, _) = push(&["push", "--force", "origin", &to_branch])?;
+    assert_eq!(rejected.outcome, PushOutcome::Rejected, "{rejected:?}");
+    assert!(rejected.text.unwrap().contains("remote: protected branch"));
+    fs::remove_file(&hook)?;
+
+    // Bremen's own guard refuses another branch's deletion.
+    let (guard, _) = push(&["push", "--delete", "origin", "other"])?;
+    assert_eq!(guard.outcome, PushOutcome::Rejected, "{guard:?}");
+    // A new task branch has no upstream until the first `push -u`.
+    let (upstream, _) = push(&["push"])?;
+    assert_eq!(upstream.outcome, PushOutcome::Other, "{upstream:?}");
+    assert!(upstream.text.unwrap().contains("no upstream branch"));
+
+    f.succeeds(provider, &["checkout", "--detach"])?;
+    let (detached, _) = push(&["push"])?;
+    assert_eq!(detached.outcome, PushOutcome::Detached, "{detached:?}");
+    assert!(detached.remote.is_none(), "{detached:?}");
+    f.succeeds(provider, &["checkout", &branch])?;
+
+    git(&f.source, &["remote", "remove", "origin"])?;
+    let (no_remote, _) = push(&["push"])?;
+    assert_eq!(no_remote.outcome, PushOutcome::NoRemote, "{no_remote:?}");
+    assert!(no_remote.remote.is_none() && no_remote.branch.is_none());
+
+    // Other commands leave no record, and a push leaves no partial files.
+    f.succeeds(provider, &["status"])?;
+    let left: Vec<_> = fs::read_dir(&gitdir)?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<std::io::Result<_>>()?;
+    assert!(
+        !left
+            .iter()
+            .any(|name| name.to_string_lossy().starts_with(RECORD)),
+        "{left:?}"
+    );
+    Ok(())
+}

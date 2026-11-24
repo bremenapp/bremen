@@ -4,7 +4,8 @@
 //! object store. A `git` placed first on the role's PATH (`git.sh`) points Git
 //! at the task's own store when it runs in the task's worktree; Bremen imports
 //! the task's commits (`git_workspace::task_objects`). The system Git called
-//! by path in the worktree cannot write objects there.
+//! by path in the worktree cannot write objects there. That `git` also records
+//! how each push ended, which Bremen saves for the page (`push_result`).
 use crate::supervisor::ProcessCommand;
 use crate::Store;
 use anyhow::{ensure, Context, Result};
@@ -14,6 +15,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+mod push_result;
+pub(crate) use push_result::refresh as refresh_push;
+pub use push_result::{PushOutcome, PushResult};
 
 pub(crate) struct GitProtection {
     pub metadata: Vec<PathBuf>,

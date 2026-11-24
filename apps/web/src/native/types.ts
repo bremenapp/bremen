@@ -298,6 +298,26 @@ export type RunningRoleData = Infer<typeof RunningRoleData>;
 export const QueuedRoleData = obj({ role: optional(RoleIdentity), instructions: str });
 export type QueuedRoleData = Infer<typeof QueuedRoleData>;
 
+// How a push ended. behind: the remote has commits the branch lacks (fetch
+// first, non-fast-forward or a stale lease). rejected: the remote, its hook or
+// Bremen's push guard refused the ref. no_remote: the repository has no remote
+// and the push named none. detached: HEAD is on no branch and the push named
+// no refspec. other: any other failure, such as a branch with no upstream.
+// remote is Git's "To" destination without its account or query, and branch
+// the first pushed ref's name on the remote; each is nil when Git printed
+// none, as after a failure before connecting or a quiet push. text is Git's
+// error lines, masked like diagnostics (accounts, tokens and the home folder)
+// and at most 300 characters; nil on ok. at_ms is when the push ended. A dry
+// run or help is not recorded.
+export const PushResult = obj({
+  outcome: lit("ok", "behind", "rejected", "no_remote", "detached", "other"),
+  remote: nullable(str),
+  branch: nullable(str),
+  text: nullable(str),
+  at_ms: int,
+});
+export type PushResult = Infer<typeof PushResult>;
+
 // Revisions identify accepted actions. Display evidence cannot authorize execution.
 // Store-backed fields share a read transaction; runtime state comes from the live worker.
 export const ControlSnapshot = obj({
@@ -381,6 +401,11 @@ export const ControlSnapshot = obj({
   // Direct conversations with role calls the Lead has not received, oldest
   // first. The next message to the Lead carries them.
   direct_exchanges: arr(obj({ call: int, messages: int })),
+  // The last `git push` a role ran in the task's app-managed worktree, saved
+  // when the Lead's turn ends, so it outlasts the worktree. Nil before the
+  // first push and in a current-folder task. It misses Git called by path and
+  // `gh`. The role can write this record, so it is display evidence only.
+  push: nullable(PushResult),
 });
 export type ControlSnapshot = Infer<typeof ControlSnapshot>;
 

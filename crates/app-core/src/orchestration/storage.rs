@@ -426,6 +426,7 @@ impl Store {
             orchestration_request: Some(bootstrap),
             calls: vec![],
             pull_requests: vec![],
+            push: None,
             title: None,
             question_options: vec![],
             next_instruction: None,

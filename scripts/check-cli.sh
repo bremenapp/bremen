@@ -63,6 +63,7 @@ claude::tests::conformance::claude_task_roles_exclude_tools_and_preserve_subagen
 claude::tests::conformance::claude_resumed_session_reclaims_a_runtime_directory_a_detached_hook_recreated
 git_protection::tests::codex_preserves_other_git_state
 git_protection::tests::codex_current_folder_keeps_local_git_writable_and_remote_hook
-git_protection::tests::codex_current_folder_hooks_do_not_persist_into_terminal_git'
+git_protection::tests::codex_current_folder_hooks_do_not_persist_into_terminal_git
+git_protection::tests::codex_push_results_are_recorded'
 # scripts/run-tests.py fails when a listed test is missing or no longer ignored.
 ./scripts/run-tests.py --ignored --exact "app-core/app_core=$(printf '%s\n' $tests | paste -sd, -)"

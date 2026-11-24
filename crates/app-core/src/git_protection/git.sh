@@ -29,6 +29,45 @@ while [ "$i" -lt "$#" ]; do
         *) break ;;
     esac
 done
+# A push in the task's worktree leaves its result in `bremen-push` in the
+# task's Git folder: Git's exit status; after a failure, whether HEAD was on no
+# branch and whether the repository had no remote, when no refspec or remote
+# was named; then the end of Git's error output. Only that stream passes
+# through tee, so the role sees Git's own output except the progress meter,
+# which Git shows only to a terminal. Git does not translate its ref status
+# markers, which Bremen classifies.
+push() {
+    # A dry run or help pushes nothing, so it leaves no result.
+    for arg in "${args[@]:$((i + 1))}"; do
+        case $arg in -n | --dry-run | -h | --help) exec "$real" "$@" ;; esac
+    done
+    record=$task/bremen-push
+    partial=$record.$$ detached=0 no_remote=0 named=0
+    trap '/bin/rm -f "$partial" "$partial.err"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    { "$real" "$@" 2>&1 1>&3 3>&- | /usr/bin/tee "$partial.err" >&2 3>&-; } 3>&1
+    status=${PIPESTATUS[0]}
+    if [ "$status" -ne 0 ]; then
+        # A word after `push` names the remote, then the refspecs. An option's
+        # value counts as one too, which errs toward `other`.
+        for arg in "${args[@]:$((i + 1))}"; do
+            case $arg in -*) ;; *) named=$((named + 1)) ;; esac
+        done
+        if [ "$named" -lt 2 ] && ! "$probe" "${options[@]}" symbolic-ref -q HEAD >/dev/null 2>&1; then
+            detached=1
+        fi
+        if [ "$named" -eq 0 ] && [ -z "$("$probe" "${options[@]}" remote 2>/dev/null)" ]; then
+            no_remote=1
+        fi
+    fi
+    {
+        printf 'bremen-push 1\nexit %s\ndetached %s\nno_remote %s\n\n' "$status" "$detached" "$no_remote"
+        /usr/bin/tail -c 4096 "$partial.err"
+    } >"$partial" 2>/dev/null && /bin/mv -f "$partial" "$record" 2>/dev/null
+    exit "$status"
+}
 # A new repository is never the task's.
 case ${args[$i]-} in
     init | clone | "") ;;
@@ -36,6 +75,7 @@ case ${args[$i]-} in
         directory=$("$probe" "${options[@]}" rev-parse --absolute-git-dir 2>/dev/null)
         if [ "$directory" = "$task" ] || [ "$directory" = "$reported" ]; then
             export GIT_OBJECT_DIRECTORY="$store" GIT_ALTERNATE_OBJECT_DIRECTORIES="$shared"
+            [ "${args[$i]}" = push ] && push "$@"
             exec "$real" "$@"
         fi
         ;;

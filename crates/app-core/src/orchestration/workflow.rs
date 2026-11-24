@@ -142,6 +142,10 @@ pub struct Workflow {
     #[serde(default)]
     /// One entry per PR URL in first-observed order; each holds its latest observation.
     pub pull_requests: Vec<PullRequestObservation>,
+    /// The last `git push` in the task's app-managed worktree, saved when the
+    /// Lead's turn ends.
+    #[serde(default)]
+    pub push: Option<crate::PushResult>,
     /// The open question's team proposal, cleared with `question_options`.
     #[serde(default)]
     pub team_proposal: Option<super::TeamProposal>,
@@ -885,6 +889,7 @@ impl<H: Host> Runner<'_, H> {
         }
         if attempt.parent_attempt.is_none() && attempt.question_for.is_none() {
             crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
+            crate::git_protection::refresh_push(store, flow)?;
         }
         // A role that signed out reports how to sign in again.
         let report = if response.terminal == Terminal::Completed {
