@@ -294,8 +294,7 @@ pub enum ConnectionFailureKind {
 
 /// A failed connection check's kind, decided from typed errors only, like
 /// its prose; text is never classified.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConnectionFailure {
     pub kind: ConnectionFailureKind,
     /// With `version_unsupported`: the CLI's version and the newest version

@@ -4370,6 +4370,39 @@ fn settings_from_a_newer_build_ask_for_that_build_and_stay_unchanged() -> Result
     Ok(())
 }
 
+#[test]
+fn a_saved_connection_failure_loads_and_is_not_saved_again() -> Result<()> {
+    // Builds before this one saved the kind; an older build refuses it.
+    let root = tempfile::tempdir()?;
+    let mut client = Client::new(Provider::Codex, "/fixture/codex".into());
+    client.connection_error = Some("signed out".into());
+    let mut saved = serde_json::to_value(Settings::default())?;
+    saved["runtime"]["clients"] = json!([client]);
+    saved["runtime"]["clients"][0]["connection_failure"] =
+        json!({"kind": "signed_out", "command": "codex login", "future": true});
+    let file = root.path().join("settings.json");
+    fs::write(&file, serde_json::to_vec(&saved)?)?;
+    let mut host = AppHost::open(root.path())?;
+    let loaded = &host.settings.runtime.clients[0];
+    assert_eq!(loaded.connection_error.as_deref(), Some("signed out"));
+    assert!(loaded.connection_failure.is_none());
+    // A failed check's kind reaches Home but never the file.
+    let mut next = host.settings.clone();
+    next.runtime.clients[0].reject_connection(&anyhow::anyhow!("check failed"))?;
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    assert_eq!(
+        host.home(None)?["clients"][0]["connection_failure"]["kind"],
+        "check_failed"
+    );
+    let written: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    assert!(written["runtime"]["clients"][0]["connection_error"].is_string());
+    assert!(written["runtime"]["clients"][0]
+        .get("connection_failure")
+        .is_none());
+    Ok(())
+}
+
 /// The failure reply a startup Open would send for the data in `directory`.
 fn startup_failure(directory: &std::path::Path) -> Result<Value> {
     match crate::startup::try_open(directory) {

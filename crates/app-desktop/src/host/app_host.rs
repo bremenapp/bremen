@@ -791,6 +791,22 @@ impl AppHost {
         Ok(working)
     }
 
+    // Saved clients with the kind of a failed check, which is not saved.
+    fn clients_value(&self) -> Result<Vec<Value>> {
+        self.settings
+            .runtime
+            .clients
+            .iter()
+            .map(|client| {
+                let mut value = serde_json::to_value(client)?;
+                if let Some(failure) = &client.connection_failure {
+                    value["connection_failure"] = serde_json::to_value(failure)?;
+                }
+                Ok(value)
+            })
+            .collect()
+    }
+
     pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
         let mut overview = self.runtime.overview(before, 51)?;
         let (tasks, next_before) = self.page(std::mem::take(&mut overview.tasks));
@@ -827,7 +843,7 @@ impl AppHost {
         Ok(
             json!({ "tasks": tasks, "next_before": next_before, "working_roles": working_roles, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
-            "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
+            "clients": self.clients_value()?, "catalog": self.catalog_value()?,
             "new_task_defaults": {"who": self.settings.new_task_defaults.who(), "project": self.settings.new_task_defaults.project},
             "task_execution": self.settings.task_execution,
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),

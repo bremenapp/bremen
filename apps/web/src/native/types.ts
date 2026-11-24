@@ -829,8 +829,8 @@ export const ClientConfiguration = obj({
   // Why the latest required connection check failed, including the checks the
   // app runs on its own at launch and before a task. nil after a passing check.
   connection_error: optional(str),
-  // The kind of connection_error, set and cleared with it; nil beside an error
-  // saved before kinds existed. clients holds every saved account of every
+  // The kind of connection_error, set and cleared with it. Not saved, so nil
+  // beside an error from an earlier run until the launch check finishes. clients holds every saved account of every
   // provider, so an account's state is: account nil, awaiting login; no
   // connection_error, ok; connection_failure.kind signed_out, signed out;
   // otherwise failed.
