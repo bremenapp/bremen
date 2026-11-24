@@ -77,6 +77,7 @@
 - Git 필터를 돌리지 않으므로 LFS·git-crypt를 쓰는 저장소의 워크트리에는 포인터와 암호문이 저장된 그대로 들어가고, 역할이 직접 필터를 돌리면 그 파일이 작업 변경으로 보인다. 화면과 Lead에게는 이 상황을 알리지 않는다.
 - 현재 폴더 작업에는 Bremen의 `git`이 없어 push 결과를 남기지 않는다.
 - 경로로 부른 Git(`/usr/bin/git push` 등)은 Bremen의 `git`을 거치지 않아 push 결과를 남기지 않는다.
+- `git push --porcelain`은 ref 상태를 표준 출력에 써서 push 결과를 남기지 않으므로, 작업에는 그 전 push 결과가 남는다.
 - `gh pr create` 같은 PR 명령의 실패는 push 결과에 들어가지 않는다.
 
 ## 전달과 판단
