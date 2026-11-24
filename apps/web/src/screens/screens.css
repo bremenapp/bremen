@@ -635,7 +635,11 @@
 .creation-step.now:empty { animation: creation-step 1.2s ease-in-out infinite alternate; }
 @keyframes creation-step { from { background: var(--rule); } to { background: color-mix(in srgb, var(--ink) 35%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .creation-step.now:empty { animation: none; background: color-mix(in srgb, var(--ink) 25%, transparent); } }
-.connect-hint { align-self: flex-start; font-size: 12px; color: var(--quiet); }
+.connection-running { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--quiet); }
+.connect-lines { display: flex; flex-direction: column; padding: 0 14px; }
+.connect-line { min-height: 32px; display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.connect-line .mark-line { min-width: 0; flex: 1; }
+.connect-name { flex: none; min-width: 84px; }
 /* The floating composer (App.tsx): above the panes and under the chooser. */
 /* z-index: under .modal-layer (100) and .popover-layer (150). */
 .float-layer { position: fixed; inset: 0; z-index: 90; }
