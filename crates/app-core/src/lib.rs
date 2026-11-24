@@ -129,7 +129,7 @@ pub use native_plan::{NativePlan, NativePlanStatus, NativePlanStep};
 pub use policy::*;
 pub use roles::*;
 pub use selection::*;
-pub use store::Store;
+pub use store::{NewerStore, Store};
 pub use workspace::workspace_revision;
 
 mod speed;

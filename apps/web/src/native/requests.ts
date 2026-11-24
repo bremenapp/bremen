@@ -6,7 +6,7 @@ import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, HomeReply, ProjectInfoReply, RecordBook, RoleRevision, ShutdownReply, ShutdownStatus,
-  StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
+  StartEmptyReply, StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
   type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleOverride, type RoleReference, type ServerReference,
@@ -111,6 +111,8 @@ export const actions = {
 export const requests = {
   shutdownStatus: () => request("shutdown_status", ShutdownStatus),
   open: (directory: string) => request("open", HomeReply, { directory }),
+  // Only after `open` of the same directory failed with damaged_store or newer_store.
+  startEmpty: (directory: string) => request("start_empty", StartEmptyReply, { directory }),
   home: (before?: number) => request("home", HomeReply, { before }),
   // Saves extension inheritance for newly created tasks and returns fresh Home.
   // Existing task snapshots and running executions keep their original value.

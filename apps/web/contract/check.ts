@@ -8,7 +8,7 @@ import { arr, int, validate, type JSONValue } from "../src/native/schema";
 import { actions, requests } from "../src/native/requests";
 import {
   AttemptDiffReply, AttemptSnapshotsReply, ChatSettingsReply, ControlSnapshot, HomeReply, LeadStopReason,
-  RoleRevision, TaskPlanData, TaskServersReply, TaskUsageReport, WorkspaceChanges, WorkspaceRestoreStatus,
+  RoleRevision, StartupFailure, TaskPlanData, TaskServersReply, TaskUsageReport, WorkspaceChanges, WorkspaceRestoreStatus,
   WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
 } from "../src/native/types";
 
@@ -111,6 +111,10 @@ const report = validate(TaskUsageReport, fixtures.report);
 check(report.totals?.running === true, "report totals run");
 const reasons = validate(arr(LeadStopReason), fixtures.reasons);
 check(JSON.stringify(reasons) === JSON.stringify(["signed_out", "disconnected", "unresponsive", "other"]), "stop reasons");
+const failedOpen = fixtures.startup_failure as Loose;
+const startup = validate(StartupFailure, failedOpen.startup);
+check(failedOpen.ok === false && typeof failedOpen.error === "string", "a failed open keeps its text");
+check(startup.kind === "damaged_store" && startup.files.includes("tasks.sqlite"), "a damaged store names its files");
 
 const checkpoint = snapshots.checkpoint_id;
 const latest = snapshots.latest_restore;
@@ -151,5 +155,6 @@ const built = [
   requests.relocateProject("/tmp/offline-contract", "/tmp/offline-contract-moved"),
   requests.removeProject("/tmp/offline-contract"),
   requests.cancelConnection("codex"),
+  requests.startEmpty("/tmp/offline-contract"),
 ];
 process.stdout.write(JSON.stringify(built.map((r) => r.body)));

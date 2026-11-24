@@ -165,7 +165,8 @@ fn line(now: SystemTime, area: &str, message: fmt::Arguments<'_>) -> String {
 
 /// UTC, ISO 8601 with milliseconds; std has no calendar, so the civil date
 /// comes from the days-from-epoch conversion in Howard Hinnant's date algorithms.
-fn timestamp(now: SystemTime) -> String {
+#[must_use]
+pub fn timestamp(now: SystemTime) -> String {
     let since = now.duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
     let seconds = since.as_secs();
     let days = (seconds / 86_400) as i64;

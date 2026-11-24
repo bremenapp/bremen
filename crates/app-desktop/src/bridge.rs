@@ -195,19 +195,14 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     let mut host = host_guard(APP.get_or_init(|| Mutex::new(None)), closing)?;
     if let Request::Open { directory } = request {
         anyhow::ensure!(host.is_none(), "The app is already open");
-        let database = directory.join("tasks.sqlite");
-        let (opened, home) = (|| {
-            let mut opened = AppHost::open(&directory)?;
-            let home = opened
-                .dispatch(Request::Home { before: None })
-                .with_context(|| {
-                    format!("Could not read saved tasks from {}", database.display())
-                })?;
-            anyhow::Ok((opened, home))
-        })()
-        .map_err(|error| damaged_store(error, &database))?;
+        let (opened, home) = crate::startup::open(&directory)?;
         *host = Some(opened);
         return Ok(home);
+    }
+    if let Request::StartEmpty { directory } = request {
+        anyhow::ensure!(host.is_none(), "The app is already open");
+        let moved = crate::startup::start_empty(&directory)?;
+        return Ok(json!({ "moved_to": moved }));
     }
     let shutdown = matches!(request, Request::Shutdown {});
     if shutdown && host.is_none() {
@@ -228,19 +223,6 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     Ok(result)
 }
 
-/// A damaged task database fails the same way on every retry, so name the
-/// file to move aside instead of showing SQLite's error alone. Damage that
-/// opening misses fails the first Home read with the same codes.
-pub(crate) fn damaged_store(error: anyhow::Error, database: &std::path::Path) -> anyhow::Error {
-    let Some(cause) = app_core::Store::damage(&error) else {
-        return error;
-    };
-    anyhow::anyhow!(
-        "The task database at {} is damaged, so Bremen can't open it. To start with an empty task list, quit Bremen, then move tasks.sqlite and, if present, tasks.sqlite-wal and tasks.sqlite-shm from that folder to another folder. Your tasks' worktrees and Git branches stay on disk. SQLite reported: {cause}.",
-        database.display()
-    )
-}
-
 /// The op alone names a failed request in the diagnostics log; the rest of
 /// the body is task text, paths and settings that stay out of it.
 fn request_op(input: &[u8]) -> String {
@@ -258,7 +240,8 @@ pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
         "folder_access": error.downcast_ref::<app_core::folder_access::FolderAccessError>()
             .map(|e| if e.pending { "pending" } else { "denied" }),
         "stale_question": error.is::<app_core::StaleMessageQuestion>(),
-        "stale_terminal": error.is::<app_core::StaleTerminal>() })
+        "stale_terminal": error.is::<app_core::StaleTerminal>(),
+        "startup": error.downcast_ref::<crate::startup::StartupFailure>().map(|f| &f.kind) })
 }
 
 /// One host request: JSON in, the `{ok, data | error}` reply out. Callers

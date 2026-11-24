@@ -5,7 +5,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ContractError, validate } from "./schema";
 import type { NativeRequest } from "./requests";
-import type { CoreChange } from "./types";
+import { StartupFailure, type CoreChange } from "./types";
 
 declare const __VALIDATE__: boolean;
 
@@ -17,6 +17,8 @@ export class NativeFailure extends Error {
       staleQuestion?: boolean;
       staleTerminal?: boolean;
       folderAccess?: "pending" | "denied";
+      // Only a failed `open` carries it; see StartupFailure in types.ts.
+      startup?: StartupFailure;
     } = {},
   ) {
     super(message);
@@ -42,6 +44,7 @@ export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply>
   if (typeof value !== "object" || value === null) throw new NativeFailure(invalid, { invalidResponse: true });
   const reply = value as {
     ok?: unknown; data?: unknown; error?: unknown; stale_question?: unknown; stale_terminal?: unknown; folder_access?: unknown;
+    startup?: unknown;
   };
   if (reply.ok === true) {
     if (!__VALIDATE__) return reply.data as Reply;
@@ -58,7 +61,18 @@ export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply>
     staleQuestion: reply.stale_question === true,
     staleTerminal: reply.stale_terminal === true,
     folderAccess: access === "pending" || access === "denied" ? access : undefined,
+    startup: startupFailure(reply.startup),
   });
+}
+
+// An unreadable kind drops to undefined so the failure's text still shows.
+function startupFailure(value: unknown): StartupFailure | undefined {
+  if (value == null) return undefined;
+  try {
+    return validate(StartupFailure, value);
+  } catch {
+    return undefined;
+  }
 }
 
 export interface Bootstrap {

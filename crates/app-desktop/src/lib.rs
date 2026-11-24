@@ -18,6 +18,9 @@ mod host;
 mod test_support;
 
 #[cfg(target_os = "macos")]
+mod startup;
+
+#[cfg(target_os = "macos")]
 mod storage;
 
 #[cfg(target_os = "macos")]
