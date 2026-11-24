@@ -6,19 +6,35 @@
 //! with `index-pack --strict`, which names every object by its content and
 //! refuses a pack that links to an object neither it nor the repository has.
 //! No object file is copied by name. Until the import, the repository's own
-//! Git sees the task branch and those references as missing objects.
+//! Git sees the task branch and those references as missing objects, so
+//! Bremen imports after each role command, on a thread when the Git lock is
+//! busy, and before a snapshot, a removal or a fetch for a new task.
 use super::workspace::{
-    admin_file, alternate_path, args, connection, git_in, git_io, input_file, load, oid,
-    GitContext, GitFiles, GitWorkspaceBusy, Lock, METADATA_LIMIT,
+    admin_file, alternate_path, args, connection, git_in, git_io, input_file, load, metadata, oid,
+    output_path, GitContext, GitFiles, GitWorkspaceBusy, Lock, METADATA_LIMIT,
 };
 use crate::{GitWorkspace, Store};
 use anyhow::{bail, ensure, Result};
+use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Object checks that `index-pack --strict` would fail on and that a plain
+/// fetch accepts: malformed dates, names and emails in an author or
+/// committer line, and zero-padded tree modes. Old or converted history has
+/// them, so a role that fetches or merges it could otherwise never import.
+/// Checks that guard checkouts, such as `.gitmodules` and `.git` paths, and
+/// the connectivity check stay.
+const LEGACY_OBJECTS: &str = "--strict=badDate=ignore,badDateOverflow=ignore,badEmail=ignore,\
+badName=ignore,badTimezone=ignore,missingEmail=ignore,missingNameBeforeEmail=ignore,\
+missingSpaceBeforeDate=ignore,missingSpaceBeforeEmail=ignore,nulInCommit=ignore,\
+zeroPaddedDate=ignore,zeroPaddedFilemode=ignore";
 
 /// The store inside a linked worktree's Git folder. Git reads that path only
 /// for a repository's main worktree, so it is free for the task.
@@ -197,7 +213,7 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     // Commits a reset or rebase left behind stay in these reflogs, which the
     // repository's own Git checks. The role writes them, so a name in them
     // counts only when the task's store has it.
-    let mut wanted: BTreeSet<_> = tips.union(&absent).cloned().collect();
+    let mut listed: BTreeSet<_> = tips.union(&absent).cloned().collect();
     for log in &logs {
         let Ok(bytes) = admin_file(log, METADATA_LIMIT) else {
             continue;
@@ -206,16 +222,22 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
             for field in line.split(|b| *b == b' ').take(2) {
                 if let Ok(name) = oid(field) {
                     if name.bytes().any(|b| b != b'0') {
-                        wanted.insert(name);
+                        listed.insert(name);
                     }
                 }
             }
         }
     }
-    let wanted = missing(lock, common, None, &wanted)?;
+    let wanted = missing(lock, common, None, &listed)?;
     if wanted.is_empty() {
         return Ok(());
     }
+    // Everything reachable from what the shared store has is already shared:
+    // the references it has and what an earlier import brought, such as the
+    // branch's earlier tips in its reflog. Without the latter, each import
+    // would send every task commit since the base again.
+    let mut shared: BTreeSet<_> = named.difference(&absent).cloned().collect();
+    shared.extend(listed.difference(&wanted).cloned());
     let unknown = missing(lock, &worktree.git_directory, task_view, &wanted)?;
     ensure!(
         unknown.is_disjoint(&tips),
@@ -225,13 +247,7 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     if wanted.is_empty() {
         return Ok(());
     }
-    // Everything reachable from the references the shared store has is
-    // already shared.
-    let revisions = format!(
-        "{}--not\n{}",
-        lines(&wanted),
-        lines(named.difference(&absent))
-    );
+    let revisions = format!("{}--not\n{}", lines(&wanted), lines(&shared));
     // An unnamed file: the role may still write the store folder by path.
     let mut pack = tempfile::tempfile_in(&store)?;
     git_io(
@@ -259,7 +275,10 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
         lock,
         common,
         GitContext::Source,
-        &at(common, &["index-pack", "--stdin", "--strict", "--fix-thin"]),
+        &at(
+            common,
+            &["index-pack", "--stdin", LEGACY_OBJECTS, "--fix-thin"],
+        ),
         Stdio::from(pack),
         None,
         None,
@@ -274,6 +293,34 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
     Ok(())
 }
 
+/// Import every managed task of the repository at `source`, so a fetch there
+/// finds the objects its references name. While a task's commits are only
+/// in its own store, Git's connectivity check refuses the fetch. A task that
+/// cannot import is recorded and skipped.
+pub(super) fn import_repository(lock: &Lock, db: &Connection, source: &Path) -> Result<()> {
+    let common = output_path(
+        source,
+        &metadata(lock, source, false, &["rev-parse", "--git-common-dir"])?,
+    )?;
+    let mut rows = db.prepare(
+        "SELECT data FROM git_workspaces WHERE json_extract(data,'$.worktree.common_directory')=?1",
+    )?;
+    let workspaces = rows
+        .query_map([common.to_str()], |r| r.get::<_, String>(0))?
+        .map(|raw| crate::store::decode::<GitWorkspace>(raw?))
+        .collect::<Result<Vec<_>>>()?;
+    for workspace in workspaces {
+        if let Err(error) = import(lock, &workspace) {
+            crate::diagnostic!(
+                "git",
+                "task {}: could not import the task's Git objects before a fetch: {error:#}",
+                workspace.task_id
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// Import a managed task's new commits, unless another thread of this
     /// host holds the Git lock.
@@ -284,16 +331,88 @@ impl Store {
         }
     }
 
-    /// `import_task_objects` where a later import can catch up: a busy lock
-    /// is skipped and a failure is only recorded.
+    /// `import_task_objects` without blocking the caller: a busy lock moves
+    /// the import to a thread that waits for it, and a failure is only
+    /// recorded.
     pub(crate) fn try_import_task_objects(&self, task_id: i64) {
-        if let Err(error) = self.import_task_objects(task_id) {
-            if error.downcast_ref::<GitWorkspaceBusy>().is_none() {
-                crate::diagnostic!(
-                    "git",
-                    "task {task_id}: could not import the task's Git objects: {error:#}"
-                );
-            }
+        match self.import_task_objects(task_id) {
+            Err(error) if error.is::<GitWorkspaceBusy>() => self.import_when_free(task_id),
+            Err(error) => crate::diagnostic!(
+                "git",
+                "task {task_id}: could not import the task's Git objects: {error:#}"
+            ),
+            Ok(()) => {}
         }
+    }
+
+    /// Import on a thread once the Git lock frees, so the repository's own
+    /// Git does not miss the task's commits until the next command or run.
+    /// One thread per task waits. It stops counting as waiting when it takes
+    /// the lock, so a command that finishes later starts another.
+    fn import_when_free(&self, task_id: i64) {
+        if !waiting(|tasks| tasks.insert(task_id)) {
+            return;
+        }
+        crate::diagnostic!(
+            "git",
+            "task {task_id}: the Git lock is busy; the task's Git objects are imported once it frees"
+        );
+        let database = self.path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("git-import".into())
+            .spawn(move || {
+                if let Err(error) = import_after_wait(&database, task_id) {
+                    crate::diagnostic!(
+                        "git",
+                        "task {task_id}: could not import the task's Git objects: {error:#}"
+                    );
+                }
+            });
+        if let Err(error) = spawned {
+            waiting(|tasks| tasks.remove(&task_id));
+            crate::diagnostic!(
+                "git",
+                "task {task_id}: could not start the task's Git object import: {error}"
+            );
+        }
+    }
+}
+
+/// Tasks whose import waits for the Git lock on a thread.
+static WAITING: Mutex<BTreeSet<i64>> = Mutex::new(BTreeSet::new());
+
+fn waiting(change: impl FnOnce(&mut BTreeSet<i64>) -> bool) -> bool {
+    change(
+        &mut WAITING
+            .lock()
+            .expect("waiting imports are only inserted and removed"),
+    )
+}
+
+/// Product decision: a deferred import waits this long for the Git lock, so
+/// a long diff or snapshot of another task delays it but a lock held by a
+/// stuck process does not keep a thread forever.
+const IMPORT_WAIT: Duration = Duration::from_secs(10 * 60);
+const IMPORT_RETRY: Duration = Duration::from_secs(1);
+
+fn import_after_wait(database: &Path, task_id: i64) -> Result<()> {
+    let deadline = Instant::now() + IMPORT_WAIT;
+    let lock = loop {
+        // Waits for this host's threads; another process refuses at once.
+        match Lock::at_waiting(&database.with_extension("git-lock")) {
+            Err(error) if error.is::<GitWorkspaceBusy>() && Instant::now() < deadline => {
+                std::thread::sleep(IMPORT_RETRY);
+            }
+            lock => break lock,
+        }
+    };
+    waiting(|tasks| tasks.remove(&task_id));
+    let lock = lock?;
+    // Read under the lock: removal may have retired the worktree meanwhile.
+    let db = rusqlite::Connection::open(database)?;
+    db.busy_timeout(Duration::from_secs(3))?;
+    match load(&db, task_id)? {
+        Some(workspace) => import(&lock, &workspace),
+        None => Ok(()),
     }
 }

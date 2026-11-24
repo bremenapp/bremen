@@ -1479,3 +1479,33 @@ fn a_kept_snapshot_index_still_sees_every_change_and_leaves_with_the_checkout() 
     assert!(p.store.retire_git_workspace(task.id).unwrap());
     assert!(!index.exists());
 }
+
+#[test]
+fn a_lock_file_left_on_the_kept_index_fails_one_capture_only() {
+    let mut p = Project::new();
+    let task = p.create();
+    let first = start(&mut p, &task, true);
+    let index = super::workspace_snapshot::snapshot_index(&p.store.path, &task.workspace).unwrap();
+    // What a power loss during `update-index` leaves behind.
+    let mut lock = index.into_os_string();
+    lock.push(".lock");
+    fs::write(&lock, "").unwrap();
+    fs::write(task.workspace.join("new.txt"), "new\n").unwrap();
+    finish(&mut p, &first);
+    let end = p
+        .store
+        .attempt_snapshots(task.id, first.id)
+        .unwrap()
+        .end
+        .unwrap();
+    let error = end.workspace_snapshot.unwrap().error.unwrap();
+    assert!(error.contains("File exists"), "{error}");
+    assert!(!Path::new(&lock).exists());
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let second = start(&mut p, &task, true);
+    fs::write(task.workspace.join("second.txt"), "second\n").unwrap();
+    finish(&mut p, &second);
+    assert_eq!(changed(&p, &task, second.id), ["second.txt"]);
+}

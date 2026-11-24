@@ -154,6 +154,36 @@ fn source_notice_preserves_sparse_omissions_and_counts_empty_intent_to_add() {
 }
 
 #[test]
+fn fetch_succeeds_while_another_task_has_unimported_commits() {
+    let mut p = Project::new();
+    let remote = p.root.path().join("remote.git");
+    let remote = remote.to_str().unwrap();
+    p.git(&["clone", "-q", "--bare", p.source.to_str().unwrap(), remote]);
+    p.git(&["remote", "add", "origin", remote]);
+    p.git(&["fetch", "-q", "origin"]);
+    let task = p.create();
+    let unimported = super::objects::role_commit(&p, &task, "unimported");
+    let other = p.root.path().join("other");
+    p.git(&["clone", "-q", remote, other.to_str().unwrap()]);
+    let other = other.to_str().unwrap();
+    p.git(&[
+        "-C",
+        other,
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "remote update",
+    ]);
+    p.git(&["-C", other, "push", "-q", "origin", "HEAD:main"]);
+    let latest = String::from_utf8(p.git(&["-C", other, "rev-parse", "HEAD"])).unwrap();
+    let refreshed = start(&p, "main");
+    assert_eq!(refreshed.source, "refreshed", "{:?}", refreshed.fetch_error);
+    assert_eq!(refreshed.commit, latest.trim());
+    p.git(&["cat-file", "-e", &unimported]);
+}
+
+#[test]
 fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_same_base() {
     let mut p = Project::new();
     let remote = p.root.path().join("remote.git");
