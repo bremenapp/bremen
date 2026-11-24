@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { usageFor } from "../src/app/effort";
-import { connectionCheck, connectionFailure, connectionRunning } from "../src/app/model";
+import { connectionCheck, connectionProblem, connectionRunning } from "../src/app/model";
 import type { ClientConfiguration, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
 import { AppModel, hidden, opened, providers, quiet, setup, track, pane } from "./support/app";
@@ -14,6 +14,11 @@ const team = (id: number, revision: number) => {
 };
 const crews = (ids: number[], revision: number, defaultTeam: number) =>
   ({ crews: ids.map((id) => team(id, revision)), models: [], default_team: { id: defaultTeam, revision } });
+// The words a provider's first account shows under its row.
+const failureText = (model: { store: { state: Parameters<typeof connectionProblem>[0] } }, provider: string) => {
+  const state = model.store.state;
+  return connectionProblem(state, provider, state.home?.clients.find((c: ClientConfiguration) => c.provider === provider) ?? null)?.text ?? null;
+};
 const definition = { name: "Review", instructions: "Keep these instructions", speed: "standard", symbol: "eye", functions: [] } as const;
 
 test("deleting a crew names its revision and the new default, and takes the host's list", async () => {
@@ -339,7 +344,7 @@ test("a failed connection shows its reason on its own row until the user asks ag
   const failed = home({ connection_checks: [progress("claude", "failed", verified)] });
   const host = quiet(setup());
   const model = await opened(host, failed);
-  const reason = (provider: string) => connectionFailure(model.store.state, provider);
+  const reason = (provider: string) => failureText(model, provider);
   assert.equal(reason("claude"), verified);
   assert.equal(reason("codex"), null);
   // Asking again hides the old reason before the host answers.
@@ -372,7 +377,7 @@ test("a check the app ran on its own shows its failure until a check of this ses
     ({ provider: "claude", executable: "/usr/local/bin/claude", account: "account", connection_error });
   const host = quiet(setup());
   const model = await opened(host, home({ clients: [client(saved)] }));
-  const reason = (provider: string) => connectionFailure(model.store.state, provider);
+  const reason = (provider: string) => failureText(model, provider);
   assert.equal(reason("claude"), saved);
   // Asking again hides it; a passing check of this session replaces it.
   model.beginConnection("claude");
@@ -390,7 +395,7 @@ test("both providers' failures stay on their own rows, and a success clears only
   const codex = "Could not find the Codex CLI. Install it, then try again.";
   const host = quiet(setup());
   const model = await opened(host, home({ connection_checks: [progress("codex", "failed", codex), progress("claude", "failed", claude)] }));
-  const reason = (provider: string) => connectionFailure(model.store.state, provider);
+  const reason = (provider: string) => failureText(model, provider);
   assert.equal(reason("claude"), claude);
   assert.equal(reason("codex"), codex);
   // Asking Codex again hides only Codex's reason.
@@ -406,4 +411,19 @@ test("both providers' failures stay on their own rows, and a success clears only
   await waitFor(() => connectionCheck(model.store.state.home, "codex")?.stage === "connected", "codex connected");
   assert.equal(reason("codex"), null);
   assert.equal(reason("claude"), claude);
+});
+
+test("a profile awaiting login reads as signed out, and a cancelled check gives back the saved error", async () => {
+  const saved = "Codex 0.41 is older than Bremen supports.";
+  const failure = { kind: "version_unsupported", found: "0.41.0", required: "0.48.0", command: "codex update" } as const;
+  const clients = [
+    { provider: "codex", executable: "/x/codex", account: "acct", connection_error: saved, connection_failure: failure },
+    { provider: "codex", executable: "/x/codex", profile: "/p/work", label: "Work" },
+  ];
+  const host = quiet(setup());
+  const model = await opened(host, home({ clients, connection_checks: [progress("codex", "cancelled")] }));
+  const state = model.store.state;
+  const [working, awaiting] = state.home!.clients;
+  assert.deepEqual(connectionProblem(state, "codex", working!), { failure, text: saved });
+  assert.equal(connectionProblem(state, "codex", awaiting!)?.failure?.kind, "signed_out");
 });

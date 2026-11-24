@@ -9,7 +9,7 @@ import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
-  AccountUse, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
+  AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskRow, TaskViewReply,
@@ -963,6 +963,10 @@ export class AppModel {
       this.set({ connectionAsked: provider });
     }
   }
+  // A queued check stops at once; a running one when the CLI's current read returns.
+  cancelConnection(provider: string): void {
+    this.submit(requests.cancelConnection(provider), {}, (home) => this.updateHome(home));
+  }
   // Without confirmed uses this only previews what removal would clear. The
   // confirmation echoes that preview; a changed setting is refused and previewed again.
   removeAccount(client: ClientConfiguration, confirmed: readonly AccountUse[] | null, preview: (uses: readonly AccountUse[]) => void = () => {}): void {
@@ -1408,13 +1412,27 @@ export function connectionRunning(connection: CLIConnectionProgress | null | und
 export function connectionCheck(home: HomeReply | null, provider: string): CLIConnectionProgress | null {
   return home?.connection_checks?.find((check) => check.provider === provider) ?? null;
 }
-// Why the provider's last connection check failed, whether the user started it
-// or the app ran it on its own. Asking again hides it at once.
-export function connectionFailure(state: Pick<AppState, "home" | "connectionAsked">, provider: string): string | null {
+// The provider's check, when it is about this account: one with no account
+// yet, or for no account in particular, covers every line.
+export function checkForAccount(check: CLIConnectionProgress | null, client: ClientConfiguration | null): CLIConnectionProgress | null {
+  return check != null && (client === null || check.account == null || check.account === client.account) ? check : null;
+}
+// What is wrong with one saved account, or with the provider before any
+// account is saved: the kind when the core knows it, and the words. A saved
+// profile still awaiting login reads as signed out. The provider's failed
+// check speaks for the account it checked; asking again hides it at once.
+export interface ConnectionProblem { readonly failure: ConnectionFailure | null; readonly text: string }
+export function connectionProblem(
+  state: Pick<AppState, "home" | "connectionAsked">, provider: string, client: ClientConfiguration | null,
+): ConnectionProblem | null {
   if (state.connectionAsked === provider) return null;
-  const check = connectionCheck(state.home, provider);
-  if (check != null) return check.stage === "failed" ? check.error ?? null : null;
-  return state.home?.clients.find((c) => c.provider === provider)?.connection_error ?? null;
+  const check = checkForAccount(connectionCheck(state.home, provider), client);
+  if (connectionRunning(check)) return null;
+  if (check?.stage === "failed") return { failure: check.failure ?? null, text: check.error ?? "" };
+  if (client !== null && client.account == null) {
+    return { failure: { kind: "signed_out", command: providers.info(provider)?.login_command }, text: "" };
+  }
+  return client?.connection_error ? { failure: client.connection_failure ?? null, text: client.connection_error } : null;
 }
 // Deleted or expired; the next maintenance pass removes it.
 export function trashRemoving(row: TrashReply["tasks"][number]): boolean {

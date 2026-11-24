@@ -1,3 +1,5 @@
+import type { CLIConnectionProgress, ConnectionFailure } from "../native/types";
+
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
   return row.title ?? taskTitle(row.request);
@@ -30,4 +32,27 @@ export function recall(sent: readonly string[], value: string, at: number | null
   }
   const next = key === "up" ? Math.min(at + 1, n - 1) : at - 1;
   return next < 0 ? { at: null, text: "" } : { at: next, text: sent[n - 1 - next] ?? "" };
+}
+
+// A running connection check's step, in words.
+export const CONNECTION_STAGE: Partial<Record<CLIConnectionProgress["stage"], string>> = {
+  finding_executable: "Finding the CLI", checking_login: "Checking sign-in", signing_in: "Signing in", loading_models: "Loading models",
+};
+// A short name for what went wrong with a connection; the words after it are the CLI's or Bremen's own.
+export function connectionProblemTitle(failure: ConnectionFailure | null, cli: string): string {
+  switch (failure?.kind) {
+    case "cli_missing": return `${cli} not found`;
+    case "signed_out": return "Signed out";
+    case "version_unsupported": return failure.cli_newer ? "Bremen needs an update" : "Update needed";
+    case "wrong_account": return "Different account";
+    default: return "Couldn't connect";
+  }
+}
+// The words after that name: the versions, the CLI's text, or the prose when
+// there is no command to copy (with one, the prose would only say the title again).
+export function connectionProblemText(failure: ConnectionFailure | null, text: string): string {
+  if (failure?.kind === "version_unsupported" && failure.found) {
+    return failure.cli_newer ? `${failure.found} is newer than Bremen supports` : `${failure.found} · needs ${failure.required ?? "a newer version"}`;
+  }
+  return failure?.cli_text ?? (failure?.command ? "" : text);
 }
