@@ -11,7 +11,7 @@ import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, folderChoice, modelSections, type ChoiceSection } from "../ui/Chooser";
-import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction } from "../ui/common";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, TurnDot } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
 import { askName } from "../ui/Modal";
@@ -52,8 +52,13 @@ function HandBack({ task, to, back }: { task: TaskView; to: RoleCallEntry | null
   if (!unsent && paused !== call.attempt) return null;
   return (
     <div class="hand-back">
-      <span class="hand-back-text">
-        {paused === call.attempt ? `Paused while you talk with ${call.role}.` : "Lead hasn't seen this conversation."}
+      {/* Product decision: who and the state as marks, a pause for a stopped
+          Lead and the amber dot for an unsent talk; the tip says it in words. */}
+      <span class="hand-back-who"
+        {...tipped(paused === call.attempt ? `Lead paused while you talk with ${call.role}` : "Lead hasn't seen this conversation", true)}>
+        {paused === call.attempt ? <Icon name="pause" size={10} /> : <TurnDot />}
+        <RoleTile symbol={call.symbol} size={16} />
+        <span>{call.role}</span>
       </span>
       <Button tactile="ghost" class="hand-back-send" disabled={!canAct}
         onClick={() => task.sendToLead(call.role, back)}>Send to Lead</Button>
