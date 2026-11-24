@@ -52,13 +52,11 @@ function HandBack({ task, to, back }: { task: TaskView; to: RoleCallEntry | null
   if (!unsent && paused !== call.attempt) return null;
   return (
     <div class="hand-back">
-      {/* Product decision: who and the state as marks, a pause for a stopped
-          Lead and the amber dot for an unsent talk; the tip says it in words. */}
-      <span class="hand-back-who"
-        {...tipped(paused === call.attempt ? `Lead paused while you talk with ${call.role}` : "Lead hasn't seen this conversation", true)}>
-        {paused === call.attempt ? <Icon name="pause" size={10} /> : <TurnDot />}
-        <RoleTile symbol={call.symbol} size={16} />
-        <span>{call.role}</span>
+      {/* Product decision: a short label, not a sentence: whose state it is
+          ("Lead paused" or "Not sent to Lead") and the role's chip. */}
+      <span class="hand-back-who">
+        {paused === call.attempt ? <><Icon name="pause" size={10} /><span>Lead paused</span></> : <><TurnDot /><span>Not sent to Lead</span></>}
+        <span class="hand-back-role"><RoleTile symbol={call.symbol} size={16} />{call.role}</span>
       </span>
       <Button tactile="ghost" class="hand-back-send" disabled={!canAct}
         onClick={() => task.sendToLead(call.role, back)}>Send to Lead</Button>
