@@ -5,16 +5,17 @@ import type { ComponentChildren, JSX } from "preact";
 import { memo } from "preact/compat";
 import { useContext, useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import { replyFlight } from "../../app/flight";
-import { basename, clock, counted } from "../../app/format";
+import { basename, clock, counted, seconds } from "../../app/format";
 import { previewKind } from "../../app/preview";
 import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL, native } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
 import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { Button, Chevron, Copyable, CopyButton, Icon } from "../../ui/common";
+import { Button, Chevron, Copyable, CopyButton, Icon, IconAction, TurnDot } from "../../ui/common";
 import { MarkLine } from "../../ui/MarkLine";
 import { PaneContext, useClock } from "../paneHooks";
 import { useStore } from "../../app/store";
+import type { TaskView } from "../../app/taskView";
 import { DiffView } from "../../ui/DiffView";
 import { FileCounts } from "../../ui/FileRow";
 import { Folded } from "../../ui/Folded";
@@ -88,7 +89,16 @@ function content({ entry, continues, joined, alone, leadWorking, choosingTeam, o
   }
   if ("notice" in value) return <div class="notice-line">{value.notice.text}</div>;
   if ("problem" in value) {
-    const text = value.problem.text;
+    const { text, title, detail } = value.problem;
+    // A named problem reads as every other failure: the mark, its name, then
+    // what happened and what to do in quiet words that open when long.
+    if (title) {
+      return (
+        <div class="problem-mark-line">
+          <MarkLine title={title} text={detail ?? ""}>{detail ? <CopyButton text={() => detail} tip="Copy error" /> : null}</MarkLine>
+        </div>
+      );
+    }
     return <Copyable class="problem-line selectable" text={text} />;
   }
   if ("question" in value) {
@@ -125,10 +135,11 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
   lead: TrunkLead; continues: boolean; joined: boolean; alone: RoleIdentity | null; working: boolean; choosingTeam: boolean;
 }) {
   const row = useContext(RowContext);
+  const quiet = lead.live ? <QuietCall since={lead.lastOutputMs ?? lead.startedMs ?? null} tool={lead.liveLabel != null} /> : null;
   const list = (part: "all" | "leadIn" | "afterLeadIn") => (
     <BlockList blocks={lead.blocks} live={lead.live} liveLabel={choosingTeam ? "Choosing a team" : lead.liveLabel} part={part} />
   );
-  if (continues) return <div class="continuing">{list("all")}</div>;
+  if (continues) return <div class="continuing">{list("all")}{quiet}</div>;
   // Thinking or work before the first words folds onto the name line.
   const leadIn = leadsIn(lead.blocks);
   const below = leadIn ? "afterLeadIn" : "all";
@@ -137,9 +148,9 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
   const accessory = leadIn ? list("leadIn") : null;
   if (alone) {
     // One role working alone signs its own replies; there is no Lead.
-    return <AuthorRow symbol={alone.symbol} name={alone.name} accessory={accessory} pulled={pulled} working={working}>{list(below)}</AuthorRow>;
+    return <AuthorRow symbol={alone.symbol} name={alone.name} accessory={accessory} pulled={pulled} working={working}>{list(below)}{quiet}</AuthorRow>;
   }
-  return <AuthorRow symbol="compass" name="Lead" accessory={accessory} pulled={pulled} working={working}>{list(below)}</AuthorRow>;
+  return <AuthorRow symbol="compass" name="Lead" accessory={accessory} pulled={pulled} working={working}>{list(below)}{quiet}</AuthorRow>;
 }
 
 // Work the Lead handed to a role, under the Lead's words and one step below
@@ -177,6 +188,8 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
           <div class="relay-live">
             <span class="relay-doing">{doing(branch, render)}</span>
             {branch.startedMs != null ? <Elapsed since={branch.startedMs} /> : null}
+            <QuietCall since={branch.lastOutputMs ?? branch.startedMs ?? null} tool={branch.liveLabel != null}
+              stop={task ? () => task.action({ kind: "stopRole", attempt: branch.attemptID }) : undefined} />
           </div>
         ) : failed ? (
           // Product decision: a failed call is named "Failed"; the CLI's words follow it.
@@ -311,6 +324,30 @@ function doing(branch: TrunkBranch, render: ThreadRender): string {
   if (!line) return "Working";
   if (line.verb === "Thinking") return "Thinking";
   return `${line.verb} ${line.verb === "Edited" ? basename(line.text) : line.text}`;
+}
+
+// Product decision: a running call that has shown nothing for five minutes,
+// runs no tool and waits on no approval that would explain the quiet, gets the amber dot of a
+// choice waiting on the user and "No output for 12m"; a role call puts Stop
+// beside it (the Lead stops from the message box). New output clears it.
+const QUIET_MS = 5 * 60_000;
+type QuietProps = { since: number | null; tool: boolean; stop?: () => void };
+function QuietCall(props: QuietProps) {
+  const task = useContext(PaneContext);
+  return task ? <QuietInTask task={task} {...props} /> : null;
+}
+function QuietInTask({ task, since, tool, stop }: QuietProps & { task: TaskView }) {
+  const now = useClock(10_000);
+  // A call waiting on the user's approval is quiet for a reason.
+  const asking = useStore(task.store, (s) => s.control?.pending != null);
+  if (since === null || tool || asking || now - since < QUIET_MS) return null;
+  return (
+    <span class="quiet-call">
+      <TurnDot />
+      <span>{`No output for ${seconds(Math.round((now - since) / 60_000) * 60)}`}</span>
+      {stop ? <IconAction icon="stop" title="Stop" onClick={stop} /> : null}
+    </span>
+  );
 }
 
 // A clock that counts up from a start time.
