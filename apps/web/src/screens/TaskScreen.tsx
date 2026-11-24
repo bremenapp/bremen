@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { citedCalls, sameCalls } from "../app/callLinks";
 import type { AppModel } from "../app/model";
-import { showPaneFile, type PanelFile } from "../app/pane";
+import { showPaneChanges, showPaneFile, type PanelFile } from "../app/pane";
 import { pathMatcher } from "../app/paths";
 import { Store, useStore } from "../app/store";
 import type { TaskView } from "../app/taskView";
@@ -89,7 +89,7 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
               </header>
               <div class="thread-stack">
                 <Thread task={task} alone={alone} openRole={(entry) => task.openRole(entry)}
-                  result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
+                  result={<Result task={task} openFile={(path) => showPaneChanges(task.panel, path)} />} />
               </div>
               <TaskBottom task={task} />
             </div>

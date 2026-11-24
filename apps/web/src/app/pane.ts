@@ -53,6 +53,11 @@ export function closePaneRole(panel: Panel): void {
 export function showPaneFile(panel: Panel, file: PanelFile): void {
   panel.set({ open: true, file });
 }
+// A count of changed files opens that one file's diff, or the Changes tab.
+export function showPaneChanges(panel: Panel, path: string | null): void {
+  if (path === null) showPaneTab(panel, "changes");
+  else showPaneFile(panel, { path });
+}
 // ⌥⌘↓ and ⌥⌘↑: the next or previous changed file's diff, the first or last
 // from the list, stopping at the ends.
 export function stepPaneFile(panel: Panel, files: readonly FileChange[], step: 1 | -1): void {
