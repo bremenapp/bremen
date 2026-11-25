@@ -477,7 +477,51 @@ fn legacy_history_imports_and_a_checkout_hazard_does_not() -> Result<()> {
     fs::write(task.workspace.join(".gitmodules/x"), "x\n")?;
     role_ok(&p, &task, &["add", ".gitmodules/x"]);
     role_ok(&p, &task, &["commit", "-qm", "hazard"]);
+    let hazard = role_ok(&p, &task, &["rev-parse", "HEAD"]);
+    let before = shared_files(&p);
     let error = p.store.import_task_objects(task.id).unwrap_err();
     assert!(format!("{error:#}").contains("gitmodulesBlob"), "{error:#}");
+    // index-pack checks `.gitmodules` after writing the pack, which stayed
+    // in the quarantine, so the next import is refused again.
+    assert_eq!(shared_files(&p), before);
+    assert!(!shared_has(&p, &hazard));
+    assert!(p.store.import_task_objects(task.id).is_err());
+    assert_eq!(shared_files(&p), before);
+    Ok(())
+}
+
+/// The shared store's top-level entries and pack files, which an import
+/// changes only by adding a checked pack.
+fn shared_files(p: &Project) -> Vec<String> {
+    let objects = p.source.join(".git/objects");
+    let mut names = Vec::new();
+    for directory in [objects.clone(), objects.join("pack")] {
+        for entry in fs::read_dir(directory).unwrap() {
+            names.push(entry.unwrap().file_name().into_string().unwrap());
+        }
+    }
+    names.sort();
+    names
+}
+
+#[test]
+fn an_import_removes_a_quarantine_a_stopped_import_left() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let stale = p.source.join(".git/objects/bremen-incoming-stale");
+    fs::create_dir_all(stale.join("pack"))?;
+    fs::write(stale.join("pack/tmp_pack_x"), "partial")?;
+    // Git's own quarantine may belong to a push in progress.
+    let pushing = p.source.join(".git/objects/tmp_objdir-incoming-push");
+    fs::create_dir(&pushing)?;
+    let tip = role_commit(&p, &task, "change");
+    p.store.import_task_objects(task.id)?;
+    assert!(shared_has(&p, &tip));
+    assert!(!stale.exists());
+    assert!(pushing.exists());
+    assert!(!shared_files(&p)
+        .iter()
+        .any(|name| name.starts_with("bremen-incoming-") || name.starts_with("tmp_pack_")));
+    p.git(&["fsck", "--no-dangling"]);
     Ok(())
 }

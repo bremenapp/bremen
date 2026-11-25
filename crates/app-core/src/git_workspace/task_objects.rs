@@ -5,10 +5,13 @@
 //! shared references such as the stash or a tag name, into the shared store
 //! with `index-pack --strict`, which names every object by its content and
 //! refuses a pack that links to an object neither it nor the repository has.
-//! No object file is copied by name. Until the import, the repository's own
-//! Git sees the task branch and those references as missing objects, so
-//! Bremen imports after each role command, on a thread when the Git lock is
-//! busy, and before a snapshot, a removal or a fetch for a new task.
+//! index-pack writes into a quarantine folder in the shared store, and the
+//! pack joins the store only after every check passes, so a refused import
+//! leaves no objects behind. No object file is copied by name. Until the
+//! import, the repository's own Git sees the task branch and those
+//! references as missing objects, so Bremen imports after each role
+//! command, on a thread when the Git lock is busy, and before a snapshot, a
+//! removal or a fetch for a new task.
 use super::workspace::{
     admin_file, alternate_path, args, connection, git_in, git_io, input_file, load, metadata, oid,
     output_path, GitContext, GitFiles, GitWorkspaceBusy, Lock, METADATA_LIMIT,
@@ -20,6 +23,8 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Seek, SeekFrom};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -157,10 +162,10 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
         Err(error) => return Err(error.into()),
     }
     let common = &worktree.common_directory;
-    let shared = common.join("objects");
+    let shared_store = common.join("objects");
     let task_view = Some(GitFiles {
         index: None,
-        objects: Some((&store, &shared)),
+        objects: Some((&store, &shared_store)),
     });
     let branch = format!("refs/heads/{}", worktree.branch);
     let suffix = format!("/{}", worktree.branch);
@@ -271,6 +276,15 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
         0,
     )?;
     pack.seek(SeekFrom::Start(0))?;
+    // index-pack writes the pack before its `.gitmodules` checks, so it
+    // writes into a quarantine that sees the shared store only as an
+    // alternate, as receive-pack does. Dropping the quarantine on any error
+    // removes everything it wrote.
+    let quarantine = quarantine(&shared_store)?;
+    let quarantine_view = Some(GitFiles {
+        index: None,
+        objects: Some((quarantine.path(), &shared_store)),
+    });
     git_io(
         lock,
         common,
@@ -281,15 +295,83 @@ pub(super) fn import(lock: &Lock, workspace: &GitWorkspace) -> Result<()> {
         ),
         Stdio::from(pack),
         None,
-        None,
+        quarantine_view,
         1024,
     )?;
     // index-pack names each object by its content, so an object stored under
     // another name arrives only under its true name.
     ensure!(
-        missing(lock, common, None, &wanted)?.is_empty(),
-        "The task's commits could not be imported into the repository"
+        missing(lock, common, quarantine_view, &wanted)?.is_empty(),
+        NOT_IMPORTED
     );
+    migrate(quarantine.path(), &shared_store)?;
+    ensure!(
+        missing(lock, common, None, &wanted)?.is_empty(),
+        NOT_IMPORTED
+    );
+    Ok(())
+}
+
+const NOT_IMPORTED: &str = "The task's commits could not be imported into the repository";
+
+/// Prefix of the quarantine folders in the shared store. Git's own
+/// quarantine, `tmp_objdir-incoming-`, may belong to a push in progress, so
+/// Bremen uses and removes only its own.
+const QUARANTINE: &str = "bremen-incoming-";
+
+/// A new quarantine in `shared_store`, so its files move in by link on the
+/// same file system. Quarantines that a stopped host left are removed first;
+/// the Git lock keeps any other import of this host from running.
+fn quarantine(shared_store: &Path) -> Result<tempfile::TempDir> {
+    for entry in fs::read_dir(shared_store)? {
+        let entry = entry?;
+        // `file_type` does not follow a link, so only a real folder goes.
+        if entry
+            .file_name()
+            .as_bytes()
+            .starts_with(QUARANTINE.as_bytes())
+            && entry.file_type()?.is_dir()
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    let quarantine = tempfile::Builder::new()
+        .prefix(QUARANTINE)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(shared_store)?;
+    fs::create_dir(quarantine.path().join("pack"))?;
+    Ok(quarantine)
+}
+
+/// Move the checked packs from `quarantine` into `shared_store` in the order
+/// of Git's `tmp_objdir_migrate`: each pack before its reverse index and
+/// index, so a reader never finds an index whose pack is missing. As in
+/// Git's `finalize_object_file`, a file is linked, and an existing file of
+/// the same name already has the same content. index-pack writes no loose
+/// objects, and its `tmp_*` files stay behind to be removed.
+fn migrate(quarantine: &Path, shared_store: &Path) -> Result<()> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(quarantine.join("pack"))? {
+        let name = entry?.file_name();
+        if name.as_bytes().starts_with(b"pack-") {
+            names.push(name);
+        }
+    }
+    names.sort_by_key(|name| match Path::new(name).extension() {
+        Some(extension) if extension == "pack" => 0,
+        Some(extension) if extension == "rev" => 1,
+        Some(extension) if extension == "idx" => 2,
+        _ => 3,
+    });
+    for name in names {
+        let from = quarantine.join("pack").join(&name);
+        let to = shared_store.join("pack").join(&name);
+        match fs::hard_link(&from, &to) {
+            // A file system without links still renames within itself.
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => fs::rename(&from, &to)?,
+            _ => {}
+        }
+    }
     Ok(())
 }
 
