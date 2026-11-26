@@ -428,6 +428,12 @@ export function Thread({ task, alone, openRole, result }: {
   // is still near the start. Not on the spinner's renders: only a new page
   // asks again, so a failed read waits for the reader instead of retrying.
   useLayoutEffect(() => { reach(); }, [version, doneShown]);
+  // Product decision: a view that follows the end of a long run keeps at most
+  // three pages; past that it drops back to the latest page, as a newly opened
+  // task has, so memory stays flat. Scrolling up reads the rest back.
+  useEffect(() => {
+    if (view.following && thread.items.length > PAGE * 3) dropRead();
+  }, [version]);
 
   // Content or window size changes keep a following view at its end.
   useEffect(() => {
