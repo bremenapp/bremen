@@ -785,13 +785,22 @@ export class AppModel {
     return state.home?.folder_missing.includes(path) ?? false;
   }
   // Points a missing folder's project at where it moved; its tasks keep the old path.
+  // New task's folder follows it, as the core's default does, without pinning
+  // a choice the user never made.
   async locateProject(project: string): Promise<void> {
     const to = await this.askForFolder();
-    if (to) this.submit(requests.relocateProject(project, to), {}, (home) => this.updateHome(home));
+    if (!to) return;
+    this.submit(requests.relocateProject(project, to), {}, (home) => {
+      this.updateHome(home);
+      if (this.s.project === project) this.selectProject(to, false);
+    });
   }
   // Takes a folder out of New task's list; its tasks stay in the sidebar.
   removeProject(project: string): void {
-    this.submit(requests.removeProject(project), {}, (home) => this.updateHome(home));
+    this.submit(requests.removeProject(project), {}, (home) => {
+      this.updateHome(home);
+      if (this.s.project === project) this.selectProject("", false);
+    });
   }
 
   // ---- Panes ----------------------------------------------------------------

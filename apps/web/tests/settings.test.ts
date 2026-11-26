@@ -5,7 +5,7 @@ import { usageFor } from "../src/app/effort";
 import { connectionCheck, connectionProblem, connectionRunning } from "../src/app/model";
 import type { ClientConfiguration, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
-import { AppModel, hidden, opened, providers, quiet, setup, track, pane } from "./support/app";
+import { AppModel, hidden, opened, providers, quiet, setup, shell, track, pane } from "./support/app";
 import { execution, field, home, sleep, task, waitFor } from "./support/shell";
 
 const team = (id: number, revision: number) => {
@@ -427,3 +427,37 @@ test("a profile awaiting login reads as signed out, and a cancelled check gives 
   assert.deepEqual(connectionProblem(state, "codex", working!), { failure, text: saved });
   assert.equal(connectionProblem(state, "codex", awaiting!)?.failure?.kind, "signed_out");
 });
+
+test("locating or removing the folder New task has chosen moves the choice with it", async () => {
+  const host = quiet(setup());
+  host.auto.project_info = () => ({ git: null, setup: null });
+  const model = await opened(host, home({ projects: ["/old"], folder_missing: ["/old"] }));
+  model.selectProject("/old");
+  shell.commands.pick_folder = () => "/new";
+  void model.locateProject("/old");
+  await waitFor(() => host.count("relocate_project") === 1, "the relocate request");
+  assert.deepEqual([field(host.request("relocate_project"), "project"), field(host.request("relocate_project"), "to")], ["/old", "/new"]);
+  await host.reply("relocate_project", home({ projects: ["/new"] }));
+  await waitFor(() => model.store.state.project === "/new", "the choice following the folder");
+  model.removeProject("/new");
+  await host.reply("remove_project", home({ projects: [] }));
+  assert.equal(model.store.state.project, "");
+});
+
+test("a folder New task only took from the default follows Locate without becoming a choice", async () => {
+  const host = quiet(setup());
+  host.auto.project_info = () => ({ git: null, setup: null });
+  const defaults = (project: string) => ({ who: { kind: "auto" }, project });
+  const model = await opened(host, home({ projects: ["/old"], folder_missing: ["/old"], new_task_defaults: defaults("/old") }));
+  await waitFor(() => model.store.state.project === "/old", "the default folder");
+  shell.commands.pick_folder = () => "/new";
+  void model.locateProject("/old");
+  await waitFor(() => host.count("relocate_project") === 1, "the relocate request");
+  await host.reply("relocate_project", home({ projects: ["/new"], new_task_defaults: defaults("/new") }));
+  await waitFor(() => model.store.state.project === "/new", "the default following the folder");
+  // Still not a choice: a later default applies.
+  host.auto.home = () => home({ projects: ["/new", "/other"], new_task_defaults: defaults("/other") });
+  model.refreshHome();
+  await waitFor(() => model.store.state.project === "/other", "a later default");
+});
+
