@@ -1,6 +1,6 @@
 // The window: the sidebar and the screen beside it on one sheet, and
 // the one modal and chooser layers.
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
 import { NewTaskScreen } from "./NewTask";
@@ -21,6 +21,14 @@ export function App({ model }: { model: AppModel }) {
   const failure = useStore(model.store, (s) => s.startupFailure);
   const floating = useStore(model.store, (s) => model.newTaskFloats(s));
   const visible = useStore(model.store, (s) => s.visible);
+  // WebKit marks the page hidden when the window is minimized or fully covered,
+  // which the app's own visible (a shown window) still counts as shown.
+  const [pageHidden, setPageHidden] = useState(document.hidden);
+  useEffect(() => {
+    const changed = () => setPageHidden(document.hidden);
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, []);
   useDetailCard(model);
   // The screen shown; another one draws again after a failure.
   let place: string = screen;
@@ -38,7 +46,7 @@ export function App({ model }: { model: AppModel }) {
     content = <TaskPanes model={model} />;
   }
   return (
-    <div class={visible ? "window" : "window asleep"}>
+    <div class={visible && !pageHidden ? "window" : "window asleep"}>
       <Caught title="Couldn't show the sidebar"><Sidebar model={model} /></Caught>
       <main class="screens">
         <Caught key={place} screen title="Couldn't show this screen">{content}</Caught>
