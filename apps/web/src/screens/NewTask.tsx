@@ -126,15 +126,8 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
               </span>
               <IconAction icon={creationActive(s.creation) ? "stop" : "refresh"} title={creationActive(s.creation) ? "Stop" : "Try again"} onClick={() => {
                 const creation = s.creation!;
-                if (creationActive(creation)) {
-                  model.cancelCreation();
-                } else if (retryOffer(creation)) {
-                  model.dismissCreation();
-                  model.retryWorkspace();
-                } else {
-                  model.dismissCreation();
-                  send();
-                }
+                if (creationActive(creation)) model.cancelCreation();
+                else model.tryCreationAgain(send);
               }} />
             </div>
           ) : (

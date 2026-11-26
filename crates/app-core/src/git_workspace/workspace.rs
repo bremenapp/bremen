@@ -1545,6 +1545,7 @@ impl Store {
             directory_identity: identity(&directory)?,
             git_identity: None,
             worktree: None,
+            planned_branch: None,
             owner_token: token,
         };
         tx.execute(
@@ -1610,7 +1611,10 @@ impl Store {
         ]);
         add.push(value.directory.as_os_str().to_owned());
         add.push(commit.clone().into());
-        git(lock, &value.source, false, &add, None, None, 1024)?;
+        value.planned_branch = Some(branch.clone());
+        save(&self.db, value)?;
+        git(lock, &value.source, false, &add, None, None, 1024)
+            .map_err(|error| full_disk_error(error, free_bytes(&value.directory)))?;
         let git_directory = output_path(
             &value.directory,
             &metadata(
@@ -1638,6 +1642,7 @@ impl Store {
             common_directory,
             retired_commit: None,
         });
+        value.planned_branch = None;
         fs::write(git_directory.join("app-owner"), &value.owner_token)?;
         save(&self.db, value)?;
         if let Some(control) = &lock.creation {
@@ -1655,7 +1660,8 @@ impl Store {
             GitContext::Managed
         };
         checkout.extend(args(&["--reset", "-u", &commit]));
-        git_in(lock, &value.directory, context, &checkout, None, None, 1024)?;
+        git_in(lock, &value.directory, context, &checkout, None, None, 1024)
+            .map_err(|error| full_disk_error(error, free_bytes(&value.directory)))?;
         if let Some(control) = &lock.creation {
             control.check()?;
         }
@@ -2175,10 +2181,20 @@ fn registered(lock: &Lock, value: &GitWorkspace) -> Result<bool> {
         .as_ref()
         .context("The saved task branch is missing")?;
     let listed = repository_metadata(lock, worktree, &["worktree", "list", "--porcelain"])?;
-    Ok(listed.split(|b| *b == b'\n').any(|line| {
-        line.strip_prefix(b"worktree ")
-            .is_some_and(|path| path == value.directory.as_os_str().as_encoded_bytes())
-    }))
+    Ok(lists(
+        &listed,
+        "worktree",
+        value.directory.as_os_str().as_encoded_bytes(),
+    ))
+}
+
+/// Whether `git worktree list --porcelain` output has the line `key value`.
+fn lists(listed: &[u8], key: &str, value: &[u8]) -> bool {
+    listed.split(|b| *b == b'\n').any(|line| {
+        line.strip_prefix(key.as_bytes())
+            .and_then(|rest| rest.strip_prefix(b" "))
+            .is_some_and(|rest| rest == value)
+    })
 }
 
 /// The commit a retired checkout returns to, and whether its branch still
@@ -2266,8 +2282,80 @@ pub(super) fn validate_removal_registration(value: &GitWorkspace) -> Result<()> 
     Ok(())
 }
 
+/// Whether a purge can finish the task's checkout. A record without its Git
+/// registration is removable only while it was still being prepared, so the
+/// purge refuses the others before it deletes anything.
+pub(crate) fn ensure_removable(db: &Connection, id: i64) -> Result<()> {
+    match load(db, id)? {
+        Some(value) => ensure_record_removable(&value, true),
+        None => Ok(()),
+    }
+}
+
+fn ensure_record_removable(value: &GitWorkspace, purging: bool) -> Result<()> {
+    ensure!(
+        value.retired
+            || value.worktree.is_some()
+            || (purging && value.phase == GitWorkspacePhase::Preparing),
+        "Workspaces in the legacy format cannot be cleaned up automatically"
+    );
+    Ok(())
+}
+
+fn ensure_same_folder(value: &GitWorkspace) -> Result<()> {
+    ensure!(
+        identity(&value.directory)? == value.directory_identity,
+        "The workspace was replaced with a different folder during cleanup"
+    );
+    Ok(())
+}
+
+fn audit_kept(db: &Connection, id: i64, error: &anyhow::Error) -> Result<()> {
+    store::audit(db, id, None, "git_workspace_kept", &format!("{error:#}"))
+}
+
+/// Where a checkout's record is kept: the task's own record, or a row of
+/// `git_workspace_retries` for a checkout the task moved away from.
+#[derive(Clone, Copy)]
+enum CheckoutRecord {
+    Current,
+    Previous(i64),
+}
+
+/// Delete a branch that a preparation made, while it still holds the task's
+/// starting commit and no checkout has it. A branch at any other commit, such
+/// as one a retry of a restore made at the task's last work, stays. A failure
+/// leaves the branch, like any other branch the purge keeps.
+fn delete_start_branch(
+    value: &GitWorkspace,
+    branch: &str,
+    run: impl Fn(&[&str]) -> Result<Vec<u8>>,
+) {
+    let commit = &value.source_head;
+    let reference = format!("refs/heads/{branch}");
+    let Ok(listed) = run(&["worktree", "list", "--porcelain"]) else {
+        return;
+    };
+    if lists(&listed, "branch", reference.as_bytes()) {
+        return;
+    }
+    // update-ref deletes only while the branch still holds `commit`.
+    let _ = run(&["update-ref", "-d", &reference, commit]);
+}
+
 impl Store {
+    /// Remove the task's checkouts for a purge: the current one and those that
+    /// Try again or a continuation left behind. An earlier checkout that cannot
+    /// be verified stays, like any unverified folder, and does not stop the
+    /// purge.
     pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<()> {
+        for (row, value) in super::workspace_retry::previous(&self.db, id)? {
+            if let Err(error) =
+                self.remove_owned_checkout(value, true, CheckoutRecord::Previous(row))
+            {
+                audit_kept(&self.db, id, &error)?;
+            }
+        }
         self.remove_owned_git_workspace(id, true).map(|_| ())
     }
 
@@ -2275,7 +2363,8 @@ impl Store {
     /// A checkout that is not on its task branch, has uncommitted changes or
     /// holds local files of its own (`holds_local_files`) stays in place,
     /// including on permanent record deletion, and so does one whose local
-    /// files cannot be checked.
+    /// files cannot be checked. Permanent deletion also removes a checkout
+    /// that never finished preparing, with the branch it started.
     pub fn retire_git_workspace(&mut self, id: i64) -> Result<bool> {
         self.remove_owned_git_workspace(id, false)
     }
@@ -2284,6 +2373,16 @@ impl Store {
         let Some(value) = load(&self.db, id)? else {
             return Ok(false);
         };
+        self.remove_owned_checkout(value, purging, CheckoutRecord::Current)
+    }
+
+    fn remove_owned_checkout(
+        &mut self,
+        value: GitWorkspace,
+        purging: bool,
+        record: CheckoutRecord,
+    ) -> Result<bool> {
+        let id = value.task_id;
         if value.retired {
             return Ok(true);
         }
@@ -2318,10 +2417,15 @@ impl Store {
         // the Git lock also excludes creating another managed reference. Release
         // the database writer before scanning or removing a large checkout.
         tx.commit()?;
-        let worktree = value
-            .worktree
-            .clone()
-            .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
+        // A checkout that never finished preparing ran no attempt, so it holds
+        // no user work: only what checkout and the local file copy wrote. A
+        // purge removes it whatever its status, after the checks of identity
+        // and ownership below.
+        let unfinished = purging && value.phase == GitWorkspacePhase::Preparing;
+        ensure_record_removable(&value, purging)?;
+        let Some(worktree) = value.worktree.clone() else {
+            return self.remove_unregistered(&lock, value, record);
+        };
         // A checkout that stays after permanent deletion becomes the user's,
         // so its registration is unlocked for plain `git worktree` commands.
         let keep = || {
@@ -2333,16 +2437,23 @@ impl Store {
         // The checkout's Git folder holds the task's own object store, which
         // removal deletes. Its commits must reach the repository first.
         if let Err(error) = super::task_objects::import(&lock, &value) {
-            let reason = format!("{error:#}");
-            store::audit(&self.db, id, None, "git_workspace_kept", &reason)?;
+            audit_kept(&self.db, id, &error)?;
             return keep();
         }
         // Restoring recreates the branch at this commit if the user deletes
         // it meanwhile. An unreadable commit is not replaced by an older one.
         let tip = branch_commit(&lock, &worktree).ok();
+        let start_branch = |value: &GitWorkspace, worktree: &GitWorktree| {
+            if unfinished {
+                delete_start_branch(value, &worktree.branch, |values| {
+                    repository_metadata(&lock, worktree, values)
+                });
+            }
+        };
         if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
             // Git removal succeeded before a database/crash failure.
-            return self.save_retired(value, worktree, tip);
+            start_branch(&value, &worktree);
+            return self.save_retired(value, Some(worktree), tip, record);
         }
         // Without its repository the checkout can be neither verified nor
         // checked for changes, and its registration is out of reach.
@@ -2351,10 +2462,7 @@ impl Store {
         }
         match fs::symlink_metadata(&value.directory) {
             Ok(_) => {
-                ensure!(
-                    identity(&value.directory)? == value.directory_identity,
-                    "The workspace was replaced with a different folder during cleanup"
-                );
+                ensure_same_folder(&value)?;
                 let partial = match fs::symlink_metadata(value.directory.join(".git")) {
                     Ok(_) => {
                         validate(&value)?;
@@ -2372,7 +2480,7 @@ impl Store {
                     if !remove_if_empty(&value.directory)? {
                         return keep();
                     }
-                } else {
+                } else if !unfinished {
                     // Only the saved branch survives removal, and a restore
                     // returns to it. A detached HEAD, a stopped rebase, another
                     // branch or a branch without a commit stands elsewhere.
@@ -2400,8 +2508,7 @@ impl Store {
                         Ok(false) => {}
                         Ok(true) => return keep(),
                         Err(error) => {
-                            let reason = format!("{error:#}");
-                            store::audit(&self.db, id, None, "git_workspace_kept", &reason)?;
+                            audit_kept(&self.db, id, &error)?;
                             return keep();
                         }
                     }
@@ -2417,7 +2524,12 @@ impl Store {
         unlock_worktree(&lock, &value.directory, &worktree);
         let mut arguments = args(&["--git-dir"]);
         arguments.push(worktree.common_directory.as_os_str().to_owned());
-        arguments.extend(args(&["worktree", "remove", "--"]));
+        arguments.extend(args(&["worktree", "remove"]));
+        if unfinished {
+            // Git refuses a checkout that stopped partway without --force.
+            arguments.push("--force".into());
+        }
+        arguments.push("--".into());
         arguments.push(value.directory.as_os_str().to_owned());
         git(
             &lock,
@@ -2428,27 +2540,114 @@ impl Store {
             None,
             1024,
         )?;
-        self.save_retired(value, worktree, tip)
+        start_branch(&value, &worktree);
+        self.save_retired(value, Some(worktree), tip, record)
+    }
+
+    /// Purge a preparation whose registration was never saved: `git worktree
+    /// add` failed, or saving what it made did. With `--no-checkout` Git puts
+    /// only `.git` in the folder, so a folder holding just that is removed
+    /// through Git with its registration. Anything else in it stays.
+    fn remove_unregistered(
+        &self,
+        lock: &Lock,
+        value: GitWorkspace,
+        record: CheckoutRecord,
+    ) -> Result<bool> {
+        match fs::symlink_metadata(&value.directory) {
+            Ok(_) => ensure_same_folder(&value)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if !remove_if_empty(&value.directory)? {
+            let mut names = fs::read_dir(&value.directory)?;
+            let only_pointer = names
+                .next()
+                .transpose()?
+                .is_some_and(|entry| entry.file_name() == ".git")
+                && names.next().is_none();
+            // The registration is locked, which takes a second --force.
+            let mut remove = args(&["worktree", "remove", "--force", "--force", "--"]);
+            remove.push(value.directory.as_os_str().to_owned());
+            if !only_pointer || git(lock, &value.source, false, &remove, None, None, 1024).is_err()
+            {
+                return Ok(false);
+            }
+        }
+        if let Some(branch) = &value.planned_branch {
+            delete_start_branch(&value, branch, |values| {
+                metadata(lock, &value.source, false, values)
+            });
+        }
+        self.save_retired(value, None, None, record)
     }
 
     /// Record that the checkout is gone, with the commit its branch held.
     fn save_retired(
         &self,
         mut value: GitWorkspace,
-        mut worktree: GitWorktree,
+        mut worktree: Option<GitWorktree>,
         tip: Option<String>,
+        record: CheckoutRecord,
     ) -> Result<bool> {
         // The kept snapshot index belonged to the checkout that is gone.
         super::workspace_snapshot::remove_kept_index(&super::workspace_snapshot::snapshot_index(
             &self.path,
             &value.directory,
         )?)?;
-        worktree.retired_commit = tip;
-        value.worktree = Some(worktree);
+        if let Some(worktree) = &mut worktree {
+            worktree.retired_commit = tip;
+        }
+        value.worktree = worktree;
         value.retired = true;
-        save(&self.db, &value)?;
+        match record {
+            CheckoutRecord::Current => save(&self.db, &value)?,
+            CheckoutRecord::Previous(row) => {
+                super::workspace_retry::save_previous(&self.db, row, &value)?;
+            }
+        }
         Ok(true)
     }
+}
+
+/// Product decision: a failed checkout with less free space than this on the
+/// workspace's volume is reported as a full disk.
+const FULL_DISK_BYTES: u64 = 64 * 1024 * 1024;
+/// Product decision: a full disk's message keeps this many of Git's lines.
+/// Git prints one line for each file it could not write.
+const FULL_DISK_LINES: usize = 5;
+
+/// Free bytes on the volume that holds `path`, if the system can say.
+fn free_bytes(path: &Path) -> Option<u64> {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: statvfs is plain data, for which all zero bytes are valid.
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a valid C string and `stats` is a writable statvfs.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
+        return None;
+    }
+    Some(u64::from(stats.f_bavail).saturating_mul(stats.f_frsize))
+}
+
+/// Git's checkout prints only the files it could not write, never why. When
+/// the system reports a full disk, or Git failed with `free` bytes nearly
+/// gone, say so first and keep only Git's first lines.
+pub(super) fn full_disk_error(error: anyhow::Error, free: Option<u64>) -> anyhow::Error {
+    let storage_full = error.chain().any(|e| {
+        e.downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull)
+    });
+    let git = creation::GitCommandError::text(&error);
+    let low = free.is_some_and(|free| free < FULL_DISK_BYTES);
+    if !storage_full && !(git.is_some() && low) {
+        return error;
+    }
+    let mut stderr = String::from("The disk is full. Free up space, then try again.\n");
+    for line in git.unwrap_or_default().lines().take(FULL_DISK_LINES) {
+        stderr.push_str(line);
+        stderr.push('\n');
+    }
+    creation::GitCommandError { stderr }.into()
 }
 
 /// Copy ignored local files into a new worktree. A `.worktreeinclude` failure

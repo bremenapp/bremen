@@ -166,6 +166,11 @@ pub struct GitWorkspace {
     /// None for historical independent snapshots; retained without conversion.
     #[serde(default)]
     pub worktree: Option<GitWorktree>,
+    /// The branch `git worktree add` is about to make, saved before it runs
+    /// and cleared once `worktree` records it. A purge deletes it when the
+    /// preparation failed in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_branch: Option<String>,
     pub owner_token: String,
 }
 

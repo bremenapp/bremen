@@ -1132,11 +1132,36 @@ export class AppModel {
     }
   }
   // A checkout that stopped partway can start over in a new folder; the old files stay.
-  loadWorkspaceRetry(id: number): void {
-    call(requests.workspaceRetryInfo(id)).then((value) => {
+  // Resolves to the retry on offer, null when there is none, or the read's error.
+  loadWorkspaceRetry(id: number): Promise<NonNullable<WorkspaceRetryInfoData["retry"]> | null | { error: unknown }> {
+    return call(requests.workspaceRetryInfo(id)).then((value) => {
       if (value.retry) this.set({ workspaceRetry: { task: id, info: value.retry } });
       else if (this.s.workspaceRetry?.task === id) this.set({ workspaceRetry: null });
-    }, () => {});
+      return value.retry ?? null;
+    }, (error: unknown) => ({ error }));
+  }
+  // Try again on a creation that stopped. A task the creation kept is retried
+  // in place and never created again; a retry that cannot start says why.
+  tryCreationAgain(send: () => void): void {
+    const creation = this.s.creation;
+    if (!creation || creationActive(creation)) return;
+    const id = creation.retained_task_id;
+    if (id == null) {
+      this.dismissCreation();
+      send();
+      return;
+    }
+    const loaded = this.s.workspaceRetry?.task === id ? Promise.resolve(this.s.workspaceRetry.info) : this.loadWorkspaceRetry(id);
+    void loaded.then((retry) => {
+      if (this.s.creation !== creation) return;
+      if (retry && "error" in retry) {
+        this.failed(retry.error);
+        return;
+      }
+      this.dismissCreation();
+      if (retry) this.retryWorkspace();
+      else this.openTask(id);
+    });
   }
   retryWorkspace(): void {
     const retry = this.s.workspaceRetry;

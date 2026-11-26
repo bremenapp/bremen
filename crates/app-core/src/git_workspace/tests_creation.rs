@@ -930,3 +930,205 @@ fn a_failed_checkout_keeps_its_stage_and_git_text() {
     let task = control.snapshot().task_id.unwrap();
     p.store.trash_task(task).unwrap();
 }
+
+/// Delete Trash's copy of `id` now. Returns the errors of one maintenance pass.
+fn purge(p: &mut Project, id: i64) -> Vec<String> {
+    p.store.trash_task(id).unwrap();
+    p.store.expire_trashed(Some(id)).unwrap();
+    p.store.purge_expired_tasks().unwrap()
+}
+fn task_branches(p: &Project) -> String {
+    String::from_utf8(p.git(&["branch", "--list", "task/*"])).unwrap()
+}
+fn registrations(p: &Project) -> usize {
+    String::from_utf8(p.git(&["worktree", "list", "--porcelain"]))
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("worktree "))
+        .count()
+}
+fn managed_folders(p: &Project) -> usize {
+    fs::read_dir(p.store.path.with_extension("workspaces"))
+        .map(|entries| entries.count())
+        .unwrap_or(0)
+}
+/// Create a task whose `git worktree add` fails, because a file stands where
+/// Git keeps worktrees, then remove the cause. Returns the task.
+fn failed_add(p: &mut Project) -> i64 {
+    let start = start(p, "");
+    let blocker = p.source.join(".git/worktrees");
+    fs::write(&blocker, "x").unwrap();
+    let control = control();
+    create(p, &start, &control).unwrap_err();
+    fs::remove_file(blocker).unwrap();
+    control.snapshot().task_id.unwrap()
+}
+/// Create a task whose checkout fails partway, because the object of
+/// tracked.txt is missing, then put the object back. Returns the task.
+fn failed_checkout(p: &mut Project) -> i64 {
+    let start = start(p, "");
+    let blob = String::from_utf8(p.git(&["rev-parse", "HEAD:tracked.txt"])).unwrap();
+    let blob = blob.trim();
+    let content = p.git(&["cat-file", "blob", blob]);
+    let object = p
+        .source
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    fs::remove_file(&object).unwrap();
+    let control = control();
+    create(p, &start, &control).unwrap_err();
+    let file = p.root.path().join("restored");
+    fs::write(&file, &content).unwrap();
+    p.git(&["hash-object", "-w", file.to_str().unwrap()]);
+    control.snapshot().task_id.unwrap()
+}
+/// Try again, and return the branch of the checkout it finished.
+fn try_again(p: &mut Project, id: i64) -> String {
+    let retry = p.store.workspace_retry_info(id).unwrap().retry.unwrap();
+    p.store
+        .retry_git_workspace(id, &retry.token, &control())
+        .unwrap();
+    p.worktree(id).branch
+}
+
+#[test]
+fn a_task_whose_worktree_add_failed_is_purged_from_trash() {
+    let mut p = Project::new();
+    let id = failed_add(&mut p);
+    assert_ne!(task_branches(&p), "", "Git made the branch before failing");
+    assert_eq!(purge(&mut p, id), Vec::<String>::new());
+    assert!(crate::store::task_including_trash(&p.store.db, id).is_err());
+    assert_eq!(managed_folders(&p), 0);
+    assert_eq!(task_branches(&p), "");
+}
+
+#[test]
+fn a_purge_removes_a_worktree_that_was_added_but_never_recorded() {
+    let mut p = Project::new();
+    let id = failed_add(&mut p);
+    // As if `worktree add` succeeded and saving its registration failed.
+    let value = p.store.git_workspace(id).unwrap().unwrap();
+    let branch = value.planned_branch.clone().unwrap();
+    p.git(&["branch", "-D", &branch]);
+    let directory = value.directory.to_str().unwrap();
+    p.git(&[
+        "worktree",
+        "add",
+        "--lock",
+        "--no-checkout",
+        "-b",
+        &branch,
+        directory,
+    ]);
+    assert_eq!(registrations(&p), 2);
+    assert_eq!(purge(&mut p, id), Vec::<String>::new());
+    assert_eq!(managed_folders(&p), 0);
+    assert_eq!(registrations(&p), 1);
+    assert_eq!(task_branches(&p), "");
+}
+
+#[test]
+fn a_purge_keeps_a_start_branch_that_moved() {
+    let mut p = Project::new();
+    let id = failed_add(&mut p);
+    let branch = task_branches(&p).trim().to_owned();
+    p.git(&["checkout", "-q", &branch]);
+    p.git(&["commit", "-q", "--allow-empty", "-m", "user work"]);
+    p.git(&["checkout", "-q", "main"]);
+    assert_eq!(purge(&mut p, id), Vec::<String>::new());
+    assert_eq!(task_branches(&p).trim(), branch);
+}
+
+#[test]
+fn a_task_whose_worktree_add_failed_can_be_tried_again_and_purged() {
+    let mut p = Project::new();
+    let id = failed_add(&mut p);
+    // The branch of the finished checkout stays, like any task's.
+    let kept = format!("  {}\n", try_again(&mut p, id));
+    assert_eq!(purge(&mut p, id), Vec::<String>::new());
+    assert_eq!(managed_folders(&p), 0);
+    assert_eq!(task_branches(&p), kept);
+    assert_eq!(registrations(&p), 1);
+}
+
+#[test]
+fn try_again_accepts_a_missing_folder_that_git_never_registered() {
+    let mut p = Project::new();
+    let id = failed_add(&mut p);
+    // Git deletes the folder it made when `worktree add` dies.
+    fs::remove_dir(p.store.task(id).unwrap().workspace).unwrap();
+    let retry = p.store.workspace_retry_info(id).unwrap().retry.unwrap();
+    assert_eq!(retry.preserved_path, None);
+    try_again(&mut p, id);
+    assert_eq!(p.store.task(id).unwrap().state, TaskState::Ready);
+}
+
+#[test]
+fn a_partial_checkout_is_reclaimed_on_purge() {
+    let mut p = Project::new();
+    let id = failed_checkout(&mut p);
+    assert_eq!(purge(&mut p, id), Vec::<String>::new());
+    assert_eq!(managed_folders(&p), 0);
+    assert_eq!(task_branches(&p), "");
+    assert_eq!(registrations(&p), 1);
+}
+
+#[test]
+fn a_partial_checkout_left_by_try_again_is_reclaimed_on_purge() {
+    let mut p = Project::new();
+    let id = failed_checkout(&mut p);
+    let kept = format!("  {}\n", try_again(&mut p, id));
+    assert_eq!(managed_folders(&p), 2);
+    assert_eq!(purge(&mut p, id), Vec::<String>::new());
+    assert_eq!(managed_folders(&p), 0);
+    assert_eq!(task_branches(&p), kept);
+    assert_eq!(registrations(&p), 1);
+}
+
+#[test]
+fn a_checkout_on_a_full_disk_says_so_and_keeps_the_first_git_lines() {
+    use crate::git_workspace::workspace::full_disk_error;
+    let stderr = (0..500)
+        .map(|i| format!("error: unable to write file blob{i}.bin"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let git = || {
+        anyhow::Error::from(GitCommandError {
+            stderr: stderr.clone(),
+        })
+    };
+    let full = full_disk_error(git(), Some(0));
+    let text = GitCommandError::text(&full).unwrap();
+    assert!(text.starts_with("The disk is full."), "{text}");
+    assert!(text.contains("blob0.bin"), "{text}");
+    assert!(!text.contains("blob499.bin"), "{text}");
+    // With room left, Git's own text stands.
+    let roomy = full_disk_error(git(), Some(1 << 40));
+    assert_eq!(GitCommandError::text(&roomy), Some(stderr.as_str()));
+    // The system's own report is enough, whatever the free space.
+    let system = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+    let full = full_disk_error(system, None);
+    assert!(GitCommandError::text(&full)
+        .unwrap()
+        .starts_with("The disk is full."));
+    // Other failures are left alone.
+    let other = full_disk_error(anyhow::anyhow!("cancelled"), Some(0));
+    assert_eq!(other.to_string(), "cancelled");
+}
+
+#[test]
+fn a_purge_that_cannot_remove_the_workspace_deletes_nothing() {
+    let mut p = Project::new();
+    let task = p.create();
+    p.store
+        .db
+        .execute(
+            "UPDATE git_workspaces SET data=json_set(data,'$.worktree',json('null')) WHERE task_id=?1",
+            [task.id],
+        )
+        .unwrap();
+    assert_eq!(purge(&mut p, task.id).len(), 1);
+    assert!(!p.store.trashed_tasks(None, 50).unwrap()[0].purging);
+    assert!(crate::store::task_including_trash(&p.store.db, task.id).is_ok());
+}

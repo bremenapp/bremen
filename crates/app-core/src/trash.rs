@@ -235,9 +235,13 @@ impl Store {
             "UPDATE task_trash SET last_cleanup_ms=?2 WHERE task_id=?1",
             params![id, store::now()?],
         )?;
-        if let Err(error) = stopped(&tx, id, &task.workspace) {
+        let ready = stopped(&tx, id, &task.workspace)
+            .and_then(|()| crate::git_workspace::ensure_removable(&tx, id));
+        if let Err(error) = ready {
             // Keep this retry behind unvisited tasks even when a writer still
             // owns the folder. A blocked batch must not starve later expiry.
+            // A workspace the purge could never remove is refused before
+            // the provider conversations and files are deleted.
             tx.commit()?;
             return Err(error);
         }
