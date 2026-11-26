@@ -215,7 +215,7 @@ export function IconAction({ icon, title, disabled, onClick }: {
 }) {
   return (
     <Button tactile="ghost" class="icon-action" tip={title} aria-label={title} disabled={disabled} onClick={onClick}>
-      <Icon name={icon} size={icon === "refresh" ? 12 : 10} />
+      <Icon name={icon} size={icon === "refresh" || icon === "rewind" ? 12 : 10} />
     </Button>
   );
 }
