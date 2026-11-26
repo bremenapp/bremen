@@ -96,10 +96,10 @@ function Conversation({ task, branch, render, openFile, back }: {
             <span class="call-model"><ProviderMark provider={branch.provider} size={6} /><span>{modelTitle(branch.model)}</span></span>
             <span class="spacer" />
             {task.canRestoreFiles(s) && canRewind(files) && checkpoint != null ? (
-              <Button tactile="ghost" class="call-action" tip="Restore files to before this call, including later calls and your edits."
-                onClick={() => { task.rewindFiles(branch.attemptID, branch.role, checkpoint); back(); }}>
-                Rewind files
-              </Button>
+              // Product decision: the rewind icon, as at the end of a turn's line;
+              // its name says what it takes back.
+              <IconAction icon="rewind" title="Rewind files to before this call, including later calls and your edits"
+                onClick={() => { task.rewindFiles(branch.attemptID, branch.role, checkpoint); back(); }} />
             ) : null}
             {control?.running_roles?.some((r) => r.attempt_id === branch.attemptID) ? (
               <IconAction icon="stop" title={`Stop ${branch.role}`} onClick={() => task.action({ kind: "stopRole", attempt: branch.attemptID })} />
