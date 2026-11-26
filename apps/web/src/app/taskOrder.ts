@@ -31,7 +31,7 @@ export function shownTasks(rows: readonly TaskRow[], folded: readonly string[], 
 
 // The task `step` away from `current` in `order`, wrapping; with no current
 // task, the first or last.
-export function stepFrom(order: readonly TaskRow[], current: number | null, step: 1 | -1): TaskRow | null {
+export function stepFrom<T extends { readonly id: number }>(order: readonly T[], current: number | null, step: 1 | -1): T | null {
   const n = order.length;
   if (n === 0) return null;
   const found = order.findIndex((task) => task.id === current);
