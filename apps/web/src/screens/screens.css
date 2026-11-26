@@ -90,6 +90,8 @@
 .nav-row.selected { background-color: var(--selection); }
 .nav-row.selected .nav-title { font-weight: 500; }
 .nav-glyph { display: inline-flex; color: var(--quiet); }
+/* Needs you's dot sits in a glyph's 14pt square, so its title lines up with the others. */
+.needs-you .nav-glyph { width: 14px; justify-content: center; }
 .nav-title { font-size: 13px; }
 .nav-key { font-size: 12px; color: var(--fog); }
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; scrollbar-width: none; }

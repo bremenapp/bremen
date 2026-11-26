@@ -76,14 +76,22 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
   if (task) openTask(model, task);
 }
 
-// ⌥⌘]: the next task that shows the dot, folded groups included.
+// The tasks that need the user, as the Dock badge counts them across every
+// page: loaded ones in the sidebar's order, folded groups included, then the
+// rest. `keep` stays in the order whatever it shows, so stepping starts after it.
+function needingYou(model: AppModel, state = model.store.state, keep: number | null = null): { id: number }[] {
+  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => waits(task.status)).map((task) => task.id));
+  const loaded = sidebarGroups(model.taskRows(state)).flatMap((g) => g.members.map((task) => task.id));
+  const later = [...waiting].filter((id) => !loaded.includes(id));
+  return [...loaded.filter((id) => waiting.has(id) || id === keep), ...later].map((id) => ({ id }));
+}
+
+// ⌥⌘] and Needs you: the next task that needs the user after the one shown.
 export function nextTaskNeedingYou(model: AppModel): void {
   const state = model.store.state;
   const current = state.screen === "work" ? state.selected : null;
-  const order = sidebarGroups(model.taskRows()).flatMap((g) => g.members)
-    .filter((task) => waits(task.status) || task.id === current);
-  const task = stepFrom(order, current, 1);
-  if (task && task.id !== current) openTask(model, task);
+  const next = stepFrom(needingYou(model, state, current), current, 1);
+  if (next && next.id !== current) model.openTask(next.id, !(model.taskRow(next.id)?.prepared ?? true));
 }
 
 // ⌘K: any loaded task by name; the ones that need the user first, then each
@@ -202,6 +210,10 @@ export function Sidebar({ model }: { model: AppModel }) {
   const held = useCommandHeld();
   useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
   const newTaskOpen = model.newTaskOpen(s);
+  // Product decision: a row under Teams counts the tasks that need the user
+  // and steps through them, so a waiting task is found without moving any row.
+  // It shows only while one waits.
+  const needed = needingYou(model, s).length;
   // In split view both tasks look selected; the focused pane's row is stronger.
   const shown = new Set(s.panes.map((pane) => pane.id));
   const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"
@@ -275,6 +287,15 @@ export function Sidebar({ model }: { model: AppModel }) {
       <NavRow glyph="plus" title="New task" shortcut="⌘N" selected={newTaskOpen}
         disabled={!s.opened || s.closing} action={() => model.startNewTask()} />
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
+      {needed > 0 ? (
+        <Button class="nav-row needs-you" disabled={s.closing || s.busy} onClick={() => nextTaskNeedingYou(model)}
+          tip="Next task that needs you, ⌥⌘]" aria-label={`Needs you, ${needed} waiting`}>
+          <span class="nav-glyph"><TurnDot /></span>
+          <span class="nav-title">Needs you</span>
+          <span class="spacer" />
+          <span class="nav-key">{needed}</span>
+        </Button>
+      ) : null}
       <div class="sidebar-list">
         {groups.map(({ id, project, members }) => project === null
           ? group(folderName(model, project), id, "New task with no folder", () => model.startNewTask(""), members)
