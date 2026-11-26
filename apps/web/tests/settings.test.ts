@@ -238,7 +238,7 @@ test("a second cap save while one runs is refused with a message, and saves afte
   model.setLimits(second);
   assert.equal(host.sentCount("set_limits"), 1);
   assert.equal(model.store.state.busy, true);
-  assert.equal(model.store.state.error, "Usage cap wasn't saved. Another request is in progress. Try again.");
+  assert.equal(model.store.state.error, "Usage cap not saved: another change was in progress");
   await host.fail("set_limits", "Fixture write failure");
   assert.equal(model.store.state.busy, false);
   assert.equal(model.store.state.error, "Fixture write failure");
