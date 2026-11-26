@@ -997,7 +997,7 @@ export class AppModel {
     const first = changes[0];
     if (!first || this.s.closing) return;
     if (this.s.busy) {
-      this.set({ error: "Usage cap wasn't saved. Another request is in progress. Try again.", errorOpensSettings: false });
+      this.set({ error: "Usage cap not saved: another change was in progress", errorOpensSettings: false });
       return;
     }
     const client = providers.info(first.provider)?.provider ?? first.provider;
@@ -1143,7 +1143,7 @@ export class AppModel {
       const row = this.taskRow(value.task_id);
       this.set({ note: { kind: "started", id: value.task_id, name: row ? rowTitle(row) : "New task" } });
     }
-    if (value.run_error) this.set({ error: "Saved the task but couldn't run it: " + value.run_error, errorOpensSettings: false });
+    if (value.run_error) this.set({ error: "Couldn't start the task: " + value.run_error, errorOpensSettings: false });
     if (this.s.newRequest === request) {
       this.attachmentDraftID = crypto.randomUUID();
       this.set({ newRequest: "", newAttachments: [], ...(show ? { screen: "work" as const } : { floatNew: false }) });

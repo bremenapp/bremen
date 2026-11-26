@@ -12,6 +12,7 @@ import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, folderChoice, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, TurnDot } from "../ui/common";
+import { MarkLine } from "../ui/MarkLine";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
 import { askName } from "../ui/Modal";
@@ -473,13 +474,13 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.running || waits) return null;
   if (control?.lead_stop_reason === "signed_out") {
     const info = provider ? providers.info(provider) : undefined;
-    const mark = provider ? <ProviderMark provider={provider} size={6} /> : null;
-    // Bremen never signs in for the user: the row names the command, then checks again.
+    // Bremen never signs in for the user: the row names the command to copy, then reconnects.
     return (
       <StopRow
-        line={<><ProblemMark />{mark}<span class="stop-detail">
-          {info ? <>{info.cli_name} signed out. Run <code>{info.login_command}</code>, then reconnect.</> : `${providerName} signed out`}
-        </span>{info ? <CopyButton text={() => info.login_command} tip="Copy command" /> : null}</>}
+        line={<MarkLine title={`${info?.cli_name ?? providerName} signed out`} text="">
+          {info ? <CopyButton text={() => info.login_command} tip="Copy command" label={`Copy ${info.login_command}`}
+            class="command-copy"><code>{info.login_command}</code></CopyButton> : null}
+        </MarkLine>}
         action={<Button tactile="ghost" class="stop-action" disabled={!info}
           onClick={() => { if (info) model.beginConnection(info.provider, control.lead_account ?? undefined); }}>Reconnect</Button>} />
     );
@@ -488,8 +489,12 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   // Every Lead failure records a stop reason; none left means a sign-out that a
   // later check lifted, which an ordinary Resume answers.
   if (task?.status?.kind === "stopped" && task.status.reason === "error" && control?.lead_stop_reason !== null) {
-    return <StopRow line={<><ProblemMark /><span class="stop-detail">{task.status.detail ?? "Lead stopped on an error"}</span></>}
-      action={resume("Try again")} />;
+    const said = task.status.detail ?? "";
+    return (
+      <StopRow line={<MarkLine title="Lead stopped" text={said}>
+        {said ? <CopyButton text={() => said} tip="Copy error" /> : null}
+      </MarkLine>} action={resume("Try again")} />
+    );
   }
   if (control?.can_resume || control?.can_run) {
     return <StopRow line={<><Icon name="pause" size={9} /><span>Stopped</span></>} action={resume("Resume")} />;

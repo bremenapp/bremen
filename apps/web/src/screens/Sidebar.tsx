@@ -24,8 +24,10 @@ import { tipped } from "../ui/tips";
 import { ConnectionProblemLine } from "../ui/ConnectionProblemLine";
 
 // The sidebar's remembered choices, kept in user defaults under the native
-// app's keys: when each finished task was last opened, and folded groups.
-const remembered = new Store<{ seen: Record<string, number>; folded: readonly string[] }>({ seen: {}, folded: [] });
+// app's keys: when each finished task was last seen, and folded groups.
+// Nothing is marked seen until they are read, so a mark never overwrites them.
+const remembered = new Store<{ seen: Record<string, number>; folded: readonly string[]; loaded: boolean }>(
+  { seen: {}, folded: [], loaded: false });
 export async function loadSidebarChoices(): Promise<void> {
   const parse = <T,>(text: string | null, fallback: T): T => {
     try {
@@ -35,11 +37,11 @@ export async function loadSidebarChoices(): Promise<void> {
     }
   };
   const [seen, folded] = await Promise.all([native.defaultsGet("seenActivity"), native.defaultsGet("foldedGroups")]);
-  remembered.set({ seen: parse(seen, {}), folded: parse(folded, []) });
+  remembered.set({ seen: parse(seen, {}), folded: parse(folded, []), loaded: true });
 }
 function markSeen(task: TaskRow): void {
   const activity = task.last_activity_ms ?? 0;
-  if (remembered.state.seen[String(task.id)] === activity) return;
+  if (!remembered.state.loaded || remembered.state.seen[String(task.id)] === activity) return;
   const seen = { ...remembered.state.seen, [String(task.id)]: activity };
   remembered.set({ seen });
   void native.defaultsSet("seenActivity", JSON.stringify(seen));
@@ -54,12 +56,10 @@ function toggleFold(id: string): void {
 
 // ⌥-click or Open in Split View puts the task in the right pane.
 function openTask(model: AppModel, task: TaskRow, split = false): void {
-  markSeen(task);
   if (split) model.openInSplit(task.id, !task.prepared);
   else model.openTask(task.id, !task.prepared);
 }
 function dropTask(model: AppModel, task: TaskRow, side: Side): void {
-  markSeen(task);
   model.dropTask(task.id, side, !task.prepared);
 }
 // ⌘1–9: the nth task the sidebar shows.
@@ -184,7 +184,7 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "selected", "panes", "creation",
-  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked",
+  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search field (⌘K finds a task).
@@ -192,7 +192,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
   const working = s.home?.working_roles ?? {};
   const focusedPane = s.screen === "work" ? s.panes[s.focus] ?? null : null;
-  const { seen, folded } = useStore(remembered, (state) => state);
+  const { seen, folded, loaded } = useStore(remembered, (state) => state);
   const groups = sidebarGroups(model.taskRows(s));
   // The Go menu names ⌘1–9 after the tasks shown here, told again only on a change.
   const open = openTasks(s);
@@ -206,6 +206,12 @@ export function Sidebar({ model }: { model: AppModel }) {
   const shown = new Set(s.panes.map((pane) => pane.id));
   const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"
     && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
+  // A finish the window shows is read, however the task was opened (the
+  // sidebar, a notification, a role row) and whether it finished before or while shown.
+  const showing = new Set(model.showing(s));
+  const read = groups.flatMap((g) => g.members).filter((task) => showing.has(task.id) && task.status?.kind === "done");
+  const readKey = read.map((task) => `${task.id}:${task.last_activity_ms ?? 0}`).join();
+  useEffect(() => read.forEach(markSeen), [readKey, loaded]);
   const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[], project: string | null = null) => {
     const closed = folded.includes(id);
     const visible = rows(id, members);
@@ -315,10 +321,12 @@ function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
   );
 }
 
-// A folded group's most urgent mark: the dot if a task waits for the user,
-// else the arc if one runs, so folding never hides a question.
+// A folded group's most urgent mark: the triangle if a task stopped on an
+// error, else the dot if one waits for the user, else the arc if one runs, so
+// folding never hides a question or a failure behind a newer task.
 function urgent(members: readonly TaskRow[]): TaskStatus | null {
-  return members.find((task) => waits(task.status))?.status ?? members.find((task) => runs(task.status))?.status ?? null;
+  return (members.find((task) => failed(task.status)) ?? members.find((task) => waits(task.status))
+    ?? members.find((task) => runs(task.status)))?.status ?? null;
 }
 
 // A folder or No folder: fold its rows, or start another task in it. Folded,
@@ -407,7 +415,7 @@ function TaskRowView({ task, selected, shown, shortcut, unread, disabled, open, 
         // Dragged onto the left or right half of the task panes, the row opens there.
         onPointerDown={(event: PointerEvent) => { if (!disabled) followRowDrag(event, event.currentTarget as HTMLElement, name, drop); }}
         // Hover swaps the dot for the menu button, so the tip names why the task waits.
-        tip={waits(task.status) ? statusLabel(task.status) : undefined}
+        tip={waits(task.status) || task.status?.kind === "waiting" ? statusLabel(task.status) : undefined}
         aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
       >
         <TaskTile task={task} size={18} />
@@ -462,9 +470,10 @@ function RoleTime({ model, since }: { model: AppModel; since: number }) {
   return <span class="task-role-time">{clock(now - since)}</span>;
 }
 
-// Four states: an arc while work moves; the red triangle every error shows when
-// the task stopped on one; one dot when it otherwise needs the user, whether a
-// question, an approval or a stop; and nothing otherwise. A state change swaps
+// Four states: an arc while work moves or waits for a usage reset on its own;
+// the red triangle every error shows when the task stopped on one; one dot
+// when it otherwise needs the user, whether a question, an approval or a stop;
+// and nothing otherwise. A state change swaps
 // the mark with a short ease; the first render does not.
 export function StatusIcon({ status }: { status: TaskStatus | null }) {
   if (runs(status)) return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
@@ -472,9 +481,10 @@ export function StatusIcon({ status }: { status: TaskStatus | null }) {
   return waits(status) ? <span class="mark-in" key="dot"><TurnDot /></span> : null;
 }
 
-// The states that show the arc: work moves.
+// The states that show the arc: work moves, or resumes by itself after a
+// usage reset, so it asks nothing of the user.
 function runs(status: TaskStatus | null): boolean {
-  return status?.kind === "running" || status?.kind === "stopping";
+  return status?.kind === "running" || status?.kind === "stopping" || status?.kind === "waiting";
 }
 
 // The state that shows the triangle: the task stopped on an error.
@@ -483,9 +493,10 @@ function failed(status: TaskStatus | null): boolean {
 }
 
 // The states that need the user: the dot, or the triangle for an error, which
-// StatusIcon checks first. ⌥⌘], tips and folded groups count both.
+// StatusIcon checks first. ⌥⌘], ⌘K, tips and folded groups count both, as the
+// Dock badge does.
 function waits(status: TaskStatus | null): boolean {
-  return status?.kind === "response_needed" || status?.kind === "stopped" || status?.kind === "waiting";
+  return status?.kind === "response_needed" || status?.kind === "stopped";
 }
 
 export function statusLabel(status: TaskStatus | null): string {
@@ -494,6 +505,7 @@ export function statusLabel(status: TaskStatus | null): string {
     case "stopping": return "Stopping";
     case "response_needed":
       switch (status.reason) {
+        case "approval": return "Approval";
         case "question": return "Question";
         case "role_paused": return "Paused for you";
         case "limit": return "Limit choice";
@@ -503,7 +515,7 @@ export function statusLabel(status: TaskStatus | null): string {
         default: return "Needs response";
       }
     case "waiting": return "Waiting for reset";
-    case "stopped": return status.reason === "error" ? "Error" : "Stopped";
+    case "stopped": return status.reason === "error" ? "Stopped on an error" : "Stopped";
     case "done": return status.reason === "pull_request_open" ? "Done, PR open" : "Done";
     default: return "Unknown status";
   }
