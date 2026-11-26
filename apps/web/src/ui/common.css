@@ -127,7 +127,9 @@
   padding-left: 30px;
   background: linear-gradient(to right, transparent, var(--ground) 28px);
 }
-.folded-more button, .folded-less { font-size: 12px; font-weight: 500; color: var(--fog); }
+.folded-toggle { width: 20px; height: 18px; display: inline-grid; place-items: center; color: var(--fog); }
+.folded-toggle:hover, .folded-toggle:focus-visible { color: var(--ink); }
+.folded-toggle.open svg { transform: rotate(180deg); }
 
 /* A chip that holds a choice, such as a model or a team. */
 .chip {
