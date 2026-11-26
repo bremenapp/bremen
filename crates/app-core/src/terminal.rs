@@ -100,13 +100,33 @@ pub(crate) fn ensure_workspace_idle(workspace: &Path) -> Result<()> {
     Ok(())
 }
 
+// Both queries repeat the `events_terminal` predicate and name the index, so a
+// store without a usable index fails instead of scanning every event.
+// Each terminal that opened by ?1, with the time it first closed.
+const OPENED_BY: &str = concat!(
+    "SELECT json_extract(o.data,'$.workspace'), (SELECT min(c.at_ms) FROM events c INDEXED BY events_terminal WHERE ",
+    store::terminal_events!(),
+    " AND c.kind='terminal_closed' AND json_extract(c.data,'$.id')=json_extract(o.data,'$.id')) FROM events o INDEXED BY events_terminal WHERE ",
+    store::terminal_events!(),
+    " AND o.kind='terminal_opened' AND o.at_ms<=?1"
+);
+// Each terminal that never closed.
+const UNCLOSED: &str = concat!(
+    "SELECT o.task_id,json_extract(o.data,'$.id') FROM events o INDEXED BY events_terminal WHERE ",
+    store::terminal_events!(),
+    " AND o.kind='terminal_opened' AND NOT EXISTS(SELECT 1 FROM events c INDEXED BY events_terminal WHERE ",
+    store::terminal_events!(),
+    " AND c.kind='terminal_closed' AND json_extract(c.data,'$.id')=json_extract(o.data,'$.id'))"
+);
+
 /// Conservative attribution: a shell can write without a child (builtins), so
 /// all call boundaries overlapping its lifetime may contain user edits. Only
 /// ownership metadata is saved; terminal input and output are never recorded.
 pub(crate) fn overlaps(db: &Connection, task_id: i64, attempt_id: i64) -> Result<bool> {
     let task = store::task(db, task_id)?;
     let attempt = store::attempt(db, attempt_id)?;
-    let mut query = db.prepare("SELECT json_extract(data,'$.workspace'), (SELECT min(c.at_ms) FROM events c WHERE c.kind='terminal_closed' AND json_extract(c.data,'$.id')=json_extract(o.data,'$.id')) FROM events o WHERE kind='terminal_opened' AND at_ms<=?1")?;
+    // Every task's terminals count: workspaces match by prefix across tasks.
+    let mut query = db.prepare(OPENED_BY)?;
     let rows = query.query_map([attempt.ended_ms.unwrap_or(store::now()?)], |row| {
         Ok((
             PathBuf::from(row.get::<_, String>(0)?),
@@ -127,7 +147,7 @@ pub(crate) fn overlaps(db: &Connection, task_id: i64, attempt_id: i64) -> Result
 /// A new runtime never resumes a terminal. Close unmatched lifetime metadata
 /// left by a previous host, preserving honest attribution for its old calls.
 pub(crate) fn reconcile(store: &Store) -> Result<()> {
-    let mut query = store.db.prepare("SELECT o.task_id,json_extract(o.data,'$.id') FROM events o WHERE o.kind='terminal_opened' AND NOT EXISTS(SELECT 1 FROM events c WHERE c.kind='terminal_closed' AND json_extract(c.data,'$.id')=json_extract(o.data,'$.id'))")?;
+    let mut query = store.db.prepare(UNCLOSED)?;
     let ids = query
         .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

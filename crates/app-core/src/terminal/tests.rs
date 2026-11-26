@@ -248,6 +248,36 @@ fn workspace_mutation_waits_for_cleanup_and_unmatched_lifetimes_reconcile() -> R
 }
 
 #[test]
+fn lifetime_queries_search_only_terminal_events_in_every_store() -> Result<()> {
+    let (root, store, _task) = fixture()?;
+    // A store from a build without the index gains it when it opens.
+    store.db.execute_batch("DROP INDEX events_terminal")?;
+    drop(store);
+    let store = Store::open(&root.path().join("tasks.sqlite"))?;
+    for (sql, parameters) in [(OPENED_BY, vec![0i64]), (UNCLOSED, Vec::new())] {
+        let mut plan = store.db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let steps = plan
+            .query_map(rusqlite::params_from_iter(parameters), |r| {
+                r.get::<_, String>(3)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // The outer rows and the correlated close lookup both seek the index.
+        let tables: Vec<_> = steps
+            .iter()
+            .filter(|s| s.starts_with("SCAN") || s.starts_with("SEARCH"))
+            .collect();
+        assert_eq!(tables.len(), 2, "{steps:?}");
+        assert!(
+            tables
+                .iter()
+                .all(|s| s.starts_with("SEARCH") && s.contains("INDEX events_terminal")),
+            "{steps:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn exec_replacement_is_foreground_work_without_a_new_pid_or_group() -> Result<()> {
     let (_root, mut store, task) = fixture()?;
     let mut terminal = shell(&mut store, task.id)?;

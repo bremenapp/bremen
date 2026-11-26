@@ -33,6 +33,12 @@ pub(crate) const APPLICATION_ID: i64 = 0x41444531;
 /// Pre-release baseline: every table, index and trigger is created at once.
 /// A store written by an earlier development build is refused, not upgraded.
 pub(crate) const SCHEMA_VERSION: i64 = 3;
+// Product decision: keep at most 4 MiB of write-ahead log once it is reset.
+// That is about one automatic checkpoint (1,000 pages), so ordinary writing
+// never shrinks and regrows the file, while a burst that a long reader let
+// grow is returned to the disk. SQLite truncates only when the log resets, so
+// the file can still exceed this while a reader holds an old snapshot.
+pub(crate) const JOURNAL_SIZE_LIMIT: i64 = 4 * 1024 * 1024;
 
 const SCHEMA: &str = "
 CREATE TABLE tasks(id INTEGER PRIMARY KEY,request TEXT NOT NULL,workspace TEXT NOT NULL,state TEXT NOT NULL,initial_delivery TEXT);
@@ -430,6 +436,27 @@ impl WorkspaceRead {
     }
 }
 
+/// The predicate of `events_terminal`, unqualified so it binds to the nearest
+/// `events` in each query. SQLite uses a partial index only for a query that
+/// repeats its predicate.
+macro_rules! terminal_events {
+    () => {
+        "kind IN ('terminal_opened','terminal_closed')"
+    };
+}
+pub(crate) use terminal_events;
+
+/// Terminal lifetimes are a few events among every task's audit rows; the
+/// terminal overlap and reconcile queries seek them through this index.
+pub(crate) fn install_terminal_index(db: &Connection) -> Result<()> {
+    db.execute_batch(concat!(
+        "CREATE INDEX IF NOT EXISTS events_terminal ON events(kind,json_extract(data,'$.id'),at_ms) WHERE ",
+        terminal_events!(),
+        ";"
+    ))?;
+    Ok(())
+}
+
 /// The task's live executions share its workspace lease: `leases` claims the
 /// workspace for the task, `lease_holders` names every attempt running under
 /// it. A holder stays until its stop is confirmed, as the single lease did.
@@ -795,6 +822,7 @@ impl Store {
         crate::task_settings::install(&db)?;
         crate::roles::install_recommendations(&db)?;
         install_holders(&db)?;
+        install_terminal_index(&db)?;
         crate::running_command::install(&db)?;
         crate::role_stop::install(&db)?;
         crate::lead_stop_reason::install(&db)?;
@@ -815,6 +843,7 @@ impl Store {
         )?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
+        db.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
         // Opening another connection is not proof that another runtime died.
         // Leases survive restart until explicit stop reconciliation.
         let path = path.canonicalize()?;
