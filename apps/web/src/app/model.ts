@@ -728,8 +728,11 @@ export class AppModel {
   newTaskFloats(state = this.s): boolean {
     return state.floatNew && state.screen === "work" && state.selected !== null;
   }
+  // The note appears already filled, which VoiceOver would not read, so it is
+  // also read out.
   setNote(note: SidebarNote | null): void {
     this.set({ note });
+    if (note) this.announce(`${note.kind === "started" ? "Started" : "Archived"} ${note.name}`);
   }
   closeNewTask(): void {
     this.set({ floatNew: false });
@@ -1141,7 +1144,7 @@ export class AppModel {
     if (show) this.showInPane(index, value.task_id, false, value.view);
     else {
       const row = this.taskRow(value.task_id);
-      this.set({ note: { kind: "started", id: value.task_id, name: row ? rowTitle(row) : "New task" } });
+      this.setNote({ kind: "started", id: value.task_id, name: row ? rowTitle(row) : "New task" });
     }
     if (value.run_error) this.set({ error: "Couldn't start the task: " + value.run_error, errorOpensSettings: false });
     if (this.s.newRequest === request) {

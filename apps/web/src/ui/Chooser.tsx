@@ -3,7 +3,7 @@
 // check. ↑↓ move, ↩ picks, esc closes. Action menus (…) and right-click menus
 // stay system menus (ui/menu.ts).
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { modelTitle, sameModel } from "../app/format";
 import { providers } from "../app/model";
 import { Store, useStore } from "../app/store";
@@ -51,12 +51,24 @@ interface Open {
   readonly filter?: boolean;
 }
 const popover = new Store<{ open: Open | null }>({ open: null });
-const close = () => popover.set({ open: null });
+// The control that had the keyboard when the chooser opened. Closing gives it
+// back, unless what was picked moved the keyboard (an opened task's message box).
+let returnTo: HTMLElement | null = null;
+const close = () => {
+  popover.set({ open: null });
+  const back = returnTo;
+  returnTo = null;
+  requestAnimationFrame(() => {
+    const now = document.activeElement;
+    if ((!now || now === document.body) && back?.isConnected) back.focus();
+  });
+};
 // Whether a chooser is open, so keys meant for the list stay there.
 export const chooserOpen = (): boolean => popover.state.open !== null;
 
 type Show = { width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean };
 function show(anchor: DOMRect, o: Show): void {
+  if (!popover.state.open) returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   popover.set({
     open: {
       anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter,
@@ -170,6 +182,11 @@ function ChoiceList({ open }: { open: Open }) {
   const list = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
+  // The keyboard stays in the filter or the list while ↑↓ move the active row,
+  // so VoiceOver hears that row through aria-activedescendant.
+  const uid = useId();
+  const rowId = (id: string) => `${uid}-${id}`;
+  const activeId = active === undefined ? undefined : rowId(active);
   // Under the button, so it never covers what is above the button; a long list
   // scrolls in the room below. Above only when that room is too short.
   const [top, setTop] = useState(open.anchor.bottom + 6);
@@ -182,7 +199,7 @@ function ChoiceList({ open }: { open: Open }) {
       if (rows - overflow >= MIN_ROWS_HEIGHT) setRowsHeight(rows - overflow);
       else setTop(Math.max(8, open.anchor.top - 6 - height));
     }
-    (field.current ?? list.current)?.focus();
+    (field.current ?? rowsRef.current)?.focus();
   }, []);
   // The current choice is in view when the list opens, and the keyboard's or
   // filter's row stays in view; a row the pointer is on is already visible.
@@ -200,7 +217,11 @@ function ChoiceList({ open }: { open: Open }) {
   }, [active]);
   const choose = (choice: Choice | undefined) => {
     if (!choice) return;
+    // The opener has the keyboard before the pick runs, so a dialog the pick
+    // opens returns to it, and a pick that moves the keyboard still wins.
+    const back = returnTo;
     close();
+    if (back?.isConnected) back.focus();
     choice.pick();
   };
   const keys = (event: KeyboardEvent) => {
@@ -227,14 +248,16 @@ function ChoiceList({ open }: { open: Open }) {
     ? open.anchor.left
     : Math.max(8, open.anchor.right - open.width);
   return (
-    <div class="chooser" style={{ left, top, width: open.width }} onKeyDown={keys} ref={list} tabIndex={-1} role="listbox">
+    <div class="chooser" style={{ left, top, width: open.width }} onKeyDown={keys} ref={list}>
       {filters ? (
         <label class="chooser-filter">
           <Icon name="magnifier" size={11} />
-          <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => setQuery(e.currentTarget.value)} />
+          <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => setQuery(e.currentTarget.value)}
+            role="combobox" aria-expanded aria-controls={`${uid}-rows`} aria-activedescendant={activeId} aria-label={open.filterPrompt} />
         </label>
       ) : null}
-      <div class="chooser-rows" ref={rowsRef} style={{ maxHeight: rowsHeight }}>
+      <div class="chooser-rows" ref={rowsRef} style={{ maxHeight: rowsHeight }} id={`${uid}-rows`} role="listbox" tabIndex={-1}
+        aria-activedescendant={filters ? undefined : activeId}>
         {shown.map((section, index) => (
           <div key={section.title ?? index}>
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
@@ -268,6 +291,7 @@ function ChoiceList({ open }: { open: Open }) {
                   type="button"
                   key={choice.id}
                   role="option"
+                  id={rowId(choice.id)}
                   aria-selected={choice.selected === true}
                   data-choice={choice.id}
                   disabled={choice.enabled === false}

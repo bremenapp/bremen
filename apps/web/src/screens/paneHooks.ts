@@ -39,14 +39,15 @@ export function useSheetDraft(task: TaskView): [SheetDraft, (change: (draft: She
 }
 
 // A window key handler that, inside a task pane, only the focused pane hears,
-// so two panes never both answer one key.
+// so two panes never both answer one key. Under the floating New task no pane
+// hears it, so a digit typed there never answers the hidden task's approval.
 export function useFocusedKey(handler: (event: KeyboardEvent) => void, deps: readonly unknown[] = []): void {
   const pane = useContext(PaneContext);
   const latest = useRef(handler);
   latest.current = handler;
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (!pane || pane.app.focused() === pane) latest.current(event);
+      if (!pane || (pane.app.focused() === pane && !pane.app.newTaskFloats())) latest.current(event);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);

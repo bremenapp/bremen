@@ -163,13 +163,13 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                     : <AutoChip key={glint} glint={glint > 0} />}
                 </Chooser>
                 <span class="new-task-where">
-                  <Chooser width={300} sections={folderChoices} tactile="plain" label="Folder">
+                  <Chooser width={300} sections={folderChoices} tactile="plain" label={`Folder, ${s.project === "" ? "No folder" : model.projectName(s.project)}`}>
                     {/* A chosen folder that is gone shows the sidebar's red folder; the list offers Locate. */}
                     <span class={`folder-choice${s.project !== "" && model.folderMissing(s.project, s) ? " missing" : ""}`}><Glyph kind="folder" size={13} />
                       <span>{s.project === "" ? "No folder" : model.projectName(s.project)}</span></span>
                   </Chooser>
                   {s.projectInfo?.git ? (
-                    <Chooser width={300} filterPrompt="Filter branches" sections={branchChoices} tactile="plain" label="Starting branch">
+                    <Chooser width={300} filterPrompt="Filter branches" sections={branchChoices} tactile="plain" label={`Starting branch, ${branch}`}>
                       <span class="branch-choice"><span>{branch}</span><Icon name="chevronDown" size={8} /></span>
                     </Chooser>
                   ) : null}

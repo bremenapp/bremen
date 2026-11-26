@@ -13,6 +13,7 @@ import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, folderChoice, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, TurnDot } from "../ui/common";
 import { MarkLine } from "../ui/MarkLine";
+import { focusMessageBox } from "../ui/dropTarget";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
 import { askName } from "../ui/Modal";
@@ -134,13 +135,14 @@ function MessageField({ task, to, openCall }: {
     autosize(element);
   }, [draft]);
   // Opening a task puts the cursor in the message box, not on a sidebar button.
-  // The screen remounts per task.
+  // The screen remounts per task; in split view only the focused pane's box takes
+  // it, so a sheet closing in the other pane never pulls the cursor away.
   useEffect(() => {
-    requestAnimationFrame(() => field.current?.focus());
+    requestAnimationFrame(() => { if (task.app.focused() === task) field.current?.focus(); });
   }, []);
   // ⌘. stops what can be stopped.
   useFocusedKey((event) => {
-    if (event.metaKey && event.key === "." && stoppable && !sendable && canAct) {
+    if (event.metaKey && event.key === "." && stoppable && canAct) {
       event.preventDefault();
       task.action({ kind: "cancel" });
     }
@@ -436,7 +438,12 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const span = limit ? limitWindow(s.home?.usage ?? [], limit) : null;
   const resume = (title: "Resume" | "Try again") => (
     <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct}
-      onClick={() => view.action({ kind: control?.can_resume ? "resume" : "run" })} />
+      onClick={() => {
+        view.action({ kind: control?.can_resume ? "resume" : "run" });
+        // The row goes once the run starts, so the keyboard moves to the message box.
+        const pane = model.store.state.panes.findIndex((shown) => shown.id === id);
+        if (pane >= 0) focusMessageBox(pane);
+      }} />
   );
   if (s.creation && creationActive(s.creation) && s.retryingTask === id) {
     return (

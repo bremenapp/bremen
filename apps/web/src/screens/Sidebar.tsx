@@ -138,7 +138,7 @@ function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
   useEffect(() => { const timer = setTimeout(gone, NOTE_MS); return () => clearTimeout(timer); }, []);
   const kind = NOTES[note.kind];
   return (
-    <div class="sidebar-note" role="status">
+    <div class="sidebar-note">
       <span class="sidebar-note-time" style={{ animationDuration: `${NOTE_MS}ms` }} />
       <span class="sidebar-note-text">{kind.verb} <span class="sidebar-note-name">{note.name}</span></span>
       <Button tactile="ghost" class="sidebar-note-button" onClick={() => { kind.run(model, note.id); gone(); }}>{kind.action}</Button>
@@ -312,7 +312,7 @@ function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
   glyph: GlyphKind; title: string; shortcut?: string; selected: boolean; disabled?: boolean; action: () => void;
 }) {
   return (
-    <Button class={`nav-row${selected ? " selected" : ""}`} disabled={disabled} onClick={action} aria-pressed={selected}>
+    <Button class={`nav-row${selected ? " selected" : ""}`} disabled={disabled} onClick={action} aria-current={selected ? "page" : undefined}>
       <span class="nav-glyph"><Glyph kind={glyph} /></span>
       <span class="nav-title">{title}</span>
       <span class="spacer" />
@@ -417,6 +417,7 @@ function TaskRowView({ task, selected, shown, shortcut, unread, disabled, open, 
         // Hover swaps the dot for the menu button, so the tip names why the task waits.
         tip={waits(task.status) || task.status?.kind === "waiting" ? statusLabel(task.status) : undefined}
         aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
+        aria-current={selected ? "page" : undefined}
       >
         <TaskTile task={task} size={18} />
         {/* A request line stands in, faded, until Lead names the task. */}
