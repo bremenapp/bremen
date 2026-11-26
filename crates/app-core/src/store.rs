@@ -430,6 +430,27 @@ impl WorkspaceRead {
     }
 }
 
+/// The predicate of `events_terminal`, unqualified so it binds to the nearest
+/// `events` in each query. SQLite uses a partial index only for a query that
+/// repeats its predicate.
+macro_rules! terminal_events {
+    () => {
+        "kind IN ('terminal_opened','terminal_closed')"
+    };
+}
+pub(crate) use terminal_events;
+
+/// Terminal lifetimes are a few events among every task's audit rows; the
+/// terminal overlap and reconcile queries seek them through this index.
+pub(crate) fn install_terminal_index(db: &Connection) -> Result<()> {
+    db.execute_batch(concat!(
+        "CREATE INDEX IF NOT EXISTS events_terminal ON events(kind,json_extract(data,'$.id'),at_ms) WHERE ",
+        terminal_events!(),
+        ";"
+    ))?;
+    Ok(())
+}
+
 /// The task's live executions share its workspace lease: `leases` claims the
 /// workspace for the task, `lease_holders` names every attempt running under
 /// it. A holder stays until its stop is confirmed, as the single lease did.
@@ -795,6 +816,7 @@ impl Store {
         crate::task_settings::install(&db)?;
         crate::roles::install_recommendations(&db)?;
         install_holders(&db)?;
+        install_terminal_index(&db)?;
         crate::running_command::install(&db)?;
         crate::role_stop::install(&db)?;
         crate::lead_stop_reason::install(&db)?;
