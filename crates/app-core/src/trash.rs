@@ -11,8 +11,19 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::Serialize;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::time::{Duration, Instant};
 
 pub const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+// Product decision: return freed pages for at most 100 ms per maintenance
+// pass, in 128-page (512 KiB) steps. One step per pass took hours to return a
+// large purge; this budget returns tens of megabytes per pass on an SSD and
+// still bounds how long a slow disk keeps the pass busy. Each step writes its
+// moved pages to the write-ahead log, which a reader can keep from being
+// checkpointed, so during reclamation this budget, not JOURNAL_SIZE_LIMIT,
+// bounds the log's peak size; the limit applies once the log resets.
+#[cfg(target_os = "macos")]
+const RECLAIM_BUDGET: Duration = Duration::from_millis(100);
 
 #[derive(Serialize)]
 pub struct TrashedTask {
@@ -181,16 +192,29 @@ impl Store {
             // Bound each maintenance pass without rewriting retained history.
             // Unfinished batches and busy readers retain the durable retry flag.
             let result = (|| -> Result<()> {
+                let free = |db: &Connection| -> Result<i64> {
+                    Ok(db.pragma_query_value(None, "freelist_count", |r| r.get(0))?)
+                };
+                let started = Instant::now();
+                let mut remaining = free(&self.db)?;
                 {
-                    // SQLite emits a row for each reclaimed page; consume the
-                    // statement to completion so this pass reaches its limit.
-                    let mut reclaim = self.db.prepare("PRAGMA incremental_vacuum(128)")?;
-                    let mut rows = reclaim.query([])?;
-                    while rows.next()?.is_some() {}
+                    let mut step = self.db.prepare("PRAGMA incremental_vacuum(128)")?;
+                    // Each step commits alone, so other writers run between steps.
+                    // A file without incremental auto-vacuum frees nothing; stop then.
+                    while remaining > 0 && started.elapsed() < RECLAIM_BUDGET && keep_running() {
+                        // SQLite emits a row for each reclaimed page; consume the
+                        // statement to completion so this step reaches its limit.
+                        let mut rows = step.query([])?;
+                        while rows.next()?.is_some() {}
+                        #[cfg(test)]
+                        tests::RECLAIM_STEPPED.set(true);
+                        let next = free(&self.db)?;
+                        if next >= remaining {
+                            break;
+                        }
+                        remaining = next;
+                    }
                 }
-                let remaining: i64 = self
-                    .db
-                    .pragma_query_value(None, "freelist_count", |r| r.get(0))?;
                 // A truncating checkpoint can otherwise hold the writer lock
                 // while waiting for readers. Retry on the next pass instead.
                 self.db.busy_timeout(std::time::Duration::ZERO)?;
@@ -356,6 +380,10 @@ mod tests {
     use crate::CrewSelection;
     use crate::TaskState;
     use std::fs;
+    thread_local! {
+        /// Set after each reclamation step, so a test can stop the pass there.
+        pub(super) static RECLAIM_STEPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     fn fixture() -> (tempfile::TempDir, Store, Task) {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("project");
@@ -989,7 +1017,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn incremental_reclamation_finishes_across_reopens() {
+    fn reclamation_runs_in_steps_until_done_and_resumes_after_reopen() {
         let (root, mut store, task) = fixture();
         for _ in 0..256 {
             store.db.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,lower(hex(randomblob(16))),0,?2,0,'applied')",params![task.id,"x".repeat(16000)]).unwrap();
@@ -1015,26 +1043,25 @@ mod tests {
             .db
             .pragma_query_value(None, "schema_version", |r| r.get(0))
             .unwrap();
-        let mut previous = free(&store);
+        let previous = free(&store);
         assert!(previous > 128);
-        for pass in 0..32 {
-            assert!(store.purge_expired_tasks().unwrap().is_empty());
-            let remaining = free(&store);
-            assert!((1..=128).contains(&(previous - remaining)));
-            if remaining == 0 {
-                assert_eq!(pending(&store), 0);
-                break;
-            }
-            assert!(pending(&store) > 0);
-            previous = remaining;
-            if pass == 0 {
-                drop(store);
-                store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-                assert_eq!(free(&store), remaining);
-                assert!(pending(&store) > 0);
-            }
-        }
+        // Closing the app after the first step leaves the rest for later.
+        RECLAIM_STEPPED.set(false);
+        let errors = store
+            .purge_expired_tasks_while(&[], || !RECLAIM_STEPPED.get())
+            .unwrap();
+        assert!(errors.is_empty());
+        let remaining = free(&store);
+        assert_eq!(previous - remaining, 128);
+        assert!(pending(&store) > 0);
+        drop(store);
+        store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        assert_eq!(free(&store), remaining);
+        assert!(pending(&store) > 0);
+        // One uninterrupted pass returns these few megabytes within its budget.
+        assert!(store.purge_expired_tasks().unwrap().is_empty());
         assert_eq!(free(&store), 0);
+        assert_eq!(pending(&store), 0);
         assert_eq!(
             store
                 .db
