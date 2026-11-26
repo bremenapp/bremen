@@ -19,10 +19,10 @@ import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/R
 import { RoleTile } from "../ui/RoleTile";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
+import { TeamTile } from "../ui/Who";
 
 // Product decision: typing saves after a short pause.
 const SAVE_DELAY = 700;
-const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
 export function TeamsScreen({ model }: { model: AppModel }) {
   const [tab, setTab] = useState<"teams" | "roles">("teams");
@@ -68,7 +68,7 @@ export function TeamsScreen({ model }: { model: AppModel }) {
                 <ListRow key={item.reference.id} name={item.config.name} on={item.reference.id === team?.reference.id}
                   select={() => setTeam(item.reference.id)} />
               ))}
-              <Button tactile="ghost" class="teams-add" onClick={newTeam}>New team</Button>
+              <Button tactile="ghost" class="teams-add" onClick={newTeam}><Icon name="plus" size={11} />New team</Button>
             </>
           ) : (
             <>
@@ -76,7 +76,7 @@ export function TeamsScreen({ model }: { model: AppModel }) {
                 <ListRow key={item.reference.id} name={item.definition.name} on={item.reference.id === role?.reference.id}
                   select={() => setRole(item.reference.id)} symbol={item.definition.symbol} />
               ))}
-              <Button tactile="ghost" class="teams-add" onClick={newRole}>New role</Button>
+              <Button tactile="ghost" class="teams-add" onClick={newRole}><Icon name="plus" size={11} />New role</Button>
             </>
           )}
         </div>
@@ -143,7 +143,7 @@ function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionS
               pick: () => model.setCrewMembers(team, [...bindingsOf(team), { role: role.reference, required: false }]),
             })),
           }]}>
-            <span class="settings-action">Add role</span>
+            <span class="settings-action team-add-label"><Icon name="plus" size={11} />Add role</span>
           </Chooser>
         </div>
       ) : null}
@@ -312,7 +312,12 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
         ) : null}
       </div>
       {usedIn.length > 0 ? (
-        <div class="role-used">Used in {LIST.format(usedIn)}</div>
+        // Product decision: the teams that use the role as chips after a
+        // short label, not a sentence that lists them.
+        <div class="role-used">
+          <span>Used in</span>
+          {usedIn.map((name) => <span key={name} class="role-used-team"><TeamTile size={14} />{name}</span>)}
+        </div>
       ) : null}
       {s.records ? <RoleRecordView record={s.records.roles.find((r) => r.role_id === role.reference.id)} /> : null}
       <div class="role-fields">
