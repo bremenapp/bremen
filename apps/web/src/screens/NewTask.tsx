@@ -96,7 +96,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
     {
       choices: [
         { id: "none", title: "No folder", selected: s.project === "", pick: () => model.selectNoFolder() },
-        ...(s.home?.projects ?? []).map((path) => ({ ...folderChoice(path, model.projectName(path), model.folderMissing(path, s), () => model.selectProject(path)), selected: s.project === path })),
+        ...(s.home?.projects ?? []).map((path) => ({ ...folderChoice(path, model.projectName(path), model.folderMissing(path, s), () => model.selectProject(path), () => void model.locateProject(path)), selected: s.project === path })),
       ],
     },
     { choices: [{ id: "pick", title: "Choose folder…", pick: () => void model.pickFolder() }] },
@@ -164,7 +164,8 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                 </Chooser>
                 <span class="new-task-where">
                   <Chooser width={300} sections={folderChoices} tactile="plain" label="Folder">
-                    <span class="folder-choice"><Glyph kind="folder" size={13} />
+                    {/* A chosen folder that is gone shows the sidebar's red folder; the list offers Locate. */}
+                    <span class={`folder-choice${s.project !== "" && model.folderMissing(s.project, s) ? " missing" : ""}`}><Glyph kind="folder" size={13} />
                       <span>{s.project === "" ? "No folder" : model.projectName(s.project)}</span></span>
                   </Chooser>
                   {s.projectInfo?.git ? (

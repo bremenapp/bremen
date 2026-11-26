@@ -99,12 +99,13 @@ export function Chooser(props: {
   );
 }
 
-// Models grouped by provider and account, in the order every model list uses.
-// A saved folder; one that is gone is shown but can't be picked.
-export function folderChoice(path: string, title: string, missing: boolean, pick: () => void): Choice {
-  return { id: path, title, pick, ...(missing ? { enabled: false, detail: "Not found" } : {}) };
+// Product decision: a saved folder that is gone stays in the list; picking it
+// asks where it went (Locate), since it can't be used where it was.
+export function folderChoice(path: string, title: string, missing: boolean, pick: () => void, locate: () => void): Choice {
+  return { id: path, title, ...(missing ? { detail: "Locate…", pick: locate } : { pick }) };
 }
 
+// Models grouped by provider and account, in the order every model list uses.
 // `problem` names what keeps an account from running, as "Signed out"; its
 // models stay listed but greyed, with that name at the end of each row.
 export function modelSections(
