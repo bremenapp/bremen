@@ -164,8 +164,10 @@ export function deferredHost(shell: FakeShell): DeferredHost {
   return host;
 }
 
-// Waits until a condition holds, failing after a few seconds.
-export async function waitFor(condition: () => boolean, what = "condition", ms = 3000): Promise<void> {
+// Waits until a condition holds. It returns as soon as the condition holds, so
+// the deadline only bounds a failure: it is long enough for a loaded Mac to run
+// a 500 ms retry. Checks that something does not happen use `sleep` instead.
+export async function waitFor(condition: () => boolean, what = "condition", ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
