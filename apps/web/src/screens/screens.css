@@ -4,9 +4,11 @@
    sheet; the sidebar is the gray ground beside it. Hairlines split them, with
    no floating card, margin or shadow between them. */
 .window { position: fixed; inset: 0; display: flex; }
-/* Product decision: a hidden window stops every running animation (spinners,
-   working marks); the shell keeps the page awake for the Dock badge and
-   notifications, so nothing else would stop them. They resume where they were. */
+/* Product decision: a window nobody can see (hidden, minimized or fully
+   covered) stops every running animation (spinners, working marks); the shell
+   keeps the page awake for the Dock badge and notifications, so nothing else
+   would stop them. They resume where they were. Reduce Motion still stops them
+   for good. */
 .window.asleep *, .window.asleep *::before, .window.asleep *::after { animation-play-state: paused !important; }
 /* The content sheet beside the gray sidebar, edged by a hairline. */
 .screens { flex: 1; min-width: 0; display: flex; background: var(--sheet); box-shadow: -1px 0 0 var(--rule); }
