@@ -11,7 +11,10 @@ export function useLayerFocus(layer: { current: HTMLElement | null }, shown: boo
     const host = layer.current;
     if (!shown || !host) return;
     const back = opener();
-    const under = [...(host.parentElement?.children ?? [])].filter((e): e is HTMLElement => e !== host && e instanceof HTMLElement);
+    // Only what this layer made inert is woken after, so a dialog over the
+    // floating New task leaves the window under both inert when it closes.
+    const under = [...(host.parentElement?.children ?? [])]
+      .filter((e): e is HTMLElement => e !== host && e instanceof HTMLElement && !e.inert);
     for (const element of under) element.inert = true;
     return () => {
       for (const element of under) element.inert = false;
@@ -29,4 +32,12 @@ export function editable(element: Element | null): boolean {
 export function controlsIn(root: ParentNode, within = ""): HTMLElement[] {
   const selector = within ? `${within} :is(${CONTROLS})` : CONTROLS;
   return [...root.querySelectorAll<HTMLElement>(selector)].filter((element) => element.getClientRects().length > 0);
+}
+
+// A request sheet's first answer: the main approval button, a choice or the
+// answer field, else any control but its header and copy marks.
+export function sheetAnswer(root: ParentNode): HTMLElement | undefined {
+  const controls = controlsIn(root, ".wait-sheet");
+  return controls.find((control) => control.matches(".approval-main, .choice-row, textarea, input"))
+    ?? controls.find((control) => !control.matches(".wait-head, .copy-button"));
 }

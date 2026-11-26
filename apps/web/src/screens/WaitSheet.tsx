@@ -29,6 +29,7 @@ import { LimitCard } from "./LimitCard";
 import { useCanAct, useFocusedKey, useSheetDraft } from "./paneHooks";
 import type { TaskView } from "../app/taskView";
 import { announce } from "../ui/announce";
+import { sheetAnswer } from "../ui/focus";
 import { tipped } from "../ui/tips";
 
 
@@ -40,13 +41,25 @@ export function WaitSheet({ task }: { task: TaskView }) {
   const setCollapsed = (on: boolean) => change((d) => { d.collapsed = on; });
   // A new request is news to VoiceOver; the sheet itself appears silently.
   useEffect(() => { if (key) announce(`${who.name} needs your answer`); }, [key]);
+  // The sheet takes the message box's place, and each queued request replaces the
+  // last; when that leaves the keyboard nowhere, it lands on the sheet's first
+  // answer in the focused pane, not back at the top of the window.
+  const sheet = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    requestAnimationFrame(() => {
+      const now = document.activeElement;
+      if ((now && now !== document.body) || task.app.focused() !== task || !sheet.current) return;
+      sheetAnswer(sheet.current)?.focus();
+    });
+  }, [key]);
+  const queued = s.control?.queued_requests ?? 0;
   return (
-    <div class="wait-sheet">
-      <button type="button" class="wait-head" onClick={() => setCollapsed(!collapsed)}
-        aria-label={collapsed ? `Show ${who.name}'s request` : `Hide ${who.name}'s request`}>
+    <div class="wait-sheet" ref={sheet}>
+      <button type="button" class="wait-head" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}
+        aria-label={`${who.name}'s request${queued > 0 ? `, ${queued} more waiting` : ""}`}>
         <RoleTile symbol={who.symbol} size={22} />
         <span class="wait-who">{who.name}</span>
-        {(s.control?.queued_requests ?? 0) > 0 ? <span class="wait-more">+{s.control?.queued_requests}</span> : null}
+        {queued > 0 ? <span class="wait-more">+{queued}</span> : null}
         <span class="spacer" />
         <span class={`wait-chevron${collapsed ? " collapsed" : ""}`}><Icon name="chevronDown" size={9} /></span>
       </button>
