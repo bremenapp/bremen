@@ -654,6 +654,7 @@ pub(super) fn git_io(
     if !status.success() {
         return Err(creation::GitCommandError {
             stderr: String::from_utf8_lossy(&err.bytes).into_owned(),
+            failure: creation::GitFailure::Other,
         }
         .into());
     }
@@ -2631,7 +2632,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 
 /// Git's checkout prints only the files it could not write, never why. When
 /// the system reports a full disk, or Git failed with `free` bytes nearly
-/// gone, say so first and keep only Git's first lines.
+/// gone, mark the failure as a full disk and keep only Git's first lines.
 pub(super) fn full_disk_error(error: anyhow::Error, free: Option<u64>) -> anyhow::Error {
     let storage_full = error.chain().any(|e| {
         e.downcast_ref::<std::io::Error>()
@@ -2642,12 +2643,16 @@ pub(super) fn full_disk_error(error: anyhow::Error, free: Option<u64>) -> anyhow
     if !storage_full && !(git.is_some() && low) {
         return error;
     }
-    let mut stderr = String::from("The disk is full. Free up space, then try again.\n");
+    let mut stderr = String::new();
     for line in git.unwrap_or_default().lines().take(FULL_DISK_LINES) {
         stderr.push_str(line);
         stderr.push('\n');
     }
-    creation::GitCommandError { stderr }.into()
+    creation::GitCommandError {
+        stderr,
+        failure: creation::GitFailure::DiskFull,
+    }
+    .into()
 }
 
 /// Copy ignored local files into a new worktree. A `.worktreeinclude` failure

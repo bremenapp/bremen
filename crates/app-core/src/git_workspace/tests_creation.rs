@@ -1,7 +1,7 @@
 use super::*;
 use crate::git_workspace::creation::{capture_checkout, checkout_progress};
 use crate::git_workspace::workspace::copy_included_files;
-use crate::git_workspace::{GitCommandError, GitCreationStage};
+use crate::git_workspace::{GitCommandError, GitCreationStage, GitFailure};
 use crate::TaskState;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -1087,7 +1087,7 @@ fn a_partial_checkout_left_by_try_again_is_reclaimed_on_purge() {
 }
 
 #[test]
-fn a_checkout_on_a_full_disk_says_so_and_keeps_the_first_git_lines() {
+fn a_checkout_on_a_full_disk_is_marked_and_keeps_only_the_first_git_lines() {
     use crate::git_workspace::workspace::full_disk_error;
     let stderr = (0..500)
         .map(|i| format!("error: unable to write file blob{i}.bin"))
@@ -1096,24 +1096,28 @@ fn a_checkout_on_a_full_disk_says_so_and_keeps_the_first_git_lines() {
     let git = || {
         anyhow::Error::from(GitCommandError {
             stderr: stderr.clone(),
+            failure: GitFailure::Other,
         })
     };
     let full = full_disk_error(git(), Some(0));
-    let text = GitCommandError::text(&full).unwrap();
-    assert!(text.starts_with("The disk is full."), "{text}");
-    assert!(text.contains("blob0.bin"), "{text}");
-    assert!(!text.contains("blob499.bin"), "{text}");
+    assert_eq!(GitCommandError::failure(&full), Some(GitFailure::DiskFull));
+    let first = (0..5)
+        .map(|i| format!("error: unable to write file blob{i}.bin"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(GitCommandError::text(&full), Some(first.as_str()));
     // With room left, Git's own text stands.
     let roomy = full_disk_error(git(), Some(1 << 40));
+    assert_eq!(GitCommandError::failure(&roomy), Some(GitFailure::Other));
     assert_eq!(GitCommandError::text(&roomy), Some(stderr.as_str()));
     // The system's own report is enough, whatever the free space.
     let system = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
     let full = full_disk_error(system, None);
-    assert!(GitCommandError::text(&full)
-        .unwrap()
-        .starts_with("The disk is full."));
+    assert_eq!(GitCommandError::failure(&full), Some(GitFailure::DiskFull));
+    assert_eq!(GitCommandError::text(&full), None);
     // Other failures are left alone.
     let other = full_disk_error(anyhow::anyhow!("cancelled"), Some(0));
+    assert_eq!(GitCommandError::failure(&other), None);
     assert_eq!(other.to_string(), "cancelled");
 }
 

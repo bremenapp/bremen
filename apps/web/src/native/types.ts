@@ -1429,8 +1429,11 @@ export type CreatedTaskReply = Infer<typeof CreatedTaskReply>;
 // prepare. phase is the older name for the same step. progress.percent is set
 // only in checkout, once Git reports it, and only rises; a checkout that ends
 // within Git's progress delay of about two seconds never gets one.
-// On failed, progress.stage names the step that failed and git_error holds
-// Git's own message when a Git command failed; error is the full text.
+// On failed, progress.stage names the step that failed; error is the full
+// text. git_failure is set when a Git command failed: disk_full when the
+// system reported a full disk or the workspace's volume was nearly out of
+// space, otherwise other. git_error holds Git's own message, without Bremen's
+// words, when Git printed one; with disk_full only its first lines.
 // A Lead that fails to start after its task was saved arrives as ready with
 // result.run_error.
 export const TaskCreation = obj({
@@ -1445,6 +1448,7 @@ export const TaskCreation = obj({
   result: optional(CreatedTaskReply),
   error: optional(str),
   git_error: optional(str),
+  git_failure: optional(lit("disk_full", "other")),
   retained_task_id: optional(int),
 });
 export type TaskCreation = Infer<typeof TaskCreation>;
