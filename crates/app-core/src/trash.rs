@@ -959,6 +959,34 @@ mod tests {
         assert!(first.workspace.join("user.txt").exists());
     }
 
+    #[test]
+    fn a_log_that_a_long_reader_grew_shrinks_once_it_resets() {
+        let (_root, store, task) = fixture();
+        let wal = || {
+            fs::metadata(store.path.with_extension("sqlite-wal"))
+                .unwrap()
+                .len()
+        };
+        let reader = Connection::open(&store.path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM tasks;")
+            .unwrap();
+        for _ in 0..800 {
+            store.db.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,context_bytes,status) VALUES(?1,lower(hex(randomblob(16))),0,?2,0,'applied')",params![task.id,"x".repeat(16000)]).unwrap();
+        }
+        let grown = wal();
+        assert!(grown > 3 * store::JOURNAL_SIZE_LIMIT as u64);
+        drop(reader);
+        // The next commit checkpoints the log; the one after resets it.
+        for _ in 0..2 {
+            store
+                .db
+                .execute("UPDATE task_sequence SET value=value+1", [])
+                .unwrap();
+        }
+        assert!(wal() <= store::JOURNAL_SIZE_LIMIT as u64);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn incremental_reclamation_finishes_across_reopens() {

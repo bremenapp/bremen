@@ -33,6 +33,12 @@ pub(crate) const APPLICATION_ID: i64 = 0x41444531;
 /// Pre-release baseline: every table, index and trigger is created at once.
 /// A store written by an earlier development build is refused, not upgraded.
 pub(crate) const SCHEMA_VERSION: i64 = 3;
+// Product decision: keep at most 4 MiB of write-ahead log once it is reset.
+// That is about one automatic checkpoint (1,000 pages), so ordinary writing
+// never shrinks and regrows the file, while a burst that a long reader let
+// grow is returned to the disk. SQLite truncates only when the log resets, so
+// the file can still exceed this while a reader holds an old snapshot.
+pub(crate) const JOURNAL_SIZE_LIMIT: i64 = 4 * 1024 * 1024;
 
 const SCHEMA: &str = "
 CREATE TABLE tasks(id INTEGER PRIMARY KEY,request TEXT NOT NULL,workspace TEXT NOT NULL,state TEXT NOT NULL,initial_delivery TEXT);
@@ -837,6 +843,7 @@ impl Store {
         )?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
+        db.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
         // Opening another connection is not proof that another runtime died.
         // Leases survive restart until explicit stop reconciliation.
         let path = path.canonicalize()?;
