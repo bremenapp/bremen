@@ -804,6 +804,7 @@ fn fresh_lead_receives_saved_workspace_notices_without_repeating_them() -> Resul
         },
         git_identity: None,
         worktree: None,
+        planned_branch: None,
         owner_token: "fixture".into(),
     };
     f.store.db.execute(

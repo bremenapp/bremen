@@ -94,6 +94,31 @@ test("a new task is created in the background and opens only when it is ready", 
   await host.reply("cancel_task_creation", creation("c5", "cancelled"));
 });
 
+test("Try again on a creation that kept its task never creates another", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.setNewRequest("Check out the big repository");
+  model.createTask(() => {});
+  await host.reply("new_task", creation("c1", "failed", { error: "checkout failed", retained_task_id: 9 }));
+  model.tryCreationAgain(() => model.createTask(() => {}));
+  await host.fail("workspace_retry_info", "The partial worktree directory is missing");
+  await waitFor(() => model.store.state.error !== null, "the retry error");
+  assert.match(model.store.state.error ?? "", /partial worktree directory is missing/);
+  assert.equal(host.sentCount("new_task"), 1);
+  assert.equal(model.store.state.creation?.retained_task_id, 9);
+
+  // A retry already read is used as it is.
+  const retry = { token: "t", preserved_path: "/data/task-old", checkout_commit: "abc", previous_branch: "task/old" };
+  model.loadWorkspaceRetry(9);
+  await host.reply("workspace_retry_info", { retry, preserved_paths: [] });
+  await waitFor(() => model.store.state.workspaceRetry !== null, "the retry offer");
+  model.tryCreationAgain(() => model.createTask(() => {}));
+  await waitFor(() => host.count("retry_workspace") === 1, "the retry");
+  assert.equal(host.request("retry_workspace").token, "t");
+  assert.equal(host.sentCount("workspace_retry_info"), 2);
+  assert.equal(host.sentCount("new_task"), 1);
+});
+
 test("a failed creation read retries on its own, once, after a pause, even with the window hidden", async () => {
   const host = quiet(setup());
   const model = await opened(host);

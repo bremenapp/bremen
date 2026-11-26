@@ -322,6 +322,7 @@ fn final_scan_rejects_a_changed_managed_baseline_binding() {
             },
             git_identity: None,
             worktree: None,
+            planned_branch: None,
             owner_token: "replacement".into(),
         };
         writer

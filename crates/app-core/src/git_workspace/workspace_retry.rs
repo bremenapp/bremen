@@ -1,8 +1,9 @@
 //! Explicit retry of an interrupted checkout. The user confirms a token over the
 //! checked record and commit; the retry then gives the task a new path and
 //! branch. The old record stays in `git_workspace_retries`, which also lists a
-//! checkout that a continuation after a merge left in place. The commit to check
-//! out is kept apart from `source_head`, the base of the task's whole diff.
+//! checkout that a continuation after a merge left in place, until a purge
+//! removes those checkouts with the task. The commit to check out is kept apart
+//! from `source_head`, the base of the task's whole diff.
 use super::workspace::{identity, load, metadata, relative, retired_commit, save, validate};
 use super::{GitCreationControl, GitCreationPhase, Lock};
 use crate::{store, GitWorkspacePhase, Store, Task};
@@ -37,18 +38,37 @@ pub(super) fn keep_previous(db: &Connection, previous: &crate::GitWorkspace) -> 
     )?;
     Ok(())
 }
+/// The checkouts the task moved away from, oldest first, with their row ids.
+pub(super) fn previous(db: &Connection, task_id: i64) -> Result<Vec<(i64, crate::GitWorkspace)>> {
+    let mut query =
+        db.prepare("SELECT id,previous FROM git_workspace_retries WHERE task_id=?1 ORDER BY id")?;
+    let rows = query
+        .query_map([task_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .map(|row| {
+            let (id, data) = row?;
+            Ok((id, store::decode(data)?))
+        })
+        .collect();
+    rows
+}
+pub(super) fn save_previous(db: &Connection, row: i64, value: &crate::GitWorkspace) -> Result<()> {
+    db.execute(
+        "UPDATE git_workspace_retries SET previous=?2 WHERE id=?1",
+        params![row, store::encode(value)?],
+    )?;
+    Ok(())
+}
 impl Store {
     pub fn workspace_retry_info(&self, task_id: i64) -> Result<WorkspaceRetryInfo> {
         self.task(task_id)?;
         crate::trash::ensure_active(&self.db, task_id)?;
         let lock = Lock::acquire(self)?;
-        let mut q = self
-            .db
-            .prepare("SELECT previous FROM git_workspace_retries WHERE task_id=?1 ORDER BY id")?;
-        let previous = q
-            .query_map([task_id], |r| r.get::<_, String>(0))?
-            .map(|data| Ok(store::decode::<crate::GitWorkspace>(data?)?.directory))
-            .collect::<Result<Vec<_>>>()?;
+        let previous = previous(&self.db, task_id)?
+            .into_iter()
+            .map(|(_, value)| value.directory)
+            .collect();
         let Some(value) = load(&self.db, task_id)? else {
             return Ok(WorkspaceRetryInfo {
                 retry: None,
@@ -72,8 +92,12 @@ impl Store {
                     validate(&value)?;
                 }
             } else if !exists {
+                // Git deletes the folder it made when `worktree add` fails, so
+                // a preparation it never registered may have none.
                 ensure!(
-                    value.retired && value.phase == GitWorkspacePhase::Restoring,
+                    (value.retired && value.phase == GitWorkspacePhase::Restoring)
+                        || (value.phase == GitWorkspacePhase::Preparing
+                            && value.worktree.is_none()),
                     "The partial worktree directory is missing"
                 );
             }
