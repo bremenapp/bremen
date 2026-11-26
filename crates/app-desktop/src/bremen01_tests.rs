@@ -705,10 +705,7 @@ fn lead_stop_reason_distinguishes_expired_login_and_reconnecting_transport() -> 
         run(&mut host)?;
         if !signed_out {
             wait(&host, |s| s.pending.is_some())?;
-            fs::write(
-                p.root.path().join("codex/release-approval-event"),
-                b"release",
-            )?;
+            release_approval_event(&p)?;
         }
         let stopped = wait(&host, |s| !s.running || s.retrying_connection)?;
         assert_eq!(stopped.retrying_connection, !signed_out);
@@ -912,6 +909,95 @@ fn losing_login_while_reconnecting_stops_automatic_retries() -> Result<()> {
     );
     assert!(!stopped.retrying_connection);
     assert!(!p.root.path().join("codex/account-turns").exists());
+    Ok(())
+}
+
+/// A Codex Lead that exits each time it asks for approval, while the
+/// account's metadata stays readable.
+fn exiting_lead(p: &Project, host: &AppHost) -> Result<()> {
+    rusqlite::Connection::open(&p.db)?.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    command(p, host, "open('unapproved','w').write('x')")?;
+    let path = p.root.path().join("codex/workflow.json");
+    let mut plan: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    plan["during_approval"] = json!("disconnect");
+    fs::write(path, serde_json::to_vec(&plan)?)?;
+    Ok(())
+}
+
+/// Lets the Codex fixture go past the approval it waits on with `during_approval`.
+fn release_approval_event(p: &Project) -> Result<()> {
+    fs::write(
+        p.root.path().join("codex/release-approval-event"),
+        b"release",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn lead_cli_that_keeps_exiting_stops_after_three_automatic_retries() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    exiting_lead(&p, &host)?;
+    // Released up front, every turn exits as soon as it asks for approval.
+    release_approval_event(&p)?;
+    let turns = p.root.path().join("codex/account-turns");
+    let count = || fs::read_to_string(&turns).map_or(0, |text| text.lines().count());
+    run(&mut host)?;
+    // Each turn spends usage. Without a cap a fifth one starts.
+    let stopped = wait(&host, |s| !s.running || count() > 4)?;
+    assert!(
+        !stopped.running && !stopped.retrying_connection,
+        "{stopped:?}"
+    );
+    assert_eq!(count(), 4);
+    assert_eq!(
+        stopped.lead_stop_reason,
+        Some(app_core::LeadStopReason::Other)
+    );
+    assert_eq!(
+        stopped.status.as_deref(),
+        Some("The CLI kept exiting before finishing a turn, so Bremen stopped retrying.")
+    );
+    assert!(stopped.can_run || stopped.can_resume, "{stopped:?}");
+    assert!(!p.workspace.join("unapproved").exists());
+    // Try again counts the automatic retries from zero.
+    run(&mut host)?;
+    let again = wait(&host, |s| !s.running || count() > 8)?;
+    assert!(!again.running, "{again:?}");
+    assert_eq!(count(), 8);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn answering_an_approval_after_its_cli_exited_says_so() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    exiting_lead(&p, &host)?;
+    run(&mut host)?;
+    let stale = wait(&host, |s| s.pending.is_some())?.pending.unwrap();
+    release_approval_event(&p)?;
+    // The exited session retires the card; a retry may already show a new one.
+    let cleared = wait(&host, |s| {
+        s.pending.as_ref().is_none_or(|q| q.id != stale.id)
+    })?;
+    let error = apply(
+        &mut host,
+        Action::Respond {
+            session: cleared.session.clone(),
+            revision: cleared.revision,
+            request_id: stale.id,
+            accept: true,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "The CLI exited before your answer reached it."
+    );
+    host.dispatch(Request::Shutdown {})?;
+    assert!(!p.workspace.join("unapproved").exists());
     Ok(())
 }
 

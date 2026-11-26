@@ -40,6 +40,14 @@ impl LeadStopReason {
             _ => "Connection lost. Waiting for the same account to reconnect.",
         }
     }
+    /// The worker status once the connection retry gave up on a CLI that
+    /// kept failing while its account answered.
+    pub(crate) fn gave_up_status(self) -> &'static str {
+        match self {
+            Self::Unresponsive => "The CLI kept failing to respond, so Bremen stopped retrying.",
+            _ => "The CLI kept exiting before finishing a turn, so Bremen stopped retrying.",
+        }
+    }
     pub(crate) fn retryable_error(error: &anyhow::Error) -> bool {
         error.is::<crate::providers::ConnectionLost>()
             || error

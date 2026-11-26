@@ -267,7 +267,7 @@ impl Session {
     /// The host ignores a request it has already retired.
     pub fn retire_approval(&mut self, host: &mut impl Host) -> Result<()> {
         match self.shown.take() {
-            Some(request) => host.approval_resolved(&request),
+            Some(request) => host.approval_retired(&request),
             None => Ok(()),
         }
     }

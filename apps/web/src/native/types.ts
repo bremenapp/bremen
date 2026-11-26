@@ -357,7 +357,9 @@ export const ControlSnapshot = obj({
   running_roles: optional(arr(RunningRoleData)),
   queued_roles: optional(arr(QueuedRoleData)),
   // Machine account/transport evidence; nil while running or after a normal stop.
-  // Set while retrying_connection, naming what the retry waits out.
+  // Set while retrying_connection, naming what the retry waits out. When the
+  // retry gives up on a CLI that kept failing while its account answered, it
+  // reads other and status says why.
   lead_stop_reason: optional(LeadStopReason),
   // With signed_out, the account the Lead ran on; Reconnect checks it. Once
   // that account passes a check after the stop, both read null and the task

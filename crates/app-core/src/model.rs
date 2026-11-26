@@ -282,6 +282,12 @@ pub struct Attempt {
     pub previous_seq: Option<i64>,
     pub input_checkpoint: Option<i64>,
 }
+impl Attempt {
+    /// The task's Lead, not a role call or a direct question turn.
+    pub(crate) fn is_lead(&self) -> bool {
+        self.parent_attempt.is_none() && self.question_for.is_none()
+    }
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Progress {

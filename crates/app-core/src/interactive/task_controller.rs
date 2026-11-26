@@ -5,6 +5,7 @@
 //! message that follows it. File restore is refused while the task runs or after
 //! it changed.
 use super::cleanup;
+use super::connection_retry::Retry;
 use super::overview::TaskStatusReason;
 use super::recovery;
 use super::runtime::TaskRuntime;
@@ -335,6 +336,15 @@ impl Action {
             | Self::Respond { revision, .. } => Some(*revision),
         }
     }
+    /// The provider request an answer is for.
+    pub(super) fn request_id(&self) -> Option<u64> {
+        match self {
+            Self::RespondNative { request_id, .. }
+            | Self::RespondElicitation { request_id, .. }
+            | Self::Respond { request_id, .. } => Some(*request_id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -359,6 +369,12 @@ pub(super) struct State {
     /// Request retry waits by attempt.
     pub(super) request_retries: std::collections::BTreeMap<i64, RequestRetry>,
     pub(super) reset_ms: Option<i64>,
+    /// A Lead turn completed since the worker last looked; the connection
+    /// retry counts its resumes from zero again.
+    pub(super) lead_turn_completed: bool,
+    /// The last request whose session ended before it was answered, so a
+    /// later answer to it can say why it went nowhere.
+    pub(super) exited_request: Option<u64>,
 }
 impl State {
     pub(super) fn changed(&mut self) {
@@ -627,6 +643,12 @@ impl TaskController {
         let mut state = self.execution.shared.lock();
         ensure!(!state.closed, "The app runtime has shut down");
         let is_message = matches!(&action, Action::Message { .. });
+        // Before the revision check: the session that asked is gone, whatever
+        // the view shows now.
+        ensure!(
+            action.request_id().is_none() || action.request_id() != state.exited_request,
+            "The CLI exited before your answer reached it."
+        );
         ensure!(
             action
                 .revision()
@@ -1060,6 +1082,7 @@ impl TaskController {
             .name("app-task".into())
             .spawn(move || {
                 let mut retry_delay = super::connection_retry::FIRST_RETRY_DELAY;
+                let mut resumes = 0;
                 loop {
                     #[expect(
                         clippy::disallowed_methods,
@@ -1098,6 +1121,10 @@ impl TaskController {
                         }
                         Ok(status)
                     }));
+                    if std::mem::take(&mut shared.lock().lead_turn_completed) {
+                        resumes = 0;
+                        retry_delay = super::connection_retry::FIRST_RETRY_DELAY;
+                    }
                     if matches!(result, Ok(Ok(flow::Status::Advanced))) {
                         continue;
                     }
@@ -1133,12 +1160,16 @@ impl TaskController {
                                 &config,
                                 shared.clone(),
                                 &mut retry_delay,
+                                &mut resumes,
                             ) {
-                                Ok(Some(next)) => {
+                                Ok(Retry::Resume(next)) => {
                                     revision = next;
                                     continue;
                                 }
-                                Ok(None) => {}
+                                Ok(Retry::Stop) => {}
+                                Ok(Retry::GaveUp(reason)) => {
+                                    status = reason.gave_up_status().into()
+                                }
                                 Err(error) => {
                                     status = format!("{status}. Reconnection stopped: {error:#}");
                                 }
@@ -1462,7 +1493,12 @@ impl InteractiveHost {
         }
         Ok(accepted)
     }
-    pub(super) fn native_approval_resolved(&mut self, request: NativeApproval) -> Result<()> {
+    /// `retired` means the session ended before the request was answered.
+    pub(super) fn native_approval_resolved(
+        &mut self,
+        request: NativeApproval,
+        retired: bool,
+    ) -> Result<()> {
         if self
             .input_request
             .as_ref()
@@ -1487,6 +1523,10 @@ impl InteractiveHost {
         // prompt and that response belong only to this resolved permission.
         state.pending = None;
         state.answer = None;
+        // A stopped task already refuses the answer with its own reason.
+        if retired && !state.closed && !state.cancelling {
+            state.exited_request = Some(input.id);
+        }
         state.changed();
         self.shared.ready.notify_all();
         Ok(())
@@ -1608,6 +1648,12 @@ impl flow::Host for InteractiveHost {
         use crate::providers::{EventView, Provider, ProviderEvent};
         let (attempt, retry) = match activity {
             flow::Activity::Provider { attempt, event } => match event.view() {
+                // A role's or question's turn says nothing about whether the
+                // Lead's CLI works.
+                EventView::TurnEnded { completed: true } if attempt.is_lead() => {
+                    self.shared.lock().lead_turn_completed = true;
+                    return;
+                }
                 EventView::RequestRetry { at_ms } => {
                     let provider = match event {
                         ProviderEvent::Codex(_) => Provider::Codex,
@@ -1668,7 +1714,10 @@ impl flow::Host for InteractiveHost {
         self.native_approval(request.clone())
     }
     fn approval_resolved(&mut self, request: &NativeApproval) -> Result<()> {
-        self.native_approval_resolved(request.clone())
+        self.native_approval_resolved(request.clone(), false)
+    }
+    fn approval_retired(&mut self, request: &NativeApproval) -> Result<()> {
+        self.native_approval_resolved(request.clone(), true)
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         let mut detail = serde_json::to_value(command)?;
