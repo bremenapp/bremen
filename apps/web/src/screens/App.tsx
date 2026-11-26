@@ -20,6 +20,7 @@ export function App({ model }: { model: AppModel }) {
   const selected = useStore(model.store, (s) => s.selected);
   const failure = useStore(model.store, (s) => s.startupFailure);
   const floating = useStore(model.store, (s) => model.newTaskFloats(s));
+  const visible = useStore(model.store, (s) => s.visible);
   useDetailCard(model);
   // The screen shown; another one draws again after a failure.
   let place: string = screen;
@@ -37,7 +38,7 @@ export function App({ model }: { model: AppModel }) {
     content = <TaskPanes model={model} />;
   }
   return (
-    <div class="window">
+    <div class={visible ? "window" : "window asleep"}>
       <Caught title="Couldn't show the sidebar"><Sidebar model={model} /></Caught>
       <main class="screens">
         <Caught key={place} screen title="Couldn't show this screen">{content}</Caught>
