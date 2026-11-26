@@ -127,15 +127,30 @@ impl GitCreationControl {
     }
 }
 
+/// Why a Git command failed, as far as Bremen can tell. Git's checkout names
+/// only the files it could not write, so Bremen reports a full disk itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitFailure {
+    DiskFull,
+    Other,
+}
+
 /// A Git command that exited unsuccessfully. `stderr` is Git's own text,
-/// without checkout progress lines.
+/// without checkout progress lines; on a full disk only its first lines.
 #[derive(Debug)]
 pub struct GitCommandError {
     pub stderr: String,
+    pub failure: GitFailure,
 }
 impl std::fmt::Display for GitCommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Git operation failed: {}", self.stderr)
+        match self.failure {
+            GitFailure::DiskFull => {
+                write!(f, "Git operation failed on a full disk: {}", self.stderr)
+            }
+            GitFailure::Other => write!(f, "Git operation failed: {}", self.stderr),
+        }
     }
 }
 impl std::error::Error for GitCommandError {}
@@ -143,11 +158,20 @@ impl GitCommandError {
     /// Git's trimmed error text when a failed Git command caused `error`.
     #[must_use]
     pub fn text(error: &anyhow::Error) -> Option<&str> {
-        error
-            .chain()
-            .find_map(|e| e.downcast_ref::<Self>())
+        Self::find(error)
             .map(|e| e.stderr.trim())
             .filter(|text| !text.is_empty())
+    }
+
+    /// Why Git failed when a failed Git command caused `error`, even when
+    /// Git printed nothing.
+    #[must_use]
+    pub fn failure(error: &anyhow::Error) -> Option<GitFailure> {
+        Self::find(error).map(|e| e.failure)
+    }
+
+    fn find(error: &anyhow::Error) -> Option<&Self> {
+        error.chain().find_map(|e| e.downcast_ref::<Self>())
     }
 }
 

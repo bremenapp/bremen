@@ -3006,6 +3006,7 @@ fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
     assert_eq!(failed["progress"]["stage"], "prepare", "{failed}");
     let git_error = failed["git_error"].as_str().unwrap_or_default();
     assert_eq!(git_error, "fatal: Needed a single revision", "{failed}");
+    assert_eq!(failed["git_failure"], "other", "{failed}");
     assert!(failed["error"].as_str().unwrap().contains(git_error));
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     let original_view = host.views.last().map(|v| v.0);

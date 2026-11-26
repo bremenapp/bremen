@@ -1616,6 +1616,7 @@ impl AppHost {
             Err(error) => json!({
                 "operation_id": id, "state": "failed", "error": format!("{error:#}"),
                 "git_error": app_core::GitCommandError::text(&error),
+                "git_failure": app_core::GitCommandError::failure(&error),
                 "retained_task_id": retained_task_id, "progress": snapshot,
             }),
         };
