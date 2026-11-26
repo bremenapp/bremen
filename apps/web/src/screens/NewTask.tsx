@@ -285,14 +285,16 @@ const ORDER = Object.keys(STAGES) as (keyof typeof STAGES)[];
 
 // Product decision: a creation is one line, three short segments for its steps
 // and the step in words, with Git's percent while it writes files. A failure is
-// a Mark Line named by the step that failed, Git's own message as its words.
+// a Mark Line named by the step that failed, Git's own message as its words;
+// on a full disk it is named by the disk, and only Git's lines follow.
 function CreationLine({ creation }: { creation: TaskCreation }) {
   const id = useId();
   const stage = creation.progress?.stage ?? "prepare";
   if (creation.state === "failed") {
-    const said = creation.git_error ?? creation.error ?? "";
+    const full = creation.git_failure === "disk_full";
+    const said = creation.git_error ?? (full ? "" : creation.error ?? "");
     return (
-      <MarkLine title={STAGES[stage][1]} text={said}>
+      <MarkLine title={full ? "Disk is full" : STAGES[stage][1]} text={said}>
         {said ? <CopyButton text={() => said} tip="Copy error" /> : null}
       </MarkLine>
     );
