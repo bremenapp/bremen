@@ -684,7 +684,7 @@ impl ClaudeAttempt {
             let attempt = store.attempt(self.state.attempt_id)?;
             // A waiting message stops the Lead at its next call. A role call
             // or a direct turn keeps its tools: the message waits for it.
-            let lead = attempt.parent_attempt.is_none() && attempt.question_for.is_none();
+            let lead = attempt.is_lead();
             let allow = tool.parent.is_none()
                 && attempt.stop_requested.is_none()
                 && (!lead || store.pending_messages(attempt.task_id)? == 0);

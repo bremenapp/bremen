@@ -326,6 +326,11 @@ pub trait Host {
     fn approval_resolved(&mut self, _request: &crate::providers::NativeApproval) -> Result<()> {
         Ok(())
     }
+    /// Retire a request whose session ended before anyone answered it, so the
+    /// host can tell a later answer that it went nowhere.
+    fn approval_retired(&mut self, request: &crate::providers::NativeApproval) -> Result<()> {
+        self.approval_resolved(request)
+    }
     /// Fresh evidence for detached/remote writers beyond provider terminal
     /// cleanup, asked for historical tasks or uncertain observations at handoff.
     /// `tools` covers every unconfirmed turn of
@@ -718,7 +723,7 @@ impl<H: Host> Runner<'_, H> {
     fn begin(&mut self, store: &mut Store, flow: &mut Workflow, live: &mut Live) -> Result<()> {
         let attempt = &live.attempt;
         let session = &mut live.session;
-        let lead = attempt.parent_attempt.is_none() && attempt.question_for.is_none();
+        let lead = attempt.is_lead();
         let (prompt, messages) =
             prompt::build(store, flow, &live.request, lead, session.resumed())?;
         let id = attempt.id;
@@ -821,10 +826,7 @@ impl<H: Host> Runner<'_, H> {
         }
         let superseded = if store.attempt(id)?.stop_requested.is_some() {
             Some("The user stopped this run. Do not continue or finish it.")
-        } else if live.attempt.parent_attempt.is_none()
-            && live.attempt.question_for.is_none()
-            && store.pending_messages(live.attempt.task_id)? != 0
-        {
+        } else if live.attempt.is_lead() && store.pending_messages(live.attempt.task_id)? != 0 {
             // The pool decides a finish; any other call waits for the message.
             (call.name != crate::role_tools::FINISH).then_some(QUEUED_INPUT)
         } else {
@@ -887,7 +889,7 @@ impl<H: Host> Runner<'_, H> {
             entry.detail = flow.question_detail();
             store.observe_timeline(flow.task_id, entry)?;
         }
-        if attempt.parent_attempt.is_none() && attempt.question_for.is_none() {
+        if attempt.is_lead() {
             crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
             crate::git_protection::refresh_push(store, flow)?;
         }

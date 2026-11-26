@@ -3,9 +3,29 @@
 //! through normal admission on the same account and model. It continues only when
 //! input delivery is certain and nothing else holds the task; Stop, quit or a
 //! signed-out account ends the wait. A restart never restores this worker.
+//! When the account answers but the CLI has failed again after every resume
+//! since the Lead last completed a turn, it stops instead, so a crashing CLI
+//! does not spend a turn of usage forever.
 use super::{flow, Arc, Context, Path, Result, RuntimeSettings, Shared, Store, TaskState};
 use crate::LeadStopReason;
 use std::time::Duration;
+
+/// Product decision: three automatic resumes in a row without a completed Lead
+/// turn, then the task stops for Try again. A failed metadata read is not a
+/// resume, so an outage never reaches the cap. The count lives in the worker,
+/// so Try again or a message to the stopped task, which start a new worker,
+/// count from zero. A restart never resumes automatically, so the count need
+/// not be saved.
+const MAX_RESUMES: u32 = 3;
+
+/// What the worker does after `wait`.
+pub(super) enum Retry {
+    /// Run again from this workflow revision.
+    Resume(i64),
+    Stop,
+    /// The CLI kept failing, for this reason, while the account answered.
+    GaveUp(LeadStopReason),
+}
 
 /// The first wait before account metadata is read again. Each failed read
 /// doubles the wait, up to `MAX_RETRY_DELAY`.
@@ -65,11 +85,12 @@ pub(super) fn wait(
     config: &Arc<RuntimeSettings>,
     shared: Arc<Shared>,
     retry_delay: &mut Duration,
-) -> Result<Option<i64>> {
+    resumes: &mut u32,
+) -> Result<Retry> {
     let mut store = Store::open(path)?;
     if !eligible(&store, task_id)? {
         *retry_delay = FIRST_RETRY_DELAY;
-        return Ok(None);
+        return Ok(Retry::Stop);
     }
     store.connections = config.connections.clone();
     store.metadata_policy = config.metadata_policy.clone();
@@ -84,7 +105,7 @@ pub(super) fn wait(
         {
             let mut state = shared.lock();
             if state.closed || state.cancelling {
-                return Ok(None);
+                return Ok(Retry::Stop);
             }
             state.retrying_connection = true;
             state.connection_retry_at_ms =
@@ -98,14 +119,14 @@ pub(super) fn wait(
                 .0;
         }
         if cancelled(&shared) || !eligible(&store, task_id)? {
-            return Ok(None);
+            return Ok(Retry::Stop);
         }
         let saved = store
             .workflow(task_id)?
             .context("The execution record is missing")?;
         let model = match &saved.action {
             flow::Action::Model { request } => &request.model,
-            _ => return Ok(None),
+            _ => return Ok(Retry::Stop),
         };
         let client = config
             .connections
@@ -126,20 +147,27 @@ pub(super) fn wait(
         match client.probe_connection(&mut store, &workspace) {
             Ok(()) => {
                 if cancelled(&shared) || !eligible(&store, task_id)? {
-                    return Ok(None);
+                    return Ok(Retry::Stop);
                 }
+                if *resumes >= MAX_RESUMES {
+                    // The account answers, so the CLI, not the network, keeps
+                    // failing. `Other` is not retried automatically.
+                    store.record_lead_error(task_id, &LeadStopReason::Other.into())?;
+                    return Ok(Retry::GaveUp(reason));
+                }
+                *resumes += 1;
                 let revision = store
                     .workflow(task_id)?
                     .context("The execution record is missing")?
                     .revision;
                 drop(retry_state);
-                return Ok(Some(revision));
+                return Ok(Retry::Resume(revision));
             }
             Err(error) => {
                 store.record_lead_error(task_id, &error)?;
                 reason = LeadStopReason::from_error(&error);
                 if !LeadStopReason::retryable_error(&error) || !reason.waits_for_retry() {
-                    return Ok(None);
+                    return Ok(Retry::Stop);
                 }
             }
         }
