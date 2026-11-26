@@ -259,3 +259,15 @@ test("a fold opened from outside its row gives the row a new set, so the row red
   assert.ok(thread.opened_("review").has("loop"));
   assert.equal(thread.open("review", "loop"), false, "already open");
 });
+
+test("dropping old items forgets what the store kept about them, except open folds", () => {
+  const store = new ThreadStore();
+  store.apply(batch([1, 2, 3, 4, 5].map((n) => userItem(`i${n}`, n, `${n}`)), { head_revision: 5, total: 5, has_earlier: false }), "open");
+  store.opened_("i1").add("fold");
+  store.opened_("i2");
+  assert.equal(store.keepLatest(2), true);
+  const inner = store as unknown as { seen: Set<string>; states: Map<string, Set<string>> };
+  assert.deepEqual([...inner.seen].sort(), ["i4", "i5"]);
+  assert.equal(inner.states.has("i1"), true);
+  assert.equal(inner.states.has("i2"), false);
+});

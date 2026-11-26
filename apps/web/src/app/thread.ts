@@ -148,10 +148,16 @@ export class ThreadStore {
   }
 
   // Keeps only the latest `count` items, as a newly opened task has; the rest
-  // come back a page at a time. Folds the reader opened stay with their IDs.
+  // come back a page at a time, read as a page, so they don't arrive as new.
+  // Folds the reader opened stay with their IDs; the rest of what the store
+  // remembers about the dropped items goes with them.
   keepLatest(count: number): boolean {
     if (this.hasLater || this.order.length <= count) return false;
-    for (const id of this.order.splice(0, this.order.length - count)) this.entries.delete(id);
+    for (const id of this.order.splice(0, this.order.length - count)) {
+      this.entries.delete(id);
+      this.seen.delete(id);
+      if (this.states.get(id)?.size === 0) this.states.delete(id);
+    }
     this.hasEarlier = true;
     this.show();
     return true;
