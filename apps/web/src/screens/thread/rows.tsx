@@ -373,7 +373,7 @@ export function attachedMessage(text: string): { body: string; files: { name: st
 }
 
 // Product decision: a sent message folds after 8 lines so a long paste doesn't
-// push the thread away; Show more opens it in place.
+// push the thread away; the chevron opens it in place.
 const FOLD_LINES = 8;
 export function UserBubble({ text, delivery, flight }: { text: string; delivery: string | null; flight: boolean }) {
   const message = attachedMessage(text);
