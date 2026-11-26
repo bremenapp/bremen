@@ -369,7 +369,7 @@ function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIden
   const places = (): ChoiceSection[] => [
     { choices: [{ id: "here", title: "No folder", pick: () => task.promoteChat() }] },
     {
-      choices: (app.home?.projects ?? []).map((path) => folderChoice(path, model.projectName(path), model.folderMissing(path, app), () => task.promoteChat(path))),
+      choices: (app.home?.projects ?? []).map((path) => folderChoice(path, model.projectName(path), model.folderMissing(path, app), () => task.promoteChat(path), () => void model.locateProject(path))),
     },
     {
       choices: [{

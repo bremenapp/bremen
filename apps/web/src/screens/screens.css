@@ -636,6 +636,7 @@
 .new-task-card .message-row { gap: 14px; }
 .new-task-where { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .folder-choice { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--quiet); white-space: nowrap; }
+.folder-choice.missing .glyph { color: var(--red); }
 .branch-choice { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fog); white-space: nowrap; }
 .creation { min-height: 44px; padding: 0 14px; display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .creation-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

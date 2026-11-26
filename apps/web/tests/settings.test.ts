@@ -461,3 +461,22 @@ test("a folder New task only took from the default follows Locate without becomi
   await waitFor(() => model.store.state.project === "/other", "a later default");
 });
 
+
+test("a default folder that is gone is not read, and a read that failed before Home knew it leaves no error", async () => {
+  const defaults = { who: { kind: "auto" }, project: "/gone" };
+  // Known gone: nothing to read.
+  const known = quiet(setup());
+  const first = await opened(known, home({ projects: ["/gone"], folder_missing: ["/gone"], new_task_defaults: defaults }));
+  await waitFor(() => first.store.state.project === "/gone", "the default folder");
+  assert.equal(known.count("project_info"), 0);
+  await first.shutdown();
+  // Found gone only after its read failed: the next Home takes the error back.
+  const late = quiet(setup());
+  const model = await opened(late, home({ projects: ["/gone"], new_task_defaults: defaults }));
+  await waitFor(() => late.count("project_info") === 1, "the folder read");
+  await late.fail("project_info", "No such file or directory (os error 2)");
+  await waitFor(() => model.store.state.error !== null, "the read's error");
+  late.auto.home = () => home({ projects: ["/gone"], folder_missing: ["/gone"], new_task_defaults: defaults });
+  model.refreshHome();
+  await waitFor(() => model.store.state.error === null, "the error taken back");
+});

@@ -278,6 +278,9 @@ export class AppModel {
   // Set once the user picks a folder or No folder, or who runs the task. Until
   // then Home's last choice is used, and each choice is kept apart from the other.
   private projectChosen = false;
+  // The error a failed folder read left, so a Home that finds the folder
+  // gone can take it back: the folder chip says so instead.
+  private projectReadFailed: { path: string; error: string | null } | null = null;
   private whoChosen = false;
   // stay: the task was asked for from the floating composer, so the task on screen stays.
   private creationDone: { request: string | null; done: () => void; stay: boolean } | null = null;
@@ -620,6 +623,11 @@ export class AppModel {
       const project = home.new_task_defaults?.project ?? this.s.project;
       if (project !== this.s.project || (project !== "" && this.s.projectInfo === null)) this.selectProject(project, false);
     }
+    const failed = this.projectReadFailed;
+    if (failed && failed.path === this.s.project && this.folderMissing(failed.path) && this.s.error === failed.error) {
+      this.projectReadFailed = null;
+      this.dismissError();
+    }
     for (const pane of this.s.panes) pane.homeChanged();
     // The Dock badge and the menu bar item count tasks waiting for the user;
     // running work keeps the Mac awake and shows in the menu bar item.
@@ -741,7 +749,8 @@ export class AppModel {
   selectProject(path: string, chosen = true): void {
     if (chosen) this.projectChosen = true;
     this.set({ project: path, projectInfo: null, ...(this.s.project !== path ? { base: "" } : {}) });
-    if (!this.s.opened || this.s.closing || path === "") return;
+    // A folder that is gone has nothing to read; the folder chip says so.
+    if (!this.s.opened || this.s.closing || path === "" || this.folderMissing(path)) return;
     call(requests.projectInfo(path)).then(
       (info) => {
         if (this.s.project !== path) return;
@@ -752,6 +761,7 @@ export class AppModel {
       (error) => {
         if (this.s.project !== path) return;
         this.failed(error);
+        this.projectReadFailed = { path, error: this.s.error };
         // Ask again once the user has answered macOS.
         if (error instanceof NativeFailure && error.detail.folderAccess === "pending") {
           setTimeout(() => { if (this.s.project === path && !this.s.projectInfo) this.selectProject(path); }, 2000);
