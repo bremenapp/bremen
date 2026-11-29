@@ -2068,12 +2068,12 @@ fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()
                 Ok(store.pending_messages(task_id)? == 0)
             })?;
             let read = sent.elapsed();
-            // Each later change lands early in a full second's sleep, after
-            // the timeline flush that ends the sleep before it, so a sleep the
-            // change does not end shows.
             until("The Lead did not end its turn", &mut || {
                 lead_waits(&mut store, 2)
             })?;
+            // Each later change lands early in a full second's sleep, after
+            // the timeline flush that ends the sleep before it, so a sleep the
+            // change does not end shows.
             let mut timed =
                 |what: &str, id: i64, act: &mut dyn FnMut(&mut app_core::Store) -> Result<()>| {
                     std::thread::sleep(Duration::from_millis(300));
