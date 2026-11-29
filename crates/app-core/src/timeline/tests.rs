@@ -387,6 +387,26 @@ fn role_call_label_uses_the_tasks_saved_role_name() {
         matches!(&call.payload, Some(TimelinePayload::RoleCall { role, instructions, .. })
         if role == "Custom reviewer" && instructions == "Inspect the changes")
     );
+    // The instructions are saved once, in the payload.
+    assert!(call.detail.is_empty() && !call.truncated);
+    // Long instructions are clipped like the entry's text.
+    let long = crate::orchestration::ModelRequest {
+        instructions: "Inspect every file. ".repeat(1000),
+        ..request
+    };
+    store
+        .capture_activity(&crate::orchestration::Activity::RoleCall {
+            parent: &attempt,
+            request: &long,
+        })
+        .unwrap();
+    let page = store.timeline(task.id, None, 100).unwrap();
+    let call = page.entries.last().unwrap();
+    assert!(call.truncated && call.detail.is_empty());
+    assert!(
+        matches!(&call.payload, Some(TimelinePayload::RoleCall { instructions, .. })
+        if instructions.len() == TEXT_LIMIT && long.instructions.starts_with(instructions.as_str()))
+    );
 }
 #[cfg(target_os = "macos")]
 #[test]

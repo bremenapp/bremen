@@ -387,8 +387,8 @@ impl Store {
             Activity::RoleCall { parent, request } => {
                 let crew = self.task_crew_revision(parent.task_id)?;
                 let name = &crew.config.role(&request.role)?.name;
+                // The instructions travel once, in the payload the thread shows.
                 let mut e = super::entry(TimelineKind::Handoff, name.into());
-                e.detail = request.instructions.clone();
                 e.source = Some(super::source(&self.db, parent.id)?);
                 e.payload = Some(TimelinePayload::RoleCall {
                     role: name.clone(),
