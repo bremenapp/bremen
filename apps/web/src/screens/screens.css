@@ -334,9 +334,12 @@
 .relay-role { font-weight: 500; }
 .relay-question { color: var(--fog); white-space: pre-wrap; }
 .relay-time { flex: none; font: 12px/21px var(--mono); color: var(--fog); font-variant-numeric: tabular-nums; }
+/* The copy button takes the time's corner while it shows. */
+.relay.copy-host .relay-time { transition: opacity var(--quick); }
+.relay.copy-host:is(:hover, :focus-within) .relay-time { opacity: 0; }
 .relay-body > :first-child { margin-top: 2px; }
-/* Product decision: a running call shows its latest step and a still clock as
-   one quiet 12pt line. */
+/* Product decision: a running call shows its latest step and a clock counting
+   up, without motion, as one quiet 12pt line. */
 .relay-live { height: 20px; display: flex; align-items: center; gap: 8px; }
 .relay-doing { font-size: 12px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .elapsed { font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }

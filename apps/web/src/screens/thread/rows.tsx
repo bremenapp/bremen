@@ -154,7 +154,7 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
 // Work the Lead handed to a role: back-to-back calls share one card, a row
 // each, at the column's full width. The role's bare mark and name run into
 // what it was asked, wrapping rather than cut; a finished call ends in how long
-// it took. Below come what it is doing with a still clock, its report quietly,
+// it took. Below come what it is doing with a clock counting up, its report quietly,
 // or Failed with the CLI's words. The name opens the role's conversation.
 // A call whose file changes a rewind took back steps back and says so.
 // Product decision: the request shows its first line, up to three lines wrapped;
@@ -281,7 +281,7 @@ export function QueuedView({ call }: { call: QueuedRoleData }) {
   const name = call.role?.name ?? "Role";
   const first = firstLine(call.instructions);
   return (
-    <div class="relay queued" title="Starts after the current file changes">
+    <div class="relay queued" data-tip="Starts after the current file changes">
       <div class="relay-head">
         <span class="relay-tile"><RoleTile symbol={call.role?.symbol ?? "sparkles"} size={14} bare /></span>
         <div class="relay-ask">
