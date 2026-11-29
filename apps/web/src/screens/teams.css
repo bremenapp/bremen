@@ -10,15 +10,15 @@
   border-right: 1px solid var(--rule);
 }
 .teams-rows { display: flex; flex-direction: column; align-items: stretch; }
-.teams-row { height: 28px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border-radius: var(--radius-s); font-size: 13px; }
+.teams-row { height: 28px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border-radius: var(--radius-s); font-size: 14px; }
 .teams-row.on { background-color: var(--sheet-selection); font-weight: 500; }
 .teams-row-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.teams-add { align-self: flex-start; margin: 12px 10px 0; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fog); }
+.teams-add { align-self: flex-start; margin: 12px 10px 0; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--fog); }
 .team-add-label { display: inline-flex; align-items: center; gap: 8px; }
 .team-page { max-width: 816px; padding: 34px 48px 32px; }
 .team-head { display: flex; align-items: baseline; margin-bottom: 29px; }
 .team-page.with-record .team-head { margin-bottom: 6px; }
-.team-record { margin-bottom: 23px; font-size: 13px; color: var(--quiet); }
+.team-record { margin-bottom: 23px; font-size: 14px; color: var(--quiet); }
 /* Product decision: rules, not boxes, part the roles of a team: one under the
    column names and one under each role. Rows start at the team name's left
    edge, and Model starts at the model name, past its 6pt provider dot and 7pt
@@ -31,7 +31,7 @@
 .team-role { height: 58px; display: flex; align-items: center; }
 .team-role-open { flex: 1; min-width: 0; height: 100%; margin-right: 10px; display: flex; align-items: center; text-align: left; }
 .team-role-open > .role-tile { margin-right: 30px; }
-.team-role-name { min-width: 0; font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.team-role-name { min-width: 0; font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The team's own values: a pencil after the name. */
 .team-role-own { margin-left: 8px; display: inline-flex; color: var(--fog); }
 .team-role-edit { padding: 0 0 18px 58px; }
@@ -60,7 +60,7 @@
 /* Product decision: rules, not a box, part a role's own settings: one above
    them and one under each field. Labels start at the role tile's left edge. */
 .role-fields { margin-top: 30px; border-top: 1px solid var(--rule); }
-.role-label { width: 144px; flex: none; font-size: 13px; color: var(--quiet); }
+.role-label { width: 144px; flex: none; font-size: 14px; color: var(--quiet); }
 .role-field.top .role-label { padding-top: 13px; line-height: 1.6; }
 .role-instructions {
   flex: 1;
@@ -71,16 +71,16 @@
   border-radius: var(--radius-s);
   background: var(--card);
   color: var(--ink);
-  font: 13px/1.6 var(--text);
+  font: 14px/1.6 var(--text);
   outline: none;
 }
 .role-error { margin-top: 14px; }
 
 /* ---- Record: what a role or team has done, counted from saved calls. ---- */
 .role-record { margin-top: 28px; }
-.role-record-summary { font-size: 13px; }
+.role-record-summary { font-size: 14px; }
 .role-record-models { margin-top: 16px; }
-.role-record-model { display: flex; align-items: center; gap: 16px; height: 36px; border-top: 1px solid var(--rule); font-size: 13px; }
+.role-record-model { display: flex; align-items: center; gap: 16px; height: 36px; border-top: 1px solid var(--rule); font-size: 14px; }
 .role-record-model > span:not(.spacer):not(.model-name) { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--quiet); }
 .role-record-model > span.red:not(.spacer) { color: var(--red); }
 
@@ -103,7 +103,7 @@
 .week-grass i { height: 18px; border-radius: 2px; }
 .team-page.with-record .team-model-column { width: 180px; }
 .team-weeks-column { width: 300px; flex: none; display: flex; justify-content: flex-end; }
-.team-calls-column { width: 52px; flex: none; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; }
+.team-calls-column { width: 52px; flex: none; text-align: right; font-size: 14px; font-variant-numeric: tabular-nums; }
 .team-columns .team-weeks-column, .team-columns .team-calls-column { font-size: 12px; white-space: nowrap; }
 
 /* Product decision: the page beside the list follows the window. Under 820pt
