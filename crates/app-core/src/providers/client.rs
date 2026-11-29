@@ -888,7 +888,8 @@ impl NativeSession {
         self.ledger().turn_status == Some(TurnStatus::Running)
     }
     /// Wait until the CLI writes, `wake` becomes readable, or `timeout`
-    /// passes. The next `poll` reads what arrived.
+    /// passes, or return at once when an event is already read. The next
+    /// `poll` reads what arrived.
     pub fn wait_output(&self, wake: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> Result<()> {
         match self {
             Self::Codex(s, _) => s.wait_output(wake, timeout),

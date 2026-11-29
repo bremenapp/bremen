@@ -1916,6 +1916,80 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
     Ok(())
 }
 
+/// While one role's turn waits and nothing else runs, the worker sleeps
+/// between checks. A message the user sends or a Stop still reaches it at once
+/// rather than when the sleep ends a second later.
+#[test]
+fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
+    use std::time::{Duration, Instant};
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{"calls":[call(&p, "implementation", "work")],"text":"Role is on it"},
+                    {"text":"Noted the prices"},
+                    {"text":"The role was stopped"}],
+                "implementation":[{"sleep":true,"text":"unreachable"}]
+            }),
+        )?;
+        let peer = p.root.path().join(which.name());
+        let (db, task_id) = (p.db.clone(), p.task.id);
+        let user = std::thread::spawn(move || -> Result<(Duration, Duration)> {
+            let mut store = app_core::Store::open(&db)?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let until = |what: &str, done: &mut dyn FnMut() -> Result<bool>| -> Result<()> {
+                while !done()? {
+                    ensure!(Instant::now() < deadline, "{what}");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(())
+            };
+            until("The role did not start waiting", &mut || {
+                Ok(peer.join("sleeping").exists())
+            })?;
+            // Past the first sleep, so each change lands while the worker sleeps.
+            std::thread::sleep(Duration::from_millis(1300));
+            let role = store.running_roles(task_id)?[0].attempt_id;
+            let sent = Instant::now();
+            ensure!(store.send_message(task_id, "quiet-role", "Also mention the prices")?);
+            until("The message was not read", &mut || {
+                Ok(store.pending_messages(task_id)? == 0)
+            })?;
+            let read = sent.elapsed();
+            // The Lead's turn for the message ends; the role waits alone again.
+            until("The Lead did not end its turn", &mut || {
+                Ok(store.running_roles(task_id)?.len() == 1
+                    && store.report(task_id)?.attempts.iter().all(|a| {
+                        a.attempt.parent_attempt.is_some() || a.attempt.ended_ms.is_some()
+                    }))
+            })?;
+            std::thread::sleep(Duration::from_millis(1300));
+            let stopped = Instant::now();
+            store.stop_role(task_id, role)?;
+            until("Stop did not reach the role", &mut || {
+                Ok(store.attempt(role)?.ended_ms.is_some())
+            })?;
+            Ok((read, stopped.elapsed()))
+        });
+        let status = models.advance(&mut p, &mut Host::new());
+        let (read, stopped) = user.join().unwrap()?;
+        status?;
+        eprintln!("{which:?}: message read in {read:?}, role stopped in {stopped:?}");
+        // The worker sleeps a second at most; a change ends that sleep.
+        assert!(read < Duration::from_millis(300), "{which:?}: {read:?}");
+        assert!(
+            stopped < Duration::from_millis(600),
+            "{which:?}: {stopped:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn stopping_claude_before_input_needs_no_recovery_or_error() -> Result<()> {
     use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};

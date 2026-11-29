@@ -4,7 +4,7 @@
 //! finished report in its input as data. An execution whose step fails ends
 //! alone, with its cleanup confirmed; the failure is reported once nothing runs.
 //! The worker checks every `POLL`, except that it sleeps while the only
-//! execution waits for the user's approval.
+//! execution's turn is quiet.
 use super::workflow::{
     failed, pause_for_user, role_request, Live, Polled, RunResult, Runner, POLL,
 };
@@ -20,10 +20,10 @@ use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Product decision: while the only execution waits for the user's approval,
-/// checks that fall due by time alone, such as a Claude usage refresh, run at
-/// most this late. Answers, stops, messages and CLI output wake the worker at
-/// once.
+/// Product decision: while the only execution's turn is quiet, including while
+/// it waits for the user's approval, checks that fall due by time alone, such
+/// as a Claude usage refresh or a retry after an overload, run at most this
+/// late. Answers, stops, messages and CLI output wake the worker at once.
 const PARKED: Duration = Duration::from_secs(1);
 
 /// A work call waiting for the running writer to finish.
@@ -50,8 +50,8 @@ pub(super) struct Pool<'a, H> {
     /// A step of the pool's own bookkeeping failed while executions ran. No
     /// queued call starts after that: its save would fail the same way.
     stalled: bool,
-    /// Without it the worker checks every `POLL`, as it does while anything
-    /// but an approval wait runs.
+    /// Without it the worker checks every `POLL`, as it does while more than
+    /// one execution runs.
     wake: Option<Wake>,
 }
 
@@ -406,8 +406,8 @@ impl<'a, H: Host> Pool<'a, H> {
             .map(|live| super::ActiveStep::Model(live.id()));
     }
 
-    /// While the only execution waits for the user's approval, sleep until
-    /// the CLI writes, a change can concern the task, or `PARKED` passes.
+    /// While the only execution's turn is quiet, sleep until the CLI writes,
+    /// a change can concern the task, or `PARKED` passes.
     /// Returns whether it slept, so the poll that follows need not wait.
     fn park(&self, store: &mut Store) -> bool {
         let (Some(wake), (Some(live), []) | (None, [live])) =
@@ -415,11 +415,15 @@ impl<'a, H: Host> Pool<'a, H> {
         else {
             return false;
         };
-        // Entries held for the next flush would otherwise wait out the sleep.
-        if live.stopping || !live.session.waiting_for_user() || store.flush_timeline().is_err() {
+        if live.stopping || !live.session.quiet() || store.flush_timeline_due().is_err() {
             return false;
         }
-        let slept = live.session.wait_output(wake.queue.as_fd(), PARKED);
+        // Text held for the next flush wakes the sleep when it falls due, so
+        // streamed text keeps its batching and is not held for `PARKED`.
+        let timeout = store
+            .timeline_due_in()
+            .map_or(PARKED, |due| due.min(PARKED));
+        let slept = live.session.wait_output(wake.queue.as_fd(), timeout);
         // Take the trigger after the sleep and before the checks, so the next
         // sleep ends only on a change those checks have not seen.
         let _ = wake.queue.wait(Some(Duration::ZERO));

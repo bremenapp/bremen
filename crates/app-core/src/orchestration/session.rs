@@ -27,14 +27,13 @@ impl Session {
     pub fn awaiting_approval(&self) -> bool {
         self.answer.is_some() || (self.run.running() && self.run.pending_approval_count() != 0)
     }
-    /// The CLI sent everything before an approval the user has not answered,
-    /// and nothing else is under way: only an answer, a stop, a message or
-    /// the CLI itself can move the turn on.
-    pub fn waiting_for_user(&self) -> bool {
+    /// The CLI's turn runs and nothing it sent is left to handle: only the
+    /// CLI, a stop, a message or an answer to a shown approval can move the
+    /// turn on.
+    pub fn quiet(&self) -> bool {
         self.answer.is_none()
             && self.role_calls_ready
             && self.run.running()
-            && self.run.pending_approval_count() != 0
             && self.pending_terminal.is_none()
             && !self.waiting_for_message_boundary
             && !self.handoff_requested
