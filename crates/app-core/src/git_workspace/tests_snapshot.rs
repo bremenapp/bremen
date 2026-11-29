@@ -736,12 +736,13 @@ fn archive_and_trash_keep_refs_delete_and_empty_trash_remove_only_their_tasks() 
         finish(&mut p, &a);
     }
     let before = refs(&p);
+    // A call that changes nothing ends on its start snapshot's ref.
     assert_eq!(
         before
             .split(|c| *c == b'\n')
             .filter(|s| !s.is_empty())
             .count(),
-        4
+        2
     );
     p.store.set_task_archived(first.id, true).unwrap();
     assert_eq!(refs(&p), before);
@@ -750,7 +751,7 @@ fn archive_and_trash_keep_refs_delete_and_empty_trash_remove_only_their_tasks() 
     p.store.expire_trashed(Some(first.id)).unwrap();
     assert!(p.store.purge_expired_tasks().unwrap().is_empty());
     let remaining = String::from_utf8(refs(&p)).unwrap();
-    assert_eq!(remaining.lines().count(), 2);
+    assert_eq!(remaining.lines().count(), 1);
     assert!(remaining
         .lines()
         .all(|r| r.split('/').nth(3) == Some(&second.id.to_string())));
@@ -1508,4 +1509,74 @@ fn a_lock_file_left_on_the_kept_index_fails_one_capture_only() {
     fs::write(task.workspace.join("second.txt"), "second\n").unwrap();
     finish(&mut p, &second);
     assert_eq!(changed(&p, &task, second.id), ["second.txt"]);
+}
+
+#[test]
+fn a_snapshot_that_repeats_the_task_tree_and_head_reuses_its_commit_and_ref() {
+    let mut p = Project::new();
+    let task = p.create();
+    let count = |p: &Project| String::from_utf8(refs(p)).unwrap().lines().count();
+    let a = start(&mut p, &task, true);
+    fs::write(task.workspace.join("first.txt"), "first\n").unwrap();
+    finish(&mut p, &a);
+    assert_eq!(count(&p), 2);
+    let b = start(&mut p, &task, true);
+    let first = p.store.attempt_snapshots(task.id, a.id).unwrap();
+    let second = p.store.attempt_snapshots(task.id, b.id).unwrap();
+    assert_eq!(
+        commit(second.start.as_ref().unwrap()),
+        commit(first.end.as_ref().unwrap())
+    );
+    assert_eq!(count(&p), 2);
+    fs::write(task.workspace.join("second.txt"), "second\n").unwrap();
+    finish(&mut p, &b);
+    assert_eq!(count(&p), 3);
+    assert_eq!(changed(&p, &task, a.id), ["first.txt"]);
+    assert_eq!(changed(&p, &task, b.id), ["second.txt"]);
+
+    // The backup repeats the last end, and undo restores from it.
+    let restored = p
+        .store
+        .restore_attempt(task.id, b.id, checkpoint(&p, &task))
+        .unwrap();
+    assert_eq!(count(&p), 3);
+    assert!(task.workspace.join("first.txt").exists());
+    assert!(!task.workspace.join("second.txt").exists());
+    p.store
+        .undo_workspace_restore(task.id, restored.id, restored.id)
+        .unwrap();
+    assert!(task.workspace.join("second.txt").exists());
+    let restored = p
+        .store
+        .restore_attempt(task.id, a.id, checkpoint(&p, &task))
+        .unwrap();
+    assert!(!task.workspace.join("first.txt").exists());
+    assert!(!task.workspace.join("second.txt").exists());
+    p.store
+        .undo_workspace_restore(task.id, restored.id, restored.id)
+        .unwrap();
+    assert!(task.workspace.join("first.txt").exists());
+    assert!(task.workspace.join("second.txt").exists());
+    // Each backup repeated the files the second call ended with.
+    assert_eq!(count(&p), 3);
+
+    // The same files under a new HEAD are a new snapshot.
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let c = start(&mut p, &task, true);
+    git(&p, &task, &["add", "."]);
+    git(&p, &task, &["commit", "-m", "call commit"]);
+    finish(&mut p, &c);
+    let third = p.store.attempt_snapshots(task.id, c.id).unwrap();
+    let (start, end) = (third.start.unwrap(), third.end.unwrap());
+    assert_ne!(commit(&start), commit(&end));
+    assert_eq!(
+        tree_id(&p, &task, commit(&start)),
+        tree_id(&p, &task, commit(&end))
+    );
+    assert_eq!(
+        git(&p, &task, &["rev-parse", &format!("{}^", commit(&end))]),
+        git(&p, &task, &["rev-parse", "HEAD"])
+    );
 }
