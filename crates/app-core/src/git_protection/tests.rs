@@ -444,7 +444,9 @@ fn a_hook_child_holding_git_errors_does_not_hold_the_push() -> Result<()> {
     let f = Fixture::try_new(true, true)?;
     let worktree = f.store.git_workspace(f.task)?.unwrap().worktree.unwrap();
     let hook = f.source.join(".git/hooks/pre-push");
-    fs::write(&hook, "#!/bin/sh\n(sleep 10) &\n")?;
+    // The child outlives the push by far more than a loaded Mac needs to
+    // run it, so the bound below separates waiting from not waiting.
+    fs::write(&hook, "#!/bin/sh\n(sleep 60) &\n")?;
     let receive = f.workspace.join("remote.git/hooks/pre-receive");
     fs::write(&receive, "#!/bin/sh\necho protected branch >&2\nexit 1\n")?;
     for path in [&hook, &receive] {
@@ -464,7 +466,7 @@ fn a_hook_child_holding_git_errors_does_not_hold_the_push() -> Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(errors.reopen()?)
         .status()?;
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
     assert_eq!(status.code(), Some(1));
     assert!(fs::read_to_string(errors.path())?.contains("remote: protected branch"));
     let result = push_result::read(&worktree.git_directory.join(push_result::RECORD))?;
