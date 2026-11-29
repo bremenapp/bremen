@@ -474,9 +474,25 @@ pub fn status(window: &WebviewWindow, text: String) {
     let _ = window.run_on_main_thread(move || subtitle(&shown, &text));
 }
 
-pub fn downloaded(window: &WebviewWindow, path: &Path) {
+pub fn downloaded(label: &str, path: &Path) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    subtitle(window, &format!("Downloaded {name} to Bremen's downloads"));
+    say(label, &format!("Downloaded {name} to Bremen's downloads"));
+}
+
+pub fn download_failed(label: &str, path: Option<&Path>) {
+    let name = path
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    say(label, &failed_download_text(&name));
+}
+
+fn failed_download_text(name: &str) -> String {
+    if name.is_empty() {
+        "Couldn't finish the download".into()
+    } else {
+        format!("Couldn't download {name}")
+    }
 }
 
 /// Asks, then closes the window and removes the project's logins, cookies and
@@ -522,7 +538,7 @@ fn clear(label: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::address;
+    use super::{address, failed_download_text};
 
     #[test]
     fn typed_hosts_get_a_scheme() {
@@ -531,5 +547,14 @@ mod tests {
         assert_eq!(address("example.com"), "https://example.com");
         assert_eq!(address(" https://a.test "), "https://a.test");
         assert_eq!(address("file:///etc"), "file:///etc");
+    }
+
+    #[test]
+    fn a_failed_download_names_the_file_when_it_can() {
+        assert_eq!(
+            failed_download_text("report.pdf"),
+            "Couldn't download report.pdf"
+        );
+        assert_eq!(failed_download_text(""), "Couldn't finish the download");
     }
 }
