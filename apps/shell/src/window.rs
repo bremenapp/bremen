@@ -1,5 +1,6 @@
 //! The app's life: the one window, its events, and quitting. On exit the
-//! browser driver closes before the core stops.
+//! browser driver closes before the core stops. A window whose web content
+//! process macOS ended reloads its page.
 use crate::{attachments, browser, commands, link, menu, native, preview, signals, tray};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,6 +39,7 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol(preview::SCHEME, preview::serve)
         .menu(menu::build)
         .on_menu_event(menu::handle)
+        .on_web_content_process_terminate(web_content_ended)
         .setup(|app| {
             let _ = APP.set(app.handle().clone());
             create(app.handle())?;
@@ -172,16 +174,34 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
+/// macOS ended a window's web content process, under memory pressure or in a
+/// crash, and the window went blank. A reload draws it again: the main page
+/// opens the host it already has, and a browser window loads its page again.
+fn web_content_ended(webview: &tauri::Webview) {
+    let main = webview.label() == MAIN;
+    let window = if main { "main" } else { "browser" };
+    app_desktop::diagnostic!("shell", "{window} window web content ended; reloading");
+    if let (true, Some(window)) = (main, webview.app_handle().get_webview_window(MAIN)) {
+        // The new page starts with one pane and listens again from `ready`.
+        let _ = commands::set_split(window, false);
+        if let Ok(mut page) = PAGE.lock() {
+            *page = Page::Loading(None);
+        }
+    }
+    let _ = webview.reload();
+}
+
+static LAST_VISIBILITY: Mutex<Option<(bool, bool)>> = Mutex::new(None);
+
 // Tells the page only when whether the window is open, or whether the app is
 // active in it, changed; a live resize sends many window events. A minimized
 // window stays open, so its task stays attached, but is not active.
 fn visibility(window: &WebviewWindow, focused: bool) {
-    static LAST: Mutex<Option<(bool, bool)>> = Mutex::new(None);
     // AppKit counts a minimized window as not visible.
     let minimized = window.is_minimized().unwrap_or(false);
     let visible = minimized || window.is_visible().unwrap_or(false);
     let active = focused && visible && !minimized;
-    if let Ok(mut last) = LAST.lock() {
+    if let Ok(mut last) = LAST_VISIBILITY.lock() {
         if *last == Some((visible, active)) {
             return;
         }
@@ -232,6 +252,16 @@ pub fn page_ready(app: &AppHandle) -> Option<i64> {
                 Page::Ready => None,
             },
         );
+    // A page macOS reloaded starts out visible; tell it whether the window
+    // is. The first page learns it as the window shows.
+    if SHOWN.load(Ordering::Relaxed) {
+        if let Ok(mut last) = LAST_VISIBILITY.lock() {
+            *last = None;
+        }
+        if let Some(window) = app.get_webview_window(MAIN) {
+            visibility(&window, window.is_focused().unwrap_or(false));
+        }
+    }
     first_show(app);
     task
 }
