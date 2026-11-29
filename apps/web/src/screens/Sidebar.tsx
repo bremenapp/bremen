@@ -37,6 +37,11 @@ export async function loadSidebarChoices(): Promise<void> {
     [native.defaultsGet("seenActivity"), native.defaultsGet("foldedGroups"), native.defaultsGet("tidiedGroups")]);
   remembered.set({ seen: parse(seen, {}), folded: parse(folded, []), tidied: parse(tidied, {}), loaded: true });
 }
+// When each finished task was last seen, as the sidebar keeps it; New task's
+// Since you left reads the same marks.
+export function useSeenActivity(): { seen: Record<string, number>; loaded: boolean } {
+  return useStoreKeys(remembered, ["seen", "loaded"]);
+}
 function markSeen(task: TaskRow): void {
   const activity = task.last_activity_ms ?? 0;
   if (!remembered.state.loaded || remembered.state.seen[String(task.id)] === activity) return;
