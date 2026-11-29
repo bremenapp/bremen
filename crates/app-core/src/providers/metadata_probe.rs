@@ -96,17 +96,8 @@ impl MetadataProcess {
 }
 impl Drop for MetadataProcess {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            if supervisor::peek_exit(&child).is_ok() {
-                // SAFETY: kill takes no pointers. The unreaped child or verified process
-                // identity still anchors this owned process group; std only signals one child.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-            }
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+        if let Some(child) = self.0.take() {
+            supervisor::kill_and_reap_later(child);
         }
     }
 }

@@ -719,7 +719,7 @@ impl Drop for Session {
             crate::diagnostic!("terminal", "terminal cleanup failed: {error:#}");
             if let Some(mut child) = self.child.take() {
                 let guard = self.workspace.take();
-                thread::spawn(move || {
+                supervisor::spawn_detached("terminal-stop", move || {
                     let _guard = guard;
                     // The session and its PTY master are gone, so no output waits.
                     while supervisor::stop_terminal(&mut child, || Ok(())).is_err() {

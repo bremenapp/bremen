@@ -998,22 +998,25 @@ impl RunningProcess {
         let worker_claim = Claim {
             _file: Arc::clone(&claim._file),
         };
-        thread::spawn(move || {
-            // Keep the parent's FD number and ownership claim alive until spawn
-            // settles, even if the caller's bounded startup wait expires.
-            let (_gate, _claim) = (worker_gate, worker_claim);
-            let spawned = command.spawn();
-            drop(command); // Close the parent's child-side gate on early spawn error.
-            if let Err(mpsc::SendError(Ok(mut child))) = send.send(spawned) {
-                // Receiver abandoned startup. The unreaped Child pins this PID.
-                // SAFETY: kill takes no pointers. The unreaped child or verified process
-                // identity still anchors this owned process group; std only signals one child.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+        thread::Builder::new()
+            .name("app-spawn".into())
+            .spawn(move || {
+                // Keep the parent's FD number and ownership claim alive until spawn
+                // settles, even if the caller's bounded startup wait expires.
+                let (_gate, _claim) = (worker_gate, worker_claim);
+                let spawned = command.spawn();
+                drop(command); // Close the parent's child-side gate on early spawn error.
+                if let Err(mpsc::SendError(Ok(mut child))) = send.send(spawned) {
+                    // Receiver abandoned startup. The unreaped Child pins this PID.
+                    // SAFETY: kill takes no pointers. The unreaped child or verified process
+                    // identity still anchors this owned process group; std only signals one child.
+                    unsafe {
+                        libc::kill(-(child.id() as i32), libc::SIGKILL);
+                    }
+                    let _ = child.wait();
                 }
-                let _ = child.wait();
-            }
-        });
+            })
+            .context("could not start the thread that starts the CLI")?;
         let activation = (|| -> Result<()> {
             let mut bytes = [0; mem::size_of::<i32>()];
             (&*parent).read_exact(&mut bytes)?;
@@ -1210,6 +1213,37 @@ impl RunningProcess {
     }
 }
 
+/// Runs `work` on a named thread nobody joins. Drops also run while
+/// unwinding, where a panic aborts the app, so a thread that cannot start is
+/// logged instead and `work` is dropped.
+pub(crate) fn spawn_detached(name: &str, work: impl FnOnce() + Send + 'static) {
+    if let Err(error) = thread::Builder::new().name(name.into()).spawn(work) {
+        crate::diagnostic!("process", "could not start the {name} thread: {error}");
+    }
+}
+
+/// Waits for `child` on its own thread, so a drop never blocks on an
+/// uninterruptible exit; `keep` lives until the child is reaped.
+pub(crate) fn reap_later(mut child: Child, keep: impl Send + 'static) {
+    spawn_detached("app-reaper", move || {
+        let _keep = keep;
+        let _ = child.wait();
+    });
+}
+
+/// Kills a utility child's process group unless it was already reaped, then
+/// reaps it off the dropping thread.
+pub(crate) fn kill_and_reap_later(child: Child) {
+    if peek_exit(&child).is_ok() {
+        // SAFETY: kill takes no pointers. The unreaped child or verified process
+        // identity still anchors this owned process group; std only signals one child.
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+    }
+    reap_later(child, ());
+}
+
 impl Drop for RunningProcess {
     fn drop(&mut self) {
         // Best-effort shutdown on caller error/unwind, never evidence for lease
@@ -1235,10 +1269,7 @@ impl Drop for RunningProcess {
             if child.try_wait().ok().flatten().is_none() {
                 // Keep the original Child/claim until reaped; do not leak zombies
                 // or block the caller indefinitely on an uninterruptible process.
-                thread::spawn(move || {
-                    let _claim = claim;
-                    let _ = child.wait();
-                });
+                reap_later(child, claim);
             }
         }
     }
