@@ -1,3 +1,4 @@
+use super::accounts::remove;
 use super::*;
 
 fn refresh(host: &mut AppHost) -> Result<Value> {
@@ -295,6 +296,28 @@ fn closing_survives_a_panicking_metadata_writer() -> Result<()> {
     assert_eq!(host.dispatch(Request::Shutdown {})?["stopped"], true);
     drop(host);
     AppHost::open(p.root.path())?;
+    Ok(())
+}
+
+#[test]
+fn removing_an_account_forgets_its_usage_failure() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "wrong-account")?;
+    assert_eq!(
+        refresh(&mut host)?["usage_failures"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let client = host.settings.runtime.clients[0].clone();
+    let uses = remove(&mut host, &client, None)?["uses"].clone();
+    let removed = remove(&mut host, &client, Some(serde_json::from_value(uses)?))?;
+    assert_eq!(removed["removed"], true);
+    assert!(removed["home"]["usage_failures"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     Ok(())
 }
 

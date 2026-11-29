@@ -47,6 +47,14 @@ impl UsageRefresh {
             .collect()
     }
 
+    /// Drops a removed account's failure, so connecting it again starts clean.
+    pub(crate) fn forget(&self, provider: &str, account: &str) {
+        self.failures
+            .lock()
+            .expect("Usage failures must not be poisoned")
+            .remove(&(provider.to_owned(), account.to_owned()));
+    }
+
     /// Accounts being read now, as (usage provider, account).
     pub(crate) fn running(&self) -> Vec<(String, String)> {
         self.running

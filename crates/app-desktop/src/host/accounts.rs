@@ -221,6 +221,9 @@ impl AppHost {
         )?;
         self.replace_settings(next)?;
         self.connection.account_changed(client, true);
+        if let Some(account) = &client.account {
+            self.usage_refresh.forget(provider, account);
+        }
         Ok(())
     }
 }
