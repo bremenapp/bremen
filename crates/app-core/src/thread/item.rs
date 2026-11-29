@@ -366,10 +366,11 @@ pub enum Block {
         #[serde(rename = "_0")]
         check: TimelineCheck,
     },
+    // Where the Lead handed work to a role. The branch row below draws the
+    // call, so the block carries only its place: the Lead's last line before
+    // it is not the one still working.
     RoleCall {
         id: String,
-        role: String,
-        instructions: String,
     },
     Work {
         id: String,
@@ -411,7 +412,7 @@ impl Block {
             | Self::Output { id, .. }
             | Self::Error { id, .. }
             | Self::Files { id, .. }
-            | Self::RoleCall { id, .. }
+            | Self::RoleCall { id }
             | Self::Work { id, .. } => id.clone(),
             Self::Check { check } => format!("check-{}", check.command_id),
         }

@@ -53,6 +53,7 @@ export function BlockList({ blocks, live, liveLabel, part = "all" }: {
   const first = blocks[0];
   if (part === "leadIn") return first ? <Toggle block={first} live={live} liveLabel={liveLabel} last={blocks.length === 1} /> : null;
   const shown = shownBlocks(blocks, part, live, row.opened, row.render, row.doneShown);
+  // Unfiltered on purpose: after a trailing role call, nothing shown is still working.
   const lastID = blocks.length ? blockID(blocks[blocks.length - 1]!) : null;
   return (
     <div class="blocks">

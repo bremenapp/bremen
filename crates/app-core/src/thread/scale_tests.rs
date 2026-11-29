@@ -114,10 +114,7 @@ impl Sim {
     }
     fn role_call(&self, lead: i64) -> TimelineEntry {
         let mut e = self.sourced(lead, TimelineKind::Handoff, "Coding");
-        e.detail = self.instructions.clone();
         e.payload = Some(TimelinePayload::RoleCall {
-            role: "Coding".into(),
-            instructions: self.instructions.clone(),
             purpose: crate::Purpose::Work,
         });
         e
