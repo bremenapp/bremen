@@ -556,7 +556,8 @@ export type TrunkBlock =
   | { readonly error: { readonly id: string; readonly text: string } }
   | { readonly files: { readonly id: string; readonly files: readonly FileTouch[] } }
   | { readonly check: { readonly _0: TimelineCheck } }
-  | { readonly roleCall: { readonly id: string; readonly role: string; readonly instructions: string } }
+  // Where the Lead handed work to a role; the branch row draws the call.
+  | { readonly roleCall: { readonly id: string } }
   // A stretch of thinking, commands and output with no prose between, as one line.
   | { readonly work: { readonly id: string; readonly steps: readonly TrunkBlock[] } };
 export const TrunkBlock: Schema<TrunkBlock> = cases({
@@ -570,7 +571,7 @@ export const TrunkBlock: Schema<TrunkBlock> = cases({
   error: obj({ id: str, text: str }),
   files: obj({ id: str, files: arr(FileTouch) }),
   check: obj({ _0: TimelineCheck }),
-  roleCall: obj({ id: str, role: str, instructions: str }),
+  roleCall: obj({ id: str }),
   work: obj({ id: str, steps: arr(lazy(() => TrunkBlock)) }),
 });
 

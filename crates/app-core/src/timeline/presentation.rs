@@ -35,9 +35,9 @@ pub enum TimelinePayload {
         id: i64,
         question: String,
     },
+    // The entry's text is the role's name. The instructions stay with the
+    // call in the workflow, which the branch row and team_history read.
     RoleCall {
-        role: String,
-        instructions: String,
         purpose: Purpose,
     },
     MessageDelivery {

@@ -715,16 +715,9 @@ pub(super) fn blocks(
             }
             continue;
         }
-        if let Some(TimelinePayload::RoleCall {
-            role, instructions, ..
-        }) = &row.payload
-        {
+        if let Some(TimelinePayload::RoleCall { .. }) = &row.payload {
             tools.flush(&mut out, ended);
-            out.push(Block::RoleCall {
-                id,
-                role: role.clone(),
-                instructions: instructions.clone(),
-            });
+            out.push(Block::RoleCall { id });
             continue;
         }
         let text = row.text.clone();
