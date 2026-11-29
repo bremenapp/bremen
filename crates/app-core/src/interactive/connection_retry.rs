@@ -4,8 +4,9 @@
 //! input delivery is certain and nothing else holds the task; Stop, quit or a
 //! signed-out account ends the wait. A restart never restores this worker.
 //! When the account answers but the CLI has failed again after every resume
-//! since the Lead last completed a turn, it stops instead, so a crashing CLI
-//! does not spend a turn of usage forever.
+//! since the Lead last completed a turn, it stops instead on a saved
+//! `kept_exiting` or `kept_not_responding` reason, so a crashing CLI does not
+//! spend a turn of usage forever.
 use super::{flow, Arc, Context, Path, Result, RuntimeSettings, Shared, Store, TaskState};
 use crate::LeadStopReason;
 use std::time::Duration;
@@ -23,8 +24,9 @@ pub(super) enum Retry {
     /// Run again from this workflow revision.
     Resume(i64),
     Stop,
-    /// The CLI kept failing, for this reason, while the account answered.
-    GaveUp(LeadStopReason),
+    /// The CLI kept failing while the account answered; the saved stop reason
+    /// and text say so.
+    GaveUp,
 }
 
 /// The first wait before account metadata is read again. Each failed read
@@ -151,9 +153,9 @@ pub(super) fn wait(
                 }
                 if *resumes >= MAX_RESUMES {
                     // The account answers, so the CLI, not the network, keeps
-                    // failing. `Other` is not retried automatically.
-                    store.record_lead_error(task_id, &LeadStopReason::Other.into())?;
-                    return Ok(Retry::GaveUp(reason));
+                    // failing. A give-up is not retried automatically.
+                    store.record_lead_reason(task_id, reason.gave_up())?;
+                    return Ok(Retry::GaveUp);
                 }
                 *resumes += 1;
                 let revision = store
@@ -164,7 +166,7 @@ pub(super) fn wait(
                 return Ok(Retry::Resume(revision));
             }
             Err(error) => {
-                store.record_lead_error(task_id, &error)?;
+                store.record_retry_error(task_id, &error)?;
                 reason = LeadStopReason::from_error(&error);
                 if !LeadStopReason::retryable_error(&error) || !reason.waits_for_retry() {
                     return Ok(Retry::Stop);
@@ -220,6 +222,40 @@ mod tests {
         ] {
             view.store.record_lead_error(id, &error)?;
             assert!(!eligible(&view.store, id)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_give_up_is_saved_with_the_failure_text_and_is_never_retried() -> Result<()> {
+        let (_root, view, _) = super::super::tests::fixture()?;
+        let id = view.task_id;
+        for (failure, gave_up) in [
+            (
+                crate::provider_io::timeout("provider RPC timed out"),
+                LeadStopReason::KeptExiting,
+            ),
+            (
+                crate::provider_io::session_start(crate::provider_io::timeout("no answer")),
+                LeadStopReason::KeptNotResponding,
+            ),
+        ] {
+            let text = format!("{failure:#}");
+            view.store.record_lead_error(id, &failure)?;
+            assert!(view.store.can_retry_connection(id)?);
+            let reason = view.store.lead_stop_reason(id)?.unwrap();
+            // A failed account check while waiting keeps the Lead's own text.
+            view.store
+                .record_retry_error(id, &crate::provider_io::timeout("usage read"))?;
+            view.store.record_lead_reason(id, reason.gave_up())?;
+            // A restart reads the same row; only the worker's status is lost.
+            let reopened = Store::open(&view.store.path)?;
+            assert_eq!(reopened.lead_stop_reason(id)?, Some(gave_up));
+            assert_eq!(
+                reopened.lead_stop(id)?.and_then(|stop| stop.detail),
+                Some(text)
+            );
+            assert!(!reopened.can_retry_connection(id)?);
         }
         Ok(())
     }

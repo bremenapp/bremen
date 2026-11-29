@@ -1391,12 +1391,12 @@ fn discovery_reads_replace_denied_included_usage() {
     for (mode, message) in [
         (
             "ordinary-block-high",
-            "Codex has no included usage left. Connect again after the usage limit resets."
+            "Codex has no included usage left."
                 .to_owned(),
         ),
         (
             "ordinary-unknown-high",
-            format!("Codex {tested} failed a required check. Connect again. Failed check: allowed subscription billing."),
+            format!("Codex {tested} failed a required check. Failed check: allowed subscription billing."),
         ),
     ] {
         let mut p = Project::new("");
@@ -1846,7 +1846,7 @@ fn runtime_failures_block_discovery_and_recheck_before_thread_start() {
     assert!(error.to_string().contains("0.159.3"));
     assert!(error
         .to_string()
-        .contains("Run \"codex update\" in Terminal, then connect again."));
+        .contains("Run \"codex update\" in Terminal."));
 }
 
 #[test]

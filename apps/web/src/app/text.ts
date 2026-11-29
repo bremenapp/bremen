@@ -1,4 +1,4 @@
-import type { CLIConnectionProgress, ConnectionFailure } from "../native/types";
+import type { CLIConnectionProgress, ConnectionFailure, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -56,3 +56,11 @@ export function connectionProblemText(failure: ConnectionFailure | null, text: s
   }
   return failure?.cli_text ?? (failure?.command ? "" : text);
 }
+// A short name for what the worker's labelled status says happened, and the
+// words to show when the label carries no error text of its own.
+export const STATUS_LABEL: Record<TaskStatusLabel, { title: string; fallback: string }> = {
+  worker_exited: { title: "Task worker stopped unexpectedly", fallback: "Confirm the run stopped before you resume." },
+  retry_failed: { title: "Reconnecting stopped", fallback: "" },
+  stop_check_failed: { title: "Couldn't confirm the run stopped", fallback: "" },
+  message_not_started: { title: "Message saved, not sent yet", fallback: "" },
+};

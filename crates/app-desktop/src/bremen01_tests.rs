@@ -474,7 +474,7 @@ fn native_contract_matches_the_page() -> Result<()> {
             "terminal_read": app_core::TerminalRead { state: app_core::TerminalState { id: "offline-terminal".into(), running: true, exit_code: None, signal: None, error: None }, offset: 0, next_offset: 8, bytes: vec![240,159,154,128,27,91,48,109], truncated: false },
             "terminal_write": { "written": 3 }, "terminal_close": { "closed": true },
             "startup_failure": startup_failure,
-            "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Unresponsive,app_core::LeadStopReason::Other]
+            "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Unresponsive,app_core::LeadStopReason::KeptExiting,app_core::LeadStopReason::KeptNotResponding,app_core::LeadStopReason::Other]
         }))?,
     )?;
     let output = std::process::Command::new(checker).arg(path).output()?;
@@ -954,11 +954,7 @@ fn lead_cli_that_keeps_exiting_stops_after_three_automatic_retries() -> Result<(
     assert_eq!(count(), 4);
     assert_eq!(
         stopped.lead_stop_reason,
-        Some(app_core::LeadStopReason::Other)
-    );
-    assert_eq!(
-        stopped.status.as_deref(),
-        Some("The CLI kept exiting before finishing a turn, so Bremen stopped retrying.")
+        Some(app_core::LeadStopReason::KeptExiting)
     );
     assert!(stopped.can_run || stopped.can_resume, "{stopped:?}");
     assert!(!p.workspace.join("unapproved").exists());
@@ -967,6 +963,24 @@ fn lead_cli_that_keeps_exiting_stops_after_three_automatic_retries() -> Result<(
     let again = wait(&host, |s| !s.running || count() > 8)?;
     assert!(!again.running, "{again:?}");
     assert_eq!(count(), 8);
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    // A restart keeps the give-up and the CLI's own text, without Bremen's
+    // framing, and does not retry on its own.
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    let reopened = snapshot(&host)?;
+    assert_eq!(
+        reopened.lead_stop_reason,
+        Some(app_core::LeadStopReason::KeptExiting)
+    );
+    assert!(!reopened.running && !reopened.retrying_connection);
+    let detail = reopened.lead_stop_detail.as_deref().unwrap_or_default();
+    assert!(
+        !detail.is_empty() && !detail.starts_with("Execution stopped"),
+        "{reopened:?}"
+    );
+    assert_eq!(reopened.lead_stop_detail, again.lead_stop_detail);
     host.dispatch(Request::Shutdown {})?;
     Ok(())
 }

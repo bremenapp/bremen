@@ -53,6 +53,12 @@ test("changed files and ready queued messages get short notices", () => {
     "Queued messages are waiting");
 });
 
+test("an error alert names a labelled stop by its label", () => {
+  assert.equal(TaskAlerts.body(failed), "Stopped on an error");
+  assert.equal(TaskAlerts.body({ ...failed, label: "message_not_started", detail: "disk I/O error" }),
+    "Message saved, not sent yet");
+});
+
 test("the oldest task still alerts once beside 54 newer rows, and only once", () => {
   const alerts = new TaskAlerts();
   const newer = Array.from({ length: 54 }, (_, i) => named(i + 2, running));

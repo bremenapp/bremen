@@ -293,7 +293,7 @@ impl TaskController {
             state.cancelling = false;
             state.pending = None;
             state.answer = None;
-            state.status = Some(status);
+            state.status = Some(status.into());
             state.changed();
             shared.ready.notify_all();
         });
@@ -309,7 +309,7 @@ impl TaskController {
             Err(error) => {
                 state.running = false;
                 state.recovering = false;
-                state.status = Some(error.to_string());
+                state.status = Some(error.to_string().into());
                 state.changed();
                 return Err(error.into());
             }

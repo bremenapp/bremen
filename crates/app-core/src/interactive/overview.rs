@@ -1,5 +1,6 @@
 //! Sidebar projection over saved facts and this runtime's existing workers.
 //! Listing never attaches a controller, starts a worker or inspects project files.
+use super::task_controller::StatusLine;
 use super::{
     ensure, CrewRef, Deserialize, Prompt, PullRequestObservation, Result, Serialize, TaskRuntime,
     TaskState,
@@ -37,10 +38,25 @@ pub enum TaskStatusReason {
     Completed,
     PullRequestOpen,
 }
+/// What the worker's last status says happened, so a screen names it without
+/// reading `detail`, which then holds only the underlying error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatusLabel {
+    /// The worker panicked; the run's processes may still need checking.
+    WorkerExited,
+    /// Waiting out a lost connection failed.
+    RetryFailed,
+    /// Checking that the run's processes stopped failed.
+    StopCheckFailed,
+    /// A message was saved, but starting the run for it failed.
+    MessageNotStarted,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskStatus {
     pub kind: TaskStatusKind,
     pub reason: Option<TaskStatusReason>,
+    pub label: Option<TaskStatusLabel>,
     pub detail: Option<String>,
     pub resets_ms: Option<i64>,
 }
@@ -105,7 +121,7 @@ struct Live {
     pending: Option<Prompt>,
     waiting_until: Option<i64>,
     reset_ms: Option<i64>,
-    status: Option<String>,
+    status: Option<StatusLine>,
     changed_ms: Option<i64>,
     result_reason: Option<TaskStatusReason>,
 }
@@ -127,6 +143,13 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     use TaskStatusReason as R;
     let idle = Live::default();
     let live = live.unwrap_or(&idle);
+    // The worker's label goes only with the worker's own detail.
+    let mut label = None;
+    let mut shown = || {
+        let line = live.status.clone().unwrap_or_default();
+        label = line.label;
+        line.text
+    };
     let (kind, reason, detail) = if let Some(prompt) = &live.pending {
         let cleanup = matches!(
             prompt.kind,
@@ -142,11 +165,11 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
             None,
         )
     } else if live.stopping && live.running {
-        (K::Stopping, None, live.status.clone())
+        (K::Stopping, None, shown())
     } else if live.waiting_until.is_some() && live.running {
-        (K::Waiting, Some(R::Reset), live.status.clone())
+        (K::Waiting, Some(R::Reset), shown())
     } else if live.running {
-        (K::Running, None, live.status.clone())
+        (K::Running, None, shown())
     } else if saved.owner || saved.state == TaskState::Blocked {
         (
             K::ResponseNeeded,
@@ -155,7 +178,7 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
             } else {
                 R::Recovery
             }),
-            live.status.clone(),
+            shown(),
         )
     } else if saved.workspace_conflict {
         (
@@ -192,13 +215,9 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
             None,
         )
     } else if saved.state == TaskState::Interrupted {
-        (K::Stopped, Some(R::Interrupted), live.status.clone())
+        (K::Stopped, Some(R::Interrupted), shown())
     } else if saved.active || live.result_reason.is_some() {
-        (
-            K::Stopped,
-            live.result_reason.or(Some(R::Error)),
-            live.status.clone(),
-        )
+        (K::Stopped, live.result_reason.or(Some(R::Error)), shown())
     } else if matches!(saved.state, TaskState::Running | TaskState::Stopping) {
         (K::Stopped, Some(R::Interrupted), None)
     } else {
@@ -208,6 +227,7 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     Some(TaskStatus {
         kind,
         reason,
+        label,
         detail,
         resets_ms: if kind == K::Waiting {
             live.reset_ms

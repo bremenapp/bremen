@@ -1,5 +1,7 @@
-//! Why a task's Lead stopped: signed out, disconnected, an unresponsive CLI or
-//! other. It decides whether a connection retry may follow.
+//! Why a task's Lead stopped: signed out, disconnected, an unresponsive CLI, a
+//! CLI that kept failing after automatic resumes, or other. It decides whether
+//! a connection retry may follow, and keeps the Lead failure's own text, which
+//! a sign-out, a give-up or a failed account check does not replace.
 use crate::Store;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
@@ -14,6 +16,12 @@ pub enum LeadStopReason {
     /// The local CLI never answered a session-start request, before any model
     /// request. The network is not involved.
     Unresponsive,
+    /// The connection retry gave up: the account answered, but the CLI ended
+    /// without a completed turn after every automatic resume.
+    KeptExiting,
+    /// The connection retry gave up: the account answered, but the CLI never
+    /// answered a session start after every automatic resume.
+    KeptNotResponding,
     Other,
 }
 impl std::fmt::Display for LeadStopReason {
@@ -22,6 +30,8 @@ impl std::fmt::Display for LeadStopReason {
             Self::SignedOut => "The subscription login has ended",
             Self::Disconnected => "The provider connection was lost",
             Self::Unresponsive => "The provider CLI stopped responding",
+            Self::KeptExiting => "The provider CLI keeps exiting",
+            Self::KeptNotResponding => "The provider CLI keeps not responding",
             Self::Other => "Execution stopped",
         })
     }
@@ -40,12 +50,13 @@ impl LeadStopReason {
             _ => "Connection lost. Waiting for the same account to reconnect.",
         }
     }
-    /// The worker status once the connection retry gave up on a CLI that
-    /// kept failing while its account answered.
-    pub(crate) fn gave_up_status(self) -> &'static str {
+    /// The stop once the connection retry gave up on a CLI that kept failing,
+    /// for this reason, while its account answered. Neither is retried
+    /// automatically.
+    pub(crate) fn gave_up(self) -> Self {
         match self {
-            Self::Unresponsive => "The CLI kept failing to respond, so Bremen stopped retrying.",
-            _ => "The CLI kept exiting before finishing a turn, so Bremen stopped retrying.",
+            Self::Unresponsive => Self::KeptNotResponding,
+            _ => Self::KeptExiting,
         }
     }
     pub(crate) fn retryable_error(error: &anyhow::Error) -> bool {
@@ -71,28 +82,72 @@ impl LeadStopReason {
 }
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS task_stop_reasons(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,data TEXT NOT NULL);")?;
-    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_stop_reasons') WHERE name='retryable')",[],|r|r.get(0))?;
-    if !exists {
-        db.execute_batch(
-            "ALTER TABLE task_stop_reasons ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0;",
-        )?;
+    crate::store::add_column_if_missing(
+        db,
+        "task_stop_reasons",
+        "retryable",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    crate::store::add_column_if_missing(db, "task_stop_reasons", "detail", "TEXT")
+}
+/// A failure's own words: a connection failure's bounded message, otherwise
+/// the error chain, without Bremen's framing.
+fn failure_text(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<crate::providers::CompatibilityError>() {
+        Some(connection) => connection.to_string(),
+        None => format!("{error:#}"),
     }
-    Ok(())
+}
+/// Why the Lead stopped, and the text of the failure behind it when a failure
+/// gave one.
+pub(crate) struct LeadStop {
+    pub reason: LeadStopReason,
+    pub detail: Option<String>,
 }
 impl Store {
     pub fn lead_stop_reason(&self, id: i64) -> Result<Option<LeadStopReason>> {
-        let data = self
+        Ok(self.lead_stop(id)?.map(|stop| stop.reason))
+    }
+    pub(crate) fn lead_stop(&self, id: i64) -> Result<Option<LeadStop>> {
+        let row = self
             .db
             .query_row(
-                "SELECT data FROM task_stop_reasons WHERE task_id=?1",
+                "SELECT data,detail FROM task_stop_reasons WHERE task_id=?1",
                 [id],
-                |r| r.get::<_, String>(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
             )
             .optional()?;
-        data.map(crate::store::decode).transpose()
+        row.map(|(data, detail)| {
+            Ok(LeadStop {
+                reason: crate::store::decode(data)?,
+                detail,
+            })
+        })
+        .transpose()
     }
+    /// Saves why the Lead stopped and the failure's own text.
     pub(crate) fn record_lead_error(&self, id: i64, error: &anyhow::Error) -> Result<()> {
-        self.db.execute("INSERT INTO task_stop_reasons(task_id,data,retryable) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data,retryable=excluded.retryable",rusqlite::params![id,crate::store::encode(&LeadStopReason::from_error(error))?, LeadStopReason::retryable_error(error)])?;
+        self.db.execute("INSERT INTO task_stop_reasons(task_id,data,retryable,detail) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data,retryable=excluded.retryable,detail=excluded.detail",rusqlite::params![id,crate::store::encode(&LeadStopReason::from_error(error))?, LeadStopReason::retryable_error(error), failure_text(error)])?;
+        Ok(())
+    }
+    /// Saves a reason read from a typed signal or decided by Bremen, such as
+    /// a sign-out or a give-up. It carries no failure text of its own, so the
+    /// saved text stays.
+    pub(crate) fn record_lead_reason(&self, id: i64, reason: LeadStopReason) -> Result<()> {
+        self.db.execute("INSERT INTO task_stop_reasons(task_id,data,retryable) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data,retryable=excluded.retryable",rusqlite::params![id,crate::store::encode(&reason)?, reason.waits_for_retry()])?;
+        Ok(())
+    }
+    /// Saves why an account check during the connection retry failed. The
+    /// text stays the Lead's own failure.
+    pub(crate) fn record_retry_error(&self, id: i64, error: &anyhow::Error) -> Result<()> {
+        self.db.execute(
+            "UPDATE task_stop_reasons SET data=?2,retryable=?3 WHERE task_id=?1",
+            rusqlite::params![
+                id,
+                crate::store::encode(&LeadStopReason::from_error(error))?,
+                LeadStopReason::retryable_error(error)
+            ],
+        )?;
         Ok(())
     }
     pub(crate) fn can_retry_connection(&self, id: i64) -> Result<bool> {
@@ -125,9 +180,13 @@ impl Store {
     /// Lead ran on when one did. It lifts once that account passed a
     /// connection check after the Lead stopped, so the task can go on from
     /// wherever the user reconnected. A sign-out before any Lead ran holds
-    /// with no account.
-    pub(crate) fn sign_out(&self, task: i64) -> Result<(bool, Option<String>)> {
-        if self.lead_stop_reason(task)? != Some(LeadStopReason::SignedOut) {
+    /// with no account. `reason` is the task's saved stop reason.
+    pub(crate) fn sign_out(
+        &self,
+        task: i64,
+        reason: Option<LeadStopReason>,
+    ) -> Result<(bool, Option<String>)> {
+        if reason != Some(LeadStopReason::SignedOut) {
             return Ok((false, None));
         }
         let Some(lead) = self.last_lead(task)? else {
@@ -162,7 +221,7 @@ impl Store {
     ) -> Result<()> {
         let attempt = self.attempt(attempt_id)?;
         if attempt.parent_attempt.is_none() {
-            return self.record_lead_error(attempt.task_id, &LeadStopReason::SignedOut.into());
+            return self.record_lead_reason(attempt.task_id, LeadStopReason::SignedOut);
         }
         let text = provider.signed_out();
         crate::store::audit(

@@ -163,6 +163,26 @@ pub(crate) fn encode(value: &impl Serialize) -> Result<String> {
 pub(crate) fn decode<T: DeserializeOwned>(value: String) -> Result<T> {
     Ok(serde_json::from_str(&value)?)
 }
+/// Adds a column that a store saved before it existed lacks. `table`,
+/// `column` and `definition` are Bremen's own constants, never input.
+pub(crate) fn add_column_if_missing(
+    db: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<()> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        [table, column],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        db.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+        ))?;
+    }
+    Ok(())
+}
 pub(crate) fn now() -> Result<i64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?

@@ -5,7 +5,7 @@
 // at a task never notifies.
 import type { HomeReply, NotificationPreferences, TaskNotificationState, TaskStatus } from "../native/types";
 import type { MenuBarTask, MenuBarTasks, Sound } from "../native/host";
-import { rowTitle } from "./text";
+import { rowTitle, STATUS_LABEL } from "./text";
 
 export interface Alert {
   readonly task: number;
@@ -78,7 +78,7 @@ export class TaskAlerts {
       }
     }
     if (kind === "done") return reason === "pull_request_open" ? "Finished with a pull request" : "Finished";
-    if (kind === "stopped" && reason === "error") return "Stopped on an error";
+    if (kind === "stopped" && reason === "error") return status.label ? STATUS_LABEL[status.label].title : "Stopped on an error";
     if (kind === "waiting") {
       if (status.resets_ms == null) return "Usage limit reached. Resumes after the reset";
       const date = new Date(status.resets_ms);
@@ -93,7 +93,7 @@ export class TaskAlerts {
   }
   private static key(status: TaskStatus | null): string {
     if (!status) return "none";
-    return `${status.kind}|${status.reason ?? ""}|${status.detail ?? ""}`;
+    return `${status.kind}|${status.reason ?? ""}|${status.label ?? ""}|${status.detail ?? ""}`;
   }
 }
 

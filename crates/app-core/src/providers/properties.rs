@@ -50,7 +50,7 @@ impl Provider {
     #[must_use]
     pub fn signed_out(self) -> String {
         format!(
-            "{} signed out. Run \"{}\" in Terminal, then reconnect.",
+            "{} signed out. Run \"{}\" in Terminal.",
             self.properties().cli_name,
             self.login_command()
         )
@@ -61,7 +61,7 @@ impl Provider {
     #[must_use]
     pub fn changed_account(self) -> String {
         format!(
-            "{} is signed in to a different account than the one Bremen connected. Run \"{}\" in Terminal with that account, then connect again.",
+            "{} is signed in to a different account than the one Bremen connected. Run \"{}\" in Terminal with that account.",
             self.properties().cli_name,
             self.login_command()
         )

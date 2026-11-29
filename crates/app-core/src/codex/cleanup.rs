@@ -402,7 +402,9 @@ fn delete(
     let executable = client
         .map(|c| c.executable.as_path())
         .or_else(|| state.storage.as_ref().map(|s| s.executable.as_path()))
-        .context("Reconnect the original Codex account to remove this task's conversations")?;
+        .context(
+            "The Codex account that ran this task is not connected, so its conversations stay",
+        )?;
     let mut connection = Connection::try_new(
         executable,
         client.and_then(|c| c.profile.as_deref()),
@@ -464,7 +466,7 @@ fn delete(
             } else {
                 "The app will retry."
             };
-            return Err(error).context(format!("Codex conversation deletion failed. Update or reconnect Codex if this CLI does not support thread/delete. {retry}"));
+            return Err(error).context(format!("Codex could not delete a conversation. This Codex may not support thread/delete. {retry}"));
         }
     }
     let tx = store.db.transaction()?;

@@ -800,7 +800,7 @@ impl CodexAttempt {
         let running_version = runtime.version;
         ensure!(
             running_version == discovery.cli_version,
-            "Codex changed after capability verification; reconnect the CLI"
+            "Codex changed after capability verification"
         );
         this.refresh_quota(store)?;
         let config = this.rpc(store, "config/read", json!({"includeLayers":false}))?;
@@ -1490,7 +1490,7 @@ impl CodexAttempt {
                             if reason == crate::LeadStopReason::SignedOut {
                                 store.record_sign_out(attempt.id, Provider::Codex)?;
                             } else if attempt.parent_attempt.is_none() {
-                                store.record_lead_error(attempt.task_id, &reason.into())?;
+                                store.record_lead_reason(attempt.task_id, reason)?;
                             }
                         }
                     }
