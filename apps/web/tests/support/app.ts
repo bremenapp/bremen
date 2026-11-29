@@ -46,8 +46,10 @@ export function track(model: Model): Model {
   return model;
 }
 
-export async function opened(host: DeferredHost, data: Record<string, unknown> = home()): Promise<Model> {
-  const model = track(new AppModel());
+// `announce` hears what the model reads to VoiceOver.
+export async function opened(host: DeferredHost, data: Record<string, unknown> = home(),
+  announce?: (text: string, urgent?: boolean) => void): Promise<Model> {
+  const model = track(new AppModel(announce));
   const opening = model.open();
   await waitFor(() => host.count("open") === 1, "open");
   await host.reply("open", data);

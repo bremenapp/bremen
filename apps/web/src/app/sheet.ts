@@ -283,3 +283,16 @@ export function teamApproval(rows: readonly TeamRow[]): TeamApproval | null {
     })),
   };
 }
+
+// Keys 1–9: the option a number key chooses among `count`, or null.
+export function numberChoice(key: string, count: number): number | null {
+  return /^[1-9]$/.test(key) && Number(key) <= count ? Number(key) - 1 : null;
+}
+// The question keys 1–9 answer: the one that has the keyboard, else the first
+// unanswered one, else the first; null when there is none.
+export function numberedQuestion(focused: number | null, answers: readonly boolean[]): number | null {
+  if (focused !== null && focused >= 0 && focused < answers.length) return focused;
+  if (answers.length === 0) return null;
+  const open = answers.indexOf(false);
+  return open === -1 ? 0 : open;
+}

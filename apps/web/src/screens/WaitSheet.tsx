@@ -3,14 +3,14 @@
 // ahead of the user. Keys 1–9 choose, ↩ answers; an approval answers with
 // one press of its buttons or keys 1–9.
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { answersInCard } from "../app/model";
 import { basename } from "../app/format";
 import { effortLevel, level } from "../app/effort";
 import { EASE, stillMotion } from "../app/flight";
 import {
-  answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, parseFields,
-  proposalRows, questionDraft, questionKey, teamApproval, text, userInputContent, userQuestions,
+  answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, numberChoice, parseFields,
+  numberedQuestion, proposalRows, questionDraft, questionKey, teamApproval, text, userInputContent, userQuestions,
   type Field, type FieldValue, type SheetDraft, type TeamRow,
 } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
@@ -29,7 +29,7 @@ import { LimitCard } from "./LimitCard";
 import { useCanAct, useFocusedKey, useSheetDraft } from "./paneHooks";
 import type { TaskView } from "../app/taskView";
 import { announce } from "../ui/announce";
-import { sheetAnswer } from "../ui/focus";
+import { radioKey, radioStop, sheetAnswer } from "../ui/focus";
 import { tipped } from "../ui/tips";
 
 
@@ -99,32 +99,37 @@ function SheetContent({ task, asker }: { task: TaskView; asker: string }) {
 // the next request.
 function useNumberKeys(count: number, choose: (index: number) => void): void {
   useFocusedKey((event) => {
-    const target = event.target as HTMLElement | null;
-    if (target?.closest("input, textarea, [contenteditable]") || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.repeat || event.defaultPrevented || composingKey(event) || modal.state.card !== null || chooserOpen()) return;
-    const number = Number(event.key);
-    if (Number.isInteger(number) && number >= 1 && number <= count) {
-      event.preventDefault();
-      choose(number - 1);
-    }
+    const index = numberKeyFree(event) ? numberChoice(event.key, count) : null;
+    if (index === null) return;
+    event.preventDefault();
+    choose(index);
   });
+}
+function numberKeyFree(event: KeyboardEvent): boolean {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest("input, textarea, [contenteditable]") || event.metaKey || event.ctrlKey || event.altKey) return false;
+  return !(event.repeat || event.defaultPrevented || composingKey(event) || modal.state.card !== null || chooserOpen());
 }
 
 // Product decision: reserve at least one 22pt line plus 22pt padding for the
 // question, up to 180pt with scrolling. Give it space before the preview.
-function SheetQuestion({ text: words }: { text: string }) {
-  return <Copyable class="sheet-question selectable" text={words} />;
+// `id` lets a group of choices take the question as its name.
+function SheetQuestion({ text: words, id }: { text: string; id?: string }) {
+  return <Copyable class="sheet-question selectable" text={words}>{id ? <span id={id}>{words}</span> : undefined}</Copyable>;
 }
 function SheetTitle({ children, tip }: { children: ComponentChildren; tip?: string }) {
   return <div class="sheet-title" {...tipped(tip)}>{children}</div>;
 }
 
 // A row on the sheet: its number key, its words and the Recommended tag.
-function ChoiceRow({ index, title, note, recommended, selected, action }: {
+// In a radio group the row is one radio, and `stop` says whether Tab reaches it.
+function ChoiceRow({ index, title, note, recommended, selected, action, radio }: {
   index: number; title: string; note?: string; recommended?: boolean; selected: boolean; action: () => void;
+  radio?: { stop: boolean };
 }) {
+  const state = radio ? { role: "radio" as const, "aria-checked": selected, tabIndex: radio.stop ? 0 : -1 } : { "aria-pressed": selected };
   return (
-    <Button class={`choice-row${selected ? " selected" : ""}`} onClick={action} aria-pressed={selected}>
+    <Button class={`choice-row${selected ? " selected" : ""}`} onClick={action} {...state}>
       <ChoiceKey index={index} selected={selected} />
       <span class="choice-words">
         <span class="choice-title">{title}</span>
@@ -457,32 +462,82 @@ function FormField({ field, value, set }: { field: Field; value: FieldValue | un
 // A platform's own question: Codex's requestUserInput or Claude's
 // AskUserQuestion. Answers belong to this live request's draft; no option is
 // selected by the app. Codex keys answers by question ID, Claude by question text.
+// Each question's options are a radio group: the arrow keys move and choose
+// within it, round the ends, and Home and End go to the ends. Keys 1–9 work as on the other sheets, in the question that has
+// the keyboard, else the first unanswered one; the number after the options
+// takes the keyboard to that question's own answer field. Reaching an option
+// with Tab or opening the sheet chooses nothing.
 function UserInputCard({ task, claude, detail, respond, enabled }: {
   task: TaskView; claude: boolean; detail: JSONValue; respond: (decision: "accept" | "decline", content?: JSONValue | null) => void;
   enabled: boolean;
 }) {
   const [draft, change] = useSheetDraft(task);
+  const names = useId();
+  const card = useRef<HTMLDivElement>(null);
   const questions = userQuestions(detail, claude);
   const key = (question: JSONValue) => questionKey(question, claude);
   const complete = questions.length > 0 && questions.every((q) => answered(draft.values.get(key(q))));
   const content = () => userInputContent(questions, claude, draft.values);
   const set = (id: string, value: FieldValue) => change((d) => { d.values.set(id, value); });
+  // Each question with its options, read once per drawing.
+  const asked = questions.map((question) => {
+    const options = items(at(question, "options")).map((option) => ({ label: text(at(option, "label")), note: text(at(option, "description")) }));
+    return { question, id: key(question), options, own: claude || flag(at(question, "isOther")) || options.length === 0 };
+  });
+  const choose = (id: string, label: string) => set(id, { kind: "choice", value: label });
+  const arrows = (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null;
+    const group = target?.closest<HTMLElement>('[role="radiogroup"]');
+    if (!group || !target?.matches('[role="radio"]') || event.metaKey || event.ctrlKey || event.altKey) return;
+    const all = [...group.querySelectorAll<HTMLElement>('[role="radio"]')];
+    const next = radioKey(event.key, all.indexOf(target), all.length, true);
+    if (next === null) return;
+    event.preventDefault();
+    // The radio's own press chooses, as a click would.
+    all[next]?.click();
+    all[next]?.focus();
+  };
+  useFocusedKey((event) => {
+    if (!numberKeyFree(event)) return;
+    const inside = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-question]");
+    const focused = inside && card.current?.contains(inside) ? Number(inside.dataset.question) : null;
+    const index = numberedQuestion(focused, asked.map((entry) => answered(draft.values.get(entry.id))));
+    const entry = index === null ? undefined : asked[index];
+    if (!entry) return;
+    const count = entry.options.length;
+    // The own answer row is numbered only after options.
+    const number = numberChoice(event.key, count > 0 && entry.own ? count + 1 : count);
+    if (number === null) return;
+    event.preventDefault();
+    const group = card.current?.querySelector(`[data-question="${index}"]`);
+    const option = entry.options[number];
+    if (!option) {
+      group?.querySelector<HTMLElement>(".own-field")?.focus();
+      return;
+    }
+    choose(entry.id, option.label);
+    // The keyboard goes to the option, so the arrows go on from there.
+    group?.querySelectorAll<HTMLElement>('[role="radio"]')[number]?.focus();
+  });
   return (
-    <div class="sheet-body" aria-disabled={!enabled}>
-      {questions.map((question, index) => {
-        const id = key(question);
-        const choices = items(at(question, "options"));
+    <div class="sheet-body" ref={card} aria-disabled={!enabled} onKeyDown={arrows}>
+      {asked.map(({ question, id, options, own }, index) => {
         const value = draft.values.get(id);
+        const chosen = value?.kind === "choice" ? options.findIndex((option) => option.label === value.value) : -1;
+        const stop = radioStop(chosen, options.length);
         return (
-          <div key={index}>
-            <SheetQuestion text={text(at(question, "question"))} />
-            {choices.map((option, i) => {
-              const label = text(at(option, "label"));
-              return <ChoiceRow key={i} index={i + 1} title={label} note={text(at(option, "description"))}
-                selected={value?.kind === "choice" && value.value === label} action={() => set(id, { kind: "choice", value: label })} />;
-            })}
-            {claude || flag(at(question, "isOther")) || choices.length === 0 ? (
-              <OwnAnswerRow index={choices.length ? choices.length + 1 : null} prompt="Type your own answer"
+          <div key={index} data-question={index}>
+            <SheetQuestion id={`${names}-${index}`} text={text(at(question, "question"))} />
+            {options.length ? (
+              <div role="radiogroup" aria-labelledby={`${names}-${index}`}>
+                {options.map((option, i) => (
+                  <ChoiceRow key={i} index={i + 1} title={option.label} note={option.note}
+                    selected={i === chosen} radio={{ stop: i === stop }} action={() => choose(id, option.label)} />
+                ))}
+              </div>
+            ) : null}
+            {own ? (
+              <OwnAnswerRow index={options.length ? options.length + 1 : null} prompt="Type your own answer"
                 value={value?.kind === "text" ? value.text : ""} secret={flag(at(question, "isSecret"))}
                 set={(t) => set(id, { kind: "text", text: t })} submit={() => { if (complete) respond("accept", content()); }} />
             ) : null}

@@ -1,4 +1,4 @@
-import type { CLIConnectionProgress, ConnectionFailure, TaskStatusLabel } from "../native/types";
+import type { CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -64,3 +64,35 @@ export const STATUS_LABEL: Record<TaskStatusLabel, { title: string; fallback: st
   stop_check_failed: { title: "Couldn't confirm the run stopped", fallback: "" },
   message_not_started: { title: "Message saved, not sent yet", fallback: "" },
 };
+
+// The steps of a worktree creation, as the core reports them.
+// In order: the words while it runs, then the words when it fails there.
+export const CREATION_STAGES = {
+  prepare: ["Preparing the branch", "Couldn't prepare the branch"],
+  checkout: ["Writing files", "Couldn't write the files"],
+  start_lead: ["Starting Lead", "Couldn't start Lead"],
+} as const;
+export type CreationStage = keyof typeof CREATION_STAGES;
+
+export function creationStage(creation: TaskCreation): CreationStage {
+  return creation.progress?.stage ?? "prepare";
+}
+
+// A failed creation is named by the step that failed, or by the disk when it is full.
+export function creationFailureTitle(creation: TaskCreation): string {
+  return creation.git_failure === "disk_full" ? "Disk is full" : CREATION_STAGES[creationStage(creation)][1];
+}
+
+// What VoiceOver hears as a creation moves on: a new step, Stopping, or a
+// failure, which interrupts. Git's percent ticks and repeated polls say nothing.
+export function creationNews(before: TaskCreation | null, after: TaskCreation):
+  { text: string; urgent: boolean } | null {
+  // The same creation as before, or null for a new one.
+  const was = before !== null && before.operation_id === after.operation_id ? before : null;
+  if (after.state === "failed") return was?.state === "failed" ? null : { text: creationFailureTitle(after), urgent: true };
+  if (after.state === "stopping") return was?.state === "stopping" ? null : { text: "Stopping", urgent: false };
+  if (after.state !== "preparing" && after.state !== "creating") return null;
+  const stage = creationStage(after);
+  if (was && was.state !== "stopping" && creationStage(was) === stage) return null;
+  return { text: CREATION_STAGES[stage][0], urgent: false };
+}
