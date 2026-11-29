@@ -194,7 +194,16 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     let closing = matches!(request, Request::Shutdown {} | Request::ShutdownStatus {});
     let mut host = host_guard(APP.get_or_init(|| Mutex::new(None)), closing)?;
     if let Request::Open { directory } = request {
-        anyhow::ensure!(host.is_none(), "The app is already open");
+        if let Some(open) = host.as_mut() {
+            // macOS reloads a page whose web content process ended, and the
+            // page opens again. It gets the open host as a new page would.
+            anyhow::ensure!(
+                directory.canonicalize().ok().as_deref() == Some(open.directory()),
+                "The app is already open"
+            );
+            open.dispatch(Request::Detach {})?;
+            return open.dispatch(Request::Home { before: None });
+        }
         let (opened, home) = crate::startup::open(&directory)?;
         *host = Some(opened);
         return Ok(home);
@@ -471,8 +480,24 @@ mod tests {
         }
         let _restore_test_thread = ThreadSignals(previous);
         let input = json!({"op":"open","directory":project.root.path()}).to_string();
-        assert_eq!(call(&input)["ok"], true);
-        assert_eq!(call(&input)["ok"], false);
+        let opened = call(&input);
+        assert_eq!(opened["ok"], true, "{opened}");
+        // A reloaded page opens the same folder again, by any path to it;
+        // another folder stays refused.
+        let canonical = project.root.path().canonicalize()?;
+        assert_ne!(canonical, project.root.path());
+        let reopened = call(&json!({"op":"open","directory":canonical}).to_string());
+        assert_eq!(reopened["ok"], true, "{reopened}");
+        // Background probes and storage status may move between the calls.
+        for key in ["tasks", "directory"] {
+            assert_eq!(reopened["data"][key], opened["data"][key], "{key}");
+        }
+        let other = tempfile::tempdir()?;
+        let refused = call(&json!({"op":"open","directory":other.path()}).to_string());
+        assert!(
+            refused["error"].as_str().unwrap().contains("already open"),
+            "{refused}"
+        );
         // Discovery starts and stops a native child. A borrowed thread mask must
         // not leak into that child, even though the caller blocks SIGTERM.
         let connect = json!({"op":"connect", "client":{"provider":"codex","executable":client.executable}, "workspace":project.workspace, "max_percent":90.0}).to_string();

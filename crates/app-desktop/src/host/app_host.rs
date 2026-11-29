@@ -532,6 +532,11 @@ impl AppHost {
         Ok(claim)
     }
 
+    /// The canonical folder this host opened.
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub(crate) fn open(directory: &Path) -> Result<Self> {
         ensure!(
             directory.is_absolute(),

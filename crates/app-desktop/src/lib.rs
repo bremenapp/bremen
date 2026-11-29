@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 mod bridge;
 #[cfg(target_os = "macos")]
-pub use app_core::{browser, identity, preview, task_port, Product};
+pub use app_core::{browser, diagnostic, identity, preview, task_port, Product};
 #[cfg(target_os = "macos")]
 pub use bridge::{observe, request, ChangeCallback, Notice};
 #[cfg(target_os = "macos")]
