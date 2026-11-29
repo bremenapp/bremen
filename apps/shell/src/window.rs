@@ -1,6 +1,7 @@
-//! The app's life: the one window, its events, and quitting. On exit the
-//! browser driver closes before the core stops. A window whose web content
-//! process macOS ended reloads its page.
+//! The app's life: the one window, its events, and quitting. At launch the
+//! paste folders of ended launches go; on exit the browser driver closes
+//! before the core stops, and then this launch's paste folder goes. A window
+//! whose web content process macOS ended reloads its page.
 use crate::{attachments, browser, commands, link, menu, native, preview, signals, tray};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -58,6 +59,7 @@ pub fn run() {
             let _ = BROWSER.set(driver);
             native::notifications::start();
             native::terminate::install();
+            commands::reap_stale_paste_roots();
             // `kill` and Ctrl-C quit as a confirmed Quit does.
             let quitting = app.handle().clone();
             signals::install(move |_| quitting.exit(0))?;
@@ -96,6 +98,8 @@ pub fn run() {
             }
             app_desktop::browser::attach(None);
             let _ = app_desktop::request(br#"{"op":"shutdown"}"#);
+            // No import reads a pasted file once the core has stopped.
+            commands::discard_paste_root();
         }
         _ => {}
     });

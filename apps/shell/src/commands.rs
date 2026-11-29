@@ -320,9 +320,58 @@ pub fn paste_attachments() -> Result<Option<Pasted>, String> {
 }
 
 // Pasted data waits here, one folder per paste so its file keeps a plain
-// name, until Bremen has copied it into its own attachments.
+// name, until Bremen has copied it into its own attachments. The page imports
+// a paste as soon as it arrives, so no draft refers to this folder after
+// that, in this launch or the next.
+const PASTE_PREFIX: &str = "bremen-paste-";
 fn paste_root() -> PathBuf {
-    std::env::temp_dir().join(format!("bremen-paste-{}", std::process::id()))
+    std::env::temp_dir().join(format!("{PASTE_PREFIX}{}", std::process::id()))
+}
+
+/// Removes this launch's paste root, for pastes still waiting at quit.
+pub(crate) fn discard_paste_root() {
+    let _ = std::fs::remove_dir_all(paste_root());
+}
+
+/// Removes paste roots that launches which crashed or were forced to quit
+/// left beside this one. It can be slow, so it runs on its own thread.
+pub(crate) fn reap_stale_paste_roots() {
+    std::thread::spawn(|| reap_stale(&std::env::temp_dir(), std::process::id(), alive));
+}
+
+// Only `ESRCH` means no process has the id. A pid that another live process
+// reuses keeps its folder until a later launch, and another running Bremen,
+// such as a debug build, shares this temporary folder and keeps its own.
+fn alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 sends nothing; it only checks that the pid exists.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+// Removes `<temp>/bremen-paste-<pid>` folders whose pid is not `own` and not
+// alive. Symbolic links, files and other names stay.
+fn reap_stale(temp: &std::path::Path, own: u32, alive: impl Fn(libc::pid_t) -> bool) {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(PASTE_PREFIX))
+            // Digits only: `parse` would take a leading `+`.
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|digits| digits.parse::<libc::pid_t>().ok())
+            // `kill(0, 0)` would ask about this process group.
+            .filter(|&pid| pid > 0 && pid.cast_unsigned() != own)
+        else {
+            continue;
+        };
+        // The entry's own type: a symbolic link is not followed.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !alive(pid) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 pub(crate) fn save_pasted(name: &str, data: &[u8]) -> std::io::Result<String> {
     let stamp = std::time::SystemTime::now()
@@ -420,7 +469,7 @@ pub fn log(text: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::pasted_folder;
+    use super::{pasted_folder, reap_stale};
     use std::path::Path;
 
     #[test]
@@ -441,5 +490,44 @@ mod tests {
         ] {
             assert_eq!(pasted_folder(root, Path::new(path)), None, "{path}");
         }
+    }
+
+    #[test]
+    fn only_stale_paste_roots_are_reaped() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let elsewhere = tempfile::tempdir().expect("temp dir");
+        let dir = temp.path();
+        let make = |name: &str| {
+            std::fs::create_dir_all(dir.join(name).join("1")).expect("folder");
+            std::fs::write(dir.join(name).join("1/shot.png"), b"png").expect("file");
+        };
+        // Pid 7 is dead, 8 is alive and 9 is this launch.
+        make("bremen-paste-7");
+        let kept = [
+            "bremen-paste-8",
+            "bremen-paste-9",
+            "bremen-paste-",
+            "bremen-paste-0",
+            "bremen-paste-+7",
+            "bremen-paste-7x",
+            "bremen-paste-99999999999",
+            "xbremen-paste-7",
+        ];
+        for name in kept {
+            make(name);
+        }
+        std::fs::write(dir.join("bremen-paste-70"), b"file").expect("file");
+        std::fs::write(elsewhere.path().join("keep"), b"x").expect("file");
+        std::os::unix::fs::symlink(elsewhere.path(), dir.join("bremen-paste-71")).expect("link");
+
+        reap_stale(dir, 9, |pid| pid == 8);
+
+        assert!(!dir.join("bremen-paste-7").exists());
+        for name in kept {
+            assert!(dir.join(name).join("1/shot.png").exists(), "{name}");
+        }
+        assert!(dir.join("bremen-paste-70").is_file());
+        assert!(dir.join("bremen-paste-71").is_symlink());
+        assert!(elsewhere.path().join("keep").exists());
     }
 }
