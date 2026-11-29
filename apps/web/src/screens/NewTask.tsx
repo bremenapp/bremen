@@ -3,7 +3,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AppModel, AUTO, checkForAccount, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
-import { connectionProblemTitle } from "../app/text";
+import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
 import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
 import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation } from "../native/types";
 import { showDialog } from "../ui/Modal";
@@ -274,34 +274,28 @@ function teamMembers(config: ExecutionSnapshot["config"]): string {
   return config.roles.filter((member) => member.id !== config.orchestrator).map((member) => member.name).join(", ");
 }
 
-// The steps of a worktree creation, as the core reports them.
-// In order: the words while it runs, then the words when it fails there.
-const STAGES = {
-  prepare: ["Preparing the branch", "Couldn't prepare the branch"],
-  checkout: ["Writing files", "Couldn't write the files"],
-  start_lead: ["Starting Lead", "Couldn't start Lead"],
-} as const;
-const ORDER = Object.keys(STAGES) as (keyof typeof STAGES)[];
+const ORDER = Object.keys(CREATION_STAGES) as CreationStage[];
 
 // Product decision: a creation is one line, three short segments for its steps
 // and the step in words, with Git's percent while it writes files. A failure is
 // a Mark Line named by the step that failed, Git's own message as its words;
 // on a full disk it is named by the disk, and only Git's lines follow.
+// VoiceOver hears each step and the failure through the model's announcements.
 function CreationLine({ creation }: { creation: TaskCreation }) {
   const id = useId();
-  const stage = creation.progress?.stage ?? "prepare";
+  const stage = creationStage(creation);
   if (creation.state === "failed") {
     const full = creation.git_failure === "disk_full";
     const said = creation.git_error ?? (full ? "" : creation.error ?? "");
     return (
-      <MarkLine title={full ? "Disk is full" : STAGES[stage][1]} text={said}>
+      <MarkLine title={creationFailureTitle(creation)} text={said}>
         {said ? <CopyButton text={() => said} tip="Copy error" /> : null}
       </MarkLine>
     );
   }
   const percent = stage === "checkout" ? creation.progress?.percent ?? null : null;
   const at = ORDER.indexOf(stage);
-  const words = creation.state === "stopping" ? "Stopping" : `${STAGES[stage][0]}${percent !== null ? ` ${percent}%` : ""}`;
+  const words = creation.state === "stopping" ? "Stopping" : `${CREATION_STAGES[stage][0]}${percent !== null ? ` ${percent}%` : ""}`;
   return (
     <span class="creation-line">
       <span class="creation-steps" role="progressbar" aria-labelledby={id} aria-valuenow={percent ?? undefined}>

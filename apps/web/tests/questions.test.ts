@@ -1,7 +1,8 @@
 // Answering the Lead's questions and approvals, and the question sheet's draft.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalView, questionDraft } from "../src/app/sheet";
+import { approvalView, numberChoice, numberedQuestion, questionDraft } from "../src/app/sheet";
+import { radioKey, radioStop } from "../src/ui/focus";
 import type { QuestionOption } from "../src/native/types";
 import { opened, quiet, setup, taskView, pane } from "./support/app";
 
@@ -37,6 +38,48 @@ test("the preview follows the selected choice, and shows the first offered draft
   assert.equal(questionDraft(options, 1), null);
   assert.equal(questionDraft(options, 2), "third.png");
   assert.equal(questionDraft(options.slice(1, 2), null), null);
+});
+
+test("a radio group is one Tab stop that chooses nothing; a list goes round its ends and a scale stops at them", () => {
+  // Nothing is chosen ahead of the user; Tab still reaches the first option.
+  assert.equal(radioStop(-1, 3), 0);
+  assert.equal(radioStop(2, 3), 2);
+  assert.equal(radioStop(5, 3), 0);
+  // A question's options go round.
+  assert.equal(radioKey("ArrowDown", 0, 3, true), 1);
+  assert.equal(radioKey("ArrowRight", 2, 3, true), 0);
+  assert.equal(radioKey("ArrowUp", 0, 3, true), 2);
+  assert.equal(radioKey("ArrowLeft", 1, 3, true), 0);
+  // The effort levels stop at the ends.
+  assert.equal(radioKey("ArrowRight", 2, 3, false), 2);
+  assert.equal(radioKey("ArrowLeft", 0, 3, false), 0);
+  assert.equal(radioKey("ArrowDown", 1, 3, false), 2);
+  for (const wrap of [true, false]) {
+    assert.equal(radioKey("Home", 2, 3, wrap), 0);
+    assert.equal(radioKey("End", 0, 3, wrap), 2);
+  }
+  for (const key of ["Enter", " ", "Tab", "1"]) assert.equal(radioKey(key, 1, 3, true), null, key);
+  assert.equal(radioKey("ArrowDown", 0, 0, true), null);
+});
+
+test("keys 1–9 choose an option, and the number after the options reaches the own answer row", () => {
+  assert.equal(numberChoice("1", 3), 0);
+  assert.equal(numberChoice("3", 3), 2);
+  assert.equal(numberChoice("9", 9), 8);
+  for (const key of ["0", "4", "10", "a", "", "1.5", " 1"]) assert.equal(numberChoice(key, 3), null, key);
+  // With an own answer row after three options, 4 reaches that row.
+  assert.equal(numberChoice("4", 3 + 1), 3);
+});
+
+test("keys 1–9 answer the question that has the keyboard, else the first unanswered one", () => {
+  assert.equal(numberedQuestion(1, [false, false, false]), 1);
+  assert.equal(numberedQuestion(0, [true, false]), 0);
+  assert.equal(numberedQuestion(null, [true, false, false]), 1);
+  assert.equal(numberedQuestion(null, [false, true]), 0);
+  // Every question answered: the first, so a choice can still be changed.
+  assert.equal(numberedQuestion(null, [true, true]), 0);
+  assert.equal(numberedQuestion(null, []), null);
+  assert.equal(numberedQuestion(5, [false, false]), 0);
 });
 
 test("the approval sheet shows the core's description of the request, not the provider's params", () => {

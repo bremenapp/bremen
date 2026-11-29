@@ -29,6 +29,23 @@ export function editable(element: Element | null): boolean {
     || (element instanceof HTMLElement && element.isContentEditable);
 }
 
+// A radio group is one Tab stop: the chosen radio, else the first. Reaching
+// it chooses nothing.
+export function radioStop(chosen: number, count: number): number {
+  return chosen >= 0 && chosen < count ? chosen : 0;
+}
+// The radio a key moves to from the Tab stop `at`: the arrows go one step,
+// Home and End to the ends. A list of choices goes round the ends (`wrap`);
+// an ordered scale stops at them. Null for any other key.
+export function radioKey(key: string, at: number, count: number, wrap: boolean): number | null {
+  if (count === 0) return null;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  const step = key === "ArrowDown" || key === "ArrowRight" ? 1 : key === "ArrowUp" || key === "ArrowLeft" ? -1 : 0;
+  if (step === 0) return null;
+  return wrap ? (at + step + count) % count : Math.min(count - 1, Math.max(0, at + step));
+}
+
 export function controlsIn(root: ParentNode, within = ""): HTMLElement[] {
   const selector = within ? `${within} :is(${CONTROLS})` : CONTROLS;
   return [...root.querySelectorAll<HTMLElement>(selector)].filter((element) => element.getClientRects().length > 0);

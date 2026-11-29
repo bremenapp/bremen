@@ -18,7 +18,7 @@ import type {
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { basename, observedAt, usageFresh } from "./format";
-import { connectionProblemTitle, rowTitle } from "./text";
+import { connectionProblemTitle, creationNews, rowTitle } from "./text";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
@@ -228,8 +228,9 @@ export function answersInCard(kind: string): boolean {
 }
 
 export class AppModel {
-  // `announce` reads text to VoiceOver; the page passes it, as the model draws nothing.
-  constructor(private readonly announce: (text: string) => void = () => {}) {}
+  // `announce` reads text to VoiceOver, interrupting it when urgent; the page
+  // passes it, as the model draws nothing.
+  constructor(private readonly announce: (text: string, urgent?: boolean) => void = () => {}) {}
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
@@ -1103,6 +1104,8 @@ export class AppModel {
     this.creationRetry = null;
     this.creationReadyAt = performance.now();
     this.creationRetryDelay = 1000;
+    const news = creationNews(current, value);
+    if (news) this.announce(news.text, news.urgent);
     switch (value.state) {
       case "ready": {
         const pending = this.creationDone;
@@ -1134,18 +1137,20 @@ export class AppModel {
   }
   // A created task shows in the focused pane, or in the pane whose chat was
   // handed to a team. One asked for from the floating composer (show false)
-  // only joins the sidebar, and the composer closes.
+  // only joins the sidebar, and the composer closes. VoiceOver hears the start
+  // either way: here, or through the sidebar note.
   adoptCreated(value: CreatedTaskReply, request: string | null, done: () => void,
     { from, show = true }: { from?: TaskView; show?: boolean } = {}): void {
     const index = from ? this.s.panes.indexOf(from) : this.s.focus;
     if (from && index === -1) return;
     // Home first: the pane reads from it whether a role still works alone.
     this.updateHome(value.home);
-    if (show) this.showInPane(index, value.task_id, false, value.view);
-    else {
-      const row = this.taskRow(value.task_id);
-      this.setNote({ kind: "started", id: value.task_id, name: row ? rowTitle(row) : "New task" });
-    }
+    const row = this.taskRow(value.task_id);
+    const name = row ? rowTitle(row) : "New task";
+    if (show) {
+      this.showInPane(index, value.task_id, false, value.view);
+      this.announce(`Started ${name}`);
+    } else this.setNote({ kind: "started", id: value.task_id, name });
     if (value.run_error) this.set({ error: "Couldn't start the task: " + value.run_error, errorOpensSettings: false });
     if (this.s.newRequest === request) {
       this.attachmentDraftID = crypto.randomUUID();

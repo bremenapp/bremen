@@ -1,6 +1,8 @@
 // Background task creation: drafts, refresh recovery and retry after a cancelled quit.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { creationNews } from "../src/app/text";
+import type { TaskCreation } from "../src/native/types";
 import { home, sleep, task, waitFor } from "./support/shell";
 import { Scope, every, hidden, opened, quiet, setup, shutdownStatus, taskView, pane } from "./support/app";
 
@@ -231,4 +233,80 @@ test("over a task, New task floats and the created task joins the sidebar withou
   model.startNewTask();
   assert.equal(state().screen, "newTask");
   assert.equal(state().floatNew, false);
+});
+
+test("VoiceOver hears each step once, an interrupting failure and the start, not Git's percent", async () => {
+  const host = quiet(setup());
+  const start = home({ tasks: [task(9)] });
+  host.auto.home = () => start;
+  const heard: [string, boolean][] = [];
+  const model = await opened(host, start, (text, urgent = false) => { heard.push([text, urgent]); });
+  const percent = (id: string, value: number) =>
+    creation(id, "creating", { progress: { phase: "checking_out", stage: "checkout", percent: value, task_id: 9 } });
+  model.setNewRequest("first");
+  model.createTask(() => {});
+  await host.reply("new_task", creation("c1", "preparing"));
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", creation("c1", "preparing"));
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", percent("c1", 10));
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", percent("c1", 60));
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", creation("c1", "creating", {}, "ready"));
+  model.changed(every(Scope.task));
+  const created = { task_id: 1, view: taskView("created"), home: start, run_error: null };
+  await host.reply("poll_task_creation", creation("c1", "ready", { result: created }));
+  assert.deepEqual(heard, [
+    ["Preparing the branch", false], ["Writing files", false], ["Starting Lead", false], ["Started New task", false],
+  ]);
+
+  // A full disk interrupts with the failure's title.
+  heard.length = 0;
+  model.setNewRequest("second");
+  model.createTask(() => {});
+  await host.reply("new_task", percent("c2", 40));
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", creation("c2", "failed", { git_failure: "disk_full", git_error: "No space left on device" }));
+  assert.deepEqual(heard, [["Writing files", false], ["Disk is full", true]]);
+  model.dismissCreation();
+
+  // Stopping is a step too; a cancelled creation says nothing more.
+  heard.length = 0;
+  model.createTask(() => {});
+  await host.reply("new_task", creation("c3", "creating"));
+  model.cancelCreation();
+  await host.reply("cancel_task_creation", creation("c3", "stopping"));
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", creation("c3", "cancelled"));
+  assert.deepEqual(heard, [["Preparing the branch", false], ["Stopping", false]]);
+});
+
+test("a creation is heard again only for a new step, a new creation or a new state", () => {
+  const at = (id: string, state: string, percent: number | null, stage = "checkout") =>
+    ({ operation_id: id, state, progress: { phase: "checking_out", stage, percent, task_id: 9 } }) as TaskCreation;
+  assert.equal(creationNews(at("c1", "creating", 10), at("c1", "creating", 60)), null);
+  assert.deepEqual(creationNews(at("c1", "creating", 60), at("c2", "creating", 60)), { text: "Writing files", urgent: false });
+  assert.deepEqual(creationNews(at("c1", "creating", 60), at("c1", "creating", null, "start_lead")), { text: "Starting Lead", urgent: false });
+  const failed = { ...at("c1", "failed", 60), git_failure: "other" } as TaskCreation;
+  assert.deepEqual(creationNews(at("c1", "creating", 60), failed), { text: "Couldn't write the files", urgent: true });
+  assert.equal(creationNews(failed, failed), null);
+  assert.equal(creationNews(at("c1", "stopping", 60), at("c1", "stopping", 70)), null);
+  assert.equal(creationNews(at("c1", "stopping", 60), at("c1", "cancelled", null)), null);
+});
+
+test("a task created from the floating composer is heard once, through its sidebar note", async () => {
+  const host = quiet(setup());
+  const start = home({ tasks: [task(9)] });
+  host.auto.home = () => start;
+  const heard: string[] = [];
+  const model = await opened(host, start, (text) => { heard.push(text); });
+  model.openTask(9);
+  await host.reply("open_task", taskView("nine"));
+  model.startNewTask();
+  model.setNewRequest("floating request");
+  model.createTask(() => {});
+  const created = { task_id: 1, view: taskView("created"), home: start, run_error: null };
+  await host.reply("new_task", creation("c1", "ready", { result: created }));
+  assert.equal(heard.filter((text) => text.startsWith("Started")).length, 1);
 });

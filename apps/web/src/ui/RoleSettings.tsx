@@ -5,6 +5,7 @@ import { effortTitle, modelTitle, sameModel } from "../app/format";
 import type { Effort, ModelCapability, ModelIdentity } from "../native/types";
 import { Chooser, modelSections } from "./Chooser";
 import { Icon, ProviderMark, providerTint } from "./common";
+import { radioKey, radioStop } from "./focus";
 
 export function ModelName({ model }: { model: ModelIdentity | null }) {
   if (!model) return <span class="model-name red">Choose a model</span>;
@@ -75,19 +76,16 @@ export function EffortControl({ compact = false, label = "Effort", levels, model
     );
   }
   const pick = (stop: number) => {
-    const bounded = Math.min(levels.length - 1, Math.max(0, stop));
-    if (levels[bounded] !== value) choose(levels[bounded]!);
-    (group.current?.children[bounded] as HTMLElement | undefined)?.focus();
+    if (levels[stop] !== value) choose(levels[stop]!);
+    (group.current?.children[stop] as HTMLElement | undefined)?.focus();
   };
-  const tabbable = Math.max(0, index);
-  const keys: Record<string, number> = {
-    ArrowLeft: tabbable - 1, ArrowUp: tabbable - 1, ArrowRight: tabbable + 1, ArrowDown: tabbable + 1, Home: 0, End: levels.length - 1,
-  };
+  const tabbable = radioStop(index, levels.length);
   return (
     <div ref={group} class={`effort${size}`} role="radiogroup" aria-label={label} style={{ "--tint": tint }}
       onKeyDown={(event) => {
-        const to = keys[event.key];
-        if (to === undefined) return;
+        // Levels are a scale, so the arrows stop at its ends.
+        const to = radioKey(event.key, tabbable, levels.length, false);
+        if (to === null) return;
         event.preventDefault();
         pick(to);
       }}>
