@@ -11,6 +11,9 @@
 .limit-meter { display: flex; align-items: center; gap: 10px; }
 .limit-meter-label { width: 30px; flex: none; color: var(--fog); white-space: nowrap; overflow: hidden; }
 .limit-meter-bar { position: relative; flex: 1; height: 14px; display: flex; align-items: center; }
+/* A usage window as a row of cells (ui/UsageCells.tsx). */
+.gauge-row { display: flex; gap: 2px; }
+.gauge-cell { flex: 1; border-radius: 1.5px; }
 .limit-meter-bar .gauge-row { flex: 1; }
 .limit-meter-cap { position: absolute; top: 0; width: 2px; height: 14px; border-radius: 1px; background: var(--red); }
 .limit-meter-percent { width: 40px; flex: none; text-align: right; font-size: 12px; }

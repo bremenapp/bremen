@@ -110,6 +110,8 @@
   color: var(--on-brand);
   font-size: 12px;
   line-height: 1.35;
+  /* A tip with several facts, such as usage windows, puts each on its own line. */
+  white-space: pre-line;
   box-shadow: var(--elevation-floating);
   pointer-events: none;
 }

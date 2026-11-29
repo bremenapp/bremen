@@ -1,33 +1,30 @@
-// Task window frame: the sidebar beside the screen. New task and Teams, the task
-// list by folder with No folder last, and the usage gauges at the bottom.
-import { Fragment } from "preact";
+// Task window frame: the sidebar beside the screen. Search and Settings, New
+// task and Teams, the task list by folder with No folder last, and usage at the bottom.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { capitalized, clock, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
+import { capitalized, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers, type AppState, type SidebarNote } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
-import { callByEntry } from "../app/directChat";
-import type { TaskView } from "../app/taskView";
 import { native } from "../native/host";
-import type { ProviderUsage, RunningRoleData, TaskRow, TaskStatus } from "../native/types";
-import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, providerTint, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
+import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
 import { openChooser, type Choice, type ChoiceSection } from "../ui/Chooser";
 import { followRowDrag, type Side } from "./rowDrag";
-import { confirm } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
-import { UsageCells, usageOver } from "../ui/UsageCells";
+import { usageOver } from "../ui/UsageCells";
 import { TeamTile } from "../ui/Who";
 import { composingKey } from "../ui/sendsOnReturn";
 import { tipped } from "../ui/tips";
 import { ConnectionProblemLine } from "../ui/ConnectionProblemLine";
 
 // The sidebar's remembered choices, kept in user defaults under the native
-// app's keys: when each finished task was last seen, and folded groups.
+// app's keys: when each finished task was last seen, folded groups, and how many
+// finished tasks a group held when its Archive all line was closed.
 // Nothing is marked seen until they are read, so a mark never overwrites them.
-const remembered = new Store<{ seen: Record<string, number>; folded: readonly string[]; loaded: boolean }>(
-  { seen: {}, folded: [], loaded: false });
+type Remembered = { seen: Record<string, number>; folded: readonly string[]; tidied: Record<string, number>; loaded: boolean };
+const remembered = new Store<Remembered>({ seen: {}, folded: [], tidied: {}, loaded: false });
 export async function loadSidebarChoices(): Promise<void> {
   const parse = <T,>(text: string | null, fallback: T): T => {
     try {
@@ -36,8 +33,9 @@ export async function loadSidebarChoices(): Promise<void> {
       return fallback;
     }
   };
-  const [seen, folded] = await Promise.all([native.defaultsGet("seenActivity"), native.defaultsGet("foldedGroups")]);
-  remembered.set({ seen: parse(seen, {}), folded: parse(folded, []), loaded: true });
+  const [seen, folded, tidied] = await Promise.all(
+    [native.defaultsGet("seenActivity"), native.defaultsGet("foldedGroups"), native.defaultsGet("tidiedGroups")]);
+  remembered.set({ seen: parse(seen, {}), folded: parse(folded, []), tidied: parse(tidied, {}), loaded: true });
 }
 function markSeen(task: TaskRow): void {
   const activity = task.last_activity_ms ?? 0;
@@ -52,6 +50,11 @@ function toggleFold(id: string): void {
     : [...remembered.state.folded, id];
   remembered.set({ folded });
   void native.defaultsSet("foldedGroups", JSON.stringify(folded));
+}
+function closeTidy(id: string, count: number): void {
+  const tidied = { ...remembered.state.tidied, [id]: count };
+  remembered.set({ tidied });
+  void native.defaultsSet("tidiedGroups", JSON.stringify(tidied));
 }
 
 // ⌥-click or Open in Split View puts the task in the right pane.
@@ -131,14 +134,19 @@ function TaskTile({ task, size }: { task: TaskRow; size: number }) {
   return task.alone ? <RoleTile symbol={task.alone.symbol} size={size} /> : <TeamTile size={size} />;
 }
 
-// Product decision: a task archived from its row, or started from the floating
-// New task, leaves a line above Usage for 8 seconds with Undo or Open; a rule
-// along its top drains over that time, so the line shows how long the button
-// stays. The newest line replaces the one before. Reduce Motion keeps the rule still.
+// Product decision: tasks archived or moved to Trash from the sidebar, or a
+// task started from the floating New task, leave a line above Usage for 8
+// seconds with Undo or Open; a rule along its top drains over that time, so the
+// line shows how long the button stays. The newest line replaces the one
+// before. Reduce Motion keeps the rule still.
 const NOTE_MS = 8000;
 const NOTES = {
-  archived: { verb: "Archived", action: "Undo", run: (model: AppModel, id: number) => model.archiveTask(id, false) },
-  started: { verb: "Started", action: "Open", run: (model: AppModel, id: number) => model.openTask(id) },
+  archived: { text: (name: string) => <>Archived <span class="sidebar-note-name">{name}</span></>, action: "Undo",
+    run: (model: AppModel, ids: readonly number[]) => model.archiveTasks(ids, false) },
+  trashed: { text: (name: string) => <><span class="sidebar-note-name">{name}</span> moved to Trash</>, action: "Undo",
+    run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) model.restoreTask(id); } },
+  started: { text: (name: string) => <>Started <span class="sidebar-note-name">{name}</span></>, action: "Open",
+    run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) model.openTask(id); } },
 } as const;
 function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
   const gone = () => { if (model.store.state.note === note) model.setNote(null); };
@@ -148,8 +156,8 @@ function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
   return (
     <div class="sidebar-note">
       <span class="sidebar-note-time" style={{ animationDuration: `${NOTE_MS}ms` }} />
-      <span class="sidebar-note-text">{kind.verb} <span class="sidebar-note-name">{note.name}</span></span>
-      <Button tactile="ghost" class="sidebar-note-button" onClick={() => { kind.run(model, note.id); gone(); }}>{kind.action}</Button>
+      <span class="sidebar-note-text">{kind.text(note.name)}</span>
+      <Button tactile="ghost" class="sidebar-note-button" onClick={() => { kind.run(model, note.ids); gone(); }}>{kind.action}</Button>
     </div>
   );
 }
@@ -192,15 +200,15 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "selected", "panes", "creation",
-  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible",
+  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted",
 ] as const;
 
-// Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search field (⌘K finds a task).
+// Product decision: a fixed 232pt sidebar. Rows sit 8pt in from its edges and
+// their text 12pt into the row; ⌘K finds a task, so there is no search field
+// and no collapse.
 export function Sidebar({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
-  const working = s.home?.working_roles ?? {};
-  const focusedPane = s.screen === "work" ? s.panes[s.focus] ?? null : null;
-  const { seen, folded, loaded } = useStore(remembered, (state) => state);
+  const { seen, folded, tidied, loaded } = useStore(remembered, (state) => state);
   const groups = sidebarGroups(model.taskRows(s));
   // The Go menu names ⌘1–9 after the tasks shown here, told again only on a change.
   const open = openTasks(s);
@@ -224,6 +232,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   const read = groups.flatMap((g) => g.members).filter((task) => showing.has(task.id) && task.status?.kind === "done");
   const readKey = read.map((task) => `${task.id}:${task.last_activity_ms ?? 0}`).join();
   useEffect(() => read.forEach(markSeen), [readKey, loaded]);
+  const disabled = s.closing || s.busy;
   const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[], project: string | null = null) => {
     const closed = folded.includes(id);
     const visible = rows(id, members);
@@ -231,42 +240,34 @@ export function Sidebar({ model }: { model: AppModel }) {
       locate: () => void model.locateProject(project),
       remove: s.home?.projects.includes(project) ? () => model.removeProject(project) : null,
     } : null;
+    const done = members.filter(finished);
     return (
       <div key={id}>
-        <GroupHeader name={name} folded={closed} mark={closed ? urgent(members.filter((task) => !visible.includes(task))) : null}
+        <GroupHeader name={name} tile={project === null ? null : name} folded={closed}
+          mark={closed ? urgent(members.filter((task) => !visible.includes(task))) : null}
           newLabel={label} add={add} fold={() => toggleFold(id)} missing={missing} />
-        {visible.map((task) => {
-          const roles = working[task.id];
-          return (
-            <Fragment key={task.id}>
-              <TaskRowView
-                task={task}
-                selected={s.screen === "work" && s.selected === task.id}
-                shown={s.screen === "work" && s.selected !== task.id && shown.has(task.id)}
-                shortcut={held ? keyName(keys.indexOf(task)) : undefined}
-                unread={unread(task)}
-                disabled={s.closing || s.busy}
-                open={(split) => openTask(model, task, split)}
-                drop={(side) => dropTask(model, task, side)}
-                rename={(title) => model.renameTask(task.id, title)}
-                archive={() => {
-                  model.archiveTask(task.id);
-                  model.setNote({ kind: "archived", id: task.id, name: rowTitle(task) });
-                }}
-                trash={() => confirmTrash(model, task.id)}
-              />
-              {roles ? (
-                focusedPane?.id === task.id ? (
-                  <FocusedWorkingRoles pane={focusedPane} roles={roles} disabled={s.closing || s.busy}
-                    open={(attempt) => model.openTaskCall(task.id, attempt)} />
-                ) : (
-                  <WorkingRoles model={model} shown={null} roles={roles} disabled={s.closing || s.busy}
-                    open={(attempt) => model.openTaskCall(task.id, attempt)} />
-                )
-              ) : null}
-            </Fragment>
-          );
-        })}
+        {visible.map((task) => (
+          <TaskRowView
+            key={task.id}
+            task={task}
+            selected={s.screen === "work" && s.selected === task.id}
+            shown={s.screen === "work" && s.selected !== task.id && shown.has(task.id)}
+            shortcut={held ? keyName(keys.indexOf(task)) : undefined}
+            unread={unread(task)}
+            // A draft in a pane shows there, so only a task out of view gets the pencil.
+            drafted={!shown.has(task.id) && s.drafted.includes(task.id)}
+            disabled={disabled}
+            open={(split) => openTask(model, task, split)}
+            drop={(side) => dropTask(model, task, side)}
+            rename={(title) => model.renameTask(task.id, title)}
+            archive={() => archiveWithUndo(model, [task])}
+            trash={() => trashWithUndo(model, task)}
+          />
+        ))}
+        {!closed && tidyShows(done.length, tidied[id]) ? (
+          <TidyLine count={done.length} disabled={disabled}
+            archive={() => archiveWithUndo(model, done)} close={() => closeTidy(id, done.length)} />
+        ) : null}
       </div>
     );
   };
@@ -274,21 +275,24 @@ export function Sidebar({ model }: { model: AppModel }) {
   return (
     <nav class="sidebar" onKeyDown={stepRows}>
       <div class="sidebar-lights">
+        <Button tactile="ghost" class="sidebar-tool" tip="Go to task, ⌘K" aria-label="Go to task" onClick={() => goToTask(model)}>
+          <Icon name="magnifier" size={14} />
+        </Button>
         <Button
           tactile="ghost"
-          class={`sidebar-gear${s.screen === "settings" ? " on" : ""}`}
+          class={`sidebar-tool${s.screen === "settings" ? " on" : ""}`}
           tip="Settings, ⌘,"
           aria-label="Settings"
           onClick={() => model.setScreen("settings")}
         >
-          <Icon name="gear" size={13} />
+          <Icon name="gear" size={14} />
         </Button>
       </div>
       <NavRow glyph="plus" title="New task" shortcut="⌘N" selected={newTaskOpen}
         disabled={!s.opened || s.closing} action={() => model.startNewTask()} />
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       {needed > 0 ? (
-        <Button class="nav-row needs-you" disabled={s.closing || s.busy} onClick={() => nextTaskNeedingYou(model)}
+        <Button class="nav-row needs-you" disabled={disabled} onClick={() => nextTaskNeedingYou(model)}
           tip="Next task that needs you, ⌥⌘]" aria-label={`Needs you, ${needed} waiting`}>
           <span class="nav-glyph"><TurnDot /></span>
           <span class="nav-title">Needs you</span>
@@ -306,10 +310,47 @@ export function Sidebar({ model }: { model: AppModel }) {
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
           : null}
       </div>
-      {s.note ? <NoteLine key={`${s.note.kind}-${s.note.id}`} model={model} note={s.note} /> : null}
-      {usage.length > 0 ? <UsageMeters model={model} usage={usage} /> : null}
+      {s.note ? <NoteLine key={`${s.note.kind}-${s.note.ids.join()}`} model={model} note={s.note} /> : null}
+      {usage.length > 0 ? <UsageMeters model={model} usage={usage} visible={s.visible} /> : null}
     </nav>
   );
+}
+
+// Product decision: a group with five or more finished tasks shows one line
+// under its rows that archives them all. Finished means done with no pull
+// request still open, since an open one still waits for its merge. Closing the
+// line keeps it away until the group holds twice as many finished tasks as then.
+const TIDY_FROM = 5;
+function finished(task: TaskRow): boolean {
+  return task.status?.kind === "done" && lastPullRequest(task)?.state !== "open";
+}
+function tidyShows(count: number, closedAt: number | undefined): boolean {
+  return count >= TIDY_FROM && (closedAt === undefined || count >= closedAt * 2);
+}
+function TidyLine({ count, disabled, archive, close }: { count: number; disabled: boolean; archive: () => void; close: () => void }) {
+  return (
+    <div class="tidy-line">
+      <Icon name="archive" size={12} />
+      <span class="tidy-count">{count} finished</span>
+      <Button tactile="ghost" class="tidy-archive" disabled={disabled} onClick={archive}>Archive all</Button>
+      <Button tactile="ghost" class="tidy-close" tip="Hide" aria-label="Hide" onClick={close}>
+        <Icon name="xmark" size={9} />
+      </Button>
+    </div>
+  );
+}
+
+function archiveWithUndo(model: AppModel, tasks: readonly TaskRow[]): void {
+  model.archiveTasks(tasks.map((task) => task.id));
+  const name = tasks.length === 1 ? rowTitle(tasks[0]!) : `${tasks.length} tasks`;
+  model.setNote({ kind: "archived", ids: tasks.map((task) => task.id), name });
+}
+
+// Move to Trash asks nothing: a running task stops, and Undo or Settings ›
+// Archive restores it for 30 days.
+function trashWithUndo(model: AppModel, task: TaskRow): void {
+  model.trashTask(task.id);
+  model.setNote({ kind: "trashed", ids: [task.id], name: rowTitle(task) });
 }
 
 // ↑ and ↓ move between the rows, folder headers included, and Home and End go
@@ -318,7 +359,7 @@ const ROW_KEYS = new Set(["ArrowDown", "ArrowUp", "Home", "End"]);
 function stepRows(event: KeyboardEvent): void {
   if (!ROW_KEYS.has(event.key) || event.altKey || event.metaKey || event.ctrlKey) return;
   const sidebar = event.currentTarget as HTMLElement;
-  const rows = [...sidebar.querySelectorAll<HTMLElement>(".nav-row:not(:disabled), .group-fold, .task-row:not(:disabled), .task-role:not(:disabled)")];
+  const rows = [...sidebar.querySelectorAll<HTMLElement>(".nav-row:not(:disabled), .group-fold, .task-row:not(:disabled)")];
   const at = rows.indexOf(document.activeElement as HTMLElement);
   if (at < 0) return;
   event.preventDefault();
@@ -343,23 +384,25 @@ function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
 }
 
 // A folded group's most urgent mark: the triangle if a task stopped on an
-// error, else the dot if one waits for the user, else the arc if one runs, so
-// folding never hides a question or a failure behind a newer task.
+// error, else the dot or pause of one that waits for the user, else the arc if
+// one runs, so folding never hides a question or a failure behind a newer task.
 function urgent(members: readonly TaskRow[]): TaskStatus | null {
   return (members.find((task) => failed(task.status)) ?? members.find((task) => waits(task.status))
     ?? members.find((task) => runs(task.status)))?.status ?? null;
 }
 
-// A folder or No folder: fold its rows, or start another task in it. Folded,
-// it carries its rows' most urgent mark where a row's mark sits.
+// A folder or No folder: a press folds its rows, and its add button starts
+// another task in it. Folded, it carries its rows' most urgent mark where a
+// row's mark sits.
 //
-// Product decision: a folder that is gone shows a red folder in place of the
-// add button, since no task can start there; a folded group's mark stays
-// beside it. The shape keeps it apart from a failed task's triangle below. The mark and a right-click on the
-// header open Locate Folder… and, while New task lists the folder, Remove from
-// Folder List. Its tasks stay under it either way.
-function GroupHeader({ name, folded, mark, newLabel, add, fold, missing }: {
-  name: string; folded: boolean; mark: TaskStatus | null; newLabel: string; add: () => void; fold: () => void;
+// Product decision: a folder shows a 12pt tile with its name's first letter and
+// No folder a folder glyph; the fold chevron shows only while the header is
+// hovered or focused. A folder that is gone says "missing" in place of the add
+// button, since no task can start there, and its folded mark stays beside it.
+// That word and a right-click on the header open Locate Folder… and, while New
+// task lists the folder, Remove from Folder List. Its tasks stay under it.
+function GroupHeader({ name, tile, folded, mark, newLabel, add, fold, missing }: {
+  name: string; tile: string | null; folded: boolean; mark: TaskStatus | null; newLabel: string; add: () => void; fold: () => void;
   missing: { locate: () => void; remove: (() => void) | null } | null;
 }) {
   const menu = missing ? (event: MouseEvent) => {
@@ -371,12 +414,22 @@ function GroupHeader({ name, folded, mark, newLabel, add, fold, missing }: {
   } : undefined;
   return (
     <div class="group-header" onContextMenu={menu}>
-      <button type="button" class="group-fold" onClick={fold}
-        aria-label={`${name}, ${folded ? "collapsed" : "expanded"}${mark ? `, ${statusLabel(mark)}` : ""}`}>
-        <span class={`group-chevron${folded ? " folded" : ""}`}><Icon name="chevronDown" size={8} /></span>
+      <button type="button" class="group-fold" onClick={fold} aria-expanded={!folded}
+        aria-label={`${name}${mark ? `, ${statusLabel(mark)}` : ""}`}>
+        {tile === null ? <span class="group-tile plain"><Glyph kind="folder" size={12} /></span>
+          : <span class="group-tile">{initial(tile)}</span>}
         <span class="group-name">{name}</span>
+        <span class={`group-chevron${folded ? " folded" : ""}`}><Icon name="chevronDown" size={8} /></span>
       </button>
-      {missing ? (mark ? <span class="status-icon"><StatusIcon status={mark} /></span> : null) : (
+      {missing ? (
+        <>
+          {mark ? <span class="status-icon"><StatusIcon status={mark} /></span> : null}
+          <Button tactile="ghost" class="group-missing" tip="Folder not found" aria-label={`${name} folder not found`}
+            aria-haspopup="menu" onClick={menu}>
+            <Glyph kind="folder" size={11} />missing
+          </Button>
+        </>
+      ) : (
         <span class="group-end">
           {mark ? <span class="status-icon"><StatusIcon status={mark} /></span> : null}
           <Button tactile="ghost" class="group-add" tip={newLabel} aria-label={newLabel} onClick={add}>
@@ -384,27 +437,21 @@ function GroupHeader({ name, folded, mark, newLabel, add, fold, missing }: {
           </Button>
         </span>
       )}
-      {missing ? (
-        <Button tactile="ghost" class="group-missing" tip="Folder not found" aria-label={`${name} folder not found`}
-          aria-haspopup="menu" onClick={menu}>
-          <Glyph kind="folder" size={12} />
-        </Button>
-      ) : null}
     </div>
   );
 }
 
-// One line: who works, the task's name and its one mark. The group glyph on a
-// tile means a team or Auto, as on the who chip; a role's tile, the Lead's B
-// included, means that role works alone. Bold means an unread finish.
-function TaskRowView({ task, selected, shown, shortcut, unread, disabled, open, drop, rename, archive, trash }: {
-  task: TaskRow; selected: boolean; shown: boolean; shortcut?: string; unread: boolean; disabled: boolean;
+// One line: the task's name and one mark at its end. A done task the user has
+// seen reads in fog; the selected one and an unread finish read in ink, the
+// unread one bold. Hover or focus swaps the mark for Archive and Move to Trash;
+// a right-click, or the menu key on a focused row, opens the row's menu.
+function TaskRowView({ task, selected, shown, shortcut, unread, drafted, disabled, open, drop, rename, archive, trash }: {
+  task: TaskRow; selected: boolean; shown: boolean; shortcut?: string; unread: boolean; drafted: boolean; disabled: boolean;
   open: (split: boolean) => void; drop: (side: Side) => void; rename: (title: string) => void; archive: () => void; trash: () => void;
 }) {
   const name = rowTitle(task);
   const [renaming, setRenaming] = useState(false);
-  // The row's actions, in one system menu on right-click or the end of the row.
-  const menu = (event: MouseEvent) => {
+  const menu = (event: MouseEvent | KeyboardEvent) => {
     event.stopPropagation();
     showMenu(event, [
       { title: "Open in Split View", run: () => open(true) },
@@ -421,85 +468,77 @@ function TaskRowView({ task, selected, shown, shortcut, unread, disabled, open, 
     return (
       <div class="task-row-wrap" ref={wrap}>
         <div class="task-row selected">
-          <TaskTile task={task} size={18} />
           <RenameField current={name} done={(title) => { setRenaming(false); if (title !== null) rename(title); }} />
         </div>
       </div>
     );
   }
+  const mark = rowMark(task, drafted);
   return (
     <div class="task-row-wrap" ref={wrap} onContextMenu={menu}>
       <Button
         class={`task-row${selected ? " selected" : ""}${shown ? " shown" : ""}${unread ? " unread" : ""}${task.title === null ? " provisional" : ""}`}
         disabled={disabled}
         onClick={(event: MouseEvent) => open(event.altKey)}
+        onKeyDown={(event: KeyboardEvent) => {
+          if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) menu(event);
+        }}
         // Dragged onto the left or right half of the task panes, the row opens there.
         onPointerDown={(event: PointerEvent) => { if (!disabled) followRowDrag(event, event.currentTarget as HTMLElement, name, drop); }}
-        // Hover swaps the dot for the menu button, so the tip names why the task waits.
-        tip={waits(task.status) || task.status?.kind === "waiting" ? statusLabel(task.status) : undefined}
-        aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
+        // Hover swaps the mark for the row's buttons, so the tip names what the mark said.
+        tip={mark?.tip}
+        aria-label={`${name}${mark ? `, ${mark.tip}` : ""}${unread ? ", unread" : ""}`}
         aria-current={selected ? "page" : undefined}
       >
-        <TaskTile task={task} size={18} />
         {/* A request line stands in, faded, until Lead names the task. */}
         <span class="task-name">{name}</span>
-        {shortcut ? <span class="nav-key">{shortcut}</span> : <span class="status-icon"><StatusIcon status={task.status} /></span>}
+        {shortcut ? <span class="nav-key">{shortcut}</span> : <span class="status-icon">{mark?.icon}</span>}
       </Button>
-      <Button tactile="ghost" class="task-menu" aria-label={`${name} menu`} onClick={menu}>
-        <Icon name="ellipsis" size={11} />
-      </Button>
+      <span class="task-actions">
+        <Button tactile="ghost" class="task-action" tip="Archive" aria-label={`Archive ${name}`} disabled={disabled} onClick={archive}>
+          <Icon name="archive" size={12} />
+        </Button>
+        <Button tactile="ghost" class="task-action" tip="Move to Trash" aria-label={`Move ${name} to Trash`} disabled={disabled} onClick={trash}>
+          <Icon name="trash" size={12} />
+        </Button>
+      </span>
     </div>
   );
 }
 
-// Product decision: each role at work in a running team task shows on a 24pt
-// line under the task, starting where the task's name does: its working tile,
-// its name and how long the call has run. A press opens the task with that
-// call's tab, so the user sees who the Lead has working without opening it.
-// The focused pane's task: the line whose call its role tab shows reads as the
-// open one. The call is looked up again as the thread changes, as the tab does.
-function FocusedWorkingRoles({ pane, ...rest }: {
-  pane: TaskView; roles: readonly RunningRoleData[]; disabled: boolean; open: (attempt: number) => void;
-}) {
-  const entry = useStore(pane.panel, (p) => (p.open && p.tab === "role" ? p.role : null));
-  const shown = useStore(pane.store, () => (entry === null ? null : callByEntry(pane, entry)?.attempt ?? null));
-  return <WorkingRoles model={pane.app} shown={shown} {...rest} />;
+// A row's one mark, most urgent first: the task's status (arc, triangle, dot
+// or pause), then a message the user left unsent, then its last pull request.
+// The tip names it, since the mark alone carries no words.
+// Product decision: the canvas draws an open pull request in ink and a closed
+// one in red, unlike the result card's green and gray.
+const PR_MARKS: Record<string, { color: string; tip: string }> = {
+  open: { color: "var(--ink)", tip: "PR open" },
+  merged: { color: "var(--merged)", tip: "PR merged" },
+  closed: { color: "var(--red)", tip: "PR closed" },
+};
+function rowMark(task: TaskRow, drafted: boolean): { icon: preact.JSX.Element; tip: string } | null {
+  const status = task.status;
+  if (runs(status) || failed(status) || waits(status)) {
+    return { icon: <StatusIcon status={status} />, tip: statusLabel(status) };
+  }
+  if (drafted) return { icon: <span class="mark-in" key="draft"><Icon name="pencil" size={11} color="var(--fog)" /></span>, tip: "Unsent draft" };
+  const state = lastPullRequest(task)?.state ?? null;
+  const pr = state ? PR_MARKS[state] : undefined;
+  return pr ? { icon: <span class="mark-in" key={state}><PullRequestGlyph state={state} size={12} color={pr.color} /></span>, tip: pr.tip } : null;
 }
-function WorkingRoles({ model, shown, roles, disabled, open }: {
-  model: AppModel; shown: number | null; roles: readonly RunningRoleData[]; disabled: boolean; open: (attempt: number) => void;
-}) {
-  return (
-    <div class="task-roles">
-      {roles.map((r) => {
-        const name = r.role?.name ?? "Role";
-        const current = r.attempt_id === shown;
-        return (
-          <Button key={r.attempt_id} class={`task-role${current ? " selected" : ""}`} disabled={disabled}
-            onClick={() => open(r.attempt_id)} aria-current={current ? "true" : undefined} aria-label={`${name}, working`}>
-            {r.role ? <RoleTile symbol={r.role.symbol} size={14} working /> : null}
-            <span class="task-role-name">{name}</span>
-            <RoleTime model={model} since={r.started_ms} />
-          </Button>
-        );
-      })}
-    </div>
-  );
-}
-// Only the time ticks, and only while the window shows.
-function RoleTime({ model, since }: { model: AppModel; since: number }) {
-  const visible = useStore(model.store, (s) => s.visible);
-  const now = useNow(1000, visible);
-  return <span class="task-role-time">{clock(now - since)}</span>;
+function lastPullRequest(task: TaskRow): TaskRow["pull_requests"][number] | undefined {
+  return task.pull_requests[task.pull_requests.length - 1];
 }
 
-// Four states: an arc while work moves or waits for a usage reset on its own;
-// the red triangle every error shows when the task stopped on one; one dot
-// when it otherwise needs the user, whether a question, an approval or a stop;
-// and nothing otherwise. A state change swaps
-// the mark with a short ease; the first render does not.
+// Five states: an arc while work moves or waits for a usage reset on its own;
+// the red triangle every error shows when the task stopped on one; an amber dot
+// when it is the user's turn (a question, an approval, a limit); a pause when
+// the user stopped it; and nothing otherwise. A state change swaps the mark
+// with a short ease; the first render does not.
 export function StatusIcon({ status }: { status: TaskStatus | null }) {
   if (runs(status)) return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
   if (failed(status)) return <span class="mark-in" key="error"><ProblemMark size={10} /></span>;
+  if (status?.kind === "stopped") return <span class="mark-in" key="pause"><Icon name="pause" size={10} color="var(--fog)" /></span>;
   return waits(status) ? <span class="mark-in" key="dot"><TurnDot /></span> : null;
 }
 
@@ -514,9 +553,9 @@ function failed(status: TaskStatus | null): boolean {
   return status?.kind === "stopped" && status.reason === "error";
 }
 
-// The states that need the user: the dot, or the triangle for an error, which
-// StatusIcon checks first. ⌥⌘], ⌘K, tips and folded groups count both, as the
-// Dock badge does.
+// The states that need the user: the dot, the pause, or the triangle for an
+// error, which StatusIcon tells apart. ⌥⌘], ⌘K, Needs you and folded groups
+// count them all, as the Dock badge does.
 function waits(status: TaskStatus | null): boolean {
   return status?.kind === "response_needed" || status?.kind === "stopped";
 }
@@ -570,17 +609,6 @@ function RenameField({ current, done }: { current: string; done: (title: string 
   );
 }
 
-// A yes/no question; the task header and the sidebar row both move a task here.
-export function confirmTrash(model: AppModel, id: number): void {
-  // A task still being created is not listed and cannot be trashed yet.
-  const row = model.taskRows().find((r) => r.id === id);
-  if (!row) return;
-  confirm("Move the task to Trash?", row.no_folder
-    ? "A running task stops. It can be restored for 30 days."
-    : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
-  "Move to Trash", () => model.trashTask(id));
-}
-
 function OlderLoader({ loading, load }: { loading: boolean; load: () => void }) {
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -596,90 +624,120 @@ function OlderLoader({ loading, load }: { loading: boolean; load: () => void }) 
 
 // ---- Usage -----------------------------------------------------------------
 
-// Product decision: a figure appears only from 80% of a window, or over its cap.
-const FIGURE_FROM = 80;
 type Window = ProviderUsage["windows"][number];
 
-// Each provider's shared windows as strands of one gauge, 5h over 7d, beside
-// its name, and a model's own window, such as Fable's weekly allowance, beside
-// its name on the next line. The figure names its window; the popover adds
-// resets and caps.
-function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[] }) {
+// Product decision: one line per connected platform: a 14pt tile with the
+// platform's first letter in one ink, its name in capitals, and a domino of 14
+// dots per shared window, 4pt wide and 3pt apart. The shorter window (5h) is a
+// 3pt row in a lighter ink above the longer one (7d) at 4pt, and a partly
+// reached dot is lighter still. Past 70% of any window every dot of the line
+// turns amber; at a saved cap or used up, red. A window that is neither 5h nor
+// 7d (day, month) puts its name at the end. With several accounts the line
+// shows the first connected one. Hover tells every window's figure and reset
+// and each model's own window, such as Fable's; a press opens the popover
+// with every account, refresh, errors and Check.
+const DOTS = 14;
+const WARN_FROM = 70;
+const STANDARD_SPANS = new Set([300, 10080]);
+
+function UsageMeters({ model, usage, visible }: { model: AppModel; usage: ProviderUsage[]; visible: boolean }) {
   const [open, setOpen] = useState(false);
+  // One clock for the lines' tips and fades, stopped while the window is hidden.
+  useNow(30_000, visible);
   return (
     <div class="usage">
-      <Button class="usage-button" tip="Usage" onClick={() => setOpen(!open)} aria-expanded={open}>
-        {usage.map((reading) => {
-          const shared = model.sharedWindows(reading);
-          const own = reading.windows.filter((w) => w.scope != null && w.used_percent != null);
-          return (
-            // An old read fades instead of passing for the current value.
-            <div key={`${reading.provider}/${reading.account}`} class="usage-provider"
-              style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}>
-              <div class="usage-line">
-                <ProviderMark provider={reading.provider} size={7} />
-                <span class="usage-name">{model.usageName(reading)}</span>
-                {/* The account needs the user (signed out, an update): the amber dot of a
-                    task waiting on them. Else a failed read: the popover says why. */}
-                {model.accountProblem(reading.provider, reading.account) ? <TurnDot />
-                  : model.usageReadHelp(reading) ? <ProblemMark /> : null}
-              </div>
-              {/* Empty spans keep each line's three grid cells when a gauge or figure is absent. */}
-              {shared.length > 0 ? <Gauge model={model} usage={reading} windows={shared} /> : <span />}
-              <span><Figure model={model} usage={reading} windows={shared} /></span>
-              {own.map((window) => (
-                <Fragment key={window.window}>
-                  <div class="usage-line"><span class="usage-scope">{window.scope}</span></div>
-                  <Gauge model={model} usage={reading} windows={[window]} />
-                  <span><Figure model={model} usage={reading} windows={[window]} /></span>
-                </Fragment>
-              ))}
-            </div>
-          );
-        })}
-      </Button>
+      {platformLines(model, usage).map((reading) => (
+        <UsageLine key={reading.provider} model={model} reading={reading} open={open} toggle={() => setOpen(!open)} />
+      ))}
       {open ? <UsagePopover model={model} usage={usage} close={() => setOpen(false)} /> : null}
     </div>
   );
+}
+
+// The first connected account's reading for each platform, in Home's order.
+function platformLines(model: AppModel, usage: readonly ProviderUsage[]): ProviderUsage[] {
+  const lines = new Map<string, ProviderUsage>();
+  for (const reading of usage) {
+    if (lines.has(reading.provider)) continue;
+    const first = model.accounts(reading.provider)[0]?.account;
+    lines.set(reading.provider, usage.find((u) => u.provider === reading.provider && u.account === first) ?? reading);
+  }
+  return [...lines.values()];
+}
+
+function UsageLine({ model, reading, open, toggle }: { model: AppModel; reading: ProviderUsage; open: boolean; toggle: () => void }) {
+  const name = providers.name(reading.provider);
+  const shared = model.sharedWindows(reading).slice(0, 2);
+  const tone = usageTone(model, reading, shared);
+  const odd = shared.filter((w) => !STANDARD_SPANS.has(w.duration_minutes ?? 0)).map(spanName).join(" · ");
+  // The account needs the user (signed out, an update): the amber dot of a task
+  // waiting on them. Else a failed read: the popover says why.
+  const problem = model.accountProblem(reading.provider, reading.account);
+  const failure = model.usageReadHelp(reading);
+  return (
+    // An old read fades instead of passing for the current value.
+    <Button class="usage-line" tip={usageTip(model, reading, problem?.title ?? failure)} aria-expanded={open} onClick={toggle}
+      aria-label={`${name} usage`} style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}>
+      <span class="usage-tile">{initial(name)}</span>
+      <span class="usage-name">{name}</span>
+      {shared.length > 0 ? <Domino windows={shared} tone={tone} /> : <span class="spacer" />}
+      {odd ? <span class="usage-span">{odd}</span> : null}
+      {problem ? <TurnDot /> : failure ? <ProblemMark /> : null}
+    </Button>
+  );
+}
+
+// Red once a window reaches its cap, amber past 70%, else the ink.
+function usageTone(model: AppModel, reading: ProviderUsage, windows: readonly Window[]): "over" | "warn" | "" {
+  if (windows.some((w) => over(model, reading, w))) return "over";
+  return windows.some((w) => (w.used_percent ?? 0) > WARN_FROM) ? "warn" : "";
+}
+
+// A folder's or platform's first letter, in place of its logo.
+function initial(name: string): string {
+  return [...name][0]?.toUpperCase() ?? "";
+}
+
+// "day" and "month" by name; other spans as "5h" or "2d".
+function spanName(window: Window): string {
+  const minutes = window.duration_minutes ?? 0;
+  if (minutes === 1440) return "day";
+  if (minutes >= 28 * 1440 && minutes <= 31 * 1440) return "month";
+  return spanLabel(minutes, window.window);
+}
+
+// One line per window with a reading: its figure and time to reset, model
+// windows included, then what keeps the account from reading.
+function usageTip(model: AppModel, reading: ProviderUsage, problem: string): string {
+  const lines = reading.windows.filter((w) => w.used_percent != null).map((w) =>
+    `${usageWindowLabel(w)} ${Math.round(w.used_percent ?? 0)}%${w.resets_ms != null ? `, resets in ${countdown(w.resets_ms)}` : ""}`);
+  return [...lines, ...(problem ? [problem] : [])].join("\n") || providers.name(reading.provider);
 }
 
 function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
   return usageOver(window.used_percent ?? null, model.cap(usage.provider, usage.account, window.window));
 }
 
-// A window's length alone, as "5h"; the name column names a model's own window.
-function windowSpan(window: Window): string {
-  return spanLabel(window.duration_minutes ?? null, window.window);
-}
-
-// The fullest window that is near its end, as "5h 86%"; red over the cap. Below
-// that, nothing: the gauges already say how much is left.
-function Figure({ model, usage, windows }: { model: AppModel; usage: ProviderUsage; windows: Window[] }) {
-  const near = windows.filter((w) => (w.used_percent ?? 0) >= FIGURE_FROM || over(model, usage, w));
-  const window = near.sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))[0];
-  if (!window || window.used_percent == null) return null;
-  return <span class={`usage-figure${over(model, usage, window) ? " over" : ""}`}>{windowSpan(window)} {Math.round(window.used_percent)}%</span>;
-}
-
-// One gauge per provider: a row of cells per window (UsageCells), shortest
-// first and thinner. Product decision: every row lights at full strength, so
-// the short window, usually the first to run out, reads as well as the long one.
-function Gauge({ model, usage, windows, height = 5 }: {
-  model: AppModel; usage: ProviderUsage; windows: Window[]; height?: number;
-}) {
-  const tint = providerTint(usage.provider);
+// Rows of dots, shortest window first. The tone colors every lit dot.
+function Domino({ windows, tone }: { windows: readonly Window[]; tone: string }) {
   return (
-    <div class="gauge">
-      {windows.map((window, index) => (
-        <UsageCells key={window.window} used={window.used_percent ?? null} tint={tint}
-          cap={model.cap(usage.provider, usage.account, window.window)}
-          height={index < windows.length - 1 ? Math.max(3.5, height - 1.5) : height} />
-      ))}
-    </div>
+    <span class={`domino${tone ? ` ${tone}` : ""}`} aria-hidden="true">
+      {windows.map((window, index) => {
+        const lit = DOTS * Math.min(1, Math.max(0, (window.used_percent ?? 0) / 100));
+        return (
+          <span key={window.window} class={`domino-row${index < windows.length - 1 ? " short" : ""}`}>
+            {Array.from({ length: DOTS }, (_, i) => {
+              const amount = Math.min(1, Math.max(0, lit - i));
+              return <i key={i} class={amount >= 1 ? "lit" : amount > 0 ? "part" : undefined} />;
+            })}
+          </span>
+        );
+      })}
+    </span>
   );
 }
 
-// Every observed window per provider, with the saved ceiling and time to reset.
+// Every observed window per account, with the saved ceiling and time to reset.
 function UsagePopover({ model, usage, close }: { model: AppModel; usage: ProviderUsage[]; close: () => void }) {
   useNow(30_000);
   useEffect(() => {
@@ -704,12 +762,13 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
         const failure = model.usageReadHelp(reading);
         // An account that needs the user says so first; its read failing is the same story.
         const problem = model.accountProblem(reading.provider, reading.account);
+        const name = providers.name(reading.provider);
         return (
           <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
             <div class="usage-popover-head">
-              <ProviderMark provider={reading.provider} size={7} />
+              <span class="usage-tile">{initial(name)}</span>
               <span class="usage-popover-name">
-                {providers.name(reading.provider)}
+                {name}
                 {model.accounts(reading.provider).length > 1
                   ? <span class="fog"> · {model.accountLabel(reading.provider, reading.account)}</span> : null}
               </span>
@@ -732,13 +791,13 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
             ) : null}
             {/* A window without a reading, such as unused credits, says nothing here. */}
             {reading.windows.filter((w) => w.used_percent != null).map((window) => {
-              const isOver = over(model, reading, window);
+              const tone = usageTone(model, reading, [window]);
               return (
                 <div key={window.window} class="usage-popover-window" style={{ opacity: usageStale(window.observed_ms) ? 0.45 : 1 }}>
                   <span class="usage-popover-label">{usageWindowLabel(window)}</span>
-                  <Gauge model={model} usage={reading} windows={[window]} height={6} />
-                  <span class={`usage-popover-percent${isOver ? " over" : ""}`}>
-                    {window.used_percent == null ? "–" : `${Math.round(window.used_percent)}%`}
+                  <Domino windows={[window]} tone={tone} />
+                  <span class={`usage-popover-percent${tone === "over" ? " over" : ""}`}>
+                    {`${Math.round(window.used_percent ?? 0)}%`}
                   </span>
                   <span class="usage-popover-reset" {...tipped(window.resets_ms != null ? `Resets ${stamp(window.resets_ms)}` : null)}>
                     {window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : ""}

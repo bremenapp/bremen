@@ -81,12 +81,16 @@
 .clamp-4 { -webkit-line-clamp: 4; }
 .clamp-6 { -webkit-line-clamp: 6; }
 
-/* ---- Sidebar. Product decision: a fixed 232pt sidebar with 10pt sides. ---- */
-.sidebar { width: 232px; flex: none; padding: 0 10px; display: flex; flex-direction: column; background: var(--paper); }
-.sidebar-lights { height: 44px; flex: none; margin-bottom: 2px; display: flex; align-items: center; justify-content: flex-end; }
-.sidebar-gear { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--quiet); }
-.sidebar-gear.on { background: var(--selection); color: var(--ink); }
-.nav-row { height: 28px; flex: none; padding: 0 10px; display: flex; align-items: center; gap: 9px; border-radius: var(--radius-s); }
+/* ---- Sidebar ----
+   Product decision: a fixed 232pt sidebar whose rows sit 8pt in from both
+   edges, 28pt tall and 3pt apart as the canvas draws them; a row's text starts
+   12pt in and its end mark is centred 16pt from its end. Search and Settings
+   share the 44pt row of the window buttons, right-aligned over the marks. */
+.sidebar { width: 232px; flex: none; padding: 0 8px; display: flex; flex-direction: column; background: var(--paper); }
+.sidebar-lights { height: 44px; flex: none; margin-bottom: 4px; display: flex; align-items: center; justify-content: flex-end; }
+.sidebar-tool { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--quiet); }
+.sidebar-tool.on { background: var(--selection); color: var(--ink); }
+.nav-row { height: 28px; flex: none; margin-bottom: 3px; padding: 0 12px; display: flex; align-items: center; gap: 10px; border-radius: var(--radius-s); }
 .nav-row.selected { background-color: var(--selection); }
 .nav-row.selected .nav-title { font-weight: 500; }
 .nav-glyph { display: inline-flex; color: var(--quiet); }
@@ -95,32 +99,29 @@
 .nav-title { font-size: 14px; }
 .nav-key { font-size: 12px; color: var(--fog); }
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; scrollbar-width: none; }
-/* Product decision: the add button and a folded group's mark share the end,
-   centred 16pt in like a row's mark; hover swaps the mark for the button. */
-.group-header { display: flex; align-items: center; gap: 5px; padding: 12px 5px 3px 10px; }
-.group-fold { all: unset; flex: 1; min-width: 0; height: 22px; display: flex; align-items: center; gap: 5px; }
-.group-chevron { display: inline-flex; color: var(--fog); transition: transform var(--quick) ease-out; }
+/* Product decision: a group's 24pt header sits 16pt below what comes before
+   it; its 12pt tile starts where row text does and its name 8pt after. The add
+   button and a folded group's mark share the end, centred like a row's mark;
+   hover swaps the mark for the button. */
+.group-header { height: 24px; margin: 16px 0 3px; padding: 0 5px 0 12px; display: flex; align-items: center; gap: 4px; }
+.group-fold { all: unset; flex: 1; min-width: 0; height: 24px; display: flex; align-items: center; gap: 8px; }
+.group-tile { width: 12px; height: 12px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--quiet); font-size: 9px; font-weight: 500; line-height: 1; }
+.group-tile.plain { background: none; color: var(--fog); }
+.group-chevron { display: inline-flex; color: var(--fog); opacity: 0; transition: transform var(--quick) ease-out; }
 .group-chevron.folded { transform: rotate(-90deg); }
-.group-name { font-size: 12px; font-weight: 500; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.group-add, .group-missing { width: 22px; height: 22px; display: grid; place-items: center; }
-.group-add { color: var(--fog); opacity: 0; }
+.group-fold:hover .group-chevron, .group-fold:focus-visible .group-chevron { opacity: 1; }
+.group-name { min-width: 0; font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group-add { width: 22px; height: 22px; display: grid; place-items: center; color: var(--fog); opacity: 0; }
 .group-header:hover .group-add, .group-add:focus-visible { opacity: 1; }
-.group-missing { color: var(--red); }
+.group-missing { height: 22px; padding: 0 4px; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--fog); }
 .group-end { display: grid; place-items: center; }
 .group-end > * { grid-area: 1 / 1; }
-.task-row-wrap { position: relative; }
-/* Roles at work under a running task (Sidebar.tsx WorkingRoles): indented to
-   the task's name past its 8pt padding, 18pt tile and 8pt gap. */
-.task-role { width: 100%; height: 24px; padding: 0 10px 0 34px; display: flex; align-items: center; gap: 6px; border-radius: var(--radius-s);
-  font-size: 12px; color: var(--quiet); }
-.task-role-name { flex: 1; min-width: 0; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.task-role-time { flex: none; font-variant-numeric: tabular-nums; color: var(--fog); }
-/* The line whose call the role tab shows: ink and weight, not a second fill under the selected task. */
-.task-role.selected { color: var(--ink); font-weight: 500; }
+.task-row-wrap { position: relative; margin-bottom: 3px; }
 .task-row {
   width: 100%;
   height: 28px;
-  padding: 0 10px 0 8px;
+  padding: 0 10px 0 12px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -133,37 +134,56 @@
 .mark-in { display: inline-grid; place-items: center; animation: mark-in 200ms var(--ease); }
 @keyframes mark-in { from { opacity: 0; transform: scale(0.8); } }
 @media (prefers-reduced-motion: reduce) { .mark-in { animation: none; } }
-.task-name { flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.task-row.selected .task-name { font-weight: 500; }
+/* Product decision: a row's name reads in fog, and in ink only while selected,
+   shown in the other pane or finished unread; unread is also semibold. */
+.task-name { flex: 1; min-width: 0; font-size: 14px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-row.selected .task-name, .task-row.shown .task-name, .task-row.unread .task-name { color: var(--ink); }
 .task-row.unread .task-name { font-weight: 600; }
 .task-row.provisional .task-name { color: var(--fog); }
 /* Product decision: renaming swaps the name for a field in the row itself, its
    text where the name's was, under a hairline. */
 .task-rename { flex: 1; min-width: 0; margin: 0 -4px; padding: 2px 4px; border: 0; border-radius: var(--radius-xs); font: inherit; font-size: 14px;
   color: var(--ink); background: var(--sheet); box-shadow: inset 0 0 0 1px var(--rule); outline: none; }
-.task-menu { position: absolute; right: 6px; top: 4px; width: 22px; height: 22px; display: grid; place-items: center; color: var(--fog); opacity: 0; }
-.task-row-wrap:hover .task-menu, .task-menu:focus-visible { opacity: 1; }
-/* The row's menu, or a folded group's add button, takes the status mark's place at the end while hovered or focused. */
-.task-row-wrap:hover .task-row .status-icon, .task-row-wrap:has(.task-menu:focus-visible) .task-row .status-icon,
+/* Product decision: Archive and Move to Trash take the mark's place, 20pt
+   buttons whose centres sit 21pt apart, the last on the mark's centre. */
+.task-actions { position: absolute; right: 7px; top: 4px; display: flex; gap: 1px; opacity: 0; }
+.task-action { width: 20px; height: 20px; display: grid; place-items: center; color: var(--quiet); }
+.task-row-wrap:hover .task-actions, .task-actions:focus-within { opacity: 1; }
+.task-row-wrap:hover .task-row .status-icon, .task-row-wrap:has(.task-actions:focus-within) .task-row .status-icon,
 .group-header:hover .group-end .status-icon, .group-end:has(.group-add:focus-visible) .status-icon { opacity: 0; }
-.task-row-wrap:hover .task-name { padding-right: 6px; }
+.task-row-wrap:hover .task-name, .task-row-wrap:has(.task-actions:focus-within) .task-name { padding-right: 34px; }
+/* Product decision: the Archive all line is a 32pt filled bar 4pt inside the
+   rows, 4pt below the group's last row. */
+.tidy-line { height: 32px; margin: 4px 4px 0; padding: 0 4px 0 11px; display: flex; align-items: center; gap: 10px;
+  border-radius: var(--radius-m); background: var(--selection); font-size: 12px; color: var(--fog); }
+.tidy-count { flex: 1; min-width: 0; white-space: nowrap; }
+.tidy-archive { height: 24px; padding: 0 6px; font-weight: 500; color: var(--ink); }
+.tidy-close { width: 20px; height: 20px; display: grid; place-items: center; color: var(--fog); }
 .older-loader { min-height: 24px; display: grid; place-items: center; }
 
-.usage { position: relative; flex: none; border-top: 1px solid var(--rule); }
-/* Product decision: one line per account or model window, its name in a 76pt
-   column, the gauge beside it, and the figure after it only near the cap, so
-   Usage takes about a quarter of the height it took with a title and a line
-   above each gauge. The popover names the windows and gives the numbers. */
-.usage-button { width: 100%; padding: 10px 10px 12px; display: flex; flex-direction: column; gap: 4px; border-radius: var(--radius-s); }
-.usage-provider { display: grid; grid-template-columns: 76px 1fr auto; column-gap: 10px; row-gap: 3px; align-items: center; }
-.usage-line { height: 18px; min-width: 0; display: flex; align-items: center; gap: 7px; }
-.usage-name, .usage-scope { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.usage-scope { padding-left: 14px; color: var(--quiet); }
-.usage-figure { font-size: 12px; font-weight: 500; }
-.usage-figure.over, .usage-popover-percent.over { color: var(--red); }
-.gauge { display: flex; flex-direction: column; gap: 2px; flex: 1; }
-.gauge-row { display: flex; gap: 2px; }
-.gauge-cell { flex: 1; border-radius: 1.5px; }
+/* Product decision: Usage is one 26pt line per platform under a rule, 8pt in
+   from the rule above and 9pt from the window's bottom; the tile starts where
+   row text does, the capital name takes a 57pt column, and the domino follows.
+   Its dots are lit in ink, amber past 70% and red at a cap; the shorter
+   window's row is lighter, and a partly reached dot lighter still. */
+.usage { position: relative; flex: none; padding: 8px 0 9px; border-top: 1px solid var(--rule); }
+.usage-line { width: 100%; height: 26px; padding: 0 12px; display: flex; align-items: center; gap: 7px; border-radius: var(--radius-s); }
+.usage-tile { width: 14px; height: 14px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs);
+  box-shadow: inset 0 0 0 1.2px var(--quiet); color: var(--quiet); font-size: 9px; font-weight: 600; line-height: 1; }
+.usage-name { width: 57px; flex: none; font-size: 12px; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; text-align: left;
+  color: var(--quiet); white-space: nowrap; overflow: hidden; }
+.usage-span { flex: none; font-size: 12px; color: var(--fog); }
+.domino { --dot: var(--ink); display: flex; flex-direction: column; gap: 1px; }
+.domino.warn { --dot: var(--turn); }
+.domino.over { --dot: var(--red); }
+.domino-row { display: flex; gap: 3px; }
+.domino-row i { width: 4px; height: 4px; border-radius: 2px; background: var(--selection); }
+.domino-row.short i { height: 3px; border-radius: 1.5px; }
+.domino-row i.lit { background: var(--dot); }
+.domino-row i.part { background: color-mix(in srgb, var(--dot) 40%, var(--selection)); }
+.domino-row.short i.lit { background: color-mix(in srgb, var(--dot) 60%, transparent); }
+.domino-row.short i.part { background: color-mix(in srgb, var(--dot) 25%, var(--selection)); }
+.usage-popover-percent.over { color: var(--red); }
 .usage-popover {
   position: absolute;
   left: calc(100% + 8px);

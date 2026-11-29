@@ -3,7 +3,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { type AppModel, providers } from "../app/model";
 import { useStore } from "../app/store";
-import type { ProviderUsage } from "../native/types";
+import type { ProviderUsage, TaskPullRequest } from "../native/types";
 import { native } from "../native/host";
 
 // Status marks differ by shape, so they read in grayscale and with any color
@@ -69,12 +69,36 @@ const ICONS = {
   stop: "",
   // A meter with its needle two thirds up: a usage limit.
   gauge: "M2.6 11.5a5.6 5.6 0 1 1 10.8 0M8 8.6l2.6-2.4",
+  archive: "M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3",
+  trash: "M2.8 4.5h10.4M6.2 4.5V2.8h3.6v1.7M4.3 4.5l.7 8.7h6l.7-8.7",
+  // A pull request: open, merged into its base, or closed without a merge.
 } as const;
 export type IconName = keyof typeof ICONS;
 
 // Product decision: every line icon and glyph draws a 1.2-point stroke at any size.
 // The width for a drawing `size` points wide on a `grid`-unit view box.
 export const lineWidth = (size: number, grid = 16) => (1.2 * grid) / size;
+
+// GitHub's colors, except closed: red means a problem in Bremen, and a closed pull
+// request is not one. The sidebar passes its own tone (see its row marks).
+const PR_PATHS: Record<"open" | "merged" | "closed", string> = {
+  merged: "M2.8 3.8v3.4M2.8 3.8Q2.8 6.2 6.7 6.2",
+  closed: "M2.8 3.8v3.4M6.8 1.4l2.8 2.8M9.6 1.4 6.8 4.2",
+  open: "M2.8 3.8v3.4M8.2 7.2V4.4Q8.2 2.3 6.2 2.3H5.2M6.4 1.1 5.2 2.3",
+};
+// Three rings: a merge's third sits beside the line, the others' at its foot.
+const prRings = (merged: boolean): [number, number][] => [[2.8, 2.3], [2.8, 8.7], [8.2, merged ? 6.2 : 8.7]];
+export function PullRequestGlyph({ state, size = 11, color }: { state: TaskPullRequest["state"]; size?: number; color?: string }) {
+  const kind = state ?? "open";
+  const tone = color ?? (state === "open" ? "var(--added)" : state === "merged" ? "var(--merged)" : "var(--fog)");
+  return (
+    <svg width={size} height={size} viewBox="0 0 11 11" aria-hidden="true" fill="none" stroke={tone}
+      stroke-width={lineWidth(size, 11)} stroke-linecap="round" stroke-linejoin="round">
+      {prRings(kind === "merged").map(([x, y]) => <circle key={`${x}${y}`} cx={x} cy={y} r={1.5} />)}
+      <path d={PR_PATHS[kind]} />
+    </svg>
+  );
+}
 export function Icon({ name, size = 12, color = "currentColor" }: { name: IconName; size?: number; color?: string }) {
   const stroke = { fill: "none", stroke: color, "stroke-width": lineWidth(size), "stroke-linecap": "round" as const, "stroke-linejoin": "round" as const };
   let body: JSX.Element;

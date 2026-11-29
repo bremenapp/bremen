@@ -171,7 +171,7 @@ function Archive({ model }: { model: AppModel }) {
         <div key={task.id} class="settings-row">
           <span class="settings-row-title">{rowTitle(task)}</span>
           <span class="spacer" />
-          <Button tactile="ghost" class="settings-action" onClick={() => model.archiveTask(task.id, false)}>Restore</Button>
+          <Button tactile="ghost" class="settings-action" onClick={() => model.archiveTasks([task.id], false)}>Restore</Button>
           <Button tactile="ghost" class="settings-quiet-action" onClick={() => model.trashTask(task.id)}>Move to Trash</Button>
         </div>
       ))}
