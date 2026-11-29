@@ -25,6 +25,17 @@ pub const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 #[cfg(target_os = "macos")]
 const RECLAIM_BUDGET: Duration = Duration::from_millis(100);
 
+/// What one maintenance pass did.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Default)]
+pub struct Purge {
+    /// What the pass could not remove, one entry each; the rest still ran.
+    pub errors: Vec<String>,
+    /// Whether the pass removed any trashed task. A pass that returns an
+    /// error removed none.
+    pub purged: bool,
+}
+
 #[derive(Serialize)]
 pub struct TrashedTask {
     pub task: Task,
@@ -155,7 +166,7 @@ impl Store {
     /// restore can never race deletion. A failed cleanup keeps all database data.
     #[cfg(target_os = "macos")]
     pub fn purge_expired_tasks(&mut self) -> Result<Vec<String>> {
-        self.purge_expired_tasks_while(&[], || true)
+        Ok(self.purge_expired_tasks_while(&[], || true)?.errors)
     }
 
     /// Stop between tasks when the app closes; finish an in-flight Git removal.
@@ -164,10 +175,10 @@ impl Store {
         &mut self,
         clients: &[crate::providers::Client],
         keep_running: impl Fn() -> bool,
-    ) -> Result<Vec<String>> {
-        let mut errors = Vec::new();
-        if let Err(e) = self.purge_abandoned_attachments(&mut errors) {
-            errors.push(format!("Attachment cleanup: {e:#}"));
+    ) -> Result<Purge> {
+        let mut purge = Purge::default();
+        if let Err(e) = self.purge_abandoned_attachments(&mut purge.errors) {
+            purge.errors.push(format!("Attachment cleanup: {e:#}"));
         }
         let ids = {
             let mut q = self.db.prepare("SELECT task_id FROM task_trash WHERE expires_ms<=?1 ORDER BY last_cleanup_ms,task_id LIMIT 50")?;
@@ -178,18 +189,27 @@ impl Store {
         };
         for id in ids {
             if !keep_running() {
-                return Ok(errors);
+                return Ok(purge);
             }
             match self.purge_task_with_clients(id, clients) {
-                Ok(()) => {}
-                Err(e) => errors.push(format!("Task {id} cleanup: {e:#}")),
+                Ok(()) => purge.purged = true,
+                Err(e) => purge.errors.push(format!("Task {id} cleanup: {e:#}")),
             }
         }
+        // Report this as a pass problem, as below, so the caller still learns
+        // whether the pass removed a task.
         let reclaim: i64 =
-            self.db
+            match self
+                .db
                 .query_row("SELECT reclaim_pending FROM task_sequence", [], |r| {
                     r.get(0)
-                })?;
+                }) {
+                Ok(reclaim) => reclaim,
+                Err(e) => {
+                    purge.errors.push(format!("Storage reclamation: {e:#}"));
+                    return Ok(purge);
+                }
+            };
         if reclaim > 0 && keep_running() {
             // Bound each maintenance pass without rewriting retained history.
             // Unfinished batches and busy readers retain the durable retry flag.
@@ -241,10 +261,10 @@ impl Store {
                 Ok(())
             })();
             if let Err(e) = result {
-                errors.push(format!("Storage reclamation: {e:#}"));
+                purge.errors.push(format!("Storage reclamation: {e:#}"));
             }
         }
-        Ok(errors)
+        Ok(purge)
     }
 
     #[cfg(target_os = "macos")]
@@ -1049,10 +1069,10 @@ mod tests {
         assert!(previous > 128);
         // Closing the app after the first step leaves the rest for later.
         RECLAIM_STEPPED.set(false);
-        let errors = store
+        let purge = store
             .purge_expired_tasks_while(&[], || !RECLAIM_STEPPED.get())
             .unwrap();
-        assert!(errors.is_empty());
+        assert!(purge.errors.is_empty());
         let remaining = free(&store);
         assert_eq!(previous - remaining, 128);
         assert!(pending(&store) > 0);
