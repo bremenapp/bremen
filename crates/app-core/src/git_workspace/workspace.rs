@@ -2315,6 +2315,16 @@ fn audit_kept(db: &Connection, id: i64, error: &anyhow::Error) -> Result<()> {
     store::audit(db, id, None, "git_workspace_kept", &format!("{error:#}"))
 }
 
+/// Why a checkout is being removed. A purge also removes a checkout that never
+/// finished preparing; Archive's retry first confirms the task is still
+/// archived, under the same transaction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Retire,
+    RetireArchived,
+    Purge,
+}
+
 /// Where a checkout's record is kept: the task's own record, or a row of
 /// `git_workspace_retries` for a checkout the task moved away from.
 #[derive(Clone, Copy)]
@@ -2352,12 +2362,13 @@ impl Store {
     pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<()> {
         for (row, value) in super::workspace_retry::previous(&self.db, id)? {
             if let Err(error) =
-                self.remove_owned_checkout(value, true, CheckoutRecord::Previous(row))
+                self.remove_owned_checkout(value, Removal::Purge, CheckoutRecord::Previous(row))
             {
                 audit_kept(&self.db, id, &error)?;
             }
         }
-        self.remove_owned_git_workspace(id, true).map(|_| ())
+        self.remove_owned_git_workspace(id, Removal::Purge)
+            .map(|_| ())
     }
 
     /// Remove a stopped, clean managed checkout. Branches and records survive.
@@ -2367,23 +2378,55 @@ impl Store {
     /// files cannot be checked. Permanent deletion also removes a checkout
     /// that never finished preparing, with the branch it started.
     pub fn retire_git_workspace(&mut self, id: i64) -> Result<bool> {
-        self.remove_owned_git_workspace(id, false)
+        self.remove_owned_git_workspace(id, Removal::Retire)
     }
 
-    fn remove_owned_git_workspace(&mut self, id: i64, purging: bool) -> Result<bool> {
+    /// Archived tasks outside Trash whose checkout is still on disk, because
+    /// Archive could not remove it or kept it. Purge handles Trash, and a
+    /// checkout that is preparing or restoring is not removable.
+    pub fn archived_git_checkouts(&self) -> Result<Vec<i64>> {
+        let mut query = self.db.prepare("SELECT g.task_id FROM git_workspaces g JOIN task_details d ON d.task_id=g.task_id WHERE d.archived=1 AND NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=g.task_id) ORDER BY g.task_id")?;
+        let ids = query
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        let mut checkouts = Vec::new();
+        for id in ids {
+            if load(&self.db, id)?.is_some_and(|value| {
+                !value.retired
+                    && value.worktree.is_some()
+                    && matches!(
+                        value.phase,
+                        GitWorkspacePhase::Prepared | GitWorkspacePhase::Ready
+                    )
+            }) {
+                checkouts.push(id);
+            }
+        }
+        Ok(checkouts)
+    }
+
+    /// `retire_git_workspace` for a task that is still archived and outside
+    /// Trash. A task restored from Archive meanwhile keeps its checkout, which
+    /// returns `false` like a checkout that holds work.
+    pub fn retire_archived_git_workspace(&mut self, id: i64) -> Result<bool> {
+        self.remove_owned_git_workspace(id, Removal::RetireArchived)
+    }
+
+    fn remove_owned_git_workspace(&mut self, id: i64, removal: Removal) -> Result<bool> {
         let Some(value) = load(&self.db, id)? else {
             return Ok(false);
         };
-        self.remove_owned_checkout(value, purging, CheckoutRecord::Current)
+        self.remove_owned_checkout(value, removal, CheckoutRecord::Current)
     }
 
     fn remove_owned_checkout(
         &mut self,
         value: GitWorkspace,
-        purging: bool,
+        removal: Removal,
         record: CheckoutRecord,
     ) -> Result<bool> {
         let id = value.task_id;
+        let purging = removal == Removal::Purge;
         if value.retired {
             return Ok(true);
         }
@@ -2391,13 +2434,26 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if purging {
-            let marked: bool = tx.query_row(
-                "SELECT purging FROM task_trash WHERE task_id=?1",
-                [id],
-                |r| r.get(0),
-            )?;
-            ensure!(marked, "The task is not marked for permanent deletion");
+        match removal {
+            Removal::Purge => {
+                let marked: bool = tx.query_row(
+                    "SELECT purging FROM task_trash WHERE task_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                ensure!(marked, "The task is not marked for permanent deletion");
+            }
+            Removal::RetireArchived => {
+                let archived: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM task_details WHERE task_id=?1 AND archived=1) AND NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=?1)",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                if !archived {
+                    return Ok(false);
+                }
+            }
+            Removal::Retire => {}
         }
         store::workspace_writers_free(&tx, &value.directory)?;
         crate::terminal::ensure_workspace_idle(&value.directory)?;
