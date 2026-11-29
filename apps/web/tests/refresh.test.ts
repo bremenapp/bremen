@@ -116,7 +116,7 @@ test("Home and storage changes read only those, retry a failed read on their own
   assert.equal(host.count("poll"), 0);
 });
 
-test("a failed poll reattaches the view after a pause, keeps the thread, draft and receipt, and polls from where it was", async () => {
+test("a failed poll reattaches the view after a pause, keeps the thread, the unsent message and its receipt, and polls from where it was", async () => {
   const host = quiet(setup());
   const model = await opened(host);
   model.openTask(1);
@@ -140,14 +140,14 @@ test("a failed poll reattaches the view after a pause, keeps the thread, draft a
   assert.equal(pane(model).store.state.control?.session, "renewed");
   assert.equal(pane(model).thread.headRevision, 1);
   assert.equal((pane(model).thread.items[0]?.value as { user?: { text: string } }).user?.text, "Saved progress");
-  assert.equal(pane(model).store.state.draft, "Preserve this message");
+  assert.deepEqual(pane(model).store.state.outgoing, { text: "Preserve this message", failed: true });
   assert.equal(host.sentCount("action"), 1);
   assert.equal(host.sentCount("prepare_task"), 0);
   await waitFor(() => host.count("poll") === 1, "poll after reattaching");
   assert.equal(host.request("poll").since_revision, cursor);
   assert.equal(host.request("poll").session, "renewed");
   await host.reply("poll", { ...initial, control: control({ session: "renewed" }) });
-  pane(model).sendMessage();
+  pane(model).retryOutgoing();
   assert.equal((host.request("action").action as Record<string, unknown>).message_id, receipt);
   await host.reply("action", { control: control({ session: "renewed" }) });
   assert.equal(pane(model).store.state.draft, "");

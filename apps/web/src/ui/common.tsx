@@ -45,6 +45,8 @@ const ICONS = {
   checkmark: "M3 8.5 6.5 12 13 4.5",
   plus: "M8 3v10M3 8h10",
   arrowUp: "M8 13V3.5M3.8 7.7 8 3.5l4.2 4.2",
+  // A list with a line being added: a queued message.
+  queue: "M2.5 4h8M2.5 7.5h8M2.5 11h4.5M11.5 9v5M9 11.5h5",
   arrowSwap: "M2.5 5.5h11M10.5 2.5l3 3-3 3M13.5 10.5h-11M5.5 7.5l-3 3 3 3",
   ellipsis: "",
   pencil: "M3 13l.8-3.2L10.6 3l2.4 2.4-6.8 6.8z",

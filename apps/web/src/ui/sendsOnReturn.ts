@@ -1,4 +1,5 @@
-// Message boxes: Return sends, Shift- or Option-Return adds a line. A Hangul
+// Message boxes: Return sends, Shift- or Option-Return adds a line (the task's
+// message box sends on Option-Return too, `optionSends`). A Hangul
 // syllable still being composed is committed into the draft first, so one
 // Return both keeps it and sends, as in the native app.
 //
@@ -22,12 +23,13 @@ export function composing(field: HTMLElement): boolean {
 // A handler that already took the key (such as the @ list) prevents its
 // default, and the Return is left alone. While `held` says a list is open, a
 // Return that commits a syllable only commits it.
-export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void, held: () => boolean = () => false): () => void {
+export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void, held: () => boolean = () => false,
+  { optionSends = false }: { optionSends?: boolean } = {}): () => void {
   let pending = false;
   const keydown = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
     if (event.key !== "Enter" && !(event.keyCode === 229 && event.code === "Enter")) return;
-    if (event.shiftKey || event.altKey) return;
+    if (event.shiftKey || (event.altKey && !optionSends)) return;
     // ⌘Return is the send button's own shortcut; Control-Return keeps its meaning.
     if (event.metaKey || event.ctrlKey) return;
     if (composingKey(event)) {
