@@ -5,16 +5,17 @@
 //! adapter process starting or exiting, a protocol frame that did not parse, an
 //! RPC that timed out, a signal the supervisor sent, a connection check that
 //! failed at a stage). A CLI that stops answering or exits also leaves its last
-//! stderr line, masked by `provider_io`. Lines never carry prompts, model
-//! output, file contents, tokens, account identifiers or environment values. A
-//! failed or dropped write changes no result: callers never see an error from
-//! here.
+//! stderr line, masked by `provider_io`, and a panic leaves its thread and
+//! source location. Lines never carry prompts, model output, file contents,
+//! panic messages, tokens, account identifiers or environment values. A failed
+//! or dropped write changes no result: callers never see an error from here.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::panic::{self, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fmt, thread};
 
@@ -26,6 +27,8 @@ const LIMIT: u64 = 4 * 1024 * 1024;
 const MAX_LINE: usize = 1024;
 /// Lines waiting for the writer thread; beyond this they are counted and dropped.
 const QUEUE: usize = 512;
+/// A main-thread panic waits up to this long for its line to land.
+const PANIC_FLUSH: Duration = Duration::from_millis(200);
 
 /// Record one boundary event. `area` groups lines (host, process, protocol,
 /// connection); the message must describe the event without its payload.
@@ -84,12 +87,14 @@ fn log() -> &'static Log {
 
 /// Direct every line to `directory/diagnostics.log`. One app data folder per
 /// process: the first installed target stays, and later calls are ignored.
+/// From then on, every panic in the process also leaves a line.
 pub fn install(directory: &Path) {
     let log = log();
     let path = directory.join(FILE_NAME);
     if log.target.set(path.clone()).is_ok() {
         let _ = log.sender.send(Event::Target(path));
     }
+    record_panics();
 }
 
 /// The process-wide target every test in this binary shares.
@@ -140,6 +145,58 @@ pub fn flush(timeout: Duration) {
     if log.sender.send(Event::Flush(ack)).is_ok() {
         let _ = done.recv_timeout(timeout);
     }
+}
+
+/// Record each panic's thread and `file:line`, then run the previous hook so
+/// the default report still reaches stderr. The message is never recorded
+/// because it may carry user data. A panic inside the hook never reaches it
+/// again: std aborts on a panic while one is being reported. Later calls change
+/// nothing.
+fn record_panics() {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            record_panic(info);
+            previous(info);
+        }));
+    });
+}
+
+fn record_panic(info: &PanicHookInfo<'_>) {
+    // `get`, not `log()`: a panic inside the log's own setup must not re-enter it.
+    let (Some(log), Some(at)) = (LOG.get(), info.location()) else {
+        return;
+    };
+    let thread = thread::current();
+    let name = thread.name().unwrap_or("unnamed");
+    record(
+        "panic",
+        format_args!(
+            "thread {name} panicked at {}:{}",
+            source_path(at.file()),
+            at.line()
+        ),
+    );
+    // A panic on the main thread ends the process once the hook returns, so it
+    // waits briefly for its line; a full queue is not waited on.
+    if name == "main" {
+        let (ack, done) = mpsc::sync_channel(1);
+        if log.sender.try_send(Event::Flush(ack)).is_ok() {
+            let _ = done.recv_timeout(PANIC_FLUSH);
+        }
+    }
+}
+
+/// A workspace path is relative. A dependency's path is absolute and may name
+/// the user's home folder, so only its last three components are kept.
+fn source_path(file: &str) -> &str {
+    if !file.starts_with('/') {
+        return file;
+    }
+    file.rmatch_indices('/')
+        .nth(2)
+        .map_or(file, |(at, _)| &file[at + 1..])
 }
 
 fn line(now: SystemTime, area: &str, message: fmt::Arguments<'_>) -> String {
@@ -339,6 +396,44 @@ mod tests {
             .sum();
         assert!(landed <= QUEUE * 4 && landed + dropped >= QUEUE * 4);
         assert!(queued < Duration::from_secs(1), "{queued:?}");
+    }
+
+    #[test]
+    fn a_panic_records_its_thread_and_location_without_its_message() {
+        let path = super::install_for_tests();
+        super::record_panics();
+        let thread = "diagnostics-panic-test";
+        let (sender, receiver) = mpsc::channel();
+        let joined = thread::Builder::new()
+            .name(thread.into())
+            .spawn(move || {
+                sender.send(line!() + 1).unwrap();
+                panic!("secret-payload");
+            })
+            .unwrap()
+            .join();
+        assert!(joined.is_err());
+        let line = receiver.recv().unwrap();
+        super::flush(Duration::from_secs(5));
+        let text = fs::read_to_string(path).unwrap();
+        let recorded: Vec<_> = text.lines().filter(|l| l.contains(thread)).collect();
+        let expected = format!(" panic thread {thread} panicked at {}:{line}", file!());
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert!(recorded[0].ends_with(&expected), "{recorded:?}");
+        assert!(!recorded[0].contains("secret-payload"));
+    }
+
+    #[test]
+    fn dependency_paths_keep_only_their_last_components() {
+        assert_eq!(
+            super::source_path("crates/a/src/lib.rs"),
+            "crates/a/src/lib.rs"
+        );
+        assert_eq!(
+            super::source_path("/Users/someone/.cargo/registry/src/index/tauri-2.12.0/src/app.rs"),
+            "tauri-2.12.0/src/app.rs"
+        );
+        assert_eq!(super::source_path("/a/b.rs"), "/a/b.rs");
     }
 
     #[test]
