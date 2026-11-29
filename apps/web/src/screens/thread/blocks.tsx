@@ -1,10 +1,10 @@
 // A Lead or role turn's blocks: prose, folded thinking and work, tools,
-// command output, approval answers, errors, files and checks.
-import { useContext, useEffect, useRef, useState } from "preact/hooks";
-import { basename, clock, seconds as duration } from "../../app/format";
+// command output, approval answers, errors and files.
+import { useContext } from "preact/hooks";
+import { basename, seconds as duration } from "../../app/format";
 import { blockID, type ApprovalBlock } from "../../app/thread";
-import type { CommandRecord, Phrase, ProseAuthor, ThreadRender, TimelineCheck, TrunkBlock } from "../../native/types";
-import { Chevron, Copyable, CopyButton, Icon, LogToggle, ProviderMark, Spinner } from "../../ui/common";
+import type { CommandRecord, Phrase, ProseAuthor, ThreadRender, TrunkBlock } from "../../native/types";
+import { Chevron, Copyable, CopyButton, Icon, LogToggle, ProviderMark } from "../../ui/common";
 import { Markdown } from "../../ui/Markdown";
 import { RowContext } from "./context";
 
@@ -137,7 +137,6 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
   if ("files" in block) {
     return <div class="files-line">{block.files.files.map((f) => basename(f.path)).join(", ")}</div>;
   }
-  if ("check" in block) return <CheckBlock check={block.check._0} />;
   // A role call: the role's chip carries the instructions.
   return null;
 }
@@ -245,51 +244,6 @@ function CommandTools({ id, records }: { id: string; records: ThreadRender["work
       {expanded ? records.map((record) => (
         <Copyable key={record.id} text={record.command ?? ""}><div class="tool-command selectable">{record.command ?? "Unknown command"}</div></Copyable>
       )) : null}
-    </div>
-  );
-}
-
-// A check that fails on screen flushes red once; its edge stays, and its
-// output opens under Log.
-function CheckBlock({ check }: { check: TimelineCheck }) {
-  const row = useContext(RowContext);
-  const key = `check-log-${check.command_id}`;
-  const log = row.opened.has(key);
-  const [flush, setFlush] = useState(false);
-  const previous = useRef(check.state);
-  useEffect(() => {
-    // A failed check usually arrives by unfolding its branch, so a failure
-    // from the last few seconds flushes on appear as well as on change.
-    const fresh = previous.current !== check.state || (check.ended_ms != null && Date.now() - check.ended_ms < 3000);
-    previous.current = check.state;
-    if (check.state === "failed" && fresh) {
-      setFlush(true);
-      const timer = setTimeout(() => setFlush(false), 700);
-      return () => clearTimeout(timer);
-    }
-  }, [check.state]);
-  const text = check.stderr.text === "" ? check.stdout.text : check.stderr.text;
-  const tail = text.split("\n").filter((line) => line !== "").slice(-6).join("\n");
-  const label = check.state === "failed" ? "Failed" : check.state === "cancelled" ? "Cancelled" : null;
-  return (
-    <div class={`check ${check.state}${flush ? " flush" : ""}`}>
-      <div class="check-head">
-        <span class="check-icon">
-          {check.state === "running" ? <Spinner size={9} color="var(--check-text)" />
-            : check.state === "passed" ? <Icon name="checkmark" size={11} />
-            : check.state === "failed" ? <Icon name="xmark" size={10} />
-            : <Icon name="minusCircle" size={11} />}
-        </span>
-        <span class="check-command">{[check.command.program, ...check.command.args].join(" ")}</span>
-        <span class="spacer" />
-        <span class="check-state">
-          {/* Test counts are never parsed from output; show the result and the time only. */}
-          {label ? <span>{label}</span> : null}
-          {check.duration_ms != null ? <span class="mono">{clock(check.duration_ms)}</span> : null}
-        </span>
-        {check.state === "failed" && tail ? <LogToggle open={log} tint="var(--check-text)" toggle={() => row.toggle(key)} /> : null}
-      </div>
-      {check.state === "failed" && tail && log ? <Copyable text={tail}><pre class="check-log selectable">{tail}</pre></Copyable> : null}
     </div>
   );
 }

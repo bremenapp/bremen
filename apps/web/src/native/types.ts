@@ -202,7 +202,7 @@ export const LimitQuestion = obj({
 });
 export type LimitQuestion = Infer<typeof LimitQuestion>;
 
-export const ProcessOwner = oneOf(obj({ attempt_id: int }), obj({ command_id: int }));
+export const ProcessOwner = obj({ attempt_id: int });
 export type ProcessOwner = Infer<typeof ProcessOwner>;
 
 // pending.kind == "codex_user_input" preserves the official questions in
@@ -432,7 +432,7 @@ export type StorageStatus = Infer<typeof StorageStatus>;
 // ---- Thread display items ------------------------------------------------
 // Rust owns the display values; screens only read them.
 
-export const TimelineReference = obj({ kind: lit("message", "tool", "command", "verification"), id: int });
+export const TimelineReference = obj({ kind: lit("message", "tool", "verification"), id: int });
 export type TimelineReference = Infer<typeof TimelineReference>;
 
 export const CommandRecord = obj({
@@ -515,22 +515,6 @@ export const AttemptEndReason = lit(
 );
 export type AttemptEndReason = Infer<typeof AttemptEndReason>;
 
-const Output = obj({ text: str });
-export const TimelineCheck = obj({
-  command_id: int,
-  command: obj({ program: str, args: arr(str), directory: str }),
-  state: lit("running", "passed", "failed", "cancelled"),
-  // Always nil until a structured test-count source exists. Command output is not parsed.
-  counts: optional(obj({ passed: int, failed: int, skipped: int })),
-  started_ms: int,
-  ended_ms: optional(int),
-  duration_ms: optional(int),
-  // Each stream is a bounded 4 KiB tail; publication commands are not verification checks.
-  stdout: Output,
-  stderr: Output,
-});
-export type TimelineCheck = Infer<typeof TimelineCheck>;
-
 // answered and skipped belong to questions; the others to either kind.
 export const APPROVAL_OUTCOMES = ["allowed", "declined", "cancelled", "withdrawn", "answered", "skipped"] as const;
 export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
@@ -555,7 +539,6 @@ export type TrunkBlock =
   | { readonly output: { readonly id: string; readonly text: string; readonly streaming: boolean } }
   | { readonly error: { readonly id: string; readonly text: string } }
   | { readonly files: { readonly id: string; readonly files: readonly FileTouch[] } }
-  | { readonly check: { readonly _0: TimelineCheck } }
   // Where the Lead handed work to a role; the branch row draws the call.
   | { readonly roleCall: { readonly id: string } }
   // A stretch of thinking, commands and output with no prose between, as one line.
@@ -570,7 +553,6 @@ export const TrunkBlock: Schema<TrunkBlock> = cases({
   output: obj({ id: str, text: str, streaming: bool }),
   error: obj({ id: str, text: str }),
   files: obj({ id: str, files: arr(FileTouch) }),
-  check: obj({ _0: TimelineCheck }),
   roleCall: obj({ id: str }),
   work: obj({ id: str, steps: arr(lazy(() => TrunkBlock)) }),
 });
