@@ -2,14 +2,14 @@ use super::{finished, Project};
 use crate::codex::{CodexAttempt, CodexEvent, TurnStatus};
 use crate::providers::ApprovalDecision;
 use crate::{LeadStopReason, Outcome, Store, TaskState};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::time::{Duration, Instant};
 
-/// Starts a turn after setting the fixture to reject the next `count` turns
-/// as overloaded.
-fn start(count: usize, after_work: bool) -> (Project, CodexAttempt) {
-    let mut p = Project::new("");
+/// Starts a turn after setting the fixture in `mode` to reject the next
+/// `count` turns as overloaded.
+fn start(mode: &str, count: usize, after_work: bool) -> (Project, CodexAttempt) {
+    let mut p = Project::new(mode);
     fs::write(p.root.path().join("overload"), count.to_string()).unwrap();
     if after_work {
         fs::write(p.root.path().join("overload-after-work"), "").unwrap();
@@ -38,6 +38,40 @@ fn sends(p: &Project) -> usize {
     fs::read_to_string(p.root.path().join("turn-requests"))
         .unwrap()
         .lines()
+        .count()
+}
+
+/// The fixture's `thread/revert` requests, in order.
+fn reverts(p: &Project) -> Vec<Value> {
+    fs::read_to_string(p.root.path().join("thread-reverts"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The `thread/revert` requests that drop each of `turns` from `session`'s thread.
+fn reverted(session: &CodexAttempt, turns: &[&str]) -> Vec<Value> {
+    let thread = session.state.thread_id.as_deref().unwrap();
+    turns
+        .iter()
+        .map(|turn| json!({"threadId":thread,"beforeTurnId":turn}))
+        .collect()
+}
+
+/// How many turns in the thread's history hold the app's input.
+fn inputs_in_history(session: &mut CodexAttempt, store: &mut Store) -> usize {
+    let thread = session.state.thread_id.clone().unwrap();
+    let turns = session
+        .rpc(store, "thread/turns/list", json!({"threadId":thread}))
+        .unwrap();
+    turns["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|turn| {
+            turn["items"][0]["content"] == json!([{"type":"text","text":"change the fixture"}])
+        })
         .count()
 }
 
@@ -73,7 +107,8 @@ fn run(session: &mut CodexAttempt, store: &mut Store) -> Vec<Option<i64>> {
 
 #[test]
 fn an_overloaded_turn_is_sent_again_on_the_same_thread_until_it_runs() {
-    let (mut p, mut session) = start(2, false);
+    let (mut p, mut session) = start("", 2, false);
+    assert!(p.discovery.thread_revert);
     let notices = run(&mut session, &mut p.store);
     // Each wait shows its send time, then clears when the input goes again.
     assert_eq!(notices.len(), 4, "{notices:?}");
@@ -82,6 +117,9 @@ fn an_overloaded_turn_is_sent_again_on_the_same_thread_until_it_runs() {
     assert!(notices[2] > notices[0]);
     assert_eq!(session.state.turn_status, Some(TurnStatus::Completed));
     assert_eq!(sends(&p), 3);
+    // Each rejected turn leaves history before its resend, so the input is there once.
+    assert_eq!(reverts(&p), reverted(&session, &["turn-1", "turn-2"]));
+    assert_eq!(inputs_in_history(&mut session, &mut p.store), 1);
     let turns: Vec<Value> = fs::read_to_string(p.root.path().join("native-turns"))
         .unwrap()
         .lines()
@@ -98,12 +136,16 @@ fn an_overloaded_turn_is_sent_again_on_the_same_thread_until_it_runs() {
 
 #[test]
 fn overload_past_the_last_retry_fails_as_before() {
-    let (mut p, mut session) = start(9, false);
+    let (mut p, mut session) = start("", 9, false);
     let notices = run(&mut session, &mut p.store);
     assert_eq!(notices.iter().filter(|at| at.is_some()).count(), 3);
     assert_eq!(notices.last(), Some(&None));
     assert_eq!(session.state.turn_status, Some(TurnStatus::Failed));
     assert_eq!(sends(&p), 4);
+    assert_eq!(
+        reverts(&p),
+        reverted(&session, &["turn-1", "turn-2", "turn-3"])
+    );
     finished(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
     assert_eq!(
@@ -113,18 +155,45 @@ fn overload_past_the_last_retry_fails_as_before() {
 }
 
 #[test]
+fn without_thread_revert_an_overloaded_turn_is_sent_again_on_top() {
+    let (mut p, mut session) = start("missing-thread-revert", 2, false);
+    assert!(!p.discovery.thread_revert);
+    run(&mut session, &mut p.store);
+    assert_eq!(session.state.turn_status, Some(TurnStatus::Completed));
+    assert_eq!(sends(&p), 3);
+    assert!(reverts(&p).is_empty());
+    assert_eq!(inputs_in_history(&mut session, &mut p.store), 3);
+    finished(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn a_refused_thread_revert_still_sends_the_turn_again() {
+    let (mut p, mut session) = start("", 1, false);
+    fs::write(p.root.path().join("revert-error"), "").unwrap();
+    run(&mut session, &mut p.store);
+    assert_eq!(session.state.turn_status, Some(TurnStatus::Completed));
+    assert!(!session.state.protocol_failed);
+    assert_eq!(reverts(&p), reverted(&session, &["turn-1"]));
+    assert_eq!(inputs_in_history(&mut session, &mut p.store), 2);
+    finished(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
 fn an_overload_after_the_turn_produced_output_is_not_sent_again() {
-    let (mut p, mut session) = start(1, true);
+    let (mut p, mut session) = start("", 1, true);
     assert!(run(&mut session, &mut p.store).is_empty());
     assert_eq!(session.state.turn_status, Some(TurnStatus::Failed));
     assert_eq!(sends(&p), 1);
+    assert!(reverts(&p).is_empty());
     finished(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
 }
 
 #[test]
 fn stop_during_the_overload_wait_ends_the_turn_without_another_send() {
-    let (mut p, mut session) = start(9, false);
+    let (mut p, mut session) = start("", 9, false);
     wait_for_retry(&mut session, &mut p.store);
     // The turn stays running while it waits, so the host keeps polling it.
     assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
@@ -139,6 +208,7 @@ fn stop_during_the_overload_wait_ends_the_turn_without_another_send() {
             .unwrap();
     }
     assert_eq!(sends(&p), 1);
+    assert!(reverts(&p).is_empty());
     finished(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
     assert_eq!(
@@ -149,7 +219,7 @@ fn stop_during_the_overload_wait_ends_the_turn_without_another_send() {
 
 #[test]
 fn new_input_during_the_overload_wait_ends_the_turn_for_the_next_one() {
-    let (mut p, mut session) = start(9, false);
+    let (mut p, mut session) = start("", 9, false);
     wait_for_retry(&mut session, &mut p.store);
     // This fixture has no workflow, so the message is saved directly.
     p.store
@@ -166,6 +236,7 @@ fn new_input_during_the_overload_wait_ends_the_turn_for_the_next_one() {
         Some(Outcome::Fallback)
     );
     assert_eq!(sends(&p), 1);
+    assert!(reverts(&p).is_empty());
     finished(&mut session, &mut p.store);
     assert!(session.close(&mut p.store).unwrap().confirmed());
 }

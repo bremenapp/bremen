@@ -2,7 +2,7 @@
 use super::cli_text::{CliText, RpcError};
 use crate::provider_io::JsonLines;
 pub(super) use crate::provider_io::RPC_WAIT;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::ops::{Deref, DerefMut};
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
@@ -93,6 +93,20 @@ impl std::fmt::Display for MissingThread {
 }
 impl std::error::Error for MissingThread {}
 
+/// Codex answered a request with an error reply, as opposed to the connection
+/// failing. Only the code is kept; the message may quote user data.
+#[derive(Debug)]
+pub(super) struct Refused {
+    method: String,
+    code: i64,
+}
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Codex {} failed (RPC code {})", self.method, self.code)
+    }
+}
+impl std::error::Error for Refused {}
+
 pub(super) fn response(value: Value, method: &str) -> Result<Value> {
     if let Some(error) = value.get("error") {
         match CliText::rpc_error(method, error) {
@@ -102,10 +116,11 @@ pub(super) fn response(value: Value, method: &str) -> Result<Value> {
             // it still waits for terminal events and cleanup confirmation.
             Some(RpcError::NoActiveTurn) | None => {}
         }
-        bail!(
-            "Codex {method} failed (RPC code {})",
-            error.get("code").and_then(Value::as_i64).unwrap_or(0)
-        );
+        return Err(Refused {
+            method: method.into(),
+            code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
+        }
+        .into());
     }
     value
         .get("result")

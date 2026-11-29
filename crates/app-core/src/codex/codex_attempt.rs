@@ -271,6 +271,7 @@ pub struct CodexDiscovery {
     pub(crate) source_tag_supported: bool,
     pub(crate) role_tools: bool,
     pub(crate) turns_list: bool,
+    pub(crate) thread_revert: bool,
     pub(super) executable: PathBuf,
     pub(super) codex_home: runtime::Home,
     pub(super) profile: Option<PathBuf>,
@@ -370,6 +371,7 @@ impl CodexDiscovery {
             source_tag_supported: evidence.source_tag_supported,
             role_tools: evidence.role_tools,
             turns_list: evidence.turns_list,
+            thread_revert: evidence.thread_revert,
             executable: executable.clone(),
             codex_home,
             profile: client.profile.clone(),
@@ -565,6 +567,7 @@ impl CodexDiscovery {
             source_tag_supported: schema.source_tag_supported,
             role_tools: schema.role_tools,
             turns_list: schema.turns_list,
+            thread_revert: schema.thread_revert,
             executable: executable.into(),
             codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
             profile: profile.map(Path::to_path_buf),
@@ -595,8 +598,12 @@ impl CodexDiscovery {
 }
 
 /// Product decision: resend an overloaded turn after 2, 5, then 15 seconds, then fail.
-/// Known limit: the rejected input likely stays in thread history; each resend
-/// adds a copy, at most `OVERLOAD_WAITS.len()`.
+/// A rejected turn keeps its input in thread history, so each resend first
+/// drops it with `thread/revert` (Codex 0.169.0 declares it stable: it replaces
+/// a paginated thread's durable history with the prefix before one turn and
+/// restores the thread's settings). Without the method, or when Codex refuses
+/// it, as for a thread whose history is not paginated, each resend adds a copy,
+/// at most `OVERLOAD_WAITS.len()`.
 const OVERLOAD_WAITS: [Duration; 3] = [
     crate::provider_io::test_scaled(Duration::from_secs(2)),
     crate::provider_io::test_scaled(Duration::from_secs(5)),
@@ -640,6 +647,8 @@ pub struct CodexAttempt {
     pub(super) owned_children: BTreeMap<String, String>,
     /// The CLI's `thread/turns/list`, used to find an active child's turn.
     pub(super) turns_list: bool,
+    /// The CLI's `thread/revert`, used before an overloaded turn's resend.
+    thread_revert: bool,
     pub(super) message_background_items: HashSet<String>,
     pub(super) commentary_items: HashSet<String>,
     pub(super) session_instruction_bytes: u64,
@@ -784,6 +793,7 @@ impl CodexAttempt {
             retrying: false,
             owned_children: BTreeMap::new(),
             turns_list: discovery.turns_list,
+            thread_revert: discovery.thread_revert,
             message_background_items: HashSet::new(),
             commentary_items: HashSet::new(),
             session_instruction_bytes: 0,
@@ -1242,9 +1252,49 @@ impl CodexAttempt {
         }
         self.stop_waiting();
         let input = self.overload.input.clone().context("missing Codex input")?;
+        if let Err(error) = self.revert_rejected(store) {
+            self.state.protocol_failed = true;
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+            return Err(error);
+        }
         // A resend is the same app turn, so the turn count stays.
         self.send_turn(store, &input, self.state.turns_started)
             .map(drop)
+    }
+
+    /// Drops the rejected turn from the thread's history so the resend does not
+    /// add a second copy of the input. A missing method or a refusal leaves the
+    /// history as it is; any other failure is the connection's.
+    fn revert_rejected(&mut self, store: &mut Store) -> Result<()> {
+        let turn = self.state.turn_id.clone().context("missing Codex turn")?;
+        if !self.thread_revert {
+            crate::diagnostic!(
+                "protocol",
+                "Codex has no thread/revert; turn {turn} stays in history before its resend"
+            );
+            return Ok(());
+        }
+        let thread = self
+            .state
+            .thread_id
+            .clone()
+            .context("missing Codex thread")?;
+        match self.rpc(
+            store,
+            "thread/revert",
+            json!({"threadId":thread,"beforeTurnId":turn}),
+        ) {
+            Ok(result) => ensure!(
+                result.pointer("/thread/id").and_then(Value::as_str) == Some(thread.as_str()),
+                "Codex reverted another conversation"
+            ),
+            Err(error) if error.is::<wire::Refused>() => crate::diagnostic!(
+                "protocol",
+                "{error}; turn {turn} stays in history before its resend"
+            ),
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     /// Ends the wait and its notice.
