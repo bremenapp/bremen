@@ -146,7 +146,8 @@ fn snapshot_does_not_mix_a_concurrent_commit_with_its_first_read() -> Result<()>
     assert_eq!(after.question, None);
     assert_eq!(after.pending_messages, 1);
     assert!(after.can_run && after.can_cancel);
-    assert!(after.status.as_deref().unwrap().contains("interrupted"));
+    // The interrupted state says it; the status adds no sentence.
+    assert_eq!(after.status, None);
     assert!(c.store.db.is_autocommit());
     Ok(())
 }
@@ -219,7 +220,12 @@ fn quota_wait_ends_on_input_cancellation_or_shutdown_and_clears_its_deadline() {
             let state = shared.state.lock().unwrap();
             if let Some(until) = state.waiting_until {
                 assert!(until >= far);
-                assert!(state.status.as_deref().unwrap().contains("five_hour"));
+                assert!(state
+                    .status
+                    .as_ref()
+                    .and_then(|line| line.text.as_deref())
+                    .unwrap()
+                    .contains("five_hour"));
                 break;
             }
             drop(state);

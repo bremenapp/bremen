@@ -84,7 +84,7 @@ pub(crate) const CLI_VERSION: &str = "2.1.325";
 pub(super) fn validate_version(value: &Value, expected: &str) -> Result<()> {
     ensure!(
         protocol::text(value, "version")? == expected,
-        "Claude changed after capability verification; reconnect the CLI"
+        "Claude changed after capability verification"
     );
     Ok(())
 }

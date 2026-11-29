@@ -277,7 +277,15 @@ export type RoleIdentity = Infer<typeof RoleIdentity>;
 
 // unresponsive: the local CLI never answered a session-start request, before
 // any model request, so the network is not involved. It is retried like disconnected.
-export const LeadStopReason = lit("signed_out", "disconnected", "unresponsive", "other");
+// kept_exiting and kept_not_responding: the connection retry gave up after its
+// automatic resumes, because the account answered but the CLI kept ending
+// without a completed turn (kept_exiting) or kept not answering its session
+// start (kept_not_responding). Neither is retried automatically. Both are saved
+// with the task, so they survive a restart; the failure's own text, in the
+// worker's status, does not.
+export const LeadStopReason = lit(
+  "signed_out", "disconnected", "unresponsive", "kept_exiting", "kept_not_responding", "other",
+);
 export type LeadStopReason = Infer<typeof LeadStopReason>;
 
 export const RunningCommandData = obj({
@@ -359,8 +367,14 @@ export const ControlSnapshot = obj({
   // Machine account/transport evidence; nil while running or after a normal stop.
   // Set while retrying_connection, naming what the retry waits out. When the
   // retry gives up on a CLI that kept failing while its account answered, it
-  // reads other and status says why.
+  // reads kept_exiting or kept_not_responding.
   lead_stop_reason: optional(LeadStopReason),
+  // The saved text of the Lead failure behind lead_stop_reason, as the CLI or
+  // the connection check gave it, without Bremen's framing; null with no
+  // reason or no saved text. It survives a restart, unlike status. A sign-out
+  // or give-up keeps the text of the failure before it, never an account
+  // check's. Show this, not status, for kept_exiting and kept_not_responding.
+  lead_stop_detail: optional(str),
   // With signed_out, the account the Lead ran on; Reconnect checks it. Once
   // that account passes a check after the stop, both read null and the task
   // shows an ordinary Resume.
@@ -728,12 +742,27 @@ export const ThreadCall = obj({ ordinal: nullable(int) });
 // a saved limit is a question until explicitly answered. Unknown history gives nil
 // status. stop_confirmation and recovery remain actionable exceptions. done with
 // pull_request_open records an observed PR, not CI success or verified completion.
+//
+// TaskStatus.label names what the worker's last status says happened, so the
+// page titles it without reading detail, which is only the underlying error:
+// worker_exited: the task worker stopped unexpectedly, so the run's processes
+// may still need checking. No detail.
+// retry_failed: waiting out a lost connection failed; detail is that error.
+// stop_check_failed: checking that the run's processes stopped failed; detail
+// is that error.
+// message_not_started: a message was saved, but starting its run failed;
+// detail is that error.
+export const TaskStatusLabel = lit("worker_exited", "retry_failed", "stop_check_failed", "message_not_started");
+export type TaskStatusLabel = Infer<typeof TaskStatusLabel>;
 export const TaskStatus = obj({
   kind: lit("running", "stopping", "response_needed", "waiting", "stopped", "done"),
   reason: optional(lit(
     "approval", "question", "role_paused", "limit", "stop_confirmation", "recovery", "reset", "workspace_changed", "queued",
     "interrupted", "error", "completed", "pull_request_open",
   )),
+  // What the worker's last status says happened; detail is then only the
+  // underlying error. Set only while this runtime's worker wrote it.
+  label: optional(TaskStatusLabel),
   detail: optional(str),
   resets_ms: optional(int),
 });

@@ -6,7 +6,7 @@
 //! it changed.
 use super::cleanup;
 use super::connection_retry::Retry;
-use super::overview::TaskStatusReason;
+use super::overview::{TaskStatusLabel, TaskStatusReason};
 use super::recovery;
 use super::runtime::TaskRuntime;
 #[cfg(test)]
@@ -130,6 +130,9 @@ pub struct Snapshot {
     pub queued_roles: Vec<crate::QueuedRole>,
     pub status: Option<String>,
     pub lead_stop_reason: Option<crate::LeadStopReason>,
+    /// The saved text of the Lead failure behind `lead_stop_reason`; unlike
+    /// `status`, it survives a restart.
+    pub lead_stop_detail: Option<String>,
     /// With a `signed_out` stop, the account the Lead ran on, for Reconnect.
     /// A passing check of that account after the stop clears both.
     pub lead_account: Option<String>,
@@ -362,7 +365,7 @@ pub(super) struct State {
     pub(super) pending: Option<Prompt>,
     pub(super) queued_requests: usize,
     pub(super) answer: Option<ApprovalResponse>,
-    pub(super) status: Option<String>,
+    pub(super) status: Option<StatusLine>,
     pub(super) waiting_until: Option<i64>,
     pub(super) retrying_connection: bool,
     pub(super) connection_retry_at_ms: Option<i64>,
@@ -375,6 +378,26 @@ pub(super) struct State {
     /// The last request whose session ended before it was answered, so a
     /// later answer to it can say why it went nowhere.
     pub(super) exited_request: Option<u64>,
+}
+/// The worker's status: its own words, or a label with the error under it.
+/// One value, so a label never outlives its text.
+#[derive(Clone, Debug, Default)]
+pub(super) struct StatusLine {
+    pub(super) label: Option<TaskStatusLabel>,
+    pub(super) text: Option<String>,
+}
+impl From<String> for StatusLine {
+    fn from(text: String) -> Self {
+        Self {
+            label: None,
+            text: Some(text),
+        }
+    }
+}
+impl From<&str> for StatusLine {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
 }
 impl State {
     pub(super) fn changed(&mut self) {
@@ -479,11 +502,18 @@ impl TaskController {
         let stopped = !((state.running && !state.retrying_connection)
             || limit.is_some()
             || matches!(task.state, TaskState::Interrupted | TaskState::Completed));
+        let lead_stop = if stopped {
+            store.lead_stop(self.task_id)?
+        } else {
+            None
+        };
         let (signed_out, lead_account) = if stopped {
-            store.sign_out(self.task_id)?
+            store.sign_out(self.task_id, lead_stop.as_ref().map(|stop| stop.reason))?
         } else {
             (false, None)
         };
+        let lead_stop =
+            lead_stop.filter(|stop| stop.reason != crate::LeadStopReason::SignedOut || signed_out);
         Ok(Snapshot {
             session: self.session.clone(),
             revision: state.revision,
@@ -506,11 +536,8 @@ impl TaskController {
             } else {
                 Vec::new()
             },
-            lead_stop_reason: stopped
-                .then(|| store.lead_stop_reason(self.task_id))
-                .transpose()?
-                .flatten()
-                .filter(|reason| *reason != crate::LeadStopReason::SignedOut || signed_out),
+            lead_stop_reason: lead_stop.as_ref().map(|stop| stop.reason),
+            lead_stop_detail: lead_stop.and_then(|stop| stop.detail),
             lead_account,
             cancelling: state.cancelling,
             recovering: state.recovering,
@@ -551,15 +578,15 @@ impl TaskController {
                 )
             } else if flow.workspace_conflict.is_some() {
                 Some(flow::storage::WORKSPACE_CHANGED.into())
+            } else if let Some(line) = &state.status {
+                line.text.clone()
             } else {
-                state.status.clone().or_else(|| match task.state {
+                // An interrupted task needs no text: its state says it.
+                match task.state {
                     TaskState::Blocked => Some("Confirm that file writes have stopped".into()),
-                    TaskState::Interrupted => {
-                        Some("The task was interrupted. Send a follow-up to resume.".into())
-                    }
                     TaskState::Completed => Some("Task completed".into()),
                     _ => None,
-                })
+                }
             },
             can_resume: !state.closed
                 && !state.running
@@ -1135,8 +1162,14 @@ impl TaskController {
                         Ok(Ok(flow::Status::Interrupted)) => Some(TaskStatusReason::Interrupted),
                         _ => None,
                     };
-                    let mut status = match result {
-                        Ok(Ok(status)) => match status {
+                    // A label names what happened; its text is only the
+                    // underlying error, if there is one.
+                    let labelled = |label, error: anyhow::Error| StatusLine {
+                        label: Some(label),
+                        text: Some(format!("{error:#}")),
+                    };
+                    let mut status: StatusLine = match result {
+                        Ok(Ok(status)) => StatusLine::from(match status {
                             flow::Status::Completed => "Task completed".into(),
                             flow::Status::Interrupted => "Task interrupted".into(),
                             flow::Status::AwaitingInput(_) => "Awaiting a response".into(),
@@ -1145,12 +1178,12 @@ impl TaskController {
                                 format!("Usage limit wait stopped: {reason}")
                             }
                             flow::Status::Advanced => unreachable!(),
+                        }),
+                        Ok(Err(error)) => flow::stopped_detail(&error).into(),
+                        Err(_) => StatusLine {
+                            label: Some(TaskStatusLabel::WorkerExited),
+                            text: None,
                         },
-                        Ok(Err(error)) => flow::stopped_detail(&error),
-                        Err(_) => {
-                            "The worker exited. Confirm termination before resuming the task."
-                                .into()
-                        }
                     };
                     match recovery::after_run(&path, task_id, shared.clone()) {
                         Ok(true) => {
@@ -1166,20 +1199,16 @@ impl TaskController {
                                     revision = next;
                                     continue;
                                 }
-                                Ok(Retry::Stop) => {}
-                                Ok(Retry::GaveUp(reason)) => {
-                                    status = reason.gave_up_status().into()
-                                }
+                                // The saved stop reason and text say why.
+                                Ok(Retry::Stop | Retry::GaveUp) => {}
                                 Err(error) => {
-                                    status = format!("{status}. Reconnection stopped: {error:#}");
+                                    status = labelled(TaskStatusLabel::RetryFailed, error);
                                 }
                             }
                         }
                         Ok(false) => {}
                         Err(error) => {
-                            status = format!(
-                                "{status}. Checking that the run stopped failed: {error:#}"
-                            );
+                            status = labelled(TaskStatusLabel::StopCheckFailed, error);
                         }
                     }
                     // Preparing the workspace can wait for a Git read on the host
@@ -1216,9 +1245,7 @@ impl TaskController {
                             Ok(None) => {}
                             Err(error) => {
                                 result_reason = Some(TaskStatusReason::Error);
-                                status = format!(
-                                    "Message saved. Execution needs checking first: {error:#}"
-                                )
+                                status = labelled(TaskStatusLabel::MessageNotStarted, error);
                             }
                         }
                     }
@@ -1250,7 +1277,7 @@ impl TaskController {
             }
             Err(error) => {
                 state.running = false;
-                state.status = Some(error.to_string());
+                state.status = Some(error.to_string().into());
                 state.result_reason = Some(TaskStatusReason::Error);
                 state.changed();
                 return Err(error.into());
@@ -1311,9 +1338,9 @@ pub(super) fn wait_for_reset_with_clock(
     let messages = state.revision;
     state.waiting_until = Some(wake);
     state.reset_ms = Some(resets_ms);
-    state.status = Some(format!(
-        "Waiting for the usage reset. Closing the app ends the wait: {reason}"
-    ));
+    state.status = Some(
+        format!("Waiting for the usage reset. Closing the app ends the wait: {reason}").into(),
+    );
     state.changed();
     loop {
         let remaining = wake - now();

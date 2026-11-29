@@ -6,7 +6,8 @@ mod overview;
 mod recovery;
 mod runtime;
 pub use overview::{
-    TaskListItem, TaskNotificationState, TaskOverview, TaskStatus, TaskStatusKind, TaskStatusReason,
+    TaskListItem, TaskNotificationState, TaskOverview, TaskStatus, TaskStatusKind, TaskStatusLabel,
+    TaskStatusReason,
 };
 #[cfg(test)]
 mod tests;

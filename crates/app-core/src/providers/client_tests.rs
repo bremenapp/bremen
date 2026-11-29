@@ -875,20 +875,35 @@ fn a_sign_out_holds_until_its_account_passes_a_later_check() -> Result<()> {
         .clients
         .push(client.clone());
     let account = Some(assignment.model.account);
-    assert_eq!(project.store.sign_out(task.id)?, (true, account.clone()));
+    assert_eq!(
+        project
+            .store
+            .sign_out(task.id, project.store.lead_stop_reason(task.id)?)?,
+        (true, account.clone())
+    );
     // Neither does a later check that failed.
     {
         let mut connections = project.store.connections.write().unwrap();
         connections.clients[0].reject_connection(&anyhow::anyhow!("signed out"))?;
     }
-    assert_eq!(project.store.sign_out(task.id)?, (true, account));
+    assert_eq!(
+        project
+            .store
+            .sign_out(task.id, project.store.lead_stop_reason(task.id)?)?,
+        (true, account)
+    );
     // A later passing check of the same account does.
     {
         let mut connections = project.store.connections.write().unwrap();
         connections.clients[0] = client.clone();
         connections.clients[0].connection_checked_at_ns = stopped_ns + 1;
     }
-    assert_eq!(project.store.sign_out(task.id)?, (false, None));
+    assert_eq!(
+        project
+            .store
+            .sign_out(task.id, project.store.lead_stop_reason(task.id)?)?,
+        (false, None)
+    );
     Ok(())
 }
 

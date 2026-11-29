@@ -41,15 +41,7 @@ pub struct UserMessage {
 }
 
 pub(crate) fn install(db: &Connection) -> Result<()> {
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('user_messages') WHERE name='to_attempt')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !exists {
-        db.execute_batch("ALTER TABLE user_messages ADD COLUMN to_attempt INTEGER;")?;
-    }
-    Ok(())
+    crate::store::add_column_if_missing(db, "user_messages", "to_attempt", "INTEGER")
 }
 
 pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {

@@ -1346,7 +1346,7 @@ impl AppHost {
             model_catalog = Some(connected.discovery.model_catalog().clone());
             ensure!(
                 connected.pending.policy_revision == self.settings.runtime.policy.revision,
-                "Usage or billing settings changed during verification. Connect again."
+                "Usage or billing settings changed during verification."
             );
             if connected.pending.preserve_policy {
                 let mut report = connected.discovery.model_catalog().clone();

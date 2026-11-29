@@ -69,15 +69,7 @@ impl From<SavedDecision> for TaskPlanDecision {
 
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS task_details(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,title TEXT,archived INTEGER NOT NULL DEFAULT 0,plan TEXT);")?;
-    let has_chat: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_details') WHERE name='chat')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !has_chat {
-        db.execute_batch("ALTER TABLE task_details ADD COLUMN chat INTEGER NOT NULL DEFAULT 0;")?;
-    }
-    Ok(())
+    crate::store::add_column_if_missing(db, "task_details", "chat", "INTEGER NOT NULL DEFAULT 0")
 }
 /// The `chat` column marks a task where one role works alone, with or
 /// without a folder. The name predates Git folders for one role.

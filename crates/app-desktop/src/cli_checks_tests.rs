@@ -229,7 +229,7 @@ fn a_cli_that_stopped_running_fails_the_launch_check_instead_of_skipping_it() ->
     let client = &host.settings.runtime.clients[0];
     assert_eq!(
         client.connection_error.as_deref(),
-        Some("Codex could not be started. Reinstall it, then connect again.")
+        Some("Codex could not be started. Reinstall it.")
     );
     assert_eq!(
         client

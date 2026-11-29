@@ -122,7 +122,7 @@ impl FailureCause {
             Some(crate::LeadStopReason::SignedOut) => return Self::SignedOut,
             Some(crate::LeadStopReason::Disconnected) => return Self::Disconnected,
             Some(crate::LeadStopReason::Unresponsive) => return Self::Unresponsive,
-            Some(crate::LeadStopReason::Other) | None => {}
+            _ => {}
         }
         if error.is::<crate::providers::ConnectionLost>() {
             return Self::Disconnected;
@@ -189,29 +189,29 @@ impl std::fmt::Display for CompatibilityError {
         match self.cause {
             FailureCause::SignedOut => write!(
                 f,
-                "{name} is signed out. Run \"{login}\" in Terminal, then connect again."
+                "{name} is signed out. Run \"{login}\" in Terminal."
             ),
             FailureCause::Refused(Refusal::SignInMethod) => write!(
                 f,
-                "{name} is not using a {subscription} subscription. Run \"{login}\" in Terminal to sign in with one, then connect again."
+                "{name} is not using a {subscription} subscription. Run \"{login}\" in Terminal to sign in with one."
             ),
             FailureCause::Refused(Refusal::Plan) => write!(
                 f,
-                "{name} is signed in with a plan Bremen does not support. Run \"{login}\" in Terminal with a {subscription} account, then connect again."
+                "{name} is signed in with a plan Bremen does not support. Run \"{login}\" in Terminal with a {subscription} account."
             ),
             FailureCause::Refused(Refusal::UsageLimit) => write!(
                 f,
-                "{name} has no included usage left. Connect again after the usage limit resets."
+                "{name} has no included usage left."
             ),
             FailureCause::NotStarted => write!(
                 f,
-                "{name} could not be started. Reinstall it, then connect again."
+                "{name} could not be started. Reinstall it."
             ),
             // What happened and what to do come first; the check the CLI
             // stopped on comes last, for a copied report.
             FailureCause::Disconnected | FailureCause::Unresponsive => write!(
                 f,
-                "{name} stopped responding. Connect again. Stopped at: {}.",
+                "{name} stopped responding. Stopped at: {}.",
                 self.feature
             ),
             FailureCause::Unverified => {
@@ -225,7 +225,7 @@ impl std::fmt::Display for CompatibilityError {
                 match self.version_gap() {
                     Some(false) => write!(
                         f,
-                        "{name} {version} is older than Bremen's tested {latest}. Run \"{}\" in Terminal, then connect again.",
+                        "{name} {version} is older than Bremen's tested {latest}. Run \"{}\" in Terminal.",
                         self.provider.update_command()
                     )?,
                     Some(true) => write!(
@@ -233,9 +233,9 @@ impl std::fmt::Display for CompatibilityError {
                         "{name} {version} is newer than Bremen's tested {latest}. Bremen needs an update for it."
                     )?,
                     None if version == "unknown" => {
-                        write!(f, "{name} failed a required check. Connect again.")?
+                        write!(f, "{name} failed a required check.")?
                     }
-                    None => write!(f, "{name} {version} failed a required check. Connect again.")?,
+                    None => write!(f, "{name} {version} failed a required check.")?,
                 }
                 write!(f, " Failed check: {}.", self.feature)
             }
@@ -271,7 +271,7 @@ impl std::fmt::Display for CliMissing {
             ),
             None => write!(
                 f,
-                "Could not find {}. Install it, then connect again.",
+                "Could not find {}. Install it.",
                 self.provider.properties().cli_name
             ),
         }
@@ -388,7 +388,7 @@ pub fn usage_read_failure(provider: Provider, error: &anyhow::Error) -> String {
             .failure("usage", error, cause)
             .to_string(),
         FailureCause::NotStarted => {
-            format!("{name} could not be started. Reinstall it, then connect again.")
+            format!("{name} could not be started. Reinstall it.")
         }
         FailureCause::Disconnected | FailureCause::Unresponsive => {
             format!("{name} stopped responding while reading usage. Refresh to try again.")
@@ -693,8 +693,8 @@ mod tests {
             assert_eq!(
                 message(Provider::Claude, "2.1.305", error),
                 format!(
-                    "Claude Code 2.1.305 is older than Bremen's tested {tested}. Run \"claude update\" in Terminal, \
-                     then connect again. Failed check: account identity."
+                    "Claude Code 2.1.305 is older than Bremen's tested {tested}. Run \"claude update\" in Terminal. \
+                     Failed check: account identity."
                 )
             );
         }
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(
             message(Provider::Claude, tested, anyhow::anyhow!("missing field")),
             format!(
-                "Claude Code {tested} failed a required check. Connect again. Failed check: account identity."
+                "Claude Code {tested} failed a required check. Failed check: account identity."
             )
         );
         for error in [
@@ -717,7 +717,7 @@ mod tests {
         ] {
             assert_eq!(
                 message(Provider::Claude, "2.1.305", error),
-                "Claude Code stopped responding. Connect again. Stopped at: account identity."
+                "Claude Code stopped responding. Stopped at: account identity."
             );
         }
     }
@@ -863,7 +863,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             error.to_string(),
-            "Claude Code could not be started. Reinstall it, then connect again."
+            "Claude Code could not be started. Reinstall it."
         );
         Ok(())
     }
@@ -886,22 +886,22 @@ mod tests {
             (
                 Provider::Claude,
                 Refusal::SignInMethod,
-                "Claude Code is not using a Claude Pro or Max subscription. Run \"claude auth login\" in Terminal to sign in with one, then connect again.",
+                "Claude Code is not using a Claude Pro or Max subscription. Run \"claude auth login\" in Terminal to sign in with one.",
             ),
             (
                 Provider::Codex,
                 Refusal::SignInMethod,
-                "Codex is not using a ChatGPT subscription. Run \"codex login\" in Terminal to sign in with one, then connect again.",
+                "Codex is not using a ChatGPT subscription. Run \"codex login\" in Terminal to sign in with one.",
             ),
             (
                 Provider::Claude,
                 Refusal::Plan,
-                "Claude Code is signed in with a plan Bremen does not support. Run \"claude auth login\" in Terminal with a Claude Pro or Max account, then connect again.",
+                "Claude Code is signed in with a plan Bremen does not support. Run \"claude auth login\" in Terminal with a Claude Pro or Max account.",
             ),
             (
                 Provider::Codex,
                 Refusal::UsageLimit,
-                "Codex has no included usage left. Connect again after the usage limit resets.",
+                "Codex has no included usage left.",
             ),
         ] {
             assert_eq!(message(provider, refusal), expected);
@@ -925,11 +925,11 @@ mod tests {
         for (provider, expected) in [
             (
                 Provider::Claude,
-                "Claude Code is signed out. Run \"claude auth login\" in Terminal, then connect again.",
+                "Claude Code is signed out. Run \"claude auth login\" in Terminal.",
             ),
             (
                 Provider::Codex,
-                "Codex is signed out. Run \"codex login\" in Terminal, then connect again.",
+                "Codex is signed out. Run \"codex login\" in Terminal.",
             ),
         ] {
             let error = Check::new(provider, "0.1.0")

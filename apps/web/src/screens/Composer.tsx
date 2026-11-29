@@ -6,7 +6,7 @@ import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { limitWindow } from "../app/effort";
-import { recall } from "../app/text";
+import { recall, STATUS_LABEL } from "../app/text";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
@@ -19,7 +19,7 @@ import { useMentions } from "../ui/Mentions";
 import { askName } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
-import type { LeadStopReason, RoleIdentity } from "../native/types";
+import type { LeadStopReason, RoleIdentity, TaskStatus } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
 import { attachedMessage } from "./thread/rows";
@@ -493,12 +493,11 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     );
   }
   if (stallLine) return <StopRow line={stallLine} action={resume("Try again")} />;
-  // Every Lead failure records a stop reason; none left means a sign-out that a
-  // later check lifted, which an ordinary Resume answers.
-  if (task?.status?.kind === "stopped" && task.status.reason === "error" && control?.lead_stop_reason !== null) {
-    const said = task.status.detail ?? "";
+  const stopped = leadStopLine(control?.lead_stop_reason, providerName, task?.status, control?.lead_stop_detail);
+  if (stopped) {
+    const said = stopped.text;
     return (
-      <StopRow line={<MarkLine title="Lead stopped" text={said}>
+      <StopRow line={<MarkLine title={stopped.title} text={said}>
         {said ? <CopyButton text={() => said} tip="Copy error" /> : null}
       </MarkLine>} action={resume("Try again")} />
     );
@@ -515,6 +514,19 @@ export function transportStop(reason: LeadStopReason | null | undefined, provide
   if (reason === "disconnected") return { network: true, text: "Connection lost" };
   if (reason === "unresponsive") return { network: false, text: `${providerName} not responding` };
   return null;
+}
+// The Lead's error row: its title and the error under it, or null for no error.
+// A give-up is named for how the CLI kept failing, with the failure's text saved
+// with the task, which a restart keeps. Any other error shows the worker's
+// status, titled by its label. Every Lead failure records a stop reason; none
+// left means a sign-out that a later check lifted, which an ordinary Resume answers.
+export function leadStopLine(reason: LeadStopReason | null | undefined, providerName: string,
+  status: TaskStatus | null | undefined, saved: string | null | undefined): { title: string; text: string } | null {
+  if (reason === "kept_exiting") return { title: `${providerName} keeps exiting`, text: saved ?? "" };
+  if (reason === "kept_not_responding") return { title: `${providerName} not responding`, text: saved ?? "" };
+  if (status?.kind !== "stopped" || status.reason !== "error" || reason === null) return null;
+  const label = status.label ? STATUS_LABEL[status.label] : null;
+  return { title: label?.title ?? "Lead stopped", text: status.detail ?? label?.fallback ?? "" };
 }
 // The row while a failed model request waits to go again, named for the
 // provider whose attempt retries it.

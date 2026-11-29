@@ -113,7 +113,7 @@ for (const key of ["requires_computer_use", "fresh_session", "functions"]) {
 const report = validate(TaskUsageReport, fixtures.report);
 check(report.totals?.running === true, "report totals run");
 const reasons = validate(arr(LeadStopReason), fixtures.reasons);
-check(JSON.stringify(reasons) === JSON.stringify(["signed_out", "disconnected", "unresponsive", "other"]), "stop reasons");
+check(JSON.stringify(reasons) === JSON.stringify(["signed_out", "disconnected", "unresponsive", "kept_exiting", "kept_not_responding", "other"]), "stop reasons");
 const failedOpen = fixtures.startup_failure as Loose;
 const startup = validate(StartupFailure, failedOpen.startup);
 check(failedOpen.ok === false && typeof failedOpen.error === "string", "a failed open keeps its text");
