@@ -140,7 +140,8 @@ pub(crate) fn check_workflow_boundary(
     let Some(boundary) = boundary else {
         return Ok(None);
     };
-    let flow = crate::orchestration::storage::read(db, task_id)?.context("Task has no workflow")?;
+    let flow =
+        crate::orchestration::storage::read_state(db, task_id)?.context("Task has no workflow")?;
     // A saved direct turn was accepted from the oldest pending message, so
     // every message still pending is newer. Like any message during a
     // direct turn (`messages::blocking`), it waits for the turn to end.
@@ -1980,7 +1981,7 @@ impl Store {
         let mut workflow = None;
         let progress = if let Some((revision, checkpoint)) = expected {
             let mut flow =
-                crate::orchestration::storage::read(&tx, id)?.context("missing workflow")?;
+                crate::orchestration::storage::read_state(&tx, id)?.context("missing workflow")?;
             let previous = latest_checkpoint(&tx, id)?.context("missing task checkpoint")?;
             ensure!(
                 flow.revision == revision
@@ -2149,7 +2150,7 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
         "verification failed"
     );
     ensure!(
-        crate::orchestration::storage::read(db, task.id)?.is_none(),
+        crate::orchestration::storage::read_state(db, task.id)?.is_none(),
         "Team tasks finish through the lead tool"
     );
     state(db, id, TaskState::Completed)?;
