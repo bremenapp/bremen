@@ -169,7 +169,7 @@ const TOUCH: &str = "bremen_touch";
 // These tables supply Home's task status, account usage and crew data.
 // Every workflow save also records the activity time Home shows, so
 // `orchestrations` stays beside the facts Home reads from it.
-const OVERVIEW_TABLES: [&str; 17] = [
+const OVERVIEW_TABLES: [&str; 16] = [
     "tasks",
     "task_teams",
     "git_workspaces",
@@ -177,7 +177,6 @@ const OVERVIEW_TABLES: [&str; 17] = [
     "orchestration_facts",
     "task_details",
     "leases",
-    "command_leases",
     "task_limits",
     "task_trash",
     "provider_snapshots",
@@ -235,8 +234,6 @@ fn install_touch_triggers(db: &Connection, touched: Arc<Mutex<Touched>>) -> Resu
             ",ROW.task_id"
         } else if has("attempt_id") {
             ",(SELECT task_id FROM attempts WHERE id=ROW.attempt_id)"
-        } else if has("command_id") {
-            ",(SELECT task_id FROM commands WHERE id=ROW.command_id)"
         } else {
             ",NULL"
         };

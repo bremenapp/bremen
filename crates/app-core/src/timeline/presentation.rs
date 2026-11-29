@@ -1,8 +1,8 @@
 //! Structured display facts. None means the source did not establish the value.
 use super::{
-    params, store, AgentTool, AgentToolStatus, Attempt, Checkpoint, CommandRequest, CommandRun,
-    Connection, Deserialize, Outcome, Purpose, Result, RoleSymbol, Serialize, StopEvidence, Store,
-    TimelineEntry, TimelineKind, TimelineReference, TimelineSource,
+    params, store, AgentTool, AgentToolStatus, Attempt, Connection, Deserialize, Outcome, Purpose,
+    Result, RoleSymbol, Serialize, StopEvidence, Store, TimelineEntry, TimelineKind,
+    TimelineReference, TimelineSource,
 };
 use crate::Effort;
 use rusqlite::OptionalExtension;
@@ -198,40 +198,6 @@ pub struct AttemptChapter {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CheckState {
-    Running,
-    Passed,
-    Failed,
-    Cancelled,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CheckCounts {
-    pub passed: u64,
-    pub failed: u64,
-    pub skipped: u64,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CheckOutput {
-    pub text: String,
-    pub truncated: bool,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct TimelineCheck {
-    pub command_id: i64,
-    pub after_attempt_id: Option<i64>,
-    pub command: CommandRequest,
-    pub working_directory: std::path::PathBuf,
-    pub state: CheckState,
-    pub counts: Option<CheckCounts>,
-    pub started_ms: i64,
-    pub ended_ms: Option<i64>,
-    pub duration_ms: Option<i64>,
-    pub exit_code: Option<i32>,
-    pub stdout: CheckOutput,
-    pub stderr: CheckOutput,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum MessageDeliveryState {
     Pending,
     Delivered,
@@ -338,88 +304,19 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
     }
     Ok(c)
 }
-fn tail(db: &Connection, id: i64, stream: &str) -> Result<CheckOutput> {
-    let raw: Option<(Vec<u8>, i64)> = db.query_row("SELECT coalesce(substr(bytes,-4096),x''),total_bytes FROM command_output WHERE command_id=?1 AND stream=?2", params![id,stream], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
-    Ok(match raw {
-        Some((bytes, total)) => CheckOutput {
-            text: String::from_utf8_lossy(&bytes).into_owned(),
-            truncated: total > bytes.len() as i64,
-        },
-        None => CheckOutput {
-            text: String::new(),
-            truncated: false,
-        },
-    })
-}
-pub(crate) fn check(db: &Connection, id: i64) -> Result<Option<TimelineCheck>> {
-    let run: CommandRun =
-        store::decode(db.query_row("SELECT data FROM commands WHERE id=?1", [id], |r| r.get(0))?)?;
-    let after_attempt_id = match run.after_attempt_id {
-        Some(id) => Some(id),
-        None => {
-            let raw: Option<String> = db
-                .query_row(
-                    "SELECT data FROM checkpoints WHERE id=?1",
-                    [run.input_checkpoint],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            raw.map(store::decode::<Checkpoint>)
-                .transpose()?
-                .and_then(|c| c.attempt_id)
-        }
-    };
-    let state = match run.outcome {
-        None => CheckState::Running,
-        Some(Outcome::Cancelled) => CheckState::Cancelled,
-        Some(Outcome::Succeeded) if run.stop.as_ref().is_some_and(StopEvidence::confirmed) => {
-            CheckState::Passed
-        }
-        _ => CheckState::Failed,
-    };
-    Ok(Some(TimelineCheck {
-        command_id: id,
-        after_attempt_id,
-        command: run.request,
-        working_directory: run.working_directory,
-        state,
-        counts: None,
-        started_ms: run.started_ms,
-        ended_ms: run.ended_ms,
-        duration_ms: run
-            .ended_ms
-            .and_then(|end| end.checked_sub(run.started_ms))
-            .filter(|d| *d >= 0),
-        exit_code: run.process.and_then(|p| p.exit_code),
-        stdout: tail(db, id, "stdout")?,
-        stderr: tail(db, id, "stderr")?,
-    }))
-}
-
 pub(crate) fn page_facts(
     db: &Connection,
     task: i64,
     entries: &[TimelineEntry],
-) -> Result<(
-    Vec<AttemptChapter>,
-    Vec<TimelineCheck>,
-    Vec<MessageDelivery>,
-)> {
+) -> Result<(Vec<AttemptChapter>, Vec<MessageDelivery>)> {
     let mut attempts = BTreeSet::new();
-    let mut commands = BTreeSet::new();
     let mut messages = BTreeSet::new();
     for e in entries {
         if let Some(s) = &e.source {
             attempts.insert(s.attempt_id);
         }
-        match &e.reference {
-            Some(TimelineReference::Command(id)) => {
-                commands.insert(*id);
-            }
-            Some(TimelineReference::Message(id)) => {
-                messages.insert(*id);
-            }
-            _ => {}
+        if let Some(TimelineReference::Message(id)) = &e.reference {
+            messages.insert(*id);
         }
         if let Some(TimelinePayload::MessageDelivery { ids }) = &e.payload {
             messages.extend(ids);
@@ -429,27 +326,6 @@ pub(crate) fn page_facts(
     if let Some(a) = store::last_attempt(db, task)? {
         attempts.insert(a.id);
     }
-    let last: Option<(i64, String)> = db
-        .query_row(
-            "SELECT id,data FROM commands WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
-            [task],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if let Some((id, raw)) = last {
-        let run: CommandRun = store::decode(raw)?;
-        if run.ended_ms.is_none() {
-            commands.insert(id);
-        }
-    }
-    let checks = commands
-        .into_iter()
-        .map(|id| check(db, id))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    attempts.extend(checks.iter().filter_map(|c| c.after_attempt_id));
     let mut chapters = Vec::new();
     for id in attempts {
         let raw: Option<String> = db
@@ -490,7 +366,7 @@ pub(crate) fn page_facts(
             && !crate::orchestration::is_approval_receipt(&client_id);
         receipts.push(receipt);
     }
-    Ok((chapters, checks, receipts))
+    Ok((chapters, receipts))
 }
 
 impl ToolMetadata {

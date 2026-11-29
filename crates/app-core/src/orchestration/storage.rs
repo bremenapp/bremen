@@ -485,31 +485,17 @@ impl Store {
         );
         crate::messages::cancel_outstanding(&tx, task_id)?;
         let attempts: Vec<i64> = store::holders(&tx, task_id)?.iter().map(|a| a.id).collect();
-        let command: Option<i64> = tx
-            .query_row(
-                "SELECT command_id FROM command_leases WHERE task_id=?1",
-                [task_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some((_, owner)) = expected {
-            let matches = match owner {
-                ProcessOwner::Attempt { attempt_id } => {
-                    attempts.contains(&attempt_id) && command.is_none()
-                }
-                ProcessOwner::Command { command_id } => {
-                    command == Some(command_id) && attempts.is_empty()
-                }
-            };
-            ensure!(matches, "The termination confirmation target changed");
+        if let Some((_, ProcessOwner { attempt_id })) = expected {
+            ensure!(
+                attempts.contains(&attempt_id),
+                "The termination confirmation target changed"
+            );
         }
         if !attempts.is_empty() {
             tx.execute("DELETE FROM role_stop_requests WHERE task_id=?1", [task_id])?;
             for id in attempts {
                 store::stop_attempt(&tx, id, Outcome::Cancelled)?;
             }
-        } else if let Some(id) = command {
-            crate::command_store::stop_command(&tx, id, Outcome::Cancelled)?;
         } else {
             store::workspace_free(&tx, &current.workspace)?;
             let mut flow =

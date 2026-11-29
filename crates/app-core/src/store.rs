@@ -1,6 +1,7 @@
 //! The SQLite task store: tasks, calls, workspace leases, checkpoints, events and
 //! the admission that starts a call. An older store may still hold the retired
 //! `conversations` table; its hidden execution tasks stay out of task lists.
+//! Opening drops the local command tables an older build left.
 use crate::policy;
 use crate::providers::ConnectionCache;
 use crate::{
@@ -64,10 +65,6 @@ CREATE TABLE provider_states(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(
 CREATE TABLE provider_snapshots(provider TEXT NOT NULL,account TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(provider,account));
 CREATE TABLE account_labels(provider TEXT NOT NULL,account TEXT NOT NULL,product TEXT NOT NULL,label TEXT NOT NULL,PRIMARY KEY(provider,account,product));
 CREATE TABLE task_account_labels(task_id INTEGER NOT NULL REFERENCES tasks(id),provider TEXT NOT NULL,account TEXT NOT NULL,product TEXT NOT NULL,label TEXT NOT NULL,PRIMARY KEY(task_id,provider,account,product));
-CREATE TABLE commands(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
-CREATE INDEX commands_task ON commands(task_id,id);
-CREATE TABLE command_leases(workspace TEXT PRIMARY KEY,task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),command_id INTEGER NOT NULL UNIQUE REFERENCES commands(id));
-CREATE TABLE command_output(command_id INTEGER NOT NULL REFERENCES commands(id),stream TEXT NOT NULL,bytes BLOB NOT NULL,total_bytes INTEGER NOT NULL,closed INTEGER NOT NULL,PRIMARY KEY(command_id,stream));
 CREATE TABLE git_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
 CREATE TABLE chat_workspaces(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
 CREATE TABLE workspace_baselines(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
@@ -302,7 +299,7 @@ pub(crate) fn checkpoint(
 }
 
 /// Save a freshly observed revision. Keep observation and persistence in one
-/// transaction, or retain the command lease and revalidate its workspace context
+/// transaction, or keep the workspace lease and revalidate its workspace context
 /// in this transaction. No execution or host callback may intervene.
 pub(crate) fn save_checkpoint_record(
     db: &Connection,
@@ -363,7 +360,7 @@ pub(crate) fn workspace_writers_free(db: &Connection, workspace: &Path) -> Resul
 /// Only restore recovery may separately exclude its own durable restore lease.
 pub(crate) fn workspace_executions_free(db: &Connection, workspace: &Path) -> Result<()> {
     let mut query =
-        db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id UNION ALL SELECT workspace FROM command_leases")?;
+        db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id")?;
     let paths = query.query_map([], |r| r.get::<_, String>(0))?;
     for path in paths {
         let path = PathBuf::from(path?);
@@ -475,6 +472,51 @@ pub(crate) fn install_terminal_index(db: &Connection) -> Result<()> {
         terminal_events!(),
         ";"
     ))?;
+    Ok(())
+}
+
+/// Removes the local command rows an older build left, with the journal
+/// entries and thread facts that point at them. A task that showed one loses
+/// its thread items, which are rebuilt from its journal when it is next shown.
+/// The check and the removal share a write transaction, so two connections
+/// opening one store never both remove it and a crash leaves it to the next open.
+pub(crate) fn drop_local_commands(db: &mut Connection) -> Result<()> {
+    let exists = |db: &Connection| -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='commands')",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    if !exists(db)? {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if exists(&tx)? {
+        let tasks = tx
+            .prepare(
+                "SELECT task_id FROM commands
+                UNION SELECT task_id FROM timeline_entries WHERE json_extract(data,'$.reference.kind')='command'
+                UNION SELECT task_id FROM thread_facts WHERE kind='check'",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        tx.execute(
+            "DELETE FROM timeline_entries WHERE json_extract(data,'$.reference.kind')='command'",
+            [],
+        )?;
+        for task in tasks {
+            crate::thread::discard(&tx, task)?;
+        }
+        // Children go first: dropping a table deletes its rows, and the
+        // foreign keys are on.
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS command_output;
+            DROP TABLE IF EXISTS command_leases;
+            DROP TABLE IF EXISTS commands;",
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -717,20 +759,6 @@ pub(crate) fn insert_verification(
                 && source.stop.as_ref().is_some_and(StopEvidence::confirmed),
             "assessment must come from the completed attempt for this checkpoint"
         );
-        let admitted: i64 = db.query_row(
-            "SELECT id FROM events WHERE task_id=?1 AND attempt_id=?2 AND kind='admitted' ORDER BY id DESC LIMIT 1",
-            params![id, source.id],
-            |r| r.get(0),
-        )?;
-        let newer_command: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE task_id=?1 AND kind='command_admitted' AND id>?2)",
-            params![id, admitted],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            !newer_command,
-            "commands ran after this assessment's model input; reassess their results"
-        );
     }
     db.execute(
         "INSERT INTO verifications(task_id,data) VALUES(?1,?2)",
@@ -858,6 +886,7 @@ impl Store {
         crate::record_book::install(&db)?;
         crate::blocking_problem::install(&db)?;
         crate::orchestration::storage::install_facts(&db)?;
+        drop_local_commands(&mut db)?;
         // Retain old records without installing the retired conversation/work schema.
         let legacy_conversations: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",
@@ -1219,7 +1248,7 @@ impl Store {
             "attempt cannot launch"
         );
         let record = ProcessRecord {
-            owner: ProcessOwner::Attempt { attempt_id: id },
+            owner: ProcessOwner { attempt_id: id },
             phase: ProcessPhase::Preparing,
             leader: None,
             members: Vec::new(),
@@ -1237,9 +1266,7 @@ impl Store {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn save_process(&mut self, record: &ProcessRecord) -> Result<()> {
-        let ProcessOwner::Attempt { attempt_id } = record.owner else {
-            return self.save_command_process(record);
-        };
+        let ProcessOwner { attempt_id } = record.owner;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

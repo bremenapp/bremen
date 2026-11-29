@@ -1,7 +1,5 @@
 //! Small display summaries prepared with the item, never during a UI render.
-use super::{
-    BTreeMap, BTreeSet, Block, CheckState, CommandRecord, Deserialize, Item, Serialize, ToolTarget,
-};
+use super::{BTreeMap, BTreeSet, Block, CommandRecord, Deserialize, Item, Serialize, ToolTarget};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RenderFacts {
@@ -324,19 +322,6 @@ impl RenderFacts {
                     facts
                         .activity
                         .push(ActivityLine::new(id.into(), "Wrote", first(text).into()))
-                }
-                Block::Check { check } => {
-                    let mut line = ActivityLine::new(
-                        format!("check-{}", check.command_id),
-                        "Checked",
-                        std::iter::once(check.command.program.to_string_lossy().into_owned())
-                            .chain(check.command.args.clone())
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    )
-                    .mono();
-                    line.failed = check.state == CheckState::Failed;
-                    facts.activity.push(line);
                 }
                 Block::Error { id, text } => facts
                     .activity

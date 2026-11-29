@@ -449,10 +449,7 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
     let view = app.open_task(task.id)?;
     let reopened = view.snapshot()?;
     assert!(!reopened.running && reopened.native_plan.is_none());
-    assert_eq!(
-        reopened.recovery,
-        Some(ProcessOwner::Attempt { attempt_id: 1 })
-    );
+    assert_eq!(reopened.recovery, Some(ProcessOwner { attempt_id: 1 }));
     assert!(!reopened.can_run);
     // Reattaching to an existing running worker retains its current plan.
     view.execution.shared.state.lock().unwrap().running = true;
@@ -465,7 +462,7 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
     assert!(attached.snapshot()?.native_plan.is_none());
     assert_eq!(
         recovery::owner(&view.store, task.id)?,
-        Some(ProcessOwner::Attempt { attempt_id: 1 })
+        Some(ProcessOwner { attempt_id: 1 })
     );
     view.execution.shared.state.lock().unwrap().running = false;
     app.shutdown()?;
@@ -733,7 +730,7 @@ fn a_process_the_run_left_in_the_workspace_is_named_and_keeps_the_workspace() ->
         .parse()?;
     let recovered = cleanup::recovered(
         &p.store,
-        ProcessOwner::Attempt {
+        ProcessOwner {
             attempt_id: p.attempt.id,
         },
     )?;

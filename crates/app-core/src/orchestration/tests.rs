@@ -1086,7 +1086,7 @@ fn stop_after_delegated_crash_reclaims_both_role_and_lead_processes() -> Result<
     let shown = view.snapshot()?;
     assert_eq!(
         shown.recovery,
-        Some(crate::ProcessOwner::Attempt {
+        Some(crate::ProcessOwner {
             attempt_id: child.id
         })
     );
@@ -1301,7 +1301,7 @@ fn stopping_a_run_left_by_a_closed_app_discards_its_queued_work_calls() -> Resul
     f.store.cancel_recovered_task(
         task,
         revision,
-        crate::ProcessOwner::Attempt {
+        crate::ProcessOwner {
             attempt_id: parent.id,
         },
     )?;

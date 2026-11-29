@@ -3,7 +3,6 @@ use crate::Assignment;
 use crate::Attempt;
 use crate::Billing;
 use crate::Bucket;
-use crate::CommandStop;
 use crate::Effort;
 use crate::ExecutionPreferences;
 use crate::ExecutionSelection;
@@ -96,6 +95,22 @@ fn model() -> ModelId {
 }
 fn admit(store: &mut Store, task: i64) -> Attempt {
     try_admit(store, task).unwrap()
+}
+/// Finish a fixture execution that never launched a process, with every
+/// writer confirmed stopped.
+pub(crate) fn finish_confirmed(store: &mut Store, attempt: i64) -> Result<()> {
+    store.finish_attempt(
+        attempt,
+        Outcome::Succeeded,
+        StopEvidence {
+            scope: crate::StopScope::AllWriters,
+            provider_finished: true,
+            owned_processes_stopped: true,
+            external_writers_stopped: true,
+            detail: "Storage fixture never launched a process".into(),
+            confirmed_by: None,
+        },
+    )
 }
 /// Admit a workspace-writing fixture execution, the live path that starts work.
 pub(crate) fn try_admit(store: &mut Store, task: i64) -> Result<Attempt> {
@@ -191,49 +206,6 @@ impl Drop for Group {
         // SAFETY: killpg takes no pointers; the ID is the group this test started.
         unsafe { libc::killpg(self.0, libc::SIGKILL) };
     }
-}
-/// Start a process group that is not this test's child, like one an older
-/// app run left: a short-lived parent forks a session leader and exits, so
-/// launchd reaps the leader once it is killed.
-pub(crate) fn orphan_group(dir: &std::path::Path) -> Group {
-    let ready = dir.join("orphan-pid");
-    let status = Command::new("/usr/bin/python3")
-        .args([
-            "-c",
-            "import os,sys,time\nif os.fork(): os._exit(0)\nos.setsid()\n\
-             open(sys.argv[1]+'.tmp','w').write(str(os.getpid()))\n\
-             os.rename(sys.argv[1]+'.tmp',sys.argv[1])\ntime.sleep(60)",
-        ])
-        .arg(&ready)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    Group(written(&ready))
-}
-/// A command row an older build left with its group still running.
-pub(crate) fn leftover_running(
-    store: &mut Store,
-    task_id: i64,
-    dir: &std::path::Path,
-) -> (i64, Group) {
-    let group = orphan_group(dir);
-    let id = crate::command_store::tests::leftover(store, task_id).id;
-    let leader = identity(group.0);
-    crate::command_store::tests::record_process(
-        store,
-        &ProcessRecord {
-            owner: ProcessOwner::Command { command_id: id },
-            phase: ProcessPhase::Running,
-            leader: Some(leader.clone()),
-            members: vec![leader],
-            exit_code: None,
-            exit_signal: None,
-        },
-    );
-    (id, group)
 }
 fn local_only(id: i64) -> ProviderStop {
     // This test fixture has no remote calls or detached children. The
@@ -1247,49 +1219,6 @@ fn inspection_failure_blocks_cancellation_and_recovery_without_releasing_ownersh
         reopened.task(p.task.id).unwrap().state,
         TaskState::Interrupted
     );
-}
-
-#[test]
-fn inspection_failure_blocks_recovery_of_a_leftover_command_until_it_can_look() {
-    let root = tempfile::tempdir().unwrap();
-    let workspace = root.path().join("workspace");
-    fs::create_dir(&workspace).unwrap();
-    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-    let task = store.create_task("leftover command", &workspace).unwrap();
-    let workspace = task.workspace.clone();
-    let (id, group) = leftover_running(&mut store, task.id, root.path());
-    let pid = group.0;
-    let owner = ProcessOwner::Command { command_id: id };
-
-    let denied = ObservationFailure::install(pid);
-    assert!(crate::commands::recover(&mut store, id, CommandStop::default()).is_err());
-    assert_eq!(store.task(task.id).unwrap().state, TaskState::Blocked);
-    let saved = store.command(id).unwrap();
-    assert!(saved.ended_ms.is_none() && saved.stop.is_none());
-    assert!(crate::store::workspace_free(&store.db, &workspace).is_err());
-
-    drop(denied);
-    let recovered = crate::commands::recover(
-        &mut store,
-        id,
-        CommandStop {
-            scope: crate::StopScope::AllWriters,
-            command_id: Some(id),
-            external_writers_stopped: true,
-            detail: "reviewed local fixture does not start other writers".into(),
-            confirmed_by: None,
-        },
-    )
-    .unwrap();
-    assert!(recovered.stop.unwrap().confirmed());
-    assert_eq!(recovered.outcome, Some(Outcome::Failed));
-    until(|| super::observe(pid).unwrap().is_none());
-    assert!(crate::store::workspace_free(&store.db, &workspace).is_ok());
-    let finished_state = store.task(task.id).unwrap().state;
-    assert!(
-        super::block_process_failure(&mut store, owner, &anyhow::anyhow!("stale owner")).is_err()
-    );
-    assert_eq!(store.task(task.id).unwrap().state, finished_state);
 }
 
 #[test]

@@ -1,8 +1,7 @@
 use super::{
     params, presentation, store, AgentTool, AgentToolRun, AgentToolStatus, AttemptEndReason,
-    CommandRun, Connection, Context, Outcome, ProblemCause, ProcessOwner, ProcessPhase,
-    ProcessRecord, PullRequestObservation, Result, StopEvidence, TimelineKind, TimelinePayload,
-    TimelineReference, ToolActivity, ToolMetadata,
+    Connection, Context, Outcome, ProblemCause, PullRequestObservation, Result, StopEvidence,
+    TimelineKind, TimelinePayload, TimelineReference, ToolActivity, ToolMetadata,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -14,7 +13,7 @@ pub(crate) fn audit(
     kind: &str,
     data: &impl Serialize,
 ) -> Result<()> {
-    // Keep existing audit/tool/check records as the authority. The journal holds
+    // Keep existing audit and tool records as the authority. The journal holds
     // small presentation records and references, never another full raw log.
     if !matches!(
         kind,
@@ -31,10 +30,6 @@ pub(crate) fn audit(
             | "task_finished"
             | "user_cancelled"
             | "user_resumed"
-            | "command_admitted"
-            | "command_ended"
-            | "command_process_transition"
-            | "command_stop_requested"
             | "agent_tool"
             | "workspace_reconciled"
             | "restart_stopped"
@@ -131,7 +126,7 @@ pub(crate) fn audit(
             e
         }
         "admitted" => super::entry(TimelineKind::Assignment, "Agent assigned".into()),
-        "stop_requested" | "command_stop_requested" | "user_cancelled" => {
+        "stop_requested" | "user_cancelled" => {
             super::entry(TimelineKind::Cleanup, "Stop request saved".into())
         }
         "user_resumed" => {
@@ -234,37 +229,6 @@ pub(crate) fn audit(
             e.reference = Some(TimelineReference::Verification(
                 raw.as_i64().context("missing verification identity")?,
             ));
-            e
-        }
-        "command_process_transition" => {
-            let process: ProcessRecord = serde_json::from_value(raw)?;
-            if process.phase != ProcessPhase::Running {
-                return Ok(());
-            }
-            let ProcessOwner::Command { command_id } = process.owner else {
-                anyhow::bail!("invalid command process identity")
-            };
-            let mut e = super::entry(TimelineKind::Check, "Check started".into());
-            e.reference = Some(TimelineReference::Command(command_id));
-            e
-        }
-        "command_admitted" | "command_ended" => {
-            let run: CommandRun = serde_json::from_value(raw)?;
-            let mut e = super::entry(
-                TimelineKind::Check,
-                (if kind == "command_admitted" {
-                    "Preparing check"
-                } else if run.outcome == Some(Outcome::Succeeded)
-                    && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
-                {
-                    "Check command completed"
-                } else {
-                    "Check failed or stopped"
-                })
-                .into(),
-            );
-            e.reference = Some(TimelineReference::Command(run.id));
-            e.detail = run.request.program.to_string_lossy().into_owned();
             e
         }
         "pull_request_observed" => {

@@ -2,8 +2,7 @@
 //! execution authority. State transitions are appended inside their state transaction.
 use crate::store::{self};
 use crate::{
-    AgentTool, AgentToolRun, AgentToolStatus, Attempt, Checkpoint, CommandRequest, CommandRun,
-    Outcome, ProcessOwner, ProcessPhase, ProcessRecord, PullRequestObservation, Purpose,
+    AgentTool, AgentToolRun, AgentToolStatus, Attempt, Outcome, PullRequestObservation, Purpose,
     RoleSymbol, StopEvidence, Store,
 };
 use anyhow::{ensure, Context, Result};

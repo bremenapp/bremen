@@ -1,8 +1,6 @@
 use super::render::RenderFacts;
 use crate::attachment::ATTACHED_FILES;
-use crate::timeline::{
-    ApprovalOutcome, AttemptEndReason, TimelineCheck, TimelineReference, ToolTarget,
-};
+use crate::timeline::{ApprovalOutcome, AttemptEndReason, TimelineReference, ToolTarget};
 use crate::Effort;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -362,10 +360,6 @@ pub enum Block {
         id: String,
         files: Vec<ToolTarget>,
     },
-    Check {
-        #[serde(rename = "_0")]
-        check: TimelineCheck,
-    },
     // Where the Lead handed work to a role. The branch row below draws the
     // call, so the block carries only its place: the Lead's last line before
     // it is not the one still working.
@@ -414,7 +408,6 @@ impl Block {
             | Self::Files { id, .. }
             | Self::RoleCall { id }
             | Self::Work { id, .. } => id.clone(),
-            Self::Check { check } => format!("check-{}", check.command_id),
         }
     }
 }

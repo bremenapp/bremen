@@ -421,7 +421,7 @@ mod tests {
             SCAN.with_borrow_mut(|slot| *slot = None);
         }
     }
-    use crate::command_store::tests::leftover;
+    use crate::supervisor::tests::{finish_confirmed, try_admit};
     fn fixture() -> Result<(tempfile::TempDir, Store, PathBuf)> {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("project");
@@ -449,17 +449,17 @@ mod tests {
         let other_root = temp.path().join("other");
         fs::create_dir(&other_root)?;
         let other_task = store.create_task("other", &other_root)?;
-        let command = leftover(&mut store, other_task.id);
+        let attempt = try_admit(&mut store, other_task.id)?;
         let mut other = Store::open(&store.path)?;
         other.db.busy_timeout(std::time::Duration::ZERO)?;
         let _hook = ScanHook::install(move || {
             other
-                .request_command_stop(command.id, crate::Outcome::Cancelled)
+                .request_stop(attempt.id, crate::Outcome::Cancelled)
                 .unwrap();
         });
         assert!(store.current_folder_changes(task.id)?.changes.is_empty());
         assert_eq!(
-            store.command(command.id)?.stop_requested,
+            store.attempt(attempt.id)?.stop_requested,
             Some(crate::Outcome::Cancelled)
         );
         Ok(())
@@ -475,22 +475,9 @@ mod tests {
             let mut other = Store::open(&store.path)?;
             other.db.busy_timeout(std::time::Duration::ZERO)?;
             let _hook = ScanHook::install(move || {
-                let command = leftover(&mut other, borrower.id);
+                let attempt = try_admit(&mut other, borrower.id).unwrap();
                 if finish {
-                    other
-                        .finish_command(
-                            command.id,
-                            crate::Outcome::Succeeded,
-                            crate::StopEvidence {
-                                scope: crate::StopScope::AllWriters,
-                                provider_finished: true,
-                                owned_processes_stopped: true,
-                                external_writers_stopped: true,
-                                detail: "Storage fixture never launched a process".into(),
-                                confirmed_by: None,
-                            },
-                        )
-                        .unwrap();
+                    finish_confirmed(&mut other, attempt.id).unwrap();
                 }
             });
             assert!(store.current_folder_changes(task.id).is_err());
@@ -846,15 +833,7 @@ mod tests {
     fn unconfirmed_writers_block_reads() -> Result<()> {
         let (_root, mut store, root) = fixture()?;
         let task = store.create_task("lease", &root)?;
-        store.db.execute(
-            "INSERT INTO commands(task_id,data) VALUES(?1,'{}')",
-            [task.id],
-        )?;
-        let command = store.db.last_insert_rowid();
-        store.db.execute(
-            "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
-            params![task.workspace.to_str(), task.id, command],
-        )?;
+        try_admit(&mut store, task.id)?;
         assert!(store.current_folder_changes(task.id).is_err());
         Ok(())
     }

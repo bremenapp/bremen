@@ -35,10 +35,6 @@ pub mod codex;
 mod current_folder;
 #[cfg(target_os = "macos")]
 pub use current_folder::*;
-#[cfg(target_os = "macos")]
-mod command_store;
-#[cfg(target_os = "macos")]
-mod commands;
 pub mod content;
 mod crews;
 pub mod diagnostics;
