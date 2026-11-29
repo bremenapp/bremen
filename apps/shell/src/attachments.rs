@@ -7,6 +7,8 @@
 use crate::commands::data_directory;
 use crate::window::MAIN;
 use percent_encoding::percent_decode_str;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{AppHandle, UriSchemeContext, UriSchemeResponder};
@@ -34,13 +36,42 @@ fn read(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
     let Some(file) = root.ok().and_then(|root| inside(&root, path)) else {
         return refused(StatusCode::NOT_FOUND);
     };
-    match std::fs::read(&file) {
+    match read_capped(&file) {
         Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, content_type(&file))
             .body(bytes)
             .unwrap_or_else(|_| refused(StatusCode::INTERNAL_SERVER_ERROR)),
-        Err(_) => refused(StatusCode::NOT_FOUND),
+        Err(status) => refused(status),
     }
+}
+
+/// Product decision: the page is served a file up to this size, an attached
+/// picture or a preview. A larger one would be read whole into memory and
+/// copied into the web process, which can stall or end it; no picture, draft
+/// page, Markdown or patch needs more.
+pub const LARGEST: u64 = 64 << 20;
+
+/// The file's bytes, or the status that refuses it: missing, not a regular
+/// file (opening a named pipe would wait forever), or past `LARGEST` before or
+/// while it is read.
+pub fn read_capped(file: &Path) -> Result<Vec<u8>, StatusCode> {
+    if !std::fs::metadata(file).is_ok_and(|m| m.is_file()) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let opened = File::open(file).map_err(|_| StatusCode::NOT_FOUND)?;
+    let size = opened.metadata().map_err(|_| StatusCode::NOT_FOUND)?.len();
+    if size > LARGEST {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    opened
+        .take(LARGEST + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if bytes.len() as u64 > LARGEST {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(bytes)
 }
 
 // The requested file, after links are followed, if it is in the attachments folder.

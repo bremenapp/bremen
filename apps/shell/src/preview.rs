@@ -103,8 +103,9 @@ fn read(path: &str, page: bool) -> Response<Vec<u8>> {
     let Some(file) = resolve(path) else {
         return refused(StatusCode::NOT_FOUND);
     };
-    let Ok(mut bytes) = std::fs::read(&file) else {
-        return refused(StatusCode::NOT_FOUND);
+    let mut bytes = match attachments::read_capped(&file) {
+        Ok(bytes) => bytes,
+        Err(status) => return refused(status),
     };
     let kind = content_type(&file);
     if kind.starts_with("text/html") {
@@ -177,6 +178,26 @@ mod tests {
         assert_eq!(inside(&root, "link.txt"), None);
         assert_eq!(inside(&root, "site"), None);
         assert_eq!(inside(&root, "gone.html"), None);
+    }
+
+    #[test]
+    fn a_file_past_the_limit_is_refused() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let token = allow(&temp.path().display().to_string()).expect("folder");
+        for (name, size, status) in [
+            ("fits.txt", attachments::LARGEST, StatusCode::OK),
+            (
+                "large.txt",
+                attachments::LARGEST + 1,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            // Sparse, so the test writes no data.
+            std::fs::File::create(temp.path().join(name))
+                .and_then(|file| file.set_len(size))
+                .expect("file");
+            assert_eq!(read(&format!("/{token}/{name}"), false).status(), status);
+        }
     }
 
     #[test]
