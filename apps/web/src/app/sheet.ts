@@ -67,9 +67,8 @@ export class SheetDraft {
   // The chosen row, and the user's own words.
   chosen: number | null = null;
   typed = "";
-  // A team proposal's rows once edited, and whether they are being edited.
+  // A team proposal's rows once edited.
   team: TeamRow[] | null = null;
-  editing = false;
   // A usage limit question's pick and the effort for another model.
   pick: LimitPick | null = null;
   effort: Effort | null = null;

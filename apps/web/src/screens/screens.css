@@ -577,11 +577,9 @@
 .stop-line { display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; color: var(--fog); }
 .stop-line > b { font-weight: 500; color: var(--ink); white-space: nowrap; }
 .stop-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stop-retry { display: flex; flex-direction: column; gap: 2px; }
 /* A stop with words to read is a Mark Line that takes the row's width. */
 .stop-line:has(> .mark-line) { flex: 1; }
 .stop-line:has(> .mark-line) + .spacer { display: none; }
-.stop-action { font-size: 12px; font-weight: 500; }
 .stop-countdown { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .retry-note { display: inline-flex; align-items: center; gap: 12px; min-width: 0; font-size: 12px; color: var(--quiet); }
 .retry-mark { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
@@ -594,70 +592,82 @@
 /* Product decision: the header's actions are 28pt squares, like the sidebar's gear. */
 .screen-bar-action { flex: none; width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--quiet); }
 
-/* ---- One sheet for everything that waits for the user ---- */
-.wait-sheet {
+/* ---- Decision cards: one sheet for everything that waits for the user ---- */
+/* Product decision: a decision card is the column's width with a 1.5pt amber
+   edge (red for a failure), no shadow, 14pt above and 16pt to the sides. The
+   head is a 24pt line: the dot or triangle, the bare 14pt mark, the bold name
+   and its verb, and quiet facts on the right. */
+.wait-sheet, .decision-card {
   margin-bottom: 14px;
-  --sheet-pad: 7px;
-  padding: 13px var(--sheet-pad) var(--sheet-pad);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-xl);
+  --sheet-pad: 6px;
+  padding: 12px 10px 12px;
+  border: 1.5px solid var(--turn);
+  border-radius: var(--radius-l);
   background: var(--card);
-  box-shadow: 0 6px 10px rgba(0, 0, 0, 0.12);
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
 }
-@media (prefers-color-scheme: dark) { .wait-sheet { box-shadow: 0 6px 10px rgba(0, 0, 0, 0.4); } }
-.wait-head { all: unset; display: flex; align-items: center; gap: 9px; padding: 0 10px; }
-.wait-who { font-size: 14px; font-weight: 500; }
-.wait-more { font-size: 14px; color: var(--fog); }
+.decision-card.failure { border-color: var(--red); }
+.wait-head, .card-head { all: unset; min-height: 24px; display: flex; align-items: center; gap: 8px; padding: 0 6px; font-size: 14px; }
+.card-dot { width: 6px; height: 6px; flex: none; margin-right: 2px; border-radius: 50%; background: var(--turn); }
+.card-who { min-width: 0; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-who b { font-weight: 500; }
+.card-meta { flex: none; font-size: 12px; color: var(--fog); white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 /* The glyph's right edge meets the content's right edge. */
-.wait-chevron { width: 24px; height: 24px; margin-right: -7px; display: grid; place-items: center; color: var(--fog); transition: transform var(--standard) var(--ease); }
+.wait-chevron { width: 20px; height: 20px; margin-right: -4px; display: grid; place-items: center; color: var(--fog); transition: transform var(--standard) var(--ease); }
 .wait-chevron.collapsed { transform: rotate(180deg); }
+.card-text { padding: 8px 6px 0; font-size: 14px; line-height: 21px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Product decision: the actions are one 28pt row: the main step solid ink with
+   its ↩ when Return takes it, the next outlined, and a quiet step at the right. */
+.card-actions { margin-top: 12px; padding: 0 6px; display: flex; align-items: center; gap: 8px; }
+.card-primary { height: 28px; padding: 0 12px; flex: none; display: inline-flex; align-items: center; gap: 8px; border-radius: var(--radius-s);
+  background: var(--brand); color: var(--on-brand); font-size: 14px; font-weight: 500; }
+.card-primary:disabled { background: color-mix(in srgb, var(--ink) 22%, transparent); color: var(--on-brand); }
+.card-primary .icon { opacity: 0.7; }
+.card-secondary { height: 28px; padding: 0 12px; flex: none; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--radius-s);
+  box-shadow: inset 0 0 0 1px var(--rule); font-size: 14px; }
+.card-tertiary { margin-left: auto; flex: none; height: 28px; padding: 0 6px; font-size: 14px; color: var(--quiet); }
+.decision-card .sheet-block { margin: 10px 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.decision-card .usage-tile { margin-right: -2px; }
+.card-quiet { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+.card-quiet .card-tertiary { margin-left: 0; }
+.card-actions .own-answer { flex: 1; min-width: 0; min-height: 28px; padding: 0 10px; border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--rule); }
+.card-actions .own-field { padding: 4px 0; }
 .sheet-body { display: flex; flex-direction: column; }
-.sheet-question { flex: none; min-height: 44px; max-height: 180px; overflow-x: hidden; overflow-y: auto; padding: 10px 10px 12px; font-size: 16px; font-weight: 500; white-space: pre-wrap; }
-.sheet-title { padding: 10px 10px 12px; font-size: 16px; font-weight: 500; line-height: 22px; }
-.sheet-from { padding: 0 10px 12px; margin-top: -6px; font-size: 12px; color: var(--quiet); }
-.sheet-block { margin: 0 10px 10px; padding: 11px 12px; border-radius: var(--radius-m); background: var(--soft); font: 12px var(--mono); }
+.sheet-question { flex: none; max-height: 180px; overflow-x: hidden; overflow-y: auto; padding: 8px 6px 10px; font-size: 14px; line-height: 21px; white-space: pre-wrap; }
+.sheet-title { padding: 8px 6px 10px; font-size: 14px; line-height: 21px; }
+.sheet-from { padding: 0 6px 10px; margin-top: -6px; font-size: 12px; color: var(--quiet); }
+.sheet-block { margin: 0 6px 10px; padding: 11px 12px; border-radius: var(--radius-m); background: var(--soft); font: 12px var(--mono); }
 .access-line { display: flex; gap: 7px; align-items: baseline; }
 .sheet-records { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; }
 .sheet-records .sheet-block { margin-bottom: 0; }
 .sheet-records.scrolls { height: 150px; overflow-y: auto; }
 .sheet-record { display: block; border-radius: var(--radius-m); }
-.sheet-note { padding: 0 10px; font-size: 12px; color: var(--quiet); }
-.choice-row { min-height: 40px; padding: 0 10px; display: flex; align-items: center; gap: 12px; border-radius: var(--radius-s); }
-.choice-row.selected { background-color: var(--soft); }
-.choice-words { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.sheet-note { padding: 0 6px; font-size: 12px; color: var(--quiet); }
+/* Product decision: a choice is its own outlined box, 8pt apart, its title
+   over its note; the chosen one takes the ink edge. */
+.choice-row { min-height: 40px; margin: 0 6px 6px; padding: 9px 12px; display: flex; align-items: flex-start; gap: 12px; border-radius: var(--radius-m);
+  box-shadow: inset 0 0 0 1px var(--rule); text-align: left; }
+.choice-row.selected { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.choice-row .choice-key { margin-top: 1px; }
+.choice-words { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .choice-title { font-size: 14px; font-weight: 500; }
 .choice-note { font-size: 14px; color: var(--quiet); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .choice-recommended { font-size: 12px; color: var(--quiet); white-space: nowrap; }
-.choice-key { width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs); font-size: 12px; color: var(--quiet);
+.choice-key { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs); font-size: 12px; color: var(--quiet);
   box-shadow: inset 0 0 0 1px var(--rule); }
 .choice-key.selected { background: var(--brand); color: var(--on-brand); box-shadow: none; }
 .own-answer { min-height: 40px; padding: 0 10px; display: flex; align-items: center; gap: 12px; border-radius: var(--radius-s); }
 .own-answer:focus-within { background: var(--card); box-shadow: inset 0 0 0 1.5px var(--ink); }
 .own-field { flex: 1; padding: 10px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--ink); font: 14px/20px var(--text); }
-.sheet-footer { margin-top: 6px; padding: 10px 10px 2px; display: flex; align-items: center; gap: 14px; border-top: 1px solid var(--hair); }
-.sheet-skip { font-size: 14px; color: var(--quiet); }
-.sheet-answer { height: 28px; padding: 0 12px; display: inline-flex; align-items: center; gap: 8px; border-radius: var(--radius-s); font-size: 14px; font-weight: 500;
-  background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--faint); }
-.sheet-answer.on { background: var(--brand); color: var(--on-brand); }
-.sheet-answer .icon { opacity: 0.6; }
+.sheet-footer { margin-top: 6px; padding: 10px 6px 0; display: flex; align-items: center; gap: 14px; }
 /* The approval (WaitSheet.tsx ApprovalChoices): the request as the main block,
-   its reason under it and one row of answers. The main allow and its menu
-   read as one split button. */
-.approval-block { margin-bottom: 8px; padding: 12px 14px; font-size: 14px; line-height: 1.55; background: var(--paper); }
-.approval-reason { padding: 0 12px 6px; font-size: 12px; color: var(--quiet); }
+   its reason under it and one row of answers. */
+.approval-block { margin-bottom: 8px; padding: 10px 12px; font: 12px/18px var(--mono); background: var(--soft); }
+.approval-reason { padding: 0 6px 6px; font-size: 12px; color: var(--quiet); }
 .approval .own-answer { margin: 4px 0 0; box-shadow: inset 0 0 0 1px var(--field-edge); }
-.approval-actions { margin-top: 8px; padding: 6px 10px 2px; display: flex; align-items: center; gap: 16px; }
-.approval-refuse { font-size: 14px; font-weight: 500; }
-.approval-allow { display: inline-flex; flex: none; }
-.approval-main { height: 28px; padding: 0 14px; border-radius: var(--radius-s); background: var(--brand); color: var(--on-brand); font-size: 14px; font-weight: 500; }
-.approval-allow .chooser-button { height: 28px; width: 26px; display: grid; place-items: center; border-radius: 0 var(--radius-s) var(--radius-s) 0; background: var(--brand); color: var(--on-brand);
-  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--on-brand) 22%, transparent); }
-.approval-allow .approval-main:not(:last-child) { border-radius: var(--radius-s) 0 0 var(--radius-s); }
-.approval-allow .tactile:disabled { opacity: 0.4; }
 .form-fields { display: flex; flex-direction: column; gap: 12px; padding: 0 10px 10px; }
 .form-field { display: flex; flex-direction: column; gap: 5px; }
 .form-label { display: flex; gap: 6px; font-size: 12px; font-weight: 500; }
@@ -737,27 +747,20 @@
 
 
 /* ---- Auto's team proposal, in the question sheet ---- */
-.proposal-rows { display: flex; flex-direction: column; }
-/* The Lead deals the rows in; WaitSheet.tsx moves them. */
-.proposal-row { min-height: 48px; padding: 6px 10px; display: flex; align-items: center; gap: 12px; border-radius: var(--radius-s); }
-.proposal-row + .proposal-row { box-shadow: inset 0 1px 0 var(--hair); border-radius: 0; }
-.proposal-row.editing:hover { background: var(--soft); box-shadow: none; border-radius: var(--radius-s); }
-.proposal-words { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.proposal-name { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; }
+.proposal-rows { display: flex; flex-direction: column; padding: 0 6px; }
+/* The Lead deals the rows in; WaitSheet.tsx moves them. Product decision: a
+   role is one 40pt line: its mark, its name in a 100pt column, the Lead's
+   reason, and its model and effort chips at the right, hairlines between. */
+.proposal-row { min-height: 40px; display: flex; align-items: center; gap: 10px; }
+.proposal-row + .proposal-row { box-shadow: inset 0 1px 0 var(--hair); }
+.proposal-name { min-width: 100px; flex: none; white-space: nowrap; display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; }
 .proposal-new { height: 18px; padding: 0 6px; border-radius: var(--radius-xs); font-size: 12px; font-weight: 500; line-height: 18px;
   color: var(--brass-stop-2); background: color-mix(in srgb, var(--brass) 12%, transparent); }
 /* The deeper brass reads at 4.5:1 on the light tint; the dark brass already does. */
 @media (prefers-color-scheme: dark) { .proposal-new { color: var(--brass); } }
-.proposal-reason { font-size: 12px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.proposal-side { display: flex; align-items: center; gap: 12px; flex: none; }
-.proposal-side .model-name { font-size: 12px; }
-/* Holds the place of a still effort chip (its min-width) in rows without one. */
-.proposal-effort-space { width: 64px; }
-.proposal-remove { font-size: 12px; color: var(--fog); visibility: hidden; }
-.proposal-row.editing:hover .proposal-remove, .proposal-remove:focus-visible { visibility: visible; }
-.proposal-add { min-height: 40px; display: flex; align-items: center; gap: 12px; color: var(--quiet); font-size: 14px; }
-.proposal-plus { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--rule); color: var(--fog); }
-.team-proposal .own-answer { margin-top: 6px; }
+.proposal-reason { flex: 1; min-width: 0; font-size: 14px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.proposal-side { display: flex; align-items: center; gap: 6px; flex: none; }
+.card-more { width: 28px; height: 28px; display: grid; place-items: center; color: var(--quiet); }
 /* A new role: a dashed brass edge, solid once approved. */
 .proposal-tile { position: relative; display: inline-flex; flex: none; }
 .proposal-edge { position: absolute; inset: 0; overflow: visible; }

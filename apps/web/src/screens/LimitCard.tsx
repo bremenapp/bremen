@@ -1,24 +1,21 @@
-// The usage-limit question (the Limit card board): the model that hit a cap and
-// its windows against the saved ceilings. The sheet head already names the role,
-// so the card names it only when another role hit the limit; other models show
-// an account's usage once, not on every model of that account. Waiting for the reset is
-// the default while the app runs; the card offers what else the user can do:
-// check again after usage falls, switch account or model, or continue to 100%
-// at a Bremen cap. The composer's stop button stops the task.
-import type { ComponentChildren } from "preact";
+// The usage-limit question (E18): what stopped and until when, and for the
+// stopped role another connected model to continue with. The sheet head
+// already names the role, so the card names it again only when another role
+// hit the limit; other models show an account's usage once, not on every model
+// of that account. The card also offers waiting for the reset, checking again
+// after usage falls, or continuing to 100% at a Bremen cap. The composer's stop
+// button stops the task.
 import {
   effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, limitWindow, usageBelowLimit, usageFor,
   type LimitFacts, type LimitPick,
 } from "../app/effort";
 import { effortTitle, modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
-import { providers } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useCanAct, useSheetDraft } from "./paneHooks";
 import { useStore, useStoreKeys } from "../app/store";
 import type { Effort, LimitQuestion, ModelIdentity, ProviderUsage } from "../native/types";
-import { Chooser } from "../ui/Chooser";
-import { Button, Copyable, Icon, ProviderMark, providerTint, UsageRefreshButton } from "../ui/common";
-import { UsageCells, usageOver } from "../ui/UsageCells";
+import { Chooser, type ChoiceSection } from "../ui/Chooser";
+import { Button, Copyable, Icon, UsageRefreshButton } from "../ui/common";
 import { RoleMark } from "../ui/RoleTile";
 
 // A changed question starts over with nothing picked; the pick lives in the
@@ -49,88 +46,62 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
   const named = span ? `${span} ` : "";
   const others = question.models.filter((c) => !sameModel(c.model, question.model));
   const usageOf = usageLabels(s.home?.usage ?? [], usage, others.map((c) => c.model));
-  // Another account of the same provider is on offer, not only other models.
-  const otherAccounts = question.models.some((c) => c.model.provider === provider && c.model.account !== account);
   const chosen = limitChosen(question, pick);
   const answer = limitAnswer(facts, pick, effort);
   const role = task.roleLabel(question.role);
   // Repeat the role only when another role hit the limit.
   const ownRole = role.name !== asker;
   const used = facts.used === null ? null : Math.round(facts.used);
-  // Red only when this window passed the saved cap; a provider-side limit can stop work before it.
-  const over = facts.cap !== null && facts.used !== null && facts.used >= facts.cap;
 
+  const stamped = stamp(question.resets_ms);
+  const choose = (value: LimitPick) => {
+    const reply = limitAnswer(facts, value, effort);
+    if (reply && canAct) task.action({ kind: "answerLimit", choice: reply });
+  };
+  const switchAnswer = pick?.kind === "other" ? answer : null;
+  const models = (): ChoiceSection[] => [{
+    choices: others.map((capability) => {
+      const label = accountLabel(capability.model, question);
+      const hot = usageOf.get(capability.model);
+      return {
+        id: `${capability.model.provider}/${capability.model.account}/${capability.model.model}`,
+        title: label ? `${modelTitle(capability.model.model)} · ${label}` : modelTitle(capability.model.model),
+        provider: capability.model.provider,
+        detail: hot?.shown ? hot.label : undefined,
+        selected: pick?.kind === "other" && sameModel(pick.model, capability.model),
+        pick: () => {
+          setPick({ kind: "other", model: capability.model });
+          setEffort(keepEffort(question.effort, capability));
+        },
+      };
+    }),
+  }];
+  // Product decision: the card says what stopped and offers, per stopped role,
+  // another connected model in one row (the role, its model struck out, an
+  // arrow, the model to continue with). Continuing with it is the main step;
+  // waiting for the reset is the next; continuing to 100% at a Bremen cap or
+  // checking again once usage fell are quiet steps at the right.
   return (
     <div class="limit-card">
-      <div class="limit-head">
-        <div class="limit-line">
-          <span class="fog"><Icon name="gauge" size={13} /></span>
-          {ownRole && (
-            <>
-              {role.symbol ? <RoleMark symbol={role.symbol} size={15} /> : null}
-              <span class="limit-role">{role.name}</span>
-            </>
-          )}
-          <ProviderMark provider={provider} size={6} />
-          <span class={ownRole ? "limit-model" : "limit-role"}>{modelTitle(question.model.model)}</span>
-          <span class="spacer" />
-          {facts.cap !== null ? <span class={`limit-cap mono${over ? " red" : ""}`}>{span ? `${span} cap` : "Cap"} {Math.round(facts.cap)}%</span> : null}
-          {usage ? <UsageRefreshButton model={model} usages={[usage]} /> : null}
-        </div>
-        {question.reason ? <Copyable class="limit-reason" text={question.reason} /> : null}
-        {/* The task stays paused or waiting until admission checks allow it to
-            run; a reason already says it stopped at the limit. */}
-        {facts.waitingNow && (
-          <div class="limit-line">
-            <span class="fog"><Icon name="clock" size={12} /></span>
-            <span class="limit-status">Waiting for the reset at {stamp(question.resets_ms)}</span>
-            <span class="limit-status fog">Continues on its own</span>
-          </div>
-        )}
-        {!facts.waitingNow && !question.reason && <div class="limit-line"><span class="limit-status">Paused at the limit</span></div>}
-        {/* Windows the provider reported no usage for say nothing about this limit. */}
-        {(usage?.windows ?? []).filter((w) => w.used_percent != null || w.window === question.window).map((window) => (
-          <Meter key={window.window} window={window} cap={capOf(window.window)} tint={providerTint(provider)} />
-        ))}
+      <div class="card-text">
+        {facts.waitingNow ? `Waiting for the reset at ${stamped}. ${role.name} continues on its own.`
+          : others.length > 0 ? `${ownRole ? role.name : "This role"} stops until then. Pick another model to keep going; only this task changes.`
+            : `${ownRole ? role.name : "This role"} stops until then.`}
       </div>
-      {question.can_continue && !below ? (
-        <Option on={pick?.kind === "continueTo100"} title="Continue to 100%"
-          detail={used !== null ? `Current ${named}usage ${used}%` : undefined} choose={() => setPick({ kind: "continueTo100" })}>
-          {used !== null ? <span class="limit-trailing mono">{named}{used} → 100%</span> : null}
-        </Option>
-      ) : null}
-      {!facts.waitingNow ? (
-        <Option on={pick?.kind === "wait"} title="Wait for reset" detail={`Resets at ${stamp(question.resets_ms)}`}
-          choose={() => setPick({ kind: "wait" })}>
-          <span class="limit-trailing">{stamp(question.resets_ms)}</span>
-        </Option>
-      ) : null}
+      {question.reason ? <Copyable class="limit-reason" text={question.reason} /> : null}
       {others.length > 0 ? (
-        <div class={`limit-others${pick?.kind === "other" ? " on" : ""}`}>
-          <div class="limit-option-line">
-            <Radio on={pick?.kind === "other"} />
-            <span class="limit-option-title">{otherAccounts ? "Switch account or model" : "Switch model"}</span>
+        <div class="limit-swaps">
+          <div class="limit-swap">
+            <span class="limit-swap-role">{role.symbol ? <RoleMark symbol={role.symbol} size={14} /> : null}{role.name}</span>
+            <span class="limit-swap-from">{modelTitle(question.model.model)}</span>
+            <span class="fog"><Icon name="arrowRight" size={10} /></span>
+            <Chooser width={260} tactile="plain" label={`Model for ${role.name}`} disabled={!canAct} sections={models}>
+              <span class="limit-swap-to">
+                <span class={chosen ? undefined : "fog"}>{chosen ? modelTitle(chosen.model.model) : "Choose a model"}</span>
+                <span class="fog"><Icon name="chevronDown" size={8} /></span>
+              </span>
+            </Chooser>
           </div>
-          {others.map((capability) => {
-            const on = pick?.kind === "other" && sameModel(pick.model, capability.model);
-            const label = accountLabel(capability.model, question);
-            const hot = usageOf.get(capability.model);
-            return (
-              <Button key={`${capability.model.provider}/${capability.model.account}/${capability.model.model}`}
-                class={`limit-model-row${on ? " on" : ""}`} aria-pressed={on}
-                aria-label={[providers.name(capability.model.provider), modelTitle(capability.model.model), label, hot?.label].filter(Boolean).join(", ")}
-                onClick={() => {
-                  setPick({ kind: "other", model: capability.model });
-                  setEffort(keepEffort(question.effort, capability));
-                }}>
-                <ProviderMark provider={capability.model.provider} size={7} />
-                <span>{modelTitle(capability.model.model)}</span>
-                {label ? <span class="fog">· {label}</span> : null}
-                <span class="spacer" />
-                {hot?.shown ? <span class="fog">{hot.label}</span> : null}
-              </Button>
-            );
-          })}
           {chosen?.effort.kind === "levels" ? (
             <div class="limit-effort">
               <span class="limit-effort-label">effort</span>
@@ -149,50 +120,31 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
           ) : null}
         </div>
       ) : null}
-      <div class="sheet-footer limit-footer">
-        <span class="fog">Your saved cap stays the same</span>
-        <span class="spacer" />
-        <Button tactile="solid" class={`sheet-answer${answer !== null && canAct ? " on" : ""}`} disabled={answer === null || !canAct}
-          onClick={() => { if (answer) task.action({ kind: "answerLimit", choice: answer }); }}>
-          {limitActionTitle(pick, below)}
-        </Button>
+      <div class="card-actions">
+        {others.length > 0 ? (
+          <Button tactile="solid" class="card-primary" disabled={switchAnswer === null || !canAct}
+            onClick={() => { if (switchAnswer && canAct) task.action({ kind: "answerLimit", choice: switchAnswer }); }}>
+            {limitActionTitle(pick?.kind === "other" ? pick : { kind: "other", model: question.model }, below)}
+          </Button>
+        ) : null}
+        {!facts.waitingNow ? (
+          <Button tactile={others.length > 0 ? "ghost" : "solid"} class={others.length > 0 ? "card-secondary" : "card-primary"}
+            disabled={!canAct} onClick={() => choose({ kind: "wait" })}>Wait until {stamped}</Button>
+        ) : null}
+        <span class="card-quiet">
+          {below ? (
+            <Button tactile="ghost" class="card-tertiary" disabled={!canAct} tip={used !== null ? `Current ${named}usage ${used}%` : undefined}
+              onClick={() => { if (canAct) task.action({ kind: "answerLimit", choice: { choice: "retry" } }); }}>Check and continue</Button>
+          ) : question.can_continue ? (
+            <Button tactile="ghost" class="card-tertiary" disabled={!canAct}
+              tip={used !== null ? `${named}${used}% → 100%. Your saved cap stays the same` : "Your saved cap stays the same"}
+              onClick={() => choose({ kind: "continueTo100" })}>Continue to 100%</Button>
+          ) : null}
+          {usage ? <UsageRefreshButton model={model} usages={[usage]} /> : null}
+        </span>
       </div>
     </div>
   );
-}
-
-// The window's cells as the sidebar draws them, with the saved cap marked.
-function Meter({ window, cap, tint }: { window: ProviderUsage["windows"][number]; cap: number | null; tint: string }) {
-  const used = window.used_percent ?? null;
-  const over = usageOver(used, cap);
-  const clamp = (value: number) => Math.min(Math.max(value, 0), 100);
-  return (
-    <div class="limit-meter">
-      <span class="limit-meter-label">{usageWindowLabel(window)}</span>
-      <span class="limit-meter-bar">
-        <UsageCells used={used} cap={cap} tint={tint} height={6} />
-        {cap !== null ? <span class="limit-meter-cap" style={{ left: `calc(${clamp(cap)}% - 1px)` }} /> : null}
-      </span>
-      <span class={`limit-meter-percent mono${over ? " red" : ""}`}>{used === null ? "Unknown" : `${Math.round(used)}%`}</span>
-    </div>
-  );
-}
-
-function Option({ on, title, detail, choose, children }: {
-  on: boolean; title: string; detail?: string; choose: () => void; children?: ComponentChildren;
-}) {
-  return (
-    <Button class={`limit-option${on ? " on" : ""}`} aria-pressed={on} aria-label={[title, detail].filter(Boolean).join(", ")} onClick={choose}>
-      <Radio on={on} />
-      <span class="limit-option-title">{title}</span>
-      <span class="spacer" />
-      {children}
-    </Button>
-  );
-}
-
-function Radio({ on }: { on: boolean }) {
-  return <span class={`limit-radio${on ? " on" : ""}`} />;
 }
 
 // The account a model runs on, when its provider has more than one.
