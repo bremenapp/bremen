@@ -753,7 +753,10 @@ export class AppModel {
   // Read the project's branches; a new project starts from its default branch.
   selectProject(path: string, chosen = true): void {
     if (chosen) this.projectChosen = true;
-    this.set({ project: path, projectInfo: null, ...(this.s.project !== path ? { base: "" } : {}) });
+    // Product decision: moving to a folder brings back who worked on its
+    // last task; a folder with none keeps the current choice.
+    const remembered = path === "" || this.s.project === path ? null : this.s.home?.project_preferences[path]?.who ?? null;
+    this.set({ project: path, projectInfo: null, ...(this.s.project !== path ? { base: "" } : {}), ...(remembered ? { newChoice: remembered } : {}) });
     // A folder that is gone has nothing to read; the folder chip says so.
     if (!this.s.opened || this.s.closing || path === "" || this.folderMissing(path)) return;
     call(requests.projectInfo(path)).then(

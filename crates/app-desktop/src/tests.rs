@@ -469,6 +469,7 @@ fn home_lists_saved_project_folders_that_are_gone() -> Result<()> {
             ProjectPreferences {
                 display_name: Some("Named".into()),
                 hidden: false,
+                who: None,
             },
         );
     }
@@ -554,6 +555,7 @@ fn relocating_a_project_moves_its_settings_but_not_its_tasks() -> Result<()> {
     let named = |name: &str| ProjectPreferences {
         display_name: Some(name.into()),
         hidden: false,
+        who: None,
     };
     next.project_preferences.insert(old.clone(), named("Old"));
     next.project_preferences
@@ -651,6 +653,7 @@ fn removing_a_project_keeps_its_preferences_and_tasks() -> Result<()> {
         ProjectPreferences {
             display_name: Some("Gone".into()),
             hidden: false,
+            who: None,
         },
     );
     host.save_settings(&next)?;
@@ -3919,6 +3922,7 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
         ProjectPreferences {
             display_name: Some("Legacy".into()),
             hidden: false,
+            who: None,
         },
     );
     let saved = host.store.task(legacy.id)?;
