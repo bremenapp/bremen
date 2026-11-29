@@ -1,5 +1,5 @@
 /* A role's model and effort: Teams and the team proposal. */
-.model-name { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; min-width: 0; }
+.model-name { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; min-width: 0; }
 .model-name-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-choice { display: inline-flex; align-items: center; gap: 7px; }
 

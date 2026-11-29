@@ -6,10 +6,13 @@
    names and usage meters. */
 :root {
   color-scheme: light dark;
-  /* The recessed fill of code, output and table blocks; the sheet the whole
-     window lies on; and the white of cards, composers and popovers on it.
+  /* The sidebar's ground and the recessed fill of code, output and table
+     blocks; the sheet the screen lies on; and the white of cards, composers
+     and popovers on it.
      Product decision: the light grays lean slightly cool, blue a few steps
-     above red, so the sheet never reads as yellowed paper beside the brass. */
+     above red, so the sheet never reads as yellowed paper beside the brass.
+     The sidebar is the only painted ground and sits a step below the sheet in
+     both appearances; opaque, so it never changes with the desktop behind. */
   --paper: #F3F4F6;
   --sheet: #FBFBFC;
   --card: #FFFFFF;
@@ -32,15 +35,10 @@
   /* Keyboard focus. Product decision: at least 3 to 1 on the sheet in both appearances. */
   --focus-ring: color-mix(in srgb, var(--ink) 55%, transparent);
   --soft: #EFF0F3;
-  /* The sidebar's own ground, a step below the sheet so the content sits on
-     top of it. Product decision: a light gray, opaque, as in Claude's and
-     Codex's windows; it never changes with the desktop behind the window. */
-  --sidebar: #F1F2F4;
   /* The chosen row in the sidebar, and a quieter one inside a screen on the
-     sheet. Product decision: the sidebar's is about 1.25 to 1 on the sidebar
-     in both appearances, well above the hover fill, so the choice shows
-     without a bolder name. */
-  --selection: #D9DBE0;
+     sheet. Product decision: the sidebar's sits one step below the paper in
+     each appearance (#E2E4E8, #202227), as the canvas draws it. */
+  --selection: #E2E4E8;
   --sheet-selection: #E1E3E8;
   /* The chosen segment, raised over the soft track. */
   --segment-pill: var(--card);
@@ -86,8 +84,10 @@
   --brass-stop-1: #B8873A;
   --brass-stop-2: #86592A;
   --tile-ink: #BDBEC2;
-  /* The user's turn: always a dot, in both appearances. */
-  --turn: #E4A23A;
+  /* The one caution color: the user's turn and a usage window past 70%, and
+     nothing else. Product decision: #B87A12 in light, about 3.6 to 1 on the
+     sheet and 3.3 to 1 on the sidebar; #EAAA40 in dark. */
+  --turn: #B87A12;
   /* Lines under folded detail. */
   --trunk: #18191C;
   --branch: color-mix(in srgb, var(--ink) 20%, transparent);
@@ -105,11 +105,10 @@
   --provider-anthropic: #C8694A;
   --provider-openai: #6255CC;
 
-  /* Depth: the window is one sheet, split by hairlines; cards sit on it and
-     floating controls rise above it. Every level pairs a tight contact shadow
-     with a soft ambient one, both falling downward. The dark sheet swallows
-     shadows, so in the dark appearance they deepen. */
-  --elevation-card: 0 1px 1px rgba(0, 0, 0, 0.05), 0 3px 6px rgba(0, 0, 0, 0.06);
+  /* Depth: the window is flat, split by hairlines, and cards on the sheet
+     take a rule, not a shadow. Only what floats (menus, popovers) and modals
+     cast one, each a tight contact shadow with a soft ambient one, both
+     falling downward. The dark sheet swallows shadows, so they deepen there. */
   --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.06), 0 8px 16px rgba(0, 0, 0, 0.1);
   --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.08), 0 14px 24px rgba(0, 0, 0, 0.18);
 
@@ -131,9 +130,10 @@
   --standard: 200ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  /* Corner radii. Product decision: four steps, xs for tags, keys and inline
-     code; s for rows, buttons, fields and chips; m for popovers, cards and code
-     blocks; l for the message box, sheets, dialogs and message bubbles. A
+  /* Corner radii. Product decision: five steps, xs for tags, keys and inline
+     code; s for rows, buttons, fields and chips; m for popovers and code
+     blocks; l for the message box, dialogs and message bubbles; xl for the
+     decision and result cards in a conversation. A
      segment inside a track takes the track's radius minus its padding, so the
      two corners share a center. Dots and pills stay round, and drawing details
      (meters, chart bars, activity cells) and the app mark keep their own shapes. */
@@ -141,13 +141,12 @@
   --radius-s: 6px;
   --radius-m: 8px;
   --radius-l: 10px;
+  --radius-xl: 12px;
   /* Every font goes through these tokens: the system's own, as macOS apps use,
      so text looks and weighs like the rest of the Mac; numbers are tabular.
-     Product decision: text uses three sizes at macOS density, 12 for secondary
-     lines, 13 for body and 15 for headings; 18 and 22 are only for empty-state
-     and error titles.
-     Mono uses 12 for commands and paths in a line and 11 for dense blocks:
-     output, logs, details and key labels.
+     Product decision: text uses three sizes, 12 for secondary lines, 14 for
+     body and 16 for headings; 18 and 22 are only for screen, empty-state and
+     error titles. Mono uses 12 everywhere: commands, paths, output and logs.
      Names and emphasis are medium. Semibold is only for titles of 18pt and up and
      for an unread task's title in the sidebar. */
   --text: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
@@ -156,13 +155,13 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #131416;
-    --sheet: #1B1C1F;
-    --card: #232428;
+    --paper: #0F1012;
+    --sheet: #17181B;
+    --card: #1E1F23;
     --ink: #ECECEA;
-    --soft: #2A2B2F;
-    --sidebar: #202124;
-    --selection: #2D2E31;
+    --soft: #24262B;
+    --selection: #202227;
+    --turn: #EAAA40;
     --sheet-selection: #313236;
     --segment-pill: #404145;
     --gauge: #303135;
@@ -199,7 +198,6 @@
     --check-muted: #8C929C;
     --check-failure: #FF8B7E;
     --check-failure-edge: #FF6B5B;
-    --elevation-card: 0 1px 1px rgba(0, 0, 0, 0.4), 0 3px 6px rgba(0, 0, 0, 0.3);
     --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.5), 0 8px 16px rgba(0, 0, 0, 0.45);
     --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.6), 0 14px 24px rgba(0, 0, 0, 0.55);
     --role-lead-mark: var(--brass-fill);
@@ -219,9 +217,9 @@
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
-  background: var(--sidebar);
+  background: var(--paper);
   color: var(--ink);
-  font: 13px/1.45 var(--text);
+  font: 14px/1.45 var(--text);
   font-variant-numeric: tabular-nums;
   -webkit-user-select: none;
   user-select: none;

@@ -37,7 +37,7 @@
 .mark-line { display: flex; align-items: baseline; gap: 7px; min-width: 0; line-height: 22px; }
 /* (22 − 11) / 2 centres the mark on the first line, closed or open. */
 .mark-line .problem-mark { flex: none; align-self: flex-start; margin-top: 5.5px; }
-.mark-title { flex: none; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 500; color: var(--red); white-space: nowrap; }
+.mark-title { flex: none; padding: 0; border: 0; background: none; display: inline-flex; align-items: center; gap: 4px; font-size: 14px; font-weight: 500; color: var(--red); white-space: nowrap; }
 /* The name stays whole; a long one (the rewind line) gives way where its owner allows. */
 .mark-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mark-title[aria-disabled="true"] { cursor: default; }
@@ -140,7 +140,7 @@
   padding: 0 11px;
   border-radius: var(--radius-s);
   background: var(--soft);
-  font-size: 13px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -207,7 +207,7 @@
   height: 26px;
   border-radius: calc(var(--radius-m) - 2px);
   background: var(--segment-pill);
-  box-shadow: var(--elevation-card);
+  box-shadow: inset 0 0 0 1px var(--rule);
   /* Product decision: the pill slides without overshoot, as a macOS segmented control does. */
   transition: transform var(--standard) ease-out;
 }
