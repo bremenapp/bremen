@@ -114,7 +114,7 @@ fn context(db: &Connection, task_id: i64) -> Result<ContextFacts> {
         if limited {
             None
         } else {
-            crate::orchestration::storage::read(db, task_id)?.and_then(|flow| {
+            crate::orchestration::storage::read_state(db, task_id)?.and_then(|flow| {
                 if flow.active.is_none() {
                     if let crate::orchestration::Action::Ask { question } = flow.action {
                         return Some(question);

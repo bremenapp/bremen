@@ -215,7 +215,7 @@ pub(crate) fn answer_in(
         "stop and reconcile before answering the limit question"
     );
     store::workspace_free(db, &task.workspace)?;
-    let mut saved = storage::read(db, task_id)?.context("task has no workflow")?;
+    let mut saved = storage::read_state(db, task_id)?.context("task has no workflow")?;
     ensure!(
         saved.revision == revision && saved.active.is_none(),
         "limit question changed; reload before answering"
@@ -343,7 +343,7 @@ impl Store {
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut saved =
-            crate::orchestration::storage::read(&tx, task)?.context("missing workflow")?;
+            crate::orchestration::storage::read_state(&tx, task)?.context("missing workflow")?;
         ensure!(
             saved.revision == revision && saved.active.is_none(),
             "limit question changed"
@@ -447,8 +447,8 @@ impl Store {
         let Some(question) = read(&tx, flow.task_id)? else {
             return Ok(None);
         };
-        let saved =
-            crate::orchestration::storage::read(&tx, flow.task_id)?.context("missing workflow")?;
+        let saved = crate::orchestration::storage::read_state(&tx, flow.task_id)?
+            .context("missing workflow")?;
         ensure!(
             saved.revision == flow.revision && saved.active.is_none(),
             "limit question changed"

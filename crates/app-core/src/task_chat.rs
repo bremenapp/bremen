@@ -71,8 +71,8 @@ impl Store {
             crate::task_plan::is_chat(&tx, id)?,
             "The chat was already promoted to a task"
         );
-        let mut flow =
-            crate::orchestration::storage::read(&tx, id)?.context("The chat is not prepared")?;
+        let mut flow = crate::orchestration::storage::read_state(&tx, id)?
+            .context("The chat is not prepared")?;
         ensure!(
             flow.revision == expected && flow.active.is_none(),
             "Finish or stop the chat turn before changing its model"
@@ -132,8 +132,8 @@ impl Store {
             ),
             "Resume or finish the stopped turn before handing the task to a team"
         );
-        let mut flow =
-            crate::orchestration::storage::read(&tx, id)?.context("The task is not prepared")?;
+        let mut flow = crate::orchestration::storage::read_state(&tx, id)?
+            .context("The task is not prepared")?;
         ensure!(
             flow.revision == expected && flow.active.is_none(),
             "Finish or stop the turn before handing the task to a team"

@@ -918,7 +918,7 @@ impl Store {
         let workspace = load(&tx, task_id)?.context("The task has no managed Git workspace")?;
         validate(&workspace)?;
         ensure!(!workspace.retired, "Restore the managed worktree first");
-        if let Some(flow) = crate::orchestration::storage::read(&tx, task_id)? {
+        if let Some(flow) = crate::orchestration::storage::read_state(&tx, task_id)? {
             ensure!(
                 flow.active.is_none()
                     || matches!(
@@ -1008,7 +1008,7 @@ impl Store {
                     .context("Missing restore record")?;
                 restore.applied = true;
                 restore.pending = false;
-                if let Some(mut flow) = crate::orchestration::storage::read(&tx, task_id)? {
+                if let Some(mut flow) = crate::orchestration::storage::read_state(&tx, task_id)? {
                     flow.workspace_conflict = None;
                     crate::orchestration::storage::update(&tx, &mut flow)?;
                 }

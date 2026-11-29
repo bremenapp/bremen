@@ -1494,7 +1494,7 @@ impl Store {
                 "This chat was already promoted"
             );
             store::workspace_free(&tx, &original.workspace)?;
-            let flow = crate::orchestration::storage::read(&tx, id)?
+            let flow = crate::orchestration::storage::read_state(&tx, id)?
                 .context("The chat is not prepared")?;
             ensure!(
                 flow.active.is_none(),

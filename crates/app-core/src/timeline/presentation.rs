@@ -261,12 +261,8 @@ pub struct MessageDelivery {
 /// has no role call.
 pub(super) fn assigned(db: &Connection, task: i64, attempt: i64) -> Result<Option<String>> {
     Ok(
-        crate::orchestration::storage::read(db, task)?.and_then(|flow| {
-            flow.calls
-                .into_iter()
-                .find(|call| call.attempt_id == attempt)
-                .map(|call| call.instructions)
-        }),
+        crate::orchestration::storage::call_texts(db, task, attempt)?
+            .map(|(instructions, _)| instructions),
     )
 }
 
