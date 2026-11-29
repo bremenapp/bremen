@@ -3,8 +3,6 @@ use crate::Assignment;
 use crate::Attempt;
 use crate::Billing;
 use crate::Bucket;
-use crate::CommandPermission;
-use crate::CommandRequest;
 use crate::CommandStop;
 use crate::Effort;
 use crate::ExecutionPreferences;
@@ -97,50 +95,52 @@ fn model() -> ModelId {
     }
 }
 fn admit(store: &mut Store, task: i64) -> Attempt {
-    store
-        .start_attempt(
-            task,
-            Assignment {
-                purpose: None,
+    try_admit(store, task).unwrap()
+}
+/// Admit a workspace-writing fixture execution, the live path that starts work.
+pub(crate) fn try_admit(store: &mut Store, task: i64) -> Result<Attempt> {
+    store.start_attempt(
+        task,
+        Assignment {
+            purpose: None,
+            model: model(),
+            selection: Some(ExecutionSelection {
+                preferences: ExecutionPreferences::default(),
+                effort: Effort::ModelDefined,
+                reason: "fixture execution selection".into(),
+            }),
+            role: "implementation".into(),
+            crew: None,
+            billing: Billing::Subscription,
+            writes_workspace: true,
+        },
+        &Policy {
+            revision: "test".into(),
+            models: vec![ModelPolicy {
                 model: model(),
-                selection: Some(ExecutionSelection {
-                    preferences: ExecutionPreferences::default(),
-                    effort: Effort::ModelDefined,
-                    reason: "fixture execution selection".into(),
-                }),
-                role: "implementation".into(),
-                crew: None,
-                billing: Billing::Subscription,
-                writes_workspace: true,
-            },
-            &Policy {
-                revision: "test".into(),
-                models: vec![ModelPolicy {
-                    model: model(),
-                    allow_workspace_write: true,
-                    limits: vec![QuotaLimit {
-                        continue_until_reset: None,
-                        window: "test".into(),
-                        max_percent: 80.0,
-                        max_age_ms: 30_000,
-                    }],
-                }],
-            },
-            &[QuotaObservation {
-                bucket: Bucket {
-                    provider: "fixture".into(),
-                    account: "local".into(),
-                    product: "test".into(),
+                allow_workspace_write: true,
+                limits: vec![QuotaLimit {
+                    continue_until_reset: None,
                     window: "test".into(),
-                },
-                used_percent: 0.0,
-                observed_ms: now(),
-                resets_ms: now() + 60_000,
-                window_not_started: false,
+                    max_percent: 80.0,
+                    max_age_ms: 30_000,
+                }],
             }],
-            "local process test",
-        )
-        .unwrap()
+        },
+        &[QuotaObservation {
+            bucket: Bucket {
+                provider: "fixture".into(),
+                account: "local".into(),
+                product: "test".into(),
+                window: "test".into(),
+            },
+            used_percent: 0.0,
+            observed_ms: now(),
+            resets_ms: now() + 60_000,
+            window_not_started: false,
+        }],
+        "local process test",
+    )
 }
 /// A task with one admitted execution; interactive recovery tests reuse it.
 pub(crate) struct Project {
@@ -183,63 +183,57 @@ pub(crate) fn identity(pid: i32) -> ProcessIdentity {
     super::observe(pid).unwrap().unwrap().identity
 }
 
-#[test]
-fn local_command_gate_rechecks_cancellation_and_workspace_changes() {
-    for cancelled in [true, false] {
-        let root = tempfile::tempdir().unwrap();
-        let workspace = root.path().join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-        let task = store.create_task("gate test", &workspace).unwrap();
-        let request = CommandRequest {
-            program: "/usr/bin/python3".into(),
-            args: vec![
-                "-c".into(),
-                "from pathlib import Path; Path('executed').touch()".into(),
-            ],
-            directory: ".".into(),
-        };
-        let run = store
-            .admit_command(
-                task.id,
-                request,
-                &CommandPermission {
-                    policy_revision: "fixture".into(),
-                    allowed: true,
-                    reason: "reviewed fixture".into(),
-                },
-                None,
-            )
-            .unwrap();
-        let mut other = Store::open(&store.path).unwrap();
-        let result = RunningProcess::spawn_owned_at_gate(
-            &mut store,
-            ProcessOwner::Command { command_id: run.id },
-            command("from pathlib import Path; Path('executed').touch()"),
-            |_| {
-                if cancelled {
-                    other
-                        .request_command_stop(run.id, Outcome::Cancelled)
-                        .unwrap();
-                } else {
-                    fs::write(workspace.join("user-edit"), "changed").unwrap();
-                }
-            },
-        );
-        assert!(result.is_err());
-        assert!(!workspace.join("executed").exists());
-        let saved = store.command(run.id).unwrap();
-        assert_eq!(saved.process.unwrap().phase, ProcessPhase::NeverExecuted);
-        assert!(saved.stop.unwrap().confirmed());
-        assert_eq!(
-            saved.outcome,
-            Some(if cancelled {
-                Outcome::Cancelled
-            } else {
-                Outcome::Failed
-            })
-        );
+/// Kills a process group a dead host left, on every exit path; the group's
+/// forked children share its ID.
+pub(crate) struct Group(pub(crate) i32);
+impl Drop for Group {
+    fn drop(&mut self) {
+        // SAFETY: killpg takes no pointers; the ID is the group this test started.
+        unsafe { libc::killpg(self.0, libc::SIGKILL) };
     }
+}
+/// Start a process group that is not this test's child, like one an older
+/// app run left: a short-lived parent forks a session leader and exits, so
+/// launchd reaps the leader once it is killed.
+pub(crate) fn orphan_group(dir: &std::path::Path) -> Group {
+    let ready = dir.join("orphan-pid");
+    let status = Command::new("/usr/bin/python3")
+        .args([
+            "-c",
+            "import os,sys,time\nif os.fork(): os._exit(0)\nos.setsid()\n\
+             open(sys.argv[1]+'.tmp','w').write(str(os.getpid()))\n\
+             os.rename(sys.argv[1]+'.tmp',sys.argv[1])\ntime.sleep(60)",
+        ])
+        .arg(&ready)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    Group(written(&ready))
+}
+/// A command row an older build left with its group still running.
+pub(crate) fn leftover_running(
+    store: &mut Store,
+    task_id: i64,
+    dir: &std::path::Path,
+) -> (i64, Group) {
+    let group = orphan_group(dir);
+    let id = crate::command_store::tests::leftover(store, task_id).id;
+    let leader = identity(group.0);
+    crate::command_store::tests::record_process(
+        store,
+        &ProcessRecord {
+            owner: ProcessOwner::Command { command_id: id },
+            phase: ProcessPhase::Running,
+            leader: Some(leader.clone()),
+            members: vec![leader],
+            exit_code: None,
+            exit_signal: None,
+        },
+    );
+    (id, group)
 }
 fn local_only(id: i64) -> ProviderStop {
     // This test fixture has no remote calls or detached children. The
@@ -1256,98 +1250,46 @@ fn inspection_failure_blocks_cancellation_and_recovery_without_releasing_ownersh
 }
 
 #[test]
-fn command_inspection_failure_blocks_poll_settle_cancel_and_recovery() {
-    for operation in ["poll", "settle", "cancel"] {
-        let root = tempfile::tempdir().unwrap();
-        let workspace = root.path().join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-        let task = store
-            .create_task("command inspection failure", &workspace)
-            .unwrap();
-        let workspace = task.workspace.clone();
-        let mut running = crate::commands::RunningCommand::start(
-            &mut store,
-            task.id,
-            CommandRequest {
-                program: "/usr/bin/python3".into(),
-                args: vec!["-c".into(), "pass".into()],
-                directory: ".".into(),
-            },
-            &CommandPermission {
-                policy_revision: "fixture".into(),
-                allowed: true,
-                reason: "reviewed fixture".into(),
-            },
-        )
-        .unwrap();
-        let id = running.id();
-        let owner = ProcessOwner::Command { command_id: id };
-        until(|| running.poll(&mut store, Duration::ZERO).unwrap());
-        let pid = store
-            .command(id)
-            .unwrap()
-            .process
-            .unwrap()
-            .leader
-            .unwrap()
-            .pid;
-        let denied = ObservationFailure::install(pid);
-        match operation {
-            "poll" => assert!(running.poll(&mut store, Duration::ZERO).is_err()),
-            "settle" => assert!(running.settle(&mut store).is_err()),
-            "cancel" => assert!(running.cancel(&mut store, CommandStop::default()).is_err()),
-            _ => unreachable!(),
-        }
-        assert_eq!(store.task(task.id).unwrap().state, TaskState::Blocked);
-        let saved = store.command(id).unwrap();
-        assert!(saved.ended_ms.is_none() && saved.stop.is_none());
-        assert_eq!(
-            saved.stop_requested,
-            (operation == "cancel").then_some(Outcome::Cancelled)
-        );
-        assert!(Claim::acquire_owner(&store, owner).is_err());
-        assert!(crate::store::workspace_free(&store.db, &workspace).is_err());
+fn inspection_failure_blocks_recovery_of_a_leftover_command_until_it_can_look() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let task = store.create_task("leftover command", &workspace).unwrap();
+    let workspace = task.workspace.clone();
+    let (id, group) = leftover_running(&mut store, task.id, root.path());
+    let pid = group.0;
+    let owner = ProcessOwner::Command { command_id: id };
 
-        drop(running);
-        until(|| Claim::acquire_owner(&store, owner).is_ok());
-        let mut reopened = Store::open(&store.path).unwrap();
-        assert!(crate::commands::recover(&mut reopened, id, CommandStop::default()).is_err());
-        assert_eq!(reopened.task(task.id).unwrap().state, TaskState::Blocked);
-        assert!(crate::store::workspace_free(&reopened.db, &workspace).is_err());
+    let denied = ObservationFailure::install(pid);
+    assert!(crate::commands::recover(&mut store, id, CommandStop::default()).is_err());
+    assert_eq!(store.task(task.id).unwrap().state, TaskState::Blocked);
+    let saved = store.command(id).unwrap();
+    assert!(saved.ended_ms.is_none() && saved.stop.is_none());
+    assert!(crate::store::workspace_free(&store.db, &workspace).is_err());
 
-        drop(denied);
-        let recovered = crate::commands::recover(
-            &mut reopened,
-            id,
-            CommandStop {
-                scope: crate::StopScope::AllWriters,
-                command_id: Some(id),
-                external_writers_stopped: true,
-                detail: "reviewed local fixture does not start other writers".into(),
-                confirmed_by: None,
-            },
-        )
-        .unwrap();
-        assert!(recovered.stop.unwrap().confirmed());
-        assert_eq!(
-            recovered.outcome,
-            Some(if operation == "cancel" {
-                Outcome::Cancelled
-            } else {
-                Outcome::Failed
-            })
-        );
-        assert!(crate::store::workspace_free(&reopened.db, &workspace).is_ok());
-        let finished_state = reopened.task(task.id).unwrap().state;
-        assert!(super::block_process_failure(
-            &mut reopened,
-            owner,
-            &anyhow::anyhow!("stale owner")
-        )
-        .is_err());
-        assert_eq!(reopened.task(task.id).unwrap().state, finished_state);
-    }
+    drop(denied);
+    let recovered = crate::commands::recover(
+        &mut store,
+        id,
+        CommandStop {
+            scope: crate::StopScope::AllWriters,
+            command_id: Some(id),
+            external_writers_stopped: true,
+            detail: "reviewed local fixture does not start other writers".into(),
+            confirmed_by: None,
+        },
+    )
+    .unwrap();
+    assert!(recovered.stop.unwrap().confirmed());
+    assert_eq!(recovered.outcome, Some(Outcome::Failed));
+    until(|| super::observe(pid).unwrap().is_none());
+    assert!(crate::store::workspace_free(&store.db, &workspace).is_ok());
+    let finished_state = store.task(task.id).unwrap().state;
+    assert!(
+        super::block_process_failure(&mut store, owner, &anyhow::anyhow!("stale owner")).is_err()
+    );
+    assert_eq!(store.task(task.id).unwrap().state, finished_state);
 }
 
 #[test]

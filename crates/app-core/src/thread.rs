@@ -14,7 +14,7 @@ mod projection;
 mod render;
 mod storage;
 pub use render::*;
-pub(crate) use storage::{append, command_output, install, refresh};
+pub(crate) use storage::{append, install, refresh};
 pub use storage::{ThreadChanges, ThreadMatch, ThreadPage};
 mod item;
 #[cfg(test)]

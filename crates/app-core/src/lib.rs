@@ -1,8 +1,7 @@
 //! Persistent task state independent of any provider session or desktop UI.
 //!
-//! The trusted execution layer supplies policy, normalized observations, stop
-//! evidence, and check selection. This crate owns admission, durable transitions
-//! and verification from actual local command results. The macOS supervisor
+//! The trusted execution layer supplies policy, normalized observations and stop
+//! evidence. This crate owns admission and durable transitions. The macOS supervisor
 //! manages owned processes; provider authentication and remote cleanup remain
 //! adapter responsibilities.
 #[cfg(test)]
@@ -39,7 +38,7 @@ pub use current_folder::*;
 #[cfg(target_os = "macos")]
 mod command_store;
 #[cfg(target_os = "macos")]
-pub mod commands;
+mod commands;
 pub mod content;
 mod crews;
 pub mod diagnostics;

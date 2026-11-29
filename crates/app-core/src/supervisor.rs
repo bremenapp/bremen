@@ -68,7 +68,6 @@ pub struct ProcessCommand {
     pub args: Vec<OsString>,
     pub env: BTreeMap<OsString, OsString>,
     pub env_remove: Vec<OsString>,
-    pub(crate) working_directory: Option<PathBuf>,
 }
 impl ProcessCommand {
     #[must_use]
@@ -78,7 +77,6 @@ impl ProcessCommand {
             args: Vec::new(),
             env: BTreeMap::new(),
             env_remove: Vec::new(),
-            working_directory: None,
         }
     }
 }
@@ -914,7 +912,7 @@ fn evidence(id: i64, owned: bool, provider: ProviderStop) -> StopEvidence {
         confirmed_by: provider.confirmed_by.filter(|_| described),
     }
 }
-fn never_executed(store: &mut Store, record: &mut ProcessRecord) -> Result<()> {
+fn never_executed(store: &mut Store, attempt_id: i64, record: &mut ProcessRecord) -> Result<()> {
     crate::diagnostic!("process", "{} never executed", owner_label(record.owner));
     record.phase = ProcessPhase::NeverExecuted;
     store.save_process(record)?;
@@ -926,36 +924,23 @@ fn never_executed(store: &mut Store, record: &mut ProcessRecord) -> Result<()> {
         detail: "launch gate never reached exec; no command or provider work started".into(),
         confirmed_by: None,
     };
-    match record.owner {
-        ProcessOwner::Command { command_id } => {
-            store.finish_command(command_id, Outcome::Failed, proof)?;
-            Ok(())
-        }
-        ProcessOwner::Attempt { attempt_id } => {
-            if store.attempt(attempt_id)?.ended_ms.is_none() {
-                store.finish_attempt(attempt_id, Outcome::Failed, proof)
-            } else {
-                store.reconcile_stop(attempt_id, proof)
-            }
-        }
+    if store.attempt(attempt_id)?.ended_ms.is_none() {
+        store.finish_attempt(attempt_id, Outcome::Failed, proof)
+    } else {
+        store.reconcile_stop(attempt_id, proof)
     }
 }
 
 /// Keeps an OS claim until cleanup/Drop, so another connection cannot recover an
 /// execution still owned by this runtime. There is no idle polling thread.
 pub struct RunningProcess {
+    attempt_id: i64,
     record: ProcessRecord,
     child: Option<Child>,
     claim: Option<Claim>,
     pending_finish: Option<(Outcome, StopEvidence)>,
 }
 impl RunningProcess {
-    fn attempt_id(&self) -> Result<i64> {
-        match self.record.owner {
-            ProcessOwner::Attempt { attempt_id } => Ok(attempt_id),
-            ProcessOwner::Command { .. } => bail!("local commands require command cleanup"),
-        }
-    }
     pub fn spawn(store: &mut Store, id: i64, spec: ProcessCommand) -> Result<Self> {
         Self::spawn_at_gate(store, id, spec, |_| {})
     }
@@ -964,30 +949,7 @@ impl RunningProcess {
     // but before exec. Normal callers cannot inject pre-exec work.
     fn spawn_at_gate(
         store: &mut Store,
-        id: i64,
-        spec: ProcessCommand,
-        registered: impl FnOnce(&ProcessRecord),
-    ) -> Result<Self> {
-        Self::spawn_owned_at_gate(
-            store,
-            ProcessOwner::Attempt { attempt_id: id },
-            spec,
-            registered,
-        )
-    }
-
-    pub(crate) fn spawn_command(store: &mut Store, id: i64, spec: ProcessCommand) -> Result<Self> {
-        Self::spawn_owned_at_gate(
-            store,
-            ProcessOwner::Command { command_id: id },
-            spec,
-            |_| {},
-        )
-    }
-
-    fn spawn_owned_at_gate(
-        store: &mut Store,
-        owner: ProcessOwner,
+        attempt_id: i64,
         spec: ProcessCommand,
         registered: impl FnOnce(&ProcessRecord),
     ) -> Result<Self> {
@@ -995,17 +957,10 @@ impl RunningProcess {
             spec.program.is_absolute(),
             "executable path must be absolute"
         );
+        let owner = ProcessOwner::Attempt { attempt_id };
         let claim = Claim::acquire_owner(store, owner)?;
-        let (mut record, task_id) = match owner {
-            ProcessOwner::Attempt { attempt_id } => (
-                store.prepare_process(attempt_id)?,
-                store.attempt(attempt_id)?.task_id,
-            ),
-            ProcessOwner::Command { command_id } => (
-                store.prepare_command_process(command_id)?,
-                store.command(command_id)?.task_id,
-            ),
-        };
+        let mut record = store.prepare_process(attempt_id)?;
+        let task_id = store.attempt(attempt_id)?.task_id;
         let workspace = store.task(task_id)?.workspace;
         ensure!(
             workspace.canonicalize()? == workspace,
@@ -1026,7 +981,7 @@ impl RunningProcess {
         command
             .args(spec.args)
             .envs(spec.env)
-            .current_dir(spec.working_directory.as_deref().unwrap_or(&workspace))
+            .current_dir(&workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1103,14 +1058,7 @@ impl RunningProcess {
                 (&*parent).write_all(&[1])?;
                 Ok(())
             };
-            match owner {
-                ProcessOwner::Attempt { attempt_id } => {
-                    store.activate_process(attempt_id, activate)
-                }
-                ProcessOwner::Command { command_id } => {
-                    store.activate_command_process(command_id, activate)
-                }
-            }
+            store.activate_process(attempt_id, activate)
         })();
         // EOF aborts a pre-exec child even when registration/cancellation failed.
         let _ = parent.shutdown(Shutdown::Both);
@@ -1128,6 +1076,7 @@ impl RunningProcess {
             Ok(child) => {
                 let pid = child.id();
                 let mut running = Self {
+                    attempt_id,
                     record,
                     child: Some(child),
                     claim: Some(claim),
@@ -1146,11 +1095,9 @@ impl RunningProcess {
                     "{} started {program} pid={pid}",
                     owner_label(owner)
                 );
-                running.record = match owner {
-                    ProcessOwner::Attempt { attempt_id } => store.process(attempt_id)?,
-                    ProcessOwner::Command { command_id } => store.command(command_id)?.process,
-                }
-                .context("missing process record")?;
+                running.record = store
+                    .process(attempt_id)?
+                    .context("missing process record")?;
                 Ok(running)
             }
             Err(error) => {
@@ -1159,7 +1106,7 @@ impl RunningProcess {
                     "{} could not start {program}: {error}",
                     owner_label(owner)
                 );
-                never_executed(store, &mut record)?;
+                never_executed(store, attempt_id, &mut record)?;
                 activation?;
                 Err(error).context("command did not execute")
             }
@@ -1234,7 +1181,7 @@ impl RunningProcess {
         provider: ProviderStop,
         before_release: impl FnOnce(&mut Store, Outcome, &StopEvidence) -> Result<()>,
     ) -> Result<StopEvidence> {
-        let id = self.attempt_id()?;
+        let id = self.attempt_id;
         let (outcome, proof) = if let Some(pending) = &self.pending_finish {
             pending.clone()
         } else {
@@ -1271,7 +1218,7 @@ impl RunningProcess {
         outcome: Outcome,
         provider: ProviderStop,
     ) -> Result<StopEvidence> {
-        let id = self.attempt_id()?;
+        let id = self.attempt_id;
         store.request_stop(id, outcome)?;
         let (outcome, proof) = if let Some(pending) = &self.pending_finish {
             pending.clone()
@@ -1290,16 +1237,6 @@ impl RunningProcess {
             self.claim.take();
         }
         Ok(proof)
-    }
-
-    /// Keeps the ownership claim until the command runner drains output and saves
-    /// its final result. A group exit alone cannot release the workspace lease.
-    pub(crate) fn cleanup_command(&mut self, store: &mut Store) -> Result<bool> {
-        ensure!(
-            matches!(self.record.owner, ProcessOwner::Command { .. }),
-            "expected a command process"
-        );
-        cleanup(store, &mut self.record, self.child.as_mut())
     }
 }
 
@@ -1409,7 +1346,7 @@ pub(crate) fn recover_with(
         record.phase,
         ProcessPhase::Preparing | ProcessPhase::NeverExecuted
     ) {
-        never_executed(store, &mut record)?;
+        never_executed(store, id, &mut record)?;
         return store
             .attempt(id)?
             .stop

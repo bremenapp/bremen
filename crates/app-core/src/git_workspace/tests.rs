@@ -1,12 +1,11 @@
 use super::*;
-use crate::commands::RunningCommand;
+use crate::command_store::tests::leftover;
 use crate::git_workspace::workspace::DIFF_LIMIT;
+use crate::supervisor::tests::try_admit;
 use crate::workspace;
 use crate::AccountLabel;
-use crate::CommandPermission;
-use crate::CommandRequest;
-use crate::CommandRun;
-use crate::CommandStop;
+use crate::CheckResult;
+use crate::Checkpoint;
 use crate::CompositionKind;
 use crate::EffortSupport;
 use crate::FileChange;
@@ -17,10 +16,10 @@ use crate::GitWorktree;
 use crate::ModelCapabilities;
 use crate::ModelId;
 use crate::Outcome;
-use crate::ProcessPhase;
 use crate::Progress;
 use crate::StopEvidence;
 use crate::TaskState;
+use crate::Verification;
 use crate::WorkspaceKind;
 use std::ffi::OsString;
 use std::fs;
@@ -253,37 +252,20 @@ fn read_on_another_thread(store: &Store, wait: Duration) -> thread::JoinHandle<(
         drop(read);
     })
 }
-fn permission() -> CommandPermission {
-    CommandPermission {
-        policy_revision: "fixture".into(),
-        allowed: true,
-        reason: "reviewed local test script".into(),
+/// Move the task to await verification and return a passing check of
+/// `checkpoint`.
+fn await_check(store: &Store, task: i64, checkpoint: &Checkpoint) -> Verification {
+    crate::store::state(&store.db, task, TaskState::Waiting).unwrap();
+    Verification {
+        assessment: None,
+        checkpoint_id: checkpoint.id,
+        workspace_revision: checkpoint.workspace_revision.clone(),
+        verifier: "fixture".into(),
+        checks: vec![CheckResult {
+            command: vec!["fixture-check".into()],
+            exit_code: 0,
+        }],
     }
-}
-fn request(script: &str) -> CommandRequest {
-    CommandRequest {
-        program: "/usr/bin/python3".into(),
-        args: vec!["-B".into(), "-c".into(), script.into()],
-        directory: ".".into(),
-    }
-}
-fn proof(id: i64) -> CommandStop {
-    CommandStop {
-        scope: crate::StopScope::AllWriters,
-        command_id: Some(id),
-        external_writers_stopped: true,
-        detail: "reviewed fixture starts no detached or remote work".into(),
-        confirmed_by: None,
-    }
-}
-fn run(store: &mut Store, task: i64, script: &str) -> CommandRun {
-    let mut running = RunningCommand::start(store, task, request(script), &permission()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !running.poll(store, Duration::from_millis(10)).unwrap() {
-        assert!(Instant::now() < deadline);
-    }
-    let id = running.id();
-    running.finish(store, proof(id)).unwrap()
 }
 
 #[test]
@@ -733,29 +715,24 @@ fn managed_git_expands_home_includes_without_loading_global_config() {
 }
 
 #[test]
-fn commands_run_only_in_task_worktree_and_verify_after_reopen() {
+fn task_worktree_edits_verify_after_reopen_and_leave_the_source() {
     let mut p = Project::new();
     let task = p.create();
-    let changed = run(
-        &mut p.store,
-        task.id,
-        "from pathlib import Path; Path('tracked.txt').write_text('changed')",
-    );
-    assert!(p
+    let before = p
         .store
-        .record_command_verification(task.id, &[changed.id], "fixture")
-        .is_err());
-    let checked = run(
-        &mut p.store,
-        task.id,
-        "from pathlib import Path; assert Path('tracked.txt').read_text() == 'changed'",
-    );
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "changed").unwrap();
+    let stale = await_check(&p.store, task.id, &before);
+    assert!(p.store.record_verification(task.id, stale).is_err());
+    let after = p
+        .store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
     p.reopen();
     p.store.recover_git_workspace(task.id).unwrap();
-    let verified = p
-        .store
-        .record_command_verification(task.id, &[checked.id], "fixture")
-        .unwrap();
+    let current = await_check(&p.store, task.id, &after);
+    let verified = p.store.record_verification(task.id, current).unwrap();
     p.store.complete_task(task.id, verified).unwrap();
     assert_eq!(
         fs::read_to_string(p.source.join("tracked.txt")).unwrap(),
@@ -771,10 +748,7 @@ fn diff_scan_allows_other_workspace_cancellation() {
     let mut p = Project::new();
     let task = p.create();
     let other_task = p.store.create_task("other", &p.source).unwrap();
-    let command = p
-        .store
-        .admit_command(other_task.id, request("pass"), &permission(), None)
-        .unwrap();
+    let command = leftover(&mut p.store, other_task.id);
     let mut other = Store::open(&p.store.path).unwrap();
     other.db.busy_timeout(Duration::ZERO).unwrap();
     let _hook = DiffHook::install(move || {
@@ -798,9 +772,7 @@ fn diff_scan_rejects_overlapping_execution_even_after_it_finishes() {
         let mut other = Store::open(&p.store.path).unwrap();
         other.db.busy_timeout(Duration::ZERO).unwrap();
         let _hook = DiffHook::install(move || {
-            let command = other
-                .admit_command(borrower.id, request("pass"), &permission(), None)
-                .unwrap();
+            let command = leftover(&mut other, borrower.id);
             if finish {
                 other
                     .finish_command(
@@ -823,29 +795,23 @@ fn diff_scan_rejects_overlapping_execution_even_after_it_finishes() {
 }
 
 #[test]
-fn active_command_blocks_diff_and_recovery_never_releases_its_lease() {
+fn leftover_command_blocks_diff_and_recovery_never_releases_its_lease() {
     let mut p = Project::new();
     let task = p.create();
-    let mut running = RunningCommand::start(
-        &mut p.store,
-        task.id,
-        request("import time; time.sleep(60)"),
-        &permission(),
-    )
-    .unwrap();
+    let command = leftover(&mut p.store, task.id);
     p.reopen();
     assert_eq!(
         p.store.recover_git_workspace(task.id).unwrap().phase,
         GitWorkspacePhase::Ready
     );
     assert!(p.store.git_diff(task.id).is_err());
-    assert!(RunningCommand::start(&mut p.store, task.id, request("pass"), &permission()).is_err());
-    let id = running.id();
-    assert_eq!(
-        running.cancel(&mut p.store, proof(id)).unwrap().outcome,
-        Some(Outcome::Cancelled)
-    );
-    assert_eq!(p.store.task(task.id).unwrap().state, TaskState::Interrupted);
+    assert!(try_admit(&mut p.store, task.id).is_err());
+    let recovered = crate::commands::recover(&mut p.store, command.id, Default::default()).unwrap();
+    assert!(recovered.stop.unwrap().confirmed());
+    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
+    // The same admission succeeds once the lease is gone, so the refusal
+    // above came from the leftover command.
+    try_admit(&mut p.store, task.id).unwrap();
 }
 
 #[test]
@@ -862,9 +828,7 @@ fn replaced_workspace_or_git_directory_blocks_new_execution() {
         fs::create_dir(&target).unwrap();
         p.reopen();
         assert!(p.store.recover_git_workspace(task.id).is_err());
-        assert!(
-            RunningCommand::start(&mut p.store, task.id, request("pass"), &permission()).is_err()
-        );
+        assert!(try_admit(&mut p.store, task.id).is_err());
         assert!(p.store.git_diff(task.id).is_err());
     }
 }
@@ -1063,7 +1027,7 @@ fn killed_checkout_host_never_replays_or_exposes_partial_files() {
     assert!(Lock::acquire(&p.store).is_ok());
     assert!(p.store.recover_git_workspace(id).is_err());
     assert_eq!(p.store.task(id).unwrap().state, TaskState::Blocked);
-    assert!(RunningCommand::start(&mut p.store, id, request("pass"), &permission()).is_err());
+    assert!(try_admit(&mut p.store, id).is_err());
     assert_eq!(workspace::workspace_revision(&p.source).unwrap(), before);
     let partial = p.store.task(id).unwrap().workspace;
     fs::write(partial.join("after-crash"), "preserve this edit").unwrap();
@@ -1079,32 +1043,6 @@ fn killed_checkout_host_never_replays_or_exposes_partial_files() {
         "preserve this edit"
     );
     assert_eq!(task.state, TaskState::Ready);
-}
-
-#[test]
-fn missing_git_metadata_never_prevents_process_cancellation() {
-    let mut p = Project::new();
-    let task = p.create();
-    let mut running = RunningCommand::start(
-        &mut p.store,
-        task.id,
-        request("import time; time.sleep(60)"),
-        &permission(),
-    )
-    .unwrap();
-    let git = task.workspace.join(".git");
-    let saved = p.root.path().join("saved-git");
-    fs::rename(&git, &saved).unwrap();
-    let id = running.id();
-    assert!(running.cancel(&mut p.store, proof(id)).is_err());
-    let command = p.store.command(id).unwrap();
-    assert_eq!(command.stop_requested, Some(Outcome::Cancelled));
-    assert_eq!(command.process.unwrap().phase, ProcessPhase::GroupStopped);
-    fs::rename(saved, git).unwrap();
-    assert_eq!(
-        running.cancel(&mut p.store, proof(id)).unwrap().outcome,
-        Some(Outcome::Cancelled)
-    );
 }
 
 #[test]
@@ -1127,9 +1065,7 @@ fn nested_task_cannot_bypass_an_incomplete_workspace() {
         .store
         .create_task("nested path", &value.directory.join("folder"))
         .unwrap();
-    assert!(
-        RunningCommand::start(&mut p.store, nested.id, request("pass"), &permission()).is_err()
-    );
+    assert!(try_admit(&mut p.store, nested.id).is_err());
 }
 
 #[test]
@@ -1530,9 +1466,7 @@ fn replaced_worktree_connections_block_execution_and_recovery() {
         p.reopen();
         assert!(p.store.recover_git_workspace(first.id).is_err());
         assert!(p.store.git_diff(first.id).is_err());
-        assert!(
-            RunningCommand::start(&mut p.store, first.id, request("pass"), &permission()).is_err()
-        );
+        assert!(try_admit(&mut p.store, first.id).is_err());
         assert!(b.git_directory.exists());
         assert!(p.store.git_diff(second.id).unwrap().patch.is_empty());
     }
@@ -1637,18 +1571,12 @@ fn starting_files_remain_verified_after_committed_index_removal() {
                 p.git(&["commit", "-qm", "stop tracking source"]);
             }
         }
-        p.store
+        let checked = p
+            .store
             .reconcile_workspace(task.id, Progress::default())
             .unwrap();
-        let checked = run(
-            &mut p.store,
-            task.id,
-            "from pathlib import Path; assert Path('tracked.txt').read_text() == 'base\\n'",
-        );
-        let verified = p
-            .store
-            .record_command_verification(task.id, &[checked.id], "fixture")
-            .unwrap();
+        let current = await_check(&p.store, task.id, &checked);
+        let verified = p.store.record_verification(task.id, current).unwrap();
         let before = p.store.git_diff(task.id).unwrap();
         fs::create_dir(task.workspace.join("cache")).unwrap();
         fs::write(task.workspace.join("cache/output"), "generated").unwrap();
@@ -1668,13 +1596,9 @@ fn starting_files_remain_verified_after_committed_index_removal() {
             p.store.complete_task(task.id, verified).is_err(),
             "{removal}"
         );
-        assert!(p
-            .store
-            .record_command_verification(task.id, &[checked.id], "stale")
-            .is_err());
-        assert!(
-            RunningCommand::start(&mut p.store, task.id, request("pass"), &permission()).is_err()
-        );
+        let stale = await_check(&p.store, task.id, &checked);
+        assert!(p.store.record_verification(task.id, stale).is_err());
+        assert!(try_admit(&mut p.store, task.id).is_err());
         fs::write(task.workspace.join("tracked.txt"), "base\n").unwrap();
         p.store.complete_task(task.id, verified).unwrap();
     }
@@ -2610,23 +2534,13 @@ fn checkout_retry_rejects_a_replaced_directory() -> Result<()> {
 fn changes_during_an_owned_writer_are_pending_not_a_failed_diff() -> Result<()> {
     let mut p = Project::new();
     let task = p.create();
-    let mut running = RunningCommand::start(
-        &mut p.store,
-        task.id,
-        request("open('tracked.txt','w').write('writer edit\\n'); import time; time.sleep(60)"),
-        &permission(),
-    )?;
-    let id = running.id();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while fs::read_to_string(task.workspace.join("tracked.txt"))? != "writer edit\n" {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(10));
-    }
+    let writer = leftover(&mut p.store, task.id);
+    fs::write(task.workspace.join("tracked.txt"), "writer edit\n")?;
     let busy = p.store.workspace_changes(task.id)?;
     assert!(busy.updating && busy.files.is_empty() && busy.baseline_available);
     // Display reads do not grant execution or clear the writer's lease.
     assert!(p.store.git_diff(task.id).is_err());
-    running.cancel(&mut p.store, proof(id))?;
+    crate::commands::recover(&mut p.store, writer.id, Default::default())?;
     let ready = p.store.workspace_changes(task.id)?;
     assert!(!ready.updating);
     assert!(ready.files.iter().any(|file| file.path == b"tracked.txt"));

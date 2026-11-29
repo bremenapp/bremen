@@ -1,18 +1,19 @@
+//! Storage for local command rows that older builds left behind.
+//!
+//! Current builds never admit a local command. Startup recovery reads a
+//! leftover row, saves its process record while the supervisor stops the
+//! group, requests its stop and finishes it. A finish with confirmed cleanup
+//! rescans the workspace before it releases the command's workspace lease.
 use crate::store;
-use crate::store::{Store, WorkflowBoundary};
+use crate::store::Store;
 use crate::{
-    CheckResult, CommandOutput, CommandPermission, CommandRequest, CommandRun, Outcome,
-    OutputStream, ProcessOwner, ProcessPhase, ProcessRecord, Progress, StopEvidence, TaskState,
-    Verification,
+    CommandRun, Outcome, ProcessOwner, ProcessPhase, ProcessRecord, StopEvidence, TaskState,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use std::path::Component;
+use rusqlite::{params, Connection, TransactionBehavior};
 
 #[cfg(all(test, target_os = "macos"))]
-mod tests;
-
-pub(crate) const OUTPUT_LIMIT: usize = 256 * 1024;
+pub(crate) mod tests;
 
 #[cfg(target_os = "macos")]
 fn observe_command_workspace(
@@ -32,23 +33,6 @@ fn observe_command_workspace(
     #[cfg(test)]
     tests::after_scan(id);
     Ok(observed)
-}
-
-#[cfg(target_os = "macos")]
-fn ready_to_activate(value: &CommandRun) -> Result<()> {
-    ensure!(
-        value.ended_ms.is_none() && value.stop_requested.is_none(),
-        "command cannot launch"
-    );
-    let process = value
-        .process
-        .as_ref()
-        .context("command process was not prepared")?;
-    ensure!(
-        process.phase == ProcessPhase::Registered && process.leader.is_some(),
-        "process is not registered"
-    );
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -83,27 +67,6 @@ pub(crate) fn owns(db: &Connection, value: &CommandRun) -> Result<()> {
     )?;
     ensure!(owner == value.id, "command does not own this workspace");
     Ok(())
-}
-
-fn stream_name(stream: OutputStream) -> &'static str {
-    match stream {
-        OutputStream::Stdout => "stdout",
-        OutputStream::Stderr => "stderr",
-    }
-}
-
-fn output(db: &Connection, id: i64, stream: OutputStream) -> Result<CommandOutput> {
-    Ok(db.query_row(
-        "SELECT bytes,total_bytes,closed FROM command_output WHERE command_id=?1 AND stream=?2",
-        params![id, stream_name(stream)],
-        |r| {
-            Ok(CommandOutput {
-                bytes: r.get(0)?,
-                total_bytes: r.get(1)?,
-                closed: r.get(2)?,
-            })
-        },
-    )?)
 }
 
 pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome) -> Result<()> {
@@ -142,165 +105,6 @@ impl Store {
         run(&self.db, id)
     }
 
-    pub fn commands(&self, task_id: i64) -> Result<Vec<CommandRun>> {
-        self.task(task_id)?;
-        let mut query = self
-            .db
-            .prepare("SELECT data FROM commands WHERE task_id=?1 ORDER BY id")?;
-        let rows = query.query_map([task_id], |r| r.get::<_, String>(0))?;
-        rows.map(|raw| store::decode(raw?)).collect()
-    }
-
-    pub fn command_output(&self, id: i64, stream: OutputStream) -> Result<CommandOutput> {
-        output(&self.db, id, stream)
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn admit_command(
-        &mut self,
-        task_id: i64,
-        request: CommandRequest,
-        permission: &CommandPermission,
-        boundary: Option<WorkflowBoundary>,
-    ) -> Result<CommandRun> {
-        ensure!(permission.allowed, "command execution is not allowed");
-        ensure!(
-            !permission.policy_revision.trim().is_empty() && !permission.reason.trim().is_empty(),
-            "command permission requires a policy revision and reason"
-        );
-        ensure!(
-            request.program.is_absolute(),
-            "executable path must be absolute"
-        );
-        ensure!(
-            request.args.len() <= 4096
-                && request.args.iter().map(String::len).sum::<usize>() <= 1024 * 1024,
-            "command arguments exceed the recording limit"
-        );
-        ensure!(
-            request.directory.components().all(|c| match c {
-                Component::CurDir => true,
-                Component::Normal(s) => !s.eq_ignore_ascii_case(".git"),
-                _ => false,
-            }),
-            "command directory must be relative to the workspace and outside .git"
-        );
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = store::task(&tx, task_id)?;
-        ensure!(
-            matches!(task.state, TaskState::Ready | TaskState::Waiting),
-            "task cannot execute a command in this state"
-        );
-        store::workspace_free(&tx, &task.workspace)?;
-        let working_directory = task.workspace.join(&request.directory).canonicalize()?;
-        ensure!(
-            working_directory.is_dir() && working_directory.starts_with(&task.workspace),
-            "command directory is outside the workspace"
-        );
-        ensure!(
-            !working_directory
-                .strip_prefix(&task.workspace)?
-                .components()
-                .any(|c| matches!(c, Component::Normal(s) if s.eq_ignore_ascii_case(".git"))),
-            "command directory resolves inside .git"
-        );
-        let input = match store::latest_checkpoint(&tx, task_id)? {
-            Some(value) => value,
-            None => store::checkpoint(&tx, &task, None, Progress::default())?,
-        };
-        store::check_workflow_boundary(&tx, task_id, boundary)?;
-        ensure!(
-            store::task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
-            "workspace changed after checkpoint; explicit reconciliation required"
-        );
-        tx.execute(
-            "INSERT INTO commands(task_id,data) VALUES(?1,'{}')",
-            [task_id],
-        )?;
-        let value = CommandRun {
-            after_attempt_id: tx
-                .query_row(
-                    "SELECT id FROM attempts WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
-                    [task_id],
-                    |r| r.get(0),
-                )
-                .optional()?,
-            id: tx.last_insert_rowid(),
-            task_id,
-            request,
-            working_directory,
-            policy_revision: permission.policy_revision.clone(),
-            permission_reason: permission.reason.clone(),
-            input_checkpoint: input.id,
-            input_revision: input.workspace_revision,
-            started_ms: store::now()?,
-            ended_ms: None,
-            outcome: None,
-            stop_requested: None,
-            stop: None,
-            process: None,
-            final_revision: None,
-        };
-        save(&tx, &value)?;
-        tx.execute(
-            "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
-            params![task.workspace.to_str(), task_id, value.id],
-        )?;
-        for stream in ["stdout", "stderr"] {
-            tx.execute(
-                "INSERT INTO command_output VALUES(?1,?2,?3,0,0)",
-                params![value.id, stream, Vec::<u8>::new()],
-            )?;
-        }
-        // A newer check, including a failed launch, must invalidate an earlier pass.
-        tx.execute(
-            "UPDATE verifications SET valid=0 WHERE task_id=?1",
-            [task_id],
-        )?;
-        store::state(&tx, task_id, TaskState::Running)?;
-        store::audit(&tx, task_id, None, "command_admitted", &value)?;
-        tx.commit()?;
-        Ok(value)
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn prepare_command_process(&mut self, id: i64) -> Result<ProcessRecord> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = run(&tx, id)?;
-        owns(&tx, &value)?;
-        ensure!(
-            value.ended_ms.is_none() && value.stop_requested.is_none(),
-            "command cannot launch"
-        );
-        ensure!(
-            value.process.is_none(),
-            "command was already prepared; recover it without replaying"
-        );
-        let process = ProcessRecord {
-            owner: ProcessOwner::Command { command_id: id },
-            phase: ProcessPhase::Preparing,
-            leader: None,
-            members: Vec::new(),
-            exit_code: None,
-            exit_signal: None,
-        };
-        value.process = Some(process.clone());
-        save(&tx, &value)?;
-        store::audit(
-            &tx,
-            value.task_id,
-            None,
-            "command_process_prepared",
-            &process,
-        )?;
-        tx.commit()?;
-        Ok(process)
-    }
-
     #[cfg(target_os = "macos")]
     pub(crate) fn save_command_process(&mut self, process: &ProcessRecord) -> Result<()> {
         let ProcessOwner::Command { command_id } = process.owner else {
@@ -334,49 +138,8 @@ impl Store {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) fn activate_command_process(
-        &mut self,
-        id: i64,
-        activate: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
-        let observed = observe_command_workspace(&self.db, id, ready_to_activate)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = run(&tx, id)?;
-        owns(&tx, &value)?;
-        ready_to_activate(&value)?;
-        let task = store::task(&tx, value.task_id)?;
-        observed.validate(&tx, &task)?;
-        ensure!(
-            task.workspace
-                .join(&value.request.directory)
-                .canonicalize()?
-                == value.working_directory
-                && observed.revision == value.input_revision,
-            "workspace changed before command activation"
-        );
-        let process = value
-            .process
-            .as_mut()
-            .context("command process was not prepared")?;
-        activate()?;
-        process.phase = ProcessPhase::Running;
-        store::audit(
-            &tx,
-            value.task_id,
-            None,
-            "command_process_transition",
-            process,
-        )?;
-        save(&tx, &value)?;
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Persist cancellation before the execution layer signals the owned group.
-    pub fn request_command_stop(&mut self, id: i64, outcome: Outcome) -> Result<()> {
+    pub(crate) fn request_command_stop(&mut self, id: i64, outcome: Outcome) -> Result<()> {
         ensure!(
             matches!(outcome, Outcome::Cancelled | Outcome::Failed),
             "invalid command stop outcome"
@@ -385,35 +148,6 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         stop_command(&tx, id, outcome)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn append_command_output(
-        &mut self,
-        id: i64,
-        stream: OutputStream,
-        bytes: &[u8],
-        closed: bool,
-    ) -> Result<()> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let value = run(&tx, id)?;
-        owns(&tx, &value)?;
-        let mut saved = output(&tx, id, stream)?;
-        ensure!(!saved.closed, "command output is already closed");
-        saved.total_bytes = saved
-            .total_bytes
-            .checked_add(bytes.len().try_into()?)
-            .context("command output counter overflow")?;
-        saved.bytes.extend_from_slice(bytes);
-        if saved.bytes.len() > OUTPUT_LIMIT {
-            saved.bytes.drain(..saved.bytes.len() - OUTPUT_LIMIT);
-        }
-        tx.execute("UPDATE command_output SET bytes=?3,total_bytes=?4,closed=?5 WHERE command_id=?1 AND stream=?2", params![id,stream_name(stream),saved.bytes,saved.total_bytes,closed])?;
-        crate::thread::command_output(&tx, value.task_id, id)?;
         tx.commit()?;
         Ok(())
     }
@@ -472,99 +206,4 @@ impl Store {
         tx.commit()?;
         Ok(value)
     }
-
-    /// Build verification from durable process results, never model-reported exit codes.
-    /// Every check must have examined the same unchanged checkpoint. A later command
-    /// supersedes this evidence even when it leaves the files unchanged.
-    pub fn record_command_verification(
-        &mut self,
-        task_id: i64,
-        command_ids: &[i64],
-        verifier: &str,
-    ) -> Result<i64> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = record_command_verification(&tx, task_id, command_ids, verifier)?;
-        tx.commit()?;
-        Ok(id)
-    }
-}
-
-pub(crate) fn record_command_verification(
-    db: &Connection,
-    task_id: i64,
-    command_ids: &[i64],
-    verifier: &str,
-) -> Result<i64> {
-    ensure!(
-        !command_ids.is_empty(),
-        "verification requires at least one command"
-    );
-    let saved = store::latest_checkpoint(db, task_id)?.context("missing task checkpoint")?;
-    let latest: i64 = db.query_row(
-        "SELECT max(id) FROM commands WHERE task_id=?1",
-        [task_id],
-        |r| r.get(0),
-    )?;
-    ensure!(
-        command_ids.last() == Some(&latest) && command_ids.windows(2).all(|ids| ids[0] < ids[1]),
-        "verification commands must be ordered, unique, and include the latest command"
-    );
-    let mut checks = Vec::new();
-    for id in command_ids {
-        let value = run(db, *id)?;
-        ensure!(
-            value.task_id == task_id
-                && value.ended_ms.is_some()
-                && value.stop_requested.is_none()
-                && matches!(value.outcome, Some(Outcome::Succeeded | Outcome::Failed))
-                && value.stop.as_ref().is_some_and(StopEvidence::confirmed),
-            "command did not finish with confirmed cleanup"
-        );
-        ensure!(
-            value.input_checkpoint == saved.id
-                && value.input_revision == saved.workspace_revision
-                && value.final_revision.as_ref() == Some(&saved.workspace_revision),
-            "command checked different artifacts or changed the workspace"
-        );
-        let process = value.process.context("command has no process evidence")?;
-        ensure!(
-            process.phase == ProcessPhase::GroupStopped && process.exit_signal.is_none(),
-            "command did not exit normally"
-        );
-        ensure!(
-            [OutputStream::Stdout, OutputStream::Stderr]
-                .into_iter()
-                .all(|stream| output(db, *id, stream).is_ok_and(|o| o.closed)),
-            "command output is incomplete"
-        );
-        let mut command = vec![value
-            .request
-            .program
-            .to_str()
-            .context("command path is not UTF-8")?
-            .to_owned()];
-        command.extend(value.request.args);
-        checks.push(CheckResult {
-            command,
-            exit_code: process.exit_code.context("command exit code is missing")?,
-        });
-    }
-    let verification = Verification {
-        assessment: None,
-        checkpoint_id: saved.id,
-        workspace_revision: saved.workspace_revision,
-        verifier: verifier.into(),
-        checks,
-    };
-    let id = store::insert_verification(db, task_id, &verification)?;
-    store::audit(
-        db,
-        task_id,
-        None,
-        "verification_commands",
-        &(id, command_ids),
-    )?;
-    Ok(id)
 }
