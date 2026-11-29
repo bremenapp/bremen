@@ -61,10 +61,15 @@ fn remove(root: &Path, attachment: &Attachment) -> Result<()> {
             && attachment.path.file_name().and_then(|v| v.to_str()) == Some(attachment.id.as_str()),
         "The attachment path changed"
     );
-    match fs::remove_file(&attachment.path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+    remove_file_if_present(&attachment.path)
+}
+fn gone(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+}
+fn remove_file_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if !gone(&error) => Err(error.into()),
+        _ => Ok(()),
     }
 }
 impl Store {
@@ -260,7 +265,9 @@ impl Store {
             .execute("DELETE FROM attachments WHERE id=?1", [id])?;
         Ok(())
     }
-    pub(crate) fn purge_abandoned_attachments(&mut self) -> Result<()> {
+    /// Remove expired draft files and untracked files. A bad entry is added to
+    /// `errors` and skipped so the rest of maintenance still runs.
+    pub(crate) fn purge_abandoned_attachments(&mut self, errors: &mut Vec<String>) -> Result<()> {
         let directory = root(self)?;
         let cutoff = store::now()?.saturating_sub(crate::trash::RETENTION_MS);
         let mut q=self.db.prepare("SELECT data FROM attachments WHERE task_id IS NULL AND json_extract(data,'$.created_ms')<?1")?;
@@ -270,34 +277,58 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         drop(q);
         for attachment in expired {
-            remove(&directory, &attachment)?;
-            self.db
-                .execute("DELETE FROM attachments WHERE id=?1", [attachment.id])?;
+            // A refused removal keeps the row, so the file is never orphaned.
+            let result = remove(&directory, &attachment).and_then(|()| {
+                self.db
+                    .execute("DELETE FROM attachments WHERE id=?1", [&attachment.id])?;
+                Ok(())
+            });
+            if let Err(e) = result {
+                errors.push(format!("Attachment {} cleanup: {e:#}", attachment.id));
+            }
         }
         // Crash-only files have no row; leave recent ones alone while an import
         // might still be committing on another connection.
         for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    errors.push(format!("Attachment cleanup: {e:#}"));
+                    continue;
+                }
+            };
+            if let Err(e) = self.purge_untracked_attachment(&entry, cutoff) {
+                let id = entry.file_name();
+                errors.push(format!(
+                    "Attachment {} cleanup: {e:#}",
+                    id.to_string_lossy()
+                ));
             }
-            let id = entry.file_name().to_string_lossy().into_owned();
-            let tracked: bool = self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM attachments WHERE id=?1)",
-                [&id],
-                |r| r.get(0),
-            )?;
-            if tracked {
-                continue;
-            }
-            let modified = entry
-                .metadata()?
-                .modified()?
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_millis();
-            if modified < cutoff as u128 {
-                fs::remove_file(entry.path())?;
-            }
+        }
+        Ok(())
+    }
+    fn purge_untracked_attachment(&self, entry: &fs::DirEntry, cutoff: i64) -> Result<()> {
+        if !entry.file_type()?.is_file() {
+            return Ok(());
+        }
+        let tracked: bool = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM attachments WHERE id=?1)")?
+            .query_row([entry.file_name().to_string_lossy()], |r| r.get(0))?;
+        if tracked {
+            return Ok(());
+        }
+        // An entry removed since `read_dir` listed it is already gone.
+        let metadata = match entry.metadata() {
+            Err(error) if gone(&error) => return Ok(()),
+            metadata => metadata?,
+        };
+        let modified = metadata
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis();
+        if modified < cutoff as u128 {
+            remove_file_if_present(&entry.path())?;
         }
         Ok(())
     }
@@ -358,6 +389,67 @@ mod tests {
         store.discard_draft_attachment(&file.id, "draft")?;
         assert!(!file.path.exists());
         assert_eq!(fs::read(source)?, b"file");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bad_draft_file_is_reported_without_blocking_trash_purge() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace)?;
+        let mut store = Store::open(&root.join("tasks.sqlite"))?;
+        let task = store.create_task("Expired task", &workspace)?;
+        store.trash_task(task.id)?;
+        store.expire_trashed(Some(task.id))?;
+        // A row whose path left the attachment folder must not be deleted.
+        let outside = root.join("user-file");
+        fs::write(&outside, b"keep")?;
+        let moved = Attachment {
+            id: "moved".into(),
+            task_id: None,
+            draft_id: Some("draft".into()),
+            name: "user-file".into(),
+            path: outside.clone(),
+            bytes: 4,
+            sha256: String::new(),
+            created_ms: 0,
+        };
+        // An expired draft row whose file is already gone is simply removed.
+        let directory = root.join("attachments");
+        let vanished = Attachment {
+            id: "vanished".into(),
+            path: directory.join("vanished"),
+            ..moved.clone()
+        };
+        for attachment in [&moved, &vanished] {
+            store.db.execute(
+                "INSERT INTO attachments(id,task_id,draft_id,data) VALUES(?1,NULL,'draft',?2)",
+                params![attachment.id, store::encode(attachment)?],
+            )?;
+        }
+        // An old untracked file the folder's permissions keep from removal.
+        let orphan = directory.join("orphan");
+        fs::create_dir_all(&directory)?;
+        File::create(&orphan)?.set_modified(std::time::UNIX_EPOCH)?;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o500))?;
+        let errors = store.purge_expired_tasks();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+        let errors = errors?;
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].starts_with("Attachment moved cleanup: The attachment path changed"));
+        assert!(errors[1].starts_with("Attachment orphan cleanup:"));
+        assert!(store.trashed_tasks(None, 50)?.is_empty());
+        assert_eq!(fs::read(&outside)?, b"keep");
+        assert!(orphan.exists());
+        let ids = store
+            .db
+            .prepare("SELECT id FROM attachments ORDER BY id")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(ids, ["moved"]);
         Ok(())
     }
 }
