@@ -574,6 +574,8 @@ fn problem_title(row: &Row) -> String {
         ProblemCause::Interrupted => "Response interrupted",
         ProblemCause::Restarted => "Interrupted by restart",
         ProblemCause::StopUnconfirmed => "Stop not confirmed",
+        ProblemCause::KeptExiting => "CLI keeps exiting",
+        ProblemCause::KeptNotResponding => "CLI still not responding",
         ProblemCause::Stopped => "Task stopped",
     }
     .into()

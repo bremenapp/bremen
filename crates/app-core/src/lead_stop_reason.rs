@@ -1,7 +1,10 @@
 //! Why a task's Lead stopped: signed out, disconnected, an unresponsive CLI, a
 //! CLI that kept failing after automatic resumes, or other. It decides whether
 //! a connection retry may follow, and keeps the Lead failure's own text, which
-//! a sign-out, a give-up or a failed account check does not replace.
+//! a sign-out, a give-up or a failed account check does not replace. A
+//! give-up also adds a problem to the thread.
+use crate::orchestration::{Activity, Status};
+use crate::timeline::ProblemCause;
 use crate::Store;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
@@ -136,6 +139,27 @@ impl Store {
     pub(crate) fn record_lead_reason(&self, id: i64, reason: LeadStopReason) -> Result<()> {
         self.db.execute("INSERT INTO task_stop_reasons(task_id,data,retryable) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data,retryable=excluded.retryable",rusqlite::params![id,crate::store::encode(&reason)?, reason.waits_for_retry()])?;
         Ok(())
+    }
+    /// Saves the connection retry's give-up on a CLI that kept failing for
+    /// `reason`, and adds a problem to the thread, so the thread still says
+    /// why the task stopped after a restart.
+    pub(crate) fn record_give_up(&mut self, id: i64, reason: LeadStopReason) -> Result<()> {
+        let reason = reason.gave_up();
+        self.record_lead_reason(id, reason)?;
+        let (cause, detail) = match reason {
+            LeadStopReason::KeptNotResponding => (
+                ProblemCause::KeptNotResponding,
+                "The CLI didn't answer at session start each time Bremen started it again. Choose Try again to start it once more.",
+            ),
+            _ => (
+                ProblemCause::KeptExiting,
+                "The CLI exited before finishing a turn each time Bremen started it again. Choose Try again to start it once more.",
+            ),
+        };
+        self.capture_activity(&Activity::Status {
+            task_id: id,
+            status: &Status::Paused(cause, detail.into()),
+        })
     }
     /// Saves why an account check during the connection retry failed. The
     /// text stays the Lead's own failure.

@@ -82,6 +82,12 @@ pub enum ProblemCause {
     Restarted,
     /// Bremen could not confirm that file writes stopped.
     StopUnconfirmed,
+    /// The CLI kept exiting before finishing a turn, so automatic resumes
+    /// gave up.
+    KeptExiting,
+    /// The CLI kept not answering at session start, so automatic resumes
+    /// gave up.
+    KeptNotResponding,
     /// Any other failure that stopped the task.
     Stopped,
 }

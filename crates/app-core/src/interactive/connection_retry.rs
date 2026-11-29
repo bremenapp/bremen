@@ -5,8 +5,8 @@
 //! signed-out account ends the wait. A restart never restores this worker.
 //! When the account answers but the CLI has failed again after every resume
 //! since the Lead last completed a turn, it stops instead on a saved
-//! `kept_exiting` or `kept_not_responding` reason, so a crashing CLI does not
-//! spend a turn of usage forever.
+//! `kept_exiting` or `kept_not_responding` reason, with a problem in the
+//! thread, so a crashing CLI does not spend a turn of usage forever.
 use super::{flow, Arc, Context, Path, Result, RuntimeSettings, Shared, Store, TaskState};
 use crate::LeadStopReason;
 use std::time::Duration;
@@ -154,7 +154,7 @@ pub(super) fn wait(
                 if *resumes >= MAX_RESUMES {
                     // The account answers, so the CLI, not the network, keeps
                     // failing. A give-up is not retried automatically.
-                    store.record_lead_reason(task_id, reason.gave_up())?;
+                    store.record_give_up(task_id, reason)?;
                     return Ok(Retry::GaveUp);
                 }
                 *resumes += 1;
@@ -228,16 +228,19 @@ mod tests {
 
     #[test]
     fn a_give_up_is_saved_with_the_failure_text_and_is_never_retried() -> Result<()> {
-        let (_root, view, _) = super::super::tests::fixture()?;
+        let (_root, mut view, _) = super::super::tests::fixture()?;
         let id = view.task_id;
-        for (failure, gave_up) in [
+        let mut problems = Vec::new();
+        for (failure, gave_up, title) in [
             (
                 crate::provider_io::timeout("provider RPC timed out"),
                 LeadStopReason::KeptExiting,
+                "CLI keeps exiting",
             ),
             (
                 crate::provider_io::session_start(crate::provider_io::timeout("no answer")),
                 LeadStopReason::KeptNotResponding,
+                "CLI still not responding",
             ),
         ] {
             let text = format!("{failure:#}");
@@ -247,9 +250,21 @@ mod tests {
             // A failed account check while waiting keeps the Lead's own text.
             view.store
                 .record_retry_error(id, &crate::provider_io::timeout("usage read"))?;
-            view.store.record_lead_reason(id, reason.gave_up())?;
+            view.store.record_give_up(id, reason)?;
             // A restart reads the same row; only the worker's status is lost.
             let reopened = Store::open(&view.store.path)?;
+            // The thread keeps one problem per give-up, named for it.
+            problems.push(title);
+            let shown: Vec<_> = reopened
+                .thread_open(id, 40)?
+                .items
+                .into_iter()
+                .filter_map(|item| match item.value {
+                    crate::thread::Item::Problem { title, .. } => title,
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shown, problems);
             assert_eq!(reopened.lead_stop_reason(id)?, Some(gave_up));
             assert_eq!(
                 reopened.lead_stop(id)?.and_then(|stop| stop.detail),
