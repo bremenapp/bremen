@@ -1,5 +1,5 @@
-// One usage window as a row of cells, the one look usage has everywhere: the
-// sidebar, its popover and the limit sheet. Product decision: a cell per tenth,
+// One usage window as a row of cells, for the limit sheet; the sidebar and its
+// popover draw the domino (Sidebar.tsx). Product decision: a cell per tenth,
 // lit in the provider's colour at full strength, a partly reached cell dimmer;
 // at or past the saved cap (or a used-up window) the lit cells touching the cap
 // are red.

@@ -385,7 +385,7 @@ fn pasted_folder(root: &std::path::Path, file: &std::path::Path) -> Option<PathB
 
 // Screen preferences the native app kept in user defaults, read and written as
 // the same keys so they survive the move.
-const DEFAULTS: &[&str] = &["seenActivity", "foldedGroups"];
+const DEFAULTS: &[&str] = &["seenActivity", "foldedGroups", "tidiedGroups"];
 #[tauri::command]
 pub fn defaults_get(key: String) -> Option<String> {
     DEFAULTS

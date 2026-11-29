@@ -67,9 +67,10 @@ export interface Detail {
 }
 
 export interface SidebarNote {
-  readonly kind: "archived" | "started";
-  readonly id: number;
-  // Kept with the note: an archived task's row leaves Home.
+  readonly kind: "archived" | "trashed" | "started";
+  // Several when a group's finished tasks were archived together.
+  readonly ids: readonly number[];
+  // Kept with the note: an archived or trashed task's row leaves Home.
   readonly name: string;
 }
 
@@ -111,9 +112,13 @@ export interface AppState {
   readonly floatNew: boolean;
   // Bumped when New task is asked for while one is open; its box takes the cursor.
   readonly newTaskAsked: number;
-  // The sidebar's line above Usage: a task just archived from its row, or just
-  // started from the floating composer. The newest replaces the one before.
+  // The sidebar's line above Usage: tasks just archived or moved to Trash from
+  // the sidebar, or a task just started from the floating composer. The newest
+  // replaces the one before.
   readonly note: SidebarNote | null;
+  // Tasks whose message box holds text that was not sent, for the sidebar's
+  // pencil. Changes only when a task gains or loses one, not on each key.
+  readonly drafted: readonly number[];
   // The one background creation the host allows; kept across navigation.
   readonly creation: TaskCreation | null;
   // One-line notes about how a task started, such as a failed fetch.
@@ -234,7 +239,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", floatNew: false, newTaskAsked: 0, note: null, panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -449,7 +454,7 @@ export class AppModel {
     return this.s.home?.policy.windows.find((w) => w.provider === provider && w.window === window
       && (account === null || w.account == null || w.account === account))?.percent ?? null;
   }
-  // The windows the sidebar gauge shows. Known spans come first; a reported
+  // The windows the sidebar domino shows. Known spans come first; a reported
   // cap remains visible without a duration. Uncapped, duration-free meters
   // such as usage credits stay in the popover.
   sharedWindows(usage: ProviderUsage): ProviderUsage["windows"][number][] {
@@ -479,10 +484,6 @@ export class AppModel {
   // The name a user gave an account; the CLI's own login has none.
   accountLabel(provider: string, account: string): string {
     return this.s.home?.clients.find((c) => providers.usage(c.provider) === provider && c.account === account)?.label ?? "Default";
-  }
-  // With one account, a provider's name is enough; with more, the account name says which.
-  usageName(usage: ProviderUsage): string {
-    return this.accounts(usage.provider).length > 1 ? this.accountLabel(usage.provider, usage.account) : providers.name(usage.provider);
   }
 
   // ---- Opening, visibility and the refresh schedule --------------------------
@@ -733,7 +734,7 @@ export class AppModel {
   // also read out.
   setNote(note: SidebarNote | null): void {
     this.set({ note });
-    if (note) this.announce(`${note.kind === "started" ? "Started" : "Archived"} ${note.name}`);
+    if (note) this.announce(note.kind === "started" ? `Started ${note.name}` : note.kind === "archived" ? `Archived ${note.name}` : `${note.name} moved to Trash`);
   }
   closeNewTask(): void {
     this.set({ floatNew: false });
@@ -949,11 +950,18 @@ export class AppModel {
   }
   rememberDraft(id: number, draft: string): void {
     this.drafts.set(id, draft);
+    this.markDrafted(id);
   }
   // A sent message leaves the draft, and its attachments with it.
   clearDraft(id: number, sent: string, attachments: boolean): void {
     if (this.drafts.get(id) === sent) this.drafts.set(id, "");
     if (attachments) this.attachmentDrafts.delete(id);
+    this.markDrafted(id);
+  }
+  private markDrafted(id: number): void {
+    const has = (this.drafts.get(id) ?? "").trim() !== "";
+    if (has === this.s.drafted.includes(id)) return;
+    this.set({ drafted: has ? [...this.s.drafted, id] : this.s.drafted.filter((task) => task !== id) });
   }
   // A failed response may follow a committed answer. Keep its original
   // question and identity even after a refresh shows the next workflow state.
@@ -970,15 +978,16 @@ export class AppModel {
 
   // ---- Actions -------------------------------------------------------------
 
-  // Runs a state-changing request; one runs at a time, and quitting waits for it.
-  // Returns whether it started; settled runs once it ends either way.
+  // Runs a state-changing request, or a chain of them; one runs at a time, and
+  // quitting waits for it. Returns whether it started; settled runs once it
+  // ends either way.
   private submit<Reply>(
-    request: NativeRequest<Reply>, options: { formError?: (m: string) => void; settled?: () => void },
+    request: NativeRequest<Reply> | (() => Promise<Reply>), options: { formError?: (m: string) => void; settled?: () => void },
     success: (value: Reply) => void,
   ): boolean {
     if (this.s.busy || this.s.closing) return false;
     this.set({ busy: true, error: null, errorOpensSettings: false });
-    call(request).then(
+    (typeof request === "function" ? request() : call(request)).then(
       (value) => {
         options.settled?.();
         this.finishedRequest();
@@ -1150,7 +1159,7 @@ export class AppModel {
     if (show) {
       this.showInPane(index, value.task_id, false, value.view);
       this.announce(`Started ${name}`);
-    } else this.setNote({ kind: "started", id: value.task_id, name });
+    } else this.setNote({ kind: "started", ids: [value.task_id], name });
     if (value.run_error) this.set({ error: "Couldn't start the task: " + value.run_error, errorOpensSettings: false });
     if (this.s.newRequest === request) {
       this.attachmentDraftID = crypto.randomUUID();
@@ -1300,11 +1309,20 @@ export class AppModel {
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
   }
-  archiveTask(id: number, archived = true): void {
-    this.submit(requests.archiveTask(id, archived), {}, (home) => {
+  // One request per task, in order, under one busy span; Home is applied once
+  // after the last.
+  archiveTasks(ids: readonly number[], archived = true): void {
+    if (ids.length === 0) return;
+    // One request per task in order; the host runs them one at a time anyway.
+    const each = async () => {
+      let home: HomeReply | null = null;
+      for (const id of ids) home = await call(requests.archiveTask(id, archived));
+      return home as HomeReply;
+    };
+    this.submit(each, {}, (home) => {
       // The core closed the view and won't open it again until Restore, so
       // the pane leaves as with Trash. The draft stays for that Restore.
-      if (archived) this.dropPane(id);
+      if (archived) for (const id of ids) this.dropPane(id);
       this.updateHome(home);
       this.reloadOlderTasks();
       this.refreshArchive();
@@ -1320,6 +1338,7 @@ export class AppModel {
       (home) => {
         this.dropPane(id);
         this.drafts.delete(id);
+        this.markDrafted(id);
         this.attachmentDrafts.delete(id);
         this.sheetDrafts.delete(id);
         this.explainedRewinds.delete(id);
@@ -1416,7 +1435,7 @@ export class AppModel {
       pane.setDraft(add(pane.store.state.draft));
       this.focusPane(this.s.panes.indexOf(pane));
     } else {
-      this.drafts.set(task, add(this.drafts.get(task) ?? ""));
+      this.rememberDraft(task, add(this.drafts.get(task) ?? ""));
       this.openTask(task);
     }
     for (const path of note.paths) this.attach(path, task, () => void native.discardPasted(path));

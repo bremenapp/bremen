@@ -396,7 +396,7 @@ test("archiving the open task leaves its pane, keeps its draft and never tries t
   pane(model).setDraft("unsent");
   // A poll on its way when the core closes the view fails, but it no longer applies.
   pane(model).poll();
-  model.archiveTask(1);
+  model.archiveTasks([1]);
   await host.reply("archive_task", home());
   await host.fail("poll", "Reopen the task view");
   assert.equal(model.store.state.panes.length, 0);
@@ -416,12 +416,12 @@ test("archiving the right pane's task leaves the left pane; restoring opens noth
   const left = pane(model);
   model.openInSplit(2);
   await host.reply("open_task", taskView("two"));
-  model.archiveTask(2);
+  model.archiveTasks([2]);
   await host.reply("archive_task", home({ tasks: [task(1)] }));
   assert.deepEqual(model.store.state.panes, [left]);
   assert.equal(model.store.state.focus, 0);
   assert.equal(model.store.state.selected, 1);
-  model.archiveTask(2, false);
+  model.archiveTasks([2], false);
   await host.reply("archive_task", home({ tasks: [task(1), task(2)] }));
   assert.deepEqual(model.store.state.panes, [left]);
   assert.equal(host.count("open_task"), 0);

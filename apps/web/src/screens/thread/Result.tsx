@@ -11,7 +11,7 @@ import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { FileChange, PushResult, TaskPullRequest } from "../../native/types";
-import { Button, CopyButton, Glyph, Icon, ProblemMark, Spinner, lineWidth } from "../../ui/common";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { MarkLine } from "../../ui/MarkLine";
@@ -105,27 +105,6 @@ function ChangedFiles({ files, branch, shown, open }: {
         <button type="button" class="tactile row changed-more" onClick={() => open(null)}>{files.length - SHOWN_FILES} more</button>
       ) : null}
     </div>
-  );
-}
-
-// GitHub's colors, except closed: red means a problem in Bremen, and a closed pull
-// request is not one.
-const PR_PATHS: Record<"open" | "merged" | "closed", string> = {
-  merged: "M2.8 3.8v3.4M2.8 3.8Q2.8 6.2 6.7 6.2",
-  closed: "M2.8 3.8v3.4M6.8 1.4l2.8 2.8M9.6 1.4 6.8 4.2",
-  open: "M2.8 3.8v3.4M8.2 7.2V4.4Q8.2 2.3 6.2 2.3H5.2M6.4 1.1 5.2 2.3",
-};
-// Three rings: a merge's third sits beside the line, the others' at its foot.
-const prRings = (merged: boolean): [number, number][] => [[2.8, 2.3], [2.8, 8.7], [8.2, merged ? 6.2 : 8.7]];
-export function PullRequestGlyph({ state, size = 11 }: { state: TaskPullRequest["state"]; size?: number }) {
-  const kind = state ?? "open";
-  const tone = state === "open" ? "var(--added)" : state === "merged" ? "var(--merged)" : "var(--fog)";
-  return (
-    <svg width={size} height={size} viewBox="0 0 11 11" aria-hidden="true" fill="none" stroke={tone}
-      stroke-width={lineWidth(size, 11)} stroke-linecap="round" stroke-linejoin="round">
-      {prRings(kind === "merged").map(([x, y]) => <circle key={`${x}${y}`} cx={x} cy={y} r={1.5} />)}
-      <path d={PR_PATHS[kind]} />
-    </svg>
   );
 }
 

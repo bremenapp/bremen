@@ -80,7 +80,7 @@ export interface Bootstrap {
   readonly dataDirectory: string;
 }
 // Screen choices kept in user defaults under the native app's keys.
-export type DefaultsKey = "seenActivity" | "foldedGroups";
+export type DefaultsKey = "seenActivity" | "foldedGroups" | "tidiedGroups";
 export interface MenuItem {
   readonly id: string;
   readonly title: string;

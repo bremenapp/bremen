@@ -12,8 +12,9 @@ type Entry = MenuAction | "separator";
 let open: { token: string; actions: Map<string, () => void> } | null = null;
 let listening = false;
 
-// Shows a native menu at the pointer, or under the element that was clicked.
-export function showMenu(event: MouseEvent, entries: readonly Entry[]): void {
+// Shows a native menu at the pointer, or under the element that was clicked
+// or that had the keyboard's menu key.
+export function showMenu(event: MouseEvent | KeyboardEvent, entries: readonly Entry[]): void {
   event.preventDefault();
   if (!listening) {
     listening = true;
@@ -31,8 +32,8 @@ export function showMenu(event: MouseEvent, entries: readonly Entry[]): void {
   });
   open = { token, actions };
   const target = event.currentTarget as Element | null;
-  const point = event.type === "contextmenu" || !target
+  const point = event instanceof MouseEvent && (event.type === "contextmenu" || !target)
     ? { x: event.clientX, y: event.clientY }
-    : { x: target.getBoundingClientRect().left, y: target.getBoundingClientRect().bottom + 4 };
+    : { x: target?.getBoundingClientRect().left ?? 0, y: (target?.getBoundingClientRect().bottom ?? 0) + 4 };
   void native.menu(items, point.x, point.y);
 }
