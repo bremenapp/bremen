@@ -140,7 +140,8 @@ test("a failed poll reattaches the view after a pause, keeps the thread, the uns
   assert.equal(pane(model).store.state.control?.session, "renewed");
   assert.equal(pane(model).thread.headRevision, 1);
   assert.equal((pane(model).thread.items[0]?.value as { user?: { text: string } }).user?.text, "Saved progress");
-  assert.deepEqual(pane(model).store.state.outgoing, { text: "Preserve this message", failed: true });
+  assert.equal(pane(model).store.state.outgoing?.text, "Preserve this message");
+  assert.notEqual(pane(model).store.state.outgoing?.error ?? null, null);
   assert.equal(host.sentCount("action"), 1);
   assert.equal(host.sentCount("prepare_task"), 0);
   await waitFor(() => host.count("poll") === 1, "poll after reattaching");

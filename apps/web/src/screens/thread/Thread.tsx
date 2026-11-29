@@ -585,7 +585,7 @@ export function Thread({ task, alone, openRole, result }: {
           {queued.map((waiting, index) => <QueuedView key={index} call={waiting} card={cards[items.length + index]!} />)}
           {outgoing ? (
             <UserBubble text={outgoing.text} delivery={null} flight={false} outgoing
-              failed={outgoing.failed ? <OutgoingRetry task={task} /> : undefined} />
+              failed={outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} /> : undefined} />
           ) : null}
           {result}
         </div>

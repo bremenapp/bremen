@@ -59,7 +59,9 @@ export interface TaskState {
   readonly roleDraft: string;
   // A message from the box to the Lead, shown at once until the core has it.
   // Failed when the send did not reach the core; Retry sends the same text.
-  readonly outgoing: { readonly text: string; readonly failed: boolean } | null;
+  // A message to the Lead shown before the core has it; `error` is why it
+  // never reached the core, shown on the bubble instead of the error line.
+  readonly outgoing: { readonly text: string; readonly error: string | null } | null;
   readonly chatSettings: ChatSettingsReply | null;
   readonly servers: TaskServersReply["servers"];
 }
@@ -816,12 +818,12 @@ export class TaskView {
   // A retry leaves newer typing in the box alone.
   private sendShown(text: string, fromBox = false): void {
     if (!this.canAct() || !this.s.control || text.trim() === "") return;
-    this.set(fromBox ? { outgoing: { text, failed: false }, draft: "" } : { outgoing: { text, failed: false } });
+    this.set(fromBox ? { outgoing: { text, error: null }, draft: "" } : { outgoing: { text, error: null } });
     this.send(text, text, undefined, undefined, true);
   }
   retryOutgoing(): void {
     const outgoing = this.s.outgoing;
-    if (outgoing?.failed) this.sendShown(outgoing.text);
+    if (outgoing?.error != null) this.sendShown(outgoing.text);
   }
   // A chosen option answers exactly like typing its label; the draft stays as it is.
   answer(option: QuestionOption): void {
@@ -887,11 +889,11 @@ export class TaskView {
         const stale = error instanceof NativeFailure && error.detail.staleQuestion === true;
         // A question that changed first is no failure to retry: the text goes
         // back into the box to answer the new question.
-        if (shown && this.s.outgoing?.text === text) {
-          this.set(stale ? { outgoing: null, draft: this.s.draft === "" ? text : this.s.draft } : { outgoing: { text, failed: true } });
-        }
+        const mine = shown && this.s.outgoing?.text === text;
+        if (mine && stale) this.set({ outgoing: null, draft: this.s.draft === "" ? text : this.s.draft });
         if (stale) this.app.messageDelivered(this.id);
-        this.failed(error);
+        // A shown message that failed says so on its bubble, not the error line.
+        this.failed(error, mine && !stale ? (reason) => this.set({ outgoing: { text, error: reason } }) : undefined);
         if (stale) this.poll();
         this.scheduleRefresh();
       },

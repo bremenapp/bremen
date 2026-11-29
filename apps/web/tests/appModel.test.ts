@@ -42,7 +42,9 @@ test("a failed send shows Not sent and retries with the same message ID; newer t
   pane(model).sendMessage();
   const first = actionOf(host.request("action"));
   await host.fail("action", "temporary failure");
-  assert.deepEqual(pane(model).store.state.outgoing, { text: "follow up", failed: true });
+  assert.equal(pane(model).store.state.outgoing?.text, "follow up");
+  assert.notEqual(pane(model).store.state.outgoing?.error ?? null, null);
+  assert.equal(pane(model).store.state.error, null);
   pane(model).setDraft("new unsent input");
   pane(model).retryOutgoing();
   assert.equal(actionOf(host.request("action")).message_id, first.message_id);
@@ -258,7 +260,9 @@ test("an invalid reply changes nothing on screen, blocks actions and keeps the d
   await host.reply("action", { control: {} });
   assert.equal(pane(model).canAct(), false);
   // The message shows as not sent; the saved draft brings it back on reopening.
-  assert.deepEqual(pane(model).store.state.outgoing, { text: "keep my input", failed: true });
+  assert.equal(pane(model).store.state.outgoing?.text, "keep my input");
+  assert.notEqual(pane(model).store.state.outgoing?.error ?? null, null);
+  assert.equal(pane(model).store.state.error, null);
   model.openTask(1);
   await host.reply("open_task", good);
   assert.equal(pane(model).store.state.draft, "keep my input");

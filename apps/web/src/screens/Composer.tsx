@@ -10,7 +10,7 @@ import { recall, STATUS_LABEL } from "../app/text";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
-import { Chooser, folderChoice, modelSections, type ChoiceSection } from "../ui/Chooser";
+import { Chooser, modelSections } from "../ui/Chooser";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, TurnDot } from "../ui/common";
 import { MarkLine } from "../ui/MarkLine";
 import { focusMessageBox } from "../ui/dropTarget";
@@ -289,11 +289,11 @@ function QueueTray({ task, queued, outgoing }: {
         </div>
       ))}
       {outgoing ? (
-        <div class={`queue-item outgoing${outgoing.failed ? " failed" : ""}`}>
+        <div class={`queue-item outgoing${outgoing.error !== null ? " failed" : ""}`}>
           <div class="queue-line">
             <span class="queue-mark"><Icon name="queue" size={12} /></span>
             <span class="queue-text">{outgoing.text}</span>
-            {outgoing.failed ? <OutgoingRetry task={task} /> : null}
+            {outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} /> : null}
           </div>
         </div>
       ) : null}
@@ -302,11 +302,13 @@ function QueueTray({ task, queued, outgoing }: {
 }
 
 // Under a message that did not reach the core: Not sent, and Retry sends the same text.
-export function OutgoingRetry({ task }: { task: TaskView }) {
+// The failure's own words are its tip and its copy button.
+export function OutgoingRetry({ task, error }: { task: TaskView; error: string }) {
   const canAct = useCanAct(task);
   return (
     <span class="outgoing-failed">
-      <span>Not sent</span>
+      <span data-tip={error}>Not sent</span>
+      <CopyButton text={() => error} tip="Copy error" />
       <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} onClick={() => task.retryOutgoing()}>Retry</Button>
     </span>
   );
@@ -355,7 +357,7 @@ function WhoRow({ task }: { task: TaskView }) {
   const crew = useStore(task.store, (s) => s.taskCrew);
   const awaiting = useStore(task.store, (s) => s.control?.awaiting_team === true);
   const plate = useApprovedPlate(task, !awaiting);
-  if (row?.alone) return <AloneActions task={task} role={row.alone} noFolder={row.no_folder} />;
+  if (row?.alone) return <AloneActions task={task} role={row.alone} />;
   if (!crew) return null;
   // A saved team keeps its name. Auto's team is ad hoc and has no name; it
   // shows as approved once the core says so and its tiles have landed.
@@ -392,26 +394,13 @@ function useApprovedPlate(task: TaskView, approved: boolean): { approved: boolea
   return { approved: approved && landed !== null, glint: landed === "glint" };
 }
 
-function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIdentity; noFolder: boolean }) {
+function AloneActions({ task, role }: { task: TaskView; role: RoleIdentity }) {
   const model = task.app;
-  const app = useStoreKeys(model.store, ["crews", "home"]);
+  const app = useStoreKeys(model.store, ["crews"]);
   const s = useStore(task.store, (state) => state);
   const capabilities = model.modelChoices(app);
   const chosen = s.chatSettings?.task_id === task.id ? s.chatSettings.model : null;
   const idle = s.control?.running !== true;
-  // A task with no folder can move into a Git folder as the team takes over.
-  const places = (): ChoiceSection[] => [
-    { choices: [{ id: "here", title: "No folder", pick: () => task.promoteChat() }] },
-    {
-      choices: (app.home?.projects ?? []).map((path) => folderChoice(path, model.projectName(path), model.folderMissing(path, app), () => task.promoteChat(path), () => void model.locateProject(path))),
-    },
-    {
-      choices: [{
-        id: "pick", title: "Choose folder…",
-        pick: () => void model.askForFolder().then((path) => { if (path) task.promoteChat(path); }),
-      }],
-    },
-  ];
   return (
     <>
       <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
@@ -419,13 +408,10 @@ function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIden
         sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c), model.accountProblemTitle)}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
-      {noFolder ? (
-        <Chooser width={260} sections={places} tactile="plain" disabled={!idle} label="Add a team">
-          <span class="make-task">Add a team<Icon name="chevronDown" size={8} /></span>
-        </Chooser>
-      ) : (
-        <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => task.promoteChat()}>Add a team</Button>
-      )}
+      {/* Product decision: Add a team hands the chat straight to an Auto team, no menu. */}
+      <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => task.promoteChat()}>
+        <Icon name="plus" size={10} />Add a team
+      </Button>
     </>
   );
 }

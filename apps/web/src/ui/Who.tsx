@@ -67,13 +67,14 @@ export function RoleChip({ symbol, name, model, menu = true }: {
     <span class="chip role-chip" data-who-chip="role">
       <RoleTile symbol={symbol} size={22} />
       <span class="chip-title">{name}</span>
-      {model ? <ModelLabel model={model} /> : null}
+      {/* Product decision: a role chip names the model alone, without the provider dot. */}
+      {model ? <span class="model-label">{modelTitle(model.model)}</span> : null}
       {menu ? caret : null}
     </span>
   );
 }
 
-// A provider dot and the model's name, for a role chip or a role row.
+// A provider dot and the model's name, for a role row.
 export function ModelLabel({ model }: { model: ModelIdentity }) {
   return <span class="model-label"><ProviderMark provider={model.provider} size={6} />{modelTitle(model.model)}</span>;
 }
