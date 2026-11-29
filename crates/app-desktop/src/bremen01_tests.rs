@@ -115,6 +115,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     assert!(reopened
         .store
         .purge_expired_tasks_while(&clients, || true)?
+        .errors
         .is_empty());
     assert!(reopened.store.task(id).is_err());
     assert!(!chat_directory.exists());
@@ -1044,6 +1045,37 @@ fn archive_and_trash_succeed_when_the_worktree_cannot_be_removed() -> Result<()>
     host.dispatch(Request::TrashTask { task_id: task.id })?;
     assert_eq!(host.store.trashed_tasks(None, 50)?.len(), 1);
     assert!(task.workspace.join(".git").exists());
+    Ok(())
+}
+
+#[test]
+fn maintenance_tells_the_page_only_when_a_pass_changed_something() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    // Run each pass here instead of on the worker's schedule.
+    host.maintenance.take();
+    let directory = p.root.path();
+    let mut retirements = crate::storage::Retirements::default();
+    let mut error = None;
+    let mut pass = || crate::storage::run_pass(directory, &mut retirements, &mut error, &|| true);
+    // An idle pass leaves Storage as the page last read it.
+    assert!(!pass());
+    // Removing a task the page may show in Trash as being removed.
+    host.store.trash_task(p.task.id)?;
+    host.store.expire_trashed(Some(p.task.id))?;
+    assert!(pass());
+    assert!(host.store.trashed_tasks(None, 50)?.is_empty());
+    assert!(!pass());
+    // A new problem is reported once, and its end once.
+    let attachments = directory.join("attachments");
+    if attachments.exists() {
+        fs::remove_dir_all(&attachments)?;
+    }
+    fs::write(&attachments, "")?;
+    assert!(pass());
+    assert!(!pass());
+    fs::remove_file(&attachments)?;
+    assert!(pass());
+    assert!(!pass());
     Ok(())
 }
 

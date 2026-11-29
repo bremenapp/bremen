@@ -213,6 +213,7 @@ fn changed_account_profile_cannot_redirect_cleanup_and_legacy_requires_ownership
         assert!(p
             .store
             .purge_expired_tasks_while(&[current], || true)?
+            .errors
             .is_empty());
         let request: Value = serde_json::from_str(
             fs::read_to_string(p.root.path().join("delete-requests"))?
@@ -243,7 +244,7 @@ fn legacy_cleanup_survives_removed_workspaces_and_inherited_originators() -> Res
         if removed_workspace {
             fs::remove_dir_all(&p.task.workspace)?;
         }
-        let errors = p.store.purge_expired_tasks_while(&clients, || true)?;
+        let errors = p.store.purge_expired_tasks_while(&clients, || true)?.errors;
         assert!(errors.is_empty(), "{errors:?}");
         assert!(p.store.trashed_tasks(None, 50)?.is_empty());
     }
@@ -303,7 +304,10 @@ fn cleanup_refuses_active_wrong_workspace_unrecorded_ids_and_shared_conversation
         let clients = [client(&p)];
         expire(&mut p)?;
         assert_eq!(
-            p.store.purge_expired_tasks_while(&clients, || true)?.len(),
+            p.store
+                .purge_expired_tasks_while(&clients, || true)?
+                .errors
+                .len(),
             1,
             "{problem}"
         );
@@ -479,7 +483,8 @@ fn installed_cli_purges_recorded_conversations_without_model_turns() -> Result<(
             fs::rename(&database, &offline)?;
             let errors = p
                 .store
-                .purge_expired_tasks_while(std::slice::from_ref(&current), || true)?;
+                .purge_expired_tasks_while(std::slice::from_ref(&current), || true)?
+                .errors;
             assert_eq!(errors.len(), 1);
             assert!(
                 p.store
@@ -495,7 +500,10 @@ fn installed_cli_purges_recorded_conversations_without_model_turns() -> Result<(
             );
             fs::rename(&offline, &database)?;
         }
-        let errors = p.store.purge_expired_tasks_while(&[current], || true)?;
+        let errors = p
+            .store
+            .purge_expired_tasks_while(&[current], || true)?
+            .errors;
         assert!(errors.is_empty(), "{scenario}: {errors:?}");
         assert!(p.store.trashed_tasks(None, 50)?.is_empty());
         // Read-only evidence that the original database, rather than a default

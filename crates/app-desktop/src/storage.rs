@@ -8,7 +8,7 @@ use anyhow::Result;
 use app_core::Store;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -48,24 +48,15 @@ impl Maintenance {
                         .expect("Storage worker state must not be poisoned")
                 };
                 let mut retirements = Retirements::default();
+                let mut error = None;
                 while running() {
-                    let result = (|| -> Result<Vec<String>> {
-                        let mut store = Store::open(&directory.join("tasks.sqlite"))?;
-                        let clients = crate::host::cleanup_clients(&directory)?;
-                        let errors = store.purge_expired_tasks_while(&clients, running)?;
-                        retirements.retry(&mut store, running);
-                        Ok(errors)
-                    })();
-                    let error = match result {
-                        Ok(errors) => (!errors.is_empty()).then(|| errors.join("\n")),
-                        Err(e) => Some(format!("Storage cleanup: {e:#}")),
-                    };
-                    shared
-                        .lock()
-                        .expect("Storage worker state must not be poisoned")
-                        .error = error;
-                    // Every pass, as the page refreshes Trash rows still being removed then.
-                    changed();
+                    if run_pass(&directory, &mut retirements, &mut error, &running) {
+                        shared
+                            .lock()
+                            .expect("Storage worker state must not be poisoned")
+                            .error = error.clone();
+                        changed();
+                    }
                     // The loop condition reads the stop flag after the wait.
                     let _ = signal
                         .1
@@ -119,6 +110,34 @@ impl Drop for Maintenance {
             let _ = worker.join();
         }
     }
+}
+
+/// Run one cleanup pass and replace `error` with what it could not do.
+/// Returns whether the page must read storage again: the error changed, or the
+/// pass removed tasks the page may still show in Trash as being removed.
+pub(super) fn run_pass(
+    directory: &Path,
+    retirements: &mut Retirements,
+    error: &mut Option<String>,
+    running: &dyn Fn() -> bool,
+) -> bool {
+    let result = (|| -> Result<app_core::trash::Purge> {
+        let mut store = Store::open(&directory.join("tasks.sqlite"))?;
+        let clients = crate::host::cleanup_clients(directory)?;
+        let purge = store.purge_expired_tasks_while(&clients, running)?;
+        retirements.retry(&mut store, running);
+        Ok(purge)
+    })();
+    let (next, purged) = match result {
+        Ok(purge) => (
+            (!purge.errors.is_empty()).then(|| purge.errors.join("\n")),
+            purge.purged,
+        ),
+        Err(e) => (Some(format!("Storage cleanup: {e:#}")), false),
+    };
+    let changed = purged || *error != next;
+    *error = next;
+    changed
 }
 
 /// Archived checkouts this launch already tried. A kept checkout holds work
