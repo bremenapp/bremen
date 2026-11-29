@@ -605,6 +605,7 @@ for line in sys.stdin:
             plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,p['input'])
             crew_fixture.leave_process(root,plan)
             crew_fixture.outside_edit(plan)
+            crew_fixture.hold(root,plan)
             if plan.get('rate_event'):
                 notify('account/rateLimits/updated', {'rateLimits':plan['rate_event']})
             elif plan.get('command'):

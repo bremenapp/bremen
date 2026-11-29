@@ -1113,18 +1113,14 @@ impl CodexAttempt {
         Ok(self.poll_event(store, wait, false)?.0)
     }
 
-    /// Wait until the CLI writes, `wake` becomes readable, or `timeout` passes.
-    /// An event already read, such as one a metadata reply carried, ends the
-    /// wait at once.
-    pub(crate) fn wait_output(
-        &self,
-        wake: std::os::fd::BorrowedFd<'_>,
-        timeout: Duration,
-    ) -> Result<()> {
-        if !self.events.is_empty() {
-            return Ok(());
+    /// Add the CLI's pipes to `wait`. An event already read, such as one a
+    /// metadata reply carried, ends the wait at once.
+    pub(crate) fn watch_output<'a>(&'a self, wait: &mut crate::provider_io::OutputWait<'a>) {
+        if self.events.is_empty() {
+            self.wire.watch_output(wait);
+        } else {
+            wait.ready();
         }
-        self.wire.wait_output(wake, timeout)
     }
 
     /// `idle` means the open transport reached a complete-frame boundary with

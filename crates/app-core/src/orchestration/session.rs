@@ -38,8 +38,8 @@ impl Session {
             && !self.waiting_for_message_boundary
             && !self.handoff_requested
     }
-    pub fn wait_output(&self, wake: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> Result<()> {
-        self.run.wait_output(wake, timeout)
+    pub(crate) fn watch_output<'a>(&'a self, wait: &mut crate::provider_io::OutputWait<'a>) {
+        self.run.watch_output(wait);
     }
     pub fn take_role_call(&mut self, store: &mut Store) -> Result<Option<crate::role_tools::Call>> {
         if !self.role_calls_ready {

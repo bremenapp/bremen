@@ -1990,6 +1990,132 @@ fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
     Ok(())
 }
 
+/// While several roles' turns are quiet, the worker sleeps between checks as
+/// it does for one. A message, a Stop and the output of any one role still
+/// reach it at once: the first role's output while three are quiet, a Stop
+/// while two are, and the last role's output alone.
+#[test]
+fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()> {
+    use std::time::{Duration, Instant};
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        // Outside the fixtures' folder, whose changes the worker hears about.
+        let gates = tempfile::tempdir()?;
+        let gate = |name: &str| gates.path().join(name);
+        let calls = [
+            call(&p, "implementation", "read_only"),
+            call(&p, "implementation", "read_only"),
+            call(&p, "verification", "read_only"),
+        ];
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{"calls":calls,"text":"Roles are on it"},
+                    {"text":"Noted the prices"},
+                    {"text":"Reports read"}],
+                "implementation":[{"hold":gate("first"),"text":"First findings"},
+                    {"sleep":true,"text":"unreachable"}],
+                "verification":[{"hold":gate("last"),"text":"Last findings"}]
+            }),
+        )?;
+        let peer = p.root.path().join(which.name());
+        let (first_gate, last_gate) = (gate("first"), gate("last"));
+        let (db, task_id) = (p.db.clone(), p.task.id);
+        let user = std::thread::spawn(move || -> Result<[Duration; 4]> {
+            let mut store = app_core::Store::open(&db)?;
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let until = |what: &str, done: &mut dyn FnMut() -> Result<bool>| -> Result<()> {
+                while !done()? {
+                    ensure!(Instant::now() < deadline, "{what}");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(())
+            };
+            // The roles wait and the Lead's turns have ended.
+            let lead_waits = |store: &mut app_core::Store, turns: usize| -> Result<bool> {
+                let leads: Vec<_> = (store.report(task_id)?.attempts.into_iter())
+                    .filter(|a| a.attempt.parent_attempt.is_none())
+                    .collect();
+                Ok(store.running_roles(task_id)?.len() == 3
+                    && leads.len() == turns
+                    && leads.iter().all(|a| a.attempt.ended_ms.is_some()))
+            };
+            until("The roles did not start waiting", &mut || {
+                Ok(first_gate.with_extension("held").exists()
+                    && peer.join("sleeping").exists()
+                    && last_gate.with_extension("held").exists()
+                    && lead_waits(&mut store, 1)?)
+            })?;
+            let mut roles: Vec<_> = store
+                .running_roles(task_id)?
+                .iter()
+                .map(|r| r.attempt_id)
+                .collect();
+            roles.sort_unstable();
+            let [held_first, sleeping, held_last] = roles[..] else {
+                unreachable!()
+            };
+            ensure!(store.attempt(held_last)?.assignment.role == "verification");
+            // Past the first sleep, so the message lands while the worker sleeps.
+            std::thread::sleep(Duration::from_millis(1300));
+            let sent = Instant::now();
+            ensure!(store.send_message(task_id, "quiet-roles", "Also mention the prices")?);
+            until("The message was not read", &mut || {
+                Ok(store.pending_messages(task_id)? == 0)
+            })?;
+            let read = sent.elapsed();
+            // Each later change lands early in a full second's sleep, after
+            // the timeline flush that ends the sleep before it, so a sleep the
+            // change does not end shows.
+            until("The Lead did not end its turn", &mut || {
+                lead_waits(&mut store, 2)
+            })?;
+            let mut timed =
+                |what: &str, id: i64, act: &mut dyn FnMut(&mut app_core::Store) -> Result<()>| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let at = Instant::now();
+                    act(&mut store)?;
+                    until(what, &mut || Ok(store.attempt(id)?.ended_ms.is_some()))?;
+                    Ok::<_, anyhow::Error>(at.elapsed())
+                };
+            let first = timed(
+                "The first role's output was not read",
+                held_first,
+                &mut |_| Ok(fs::write(&first_gate, "")?),
+            )?;
+            let stopped = timed("Stop did not reach the role", sleeping, &mut |store| {
+                store.stop_role(task_id, sleeping)
+            })?;
+            let last = timed(
+                "The last role's output was not read",
+                held_last,
+                &mut |_| Ok(fs::write(&last_gate, "")?),
+            )?;
+            Ok([read, first, stopped, last])
+        });
+        let status = models.advance(&mut p, &mut Host::new());
+        let [read, first, stopped, last] = user.join().unwrap()?;
+        status?;
+        eprintln!(
+            "{which:?}: message read in {read:?}, first output in {first:?}, \
+             role stopped in {stopped:?}, last output in {last:?}"
+        );
+        // The worker sleeps a second at most; a change or any output ends it.
+        assert!(read < Duration::from_millis(300), "{which:?}: {read:?}");
+        for latency in [first, stopped, last] {
+            assert!(
+                latency < Duration::from_millis(400),
+                "{which:?}: {latency:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn stopping_claude_before_input_needs_no_recovery_or_error() -> Result<()> {
     use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};

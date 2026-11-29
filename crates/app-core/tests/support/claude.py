@@ -277,6 +277,7 @@ for line in sys.stdin:
    plan=crew_plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,m['message']['content'])
    crew_fixture.leave_process(root,plan)
    crew_fixture.outside_edit(plan)
+   crew_fixture.hold(root,plan)
    time.sleep(plan.get('delay',0))
    if plan.get('interim'):
     # A streamed line first, so the host sees the turn running before any call.
