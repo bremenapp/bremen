@@ -1226,11 +1226,16 @@ impl ClaudeAttempt {
     }
 
     /// Wait until the CLI writes, `wake` becomes readable, or `timeout` passes.
+    /// An event already read, such as one a metadata reply carried, ends the
+    /// wait at once.
     pub(crate) fn wait_output(
         &self,
         wake: std::os::fd::BorrowedFd<'_>,
         timeout: Duration,
     ) -> Result<()> {
+        if !self.events.is_empty() {
+            return Ok(());
+        }
         self.wire.wait_output(wake, timeout)
     }
 

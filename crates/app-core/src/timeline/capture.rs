@@ -16,6 +16,8 @@ use std::time::Instant;
 /// the execution pump flushes every pending chunk together, in arrival order,
 /// on time, size and boundaries.
 const PENDING_STREAMS: usize = 16;
+/// How long `flush_timeline_due` holds streamed text before it commits.
+const FLUSH_EVERY: Duration = Duration::from_millis(200);
 pub(crate) struct Capture {
     pending: Vec<(i64, String, TimelineEntry)>,
     pub(super) since: Instant,
@@ -109,10 +111,16 @@ impl Store {
         Ok(())
     }
     pub(crate) fn flush_timeline_due(&mut self) -> Result<()> {
-        if self.capture.since.elapsed() >= Duration::from_millis(200) {
+        if self.capture.since.elapsed() >= FLUSH_EVERY {
             self.flush_timeline()?;
         }
         Ok(())
+    }
+    /// How long until held entries fall due for `flush_timeline_due`; None
+    /// when nothing is held.
+    pub(crate) fn timeline_due_in(&self) -> Option<Duration> {
+        (!self.capture.pending.is_empty())
+            .then(|| FLUSH_EVERY.saturating_sub(self.capture.since.elapsed()))
     }
     pub(crate) fn flush_timeline(&mut self) -> Result<()> {
         if !self.capture.pending.is_empty() {
