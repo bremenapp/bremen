@@ -2597,6 +2597,8 @@ impl Store {
             &value.directory,
         )?)?;
         if let Some(worktree) = &mut worktree {
+            // Git removed this folder; a restore makes a new one.
+            crate::folder_access::forget(&worktree.git_directory);
             worktree.retired_commit = tip;
         }
         value.worktree = worktree;

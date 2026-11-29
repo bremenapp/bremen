@@ -993,6 +993,18 @@ fn try_again(p: &mut Project, id: i64) -> String {
 }
 
 #[test]
+fn a_purge_forgets_the_checkout_git_folder_access() {
+    let mut p = Project::new();
+    let start = start(&p, "");
+    let task = create(&mut p, &start, &control()).unwrap();
+    let git_directory = p.worktree(task.id).git_directory;
+    // A managed Git call probed the Git folder the checkout's `.git` names.
+    assert!(crate::folder_access::seen(&git_directory));
+    assert_eq!(purge(&mut p, task.id), Vec::<String>::new());
+    assert!(!crate::folder_access::seen(&git_directory));
+}
+
+#[test]
 fn a_task_whose_worktree_add_failed_is_purged_from_trash() {
     let mut p = Project::new();
     let id = failed_add(&mut p);
