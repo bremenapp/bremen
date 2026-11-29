@@ -1082,6 +1082,38 @@ fn lead_reads_a_message_sent_at(
     Ok(())
 }
 
+/// A Lead whose ended turn cannot be settled goes through the same stop as
+/// any failed run, so a stop is recorded after settling.
+#[test]
+fn a_lead_that_cannot_settle_records_its_stop() -> Result<()> {
+    let which = Provider::Claude;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    start(
+        &mut p,
+        request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+        &[],
+    )?;
+    script(&p, which, json!({"orchestrator":[{"text":"Done"}]}))?;
+    p.mode(which, "missing-cancel-receipt")?;
+    let mut host = Host::new();
+    let status = models.advance(&mut p, &mut host)?;
+    ensure!(matches!(status, flow::Status::Paused(..)), "{status:?}");
+    let settling = host
+        .activity
+        .iter()
+        .position(|a| a.starts_with("settling:"))
+        .context("the Lead never settled")?;
+    ensure!(
+        host.activity[settling..]
+            .iter()
+            .any(|a| a.starts_with("stopped:")),
+        "{:?}",
+        host.activity
+    );
+    Ok(())
+}
+
 /// A Lead that fails leaves a process in the folder, so its stop is confirmed
 /// after the failed run freed the task, and that stop saves a newer
 /// checkpoint. The next run starts the Lead instead of refusing it.
