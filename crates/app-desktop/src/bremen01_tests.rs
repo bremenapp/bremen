@@ -1048,6 +1048,68 @@ fn archive_and_trash_succeed_when_the_worktree_cannot_be_removed() -> Result<()>
 }
 
 #[test]
+fn maintenance_removes_an_archived_worktree_that_archive_could_not() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    // Run each pass here instead of on the worker's schedule.
+    host.maintenance.take();
+    init_creation_project(&p)?;
+    let task = host
+        .store
+        .create_git_task("Remove it later", &p.workspace)?;
+    let owner = host
+        .store
+        .git_workspace(task.id)?
+        .unwrap()
+        .worktree
+        .unwrap()
+        .git_directory
+        .join("app-owner");
+    let record = fs::read(&owner)?;
+    fs::remove_file(&owner)?;
+    host.dispatch(Request::ArchiveTask {
+        task_id: task.id,
+        archived: true,
+    })?;
+    assert!(task.workspace.exists());
+    let mut retirements = crate::storage::Retirements::default();
+    retirements.retry(&mut host.store, || true);
+    assert!(task.workspace.exists());
+    // The failure was passing: the next pass removes the checkout.
+    fs::write(&owner, record)?;
+    retirements.retry(&mut host.store, || true);
+    assert!(!task.workspace.exists());
+    assert!(host.store.git_workspace(task.id)?.unwrap().retired);
+    assert!(host.store.archived_git_checkouts()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn maintenance_keeps_an_archived_worktree_with_changes() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    host.maintenance.take();
+    init_creation_project(&p)?;
+    let task = host
+        .store
+        .create_git_task("Keep the changes", &p.workspace)?;
+    fs::write(task.workspace.join("notes.txt"), "unsaved work\n")?;
+    host.dispatch(Request::ArchiveTask {
+        task_id: task.id,
+        archived: true,
+    })?;
+    let mut retirements = crate::storage::Retirements::default();
+    for _ in 0..2 {
+        retirements.retry(&mut host.store, || true);
+    }
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("notes.txt"))?,
+        "unsaved work\n"
+    );
+    assert!(!host.store.git_workspace(task.id)?.unwrap().retired);
+    assert_eq!(host.store.archived_git_checkouts()?, vec![task.id]);
+    Ok(())
+}
+
+#[test]
 fn worktree_retry_api_preserves_partial_files_and_keeps_the_task_id() -> Result<()> {
     let (p, mut host) = fixture()?;
     init_creation_project(&p)?;

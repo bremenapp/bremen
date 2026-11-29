@@ -672,7 +672,10 @@ impl AppHost {
         runtime.attach_metadata_store(&mut store);
         // Stop CLI groups a crash or forced quit left running.
         if let Err(error) = runtime.stop_left_running() {
-            eprintln!("Could not stop CLI processes left by the previous run: {error:#}");
+            app_core::diagnostic!(
+                "host",
+                "could not stop CLI processes left by the previous run: {error:#}"
+            );
         }
         let changes = store.observe_changes(crate::bridge::store_changed);
         let maintenance = Some(crate::storage::Maintenance::start(
@@ -709,7 +712,7 @@ impl AppHost {
                 &host.directory,
                 &host.settings.runtime.clients,
             ) {
-                eprintln!("Could not clean up legacy CLI data: {error:#}");
+                app_core::diagnostic!("host", "could not clean up legacy CLI data: {error:#}");
             }
         }
         host.fill_recommended_roles()?;
@@ -1711,10 +1714,15 @@ impl AppHost {
 
     /// Remove a task's clean worktree after the task was archived or trashed.
     /// That request has already succeeded, so a worktree that cannot be
-    /// removed stays in place and does not turn it into a failure.
+    /// removed stays in place, goes to the diagnostics log and does not turn
+    /// it into a failure. Maintenance tries again later: purge for Trash,
+    /// `storage::Retirements` for Archive.
     fn retire_worktree(&mut self, task_id: i64) {
         if let Err(error) = self.store.retire_git_workspace(task_id) {
-            eprintln!("Could not remove the worktree of task {task_id}: {error:#}");
+            app_core::diagnostic!(
+                "git",
+                "task {task_id}: could not remove the worktree: {error:#}"
+            );
         }
     }
 
