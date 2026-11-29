@@ -631,6 +631,8 @@
 .card-tertiary { margin-left: auto; flex: none; height: 28px; padding: 0 6px; font-size: 14px; color: var(--quiet); }
 .decision-card .sheet-block { margin: 10px 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .decision-card .usage-tile { margin-right: -2px; }
+/* An approval with several allowing choices wraps its row rather than overflow. */
+.approval .card-actions { flex-wrap: wrap; row-gap: 8px; }
 .card-quiet { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .card-quiet .card-tertiary { margin-left: 0; }
 .card-actions .own-answer { flex: 1; min-width: 0; min-height: 28px; padding: 0 10px; border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--rule); }
