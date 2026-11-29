@@ -3,7 +3,7 @@
 //! continues or ends. The Lead wakes once no role is running, with every
 //! finished report in its input as data. An execution whose step fails ends
 //! alone, with its cleanup confirmed; the failure is reported once nothing runs.
-//! The worker checks every `POLL`, except that it sleeps while the only
+//! The worker checks every `POLL`, except that it sleeps while every running
 //! execution's turn is quiet.
 use super::workflow::{
     failed, pause_for_user, role_request, Live, Polled, RunResult, Runner, POLL,
@@ -11,6 +11,7 @@ use super::workflow::{
 use super::{observe, storage, Action, Activity, Host, Status, Workflow};
 use crate::changes::{ChangeKind, ChangeSubscription};
 use crate::kqueue::Kqueue;
+use crate::provider_io::OutputWait;
 use crate::providers::Terminal;
 use crate::{store, ModelCapabilities, Purpose, Store, TaskState};
 use anyhow::{ensure, Context, Result};
@@ -20,10 +21,11 @@ use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Product decision: while the only execution's turn is quiet, including while
-/// it waits for the user's approval, checks that fall due by time alone, such
-/// as a Claude usage refresh or a retry after an overload, run at most this
-/// late. Answers, stops, messages and CLI output wake the worker at once.
+/// Product decision: while every running execution's turn is quiet, including
+/// while one waits for the user's approval, checks that fall due by time alone,
+/// such as a Claude usage refresh or a retry after an overload, run at most
+/// this late. Answers, stops, messages and any CLI's output wake the worker at
+/// once.
 const PARKED: Duration = Duration::from_secs(1);
 
 /// A work call waiting for the running writer to finish.
@@ -50,8 +52,8 @@ pub(super) struct Pool<'a, H> {
     /// A step of the pool's own bookkeeping failed while executions ran. No
     /// queued call starts after that: its save would fail the same way.
     stalled: bool,
-    /// Without it the worker checks every `POLL`, as it does while more than
-    /// one execution runs.
+    /// Without it the worker checks every `POLL`, as it does while any
+    /// execution's turn is under way.
     wake: Option<Wake>,
 }
 
@@ -406,24 +408,34 @@ impl<'a, H: Host> Pool<'a, H> {
             .map(|live| super::ActiveStep::Model(live.id()));
     }
 
-    /// While the only execution's turn is quiet, sleep until the CLI writes,
-    /// a change can concern the task, or `PARKED` passes.
+    /// While every execution's turn is quiet, sleep until any CLI writes, a
+    /// change can concern the task, or `PARKED` passes.
     /// Returns whether it slept, so the poll that follows need not wait.
     fn park(&self, store: &mut Store) -> bool {
-        let (Some(wake), (Some(live), []) | (None, [live])) =
-            (&self.wake, (&self.top, self.roles.as_slice()))
-        else {
+        let Some(wake) = &self.wake else {
             return false;
         };
-        if live.stopping || !live.session.quiet() || store.flush_timeline_due().is_err() {
+        let lives = || self.top.iter().chain(&self.roles);
+        // An approval held back behind another execution's is shown by the
+        // next poll once that one is answered, so it must not wait out a sleep.
+        if lives().any(|live| {
+            live.stopping
+                || !live.session.quiet()
+                || (self.approval.is_none() && live.session.awaiting_approval())
+        }) || store.flush_timeline_due().is_err()
+        {
             return false;
+        }
+        let mut output = OutputWait::new(wake.queue.as_fd());
+        for live in lives() {
+            live.session.watch_output(&mut output);
         }
         // Text held for the next flush wakes the sleep when it falls due, so
         // streamed text keeps its batching and is not held for `PARKED`.
         let timeout = store
             .timeline_due_in()
             .map_or(PARKED, |due| due.min(PARKED));
-        let slept = live.session.wait_output(wake.queue.as_fd(), timeout);
+        let slept = output.wait(timeout);
         // Take the trigger after the sleep and before the checks, so the next
         // sleep ends only on a change those checks have not seen.
         let _ = wake.queue.wait(Some(Duration::ZERO));

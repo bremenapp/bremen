@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 def own_attempt(db):
@@ -39,6 +40,17 @@ def outside_edit(plan):
     so nothing tells the host which execution, if any, made the change."""
     edit = plan.get('outside_edit')
     if edit: Path(edit['path']).write_text(edit['content'])
+
+
+def hold(base, plan):
+    """Keeps the turn quiet, writing nothing, until the test creates the file
+    the row names. The same path with a `.held` suffix tells the test the
+    hold began."""
+    gate = plan.get('hold')
+    if not gate: return
+    gate = base / gate
+    gate.with_suffix('.held').touch()
+    while not gate.exists(): time.sleep(.001)
 
 
 def leave_process(base, plan):

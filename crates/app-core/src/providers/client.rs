@@ -887,13 +887,12 @@ impl NativeSession {
     pub fn running(&self) -> bool {
         self.ledger().turn_status == Some(TurnStatus::Running)
     }
-    /// Wait until the CLI writes, `wake` becomes readable, or `timeout`
-    /// passes, or return at once when an event is already read. The next
-    /// `poll` reads what arrived.
-    pub fn wait_output(&self, wake: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> Result<()> {
+    /// Add the CLI's pipes to `wait`, or end it at once when an event is
+    /// already read. The next `poll` reads what arrived.
+    pub(crate) fn watch_output<'a>(&'a self, wait: &mut crate::provider_io::OutputWait<'a>) {
         match self {
-            Self::Codex(s, _) => s.wait_output(wake, timeout),
-            Self::Claude(s, _) => s.wait_output(wake, timeout),
+            Self::Codex(s, _) => s.watch_output(wait),
+            Self::Claude(s, _) => s.watch_output(wait),
         }
     }
     pub fn pending_approval_count(&self) -> usize {

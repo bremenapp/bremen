@@ -3,7 +3,8 @@ use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::marker::PhantomData;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
@@ -119,6 +120,60 @@ fn masked_runs(word: &str) -> String {
 fn frame_failure(message: &'static str, bytes: usize) -> anyhow::Error {
     crate::diagnostic!("protocol", "{message} ({bytes} bytes)");
     anyhow!(message)
+}
+
+/// One wait over a wake descriptor and the pipes of every provider added
+/// with `watch_output`, so one thread sleeps until any of them is readable.
+/// It borrows every descriptor it watches until the wait ends.
+pub(crate) struct OutputWait<'a> {
+    fds: Vec<libc::pollfd>,
+    ready: bool,
+    watched: PhantomData<BorrowedFd<'a>>,
+}
+impl<'a> OutputWait<'a> {
+    pub(crate) fn new(wake: BorrowedFd<'a>) -> Self {
+        let mut wait = Self {
+            fds: Vec::new(),
+            ready: false,
+            watched: PhantomData,
+        };
+        wait.watch(wake);
+        wait
+    }
+    fn watch(&mut self, fd: BorrowedFd<'a>) {
+        self.fds.push(libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+    }
+    /// Output already in hand: `wait` returns at once.
+    pub(crate) fn ready(&mut self) {
+        self.ready = true;
+    }
+    /// Wait until a watched descriptor becomes readable or closes, or
+    /// `timeout` passes.
+    pub(crate) fn wait(mut self, timeout: Duration) -> Result<()> {
+        if self.ready {
+            return Ok(());
+        }
+        // SAFETY: the poll descriptor buffer is live and writable for the
+        // reported element count, and poll does not retain it.
+        let ready = unsafe {
+            libc::poll(
+                self.fds.as_mut_ptr(),
+                self.fds.len() as libc::nfds_t,
+                timeout.as_millis().min(i32::MAX as u128) as i32,
+            )
+        };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error).context("cannot wait for provider pipes");
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct JsonLines {
@@ -412,38 +467,18 @@ impl JsonLines {
         }
     }
 
-    /// Wait until the provider writes or closes its output, `wake` becomes
-    /// readable, or `timeout` passes. Reads nothing; the next `next` does.
-    pub(crate) fn wait_output(&self, wake: BorrowedFd<'_>, timeout: Duration) -> Result<()> {
-        if !self.frames.is_empty() || self.stdout.is_none() {
-            return Ok(());
-        }
-        let watch = |fd: RawFd| libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let mut fds = [
-            watch(self.stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
-            watch(self.stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd)),
-            watch(wake.as_raw_fd()),
-        ];
-        // SAFETY: the poll descriptor buffer is live and writable for the
-        // reported element count, and poll does not retain it.
-        let ready = unsafe {
-            libc::poll(
-                fds.as_mut_ptr(),
-                fds.len() as libc::nfds_t,
-                timeout.as_millis().min(i32::MAX as u128) as i32,
-            )
-        };
-        if ready < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error).context("cannot wait for provider pipes");
+    /// Add this provider's pipes to `wait`, or end it at once when output is
+    /// already read or the output closed. Reads nothing; the next `next` does.
+    pub(crate) fn watch_output<'a>(&'a self, wait: &mut OutputWait<'a>) {
+        match &self.stdout {
+            Some(stdout) if self.frames.is_empty() => {
+                wait.watch(stdout.as_fd());
+                if let Some(stderr) = &self.stderr {
+                    wait.watch(stderr.as_fd());
+                }
             }
+            _ => wait.ready(),
         }
-        Ok(())
     }
 
     pub fn has_partial_frame(&self) -> bool {
