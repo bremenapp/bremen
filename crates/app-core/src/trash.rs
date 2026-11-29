@@ -165,7 +165,10 @@ impl Store {
         clients: &[crate::providers::Client],
         keep_running: impl Fn() -> bool,
     ) -> Result<Vec<String>> {
-        self.purge_abandoned_attachments()?;
+        let mut errors = Vec::new();
+        if let Err(e) = self.purge_abandoned_attachments(&mut errors) {
+            errors.push(format!("Attachment cleanup: {e:#}"));
+        }
         let ids = {
             let mut q = self.db.prepare("SELECT task_id FROM task_trash WHERE expires_ms<=?1 ORDER BY last_cleanup_ms,task_id LIMIT 50")?;
             let ids = q
@@ -173,7 +176,6 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             ids
         };
-        let mut errors = Vec::new();
         for id in ids {
             if !keep_running() {
                 return Ok(errors);
