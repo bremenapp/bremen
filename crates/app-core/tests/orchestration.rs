@@ -12,8 +12,7 @@ use anyhow::{ensure, Context, Result};
 use app_core::providers::NativeApproval;
 use app_core::{
     codex, orchestration as flow, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt,
-    CommandPermission, CommandRequest, CommandRun, CommandStop, Effort, ModelPolicy, Policy,
-    QuotaLimit, StopEvidence, TaskState,
+    Effort, ModelPolicy, Policy, QuotaLimit, StopEvidence, TaskState,
 };
 use serde_json::json;
 use std::fs;
@@ -65,22 +64,6 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
                 }
                 _ => codex::ApprovalDecision::Decline,
             }))
-        }
-        fn command_permission(
-            &mut self,
-            request: &CommandRequest,
-        ) -> Result<Option<CommandPermission>> {
-            let output = Command::new("/usr/bin/python3").args(["-B", "-c",
-                "import ast,pathlib,sys; assert ast.dump(ast.parse(pathlib.Path(sys.argv[1]).read_text())) == ast.dump(ast.parse(sys.argv[2]))"])
-                .arg(self.workspace.join("api.py")).arg(GOOD).output()?;
-            ensure!(
-                output.status.success(),
-                "generated API exceeded the fixture's allowed syntax"
-            );
-            Host::new().command_permission(request)
-        }
-        fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
-            Host::new().command_stop(command)
         }
         fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
             Ok(Instant::now() >= self.deadline)
@@ -688,15 +671,6 @@ fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Re
         }
         fn activity(&mut self, activity: flow::Activity<'_>) {
             self.host.activity(activity);
-        }
-        fn command_permission(
-            &mut self,
-            request: &CommandRequest,
-        ) -> Result<Option<CommandPermission>> {
-            self.host.command_permission(request)
-        }
-        fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
-            self.host.command_stop(command)
         }
         fn agent_stop(
             &mut self,
@@ -1369,15 +1343,6 @@ impl flow::Host for Sheet {
     fn activity(&mut self, activity: flow::Activity<'_>) {
         self.host.activity(activity);
     }
-    fn command_permission(
-        &mut self,
-        request: &CommandRequest,
-    ) -> Result<Option<CommandPermission>> {
-        self.host.command_permission(request)
-    }
-    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
-        self.host.command_stop(command)
-    }
     fn agent_stop(
         &mut self,
         attempt: &Attempt,
@@ -1804,7 +1769,6 @@ fn missing_tool_protocol_keeps_connection_and_worker_capabilities() -> Result<()
 #[test]
 fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
     struct Cancel {
-        host: Host,
         child: Option<i64>,
     }
     impl flow::Host for Cancel {
@@ -1819,12 +1783,6 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
         fn cancelled(&mut self, _active: flow::Active) -> Result<bool> {
             Ok(self.child.is_some())
         }
-        fn command_permission(&mut self, r: &CommandRequest) -> Result<Option<CommandPermission>> {
-            self.host.command_permission(r)
-        }
-        fn command_stop(&mut self, r: &CommandRun) -> Result<CommandStop> {
-            self.host.command_stop(r)
-        }
     }
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
@@ -1836,13 +1794,7 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
             which,
             json!({"orchestrator":[{"calls":[call(&p,"implementation","work")],"text":"stale final"}],"implementation":[{"text":"interrupted report"}]}),
         )?;
-        let status = models.advance(
-            &mut p,
-            &mut Cancel {
-                host: Host::new(),
-                child: None,
-            },
-        )?;
+        let status = models.advance(&mut p, &mut Cancel { child: None })?;
         assert_eq!(status, flow::Status::Interrupted, "{which:?}: {status:?}");
         assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
             .attempt
@@ -3129,7 +3081,6 @@ fn claude_task_lead_init_mismatch_stops_the_execution_as_failed() -> Result<()> 
         let state = app_core::claude::ClaudeAttempt::saved(&p.store, attempt.id)?.unwrap();
         assert!(state.protocol_failed);
         assert_eq!(state.resumed, resumed);
-        assert_eq!(host.calls, 0);
         assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
         assert!(!p.workspace.join("result.txt").exists());
     }

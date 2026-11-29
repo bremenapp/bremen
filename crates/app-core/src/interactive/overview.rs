@@ -151,10 +151,7 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
         line.text
     };
     let (kind, reason, detail) = if let Some(prompt) = &live.pending {
-        let cleanup = matches!(
-            prompt.kind,
-            "command_cleanup" | "agent_cleanup" | "recovery_cleanup"
-        );
+        let cleanup = matches!(prompt.kind, "agent_cleanup" | "recovery_cleanup");
         (
             K::ResponseNeeded,
             Some(if cleanup {

@@ -401,7 +401,6 @@ fn recover_owner(
     };
     let host = InteractiveHost {
         shared: shared.clone(),
-        policy_revision: String::new(),
         input_request: None,
     };
     let mut detail = cleanup::survivors(&found);

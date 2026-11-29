@@ -16,10 +16,9 @@ use crate::store;
 use crate::store::{Store, WorkflowBoundary};
 use crate::Purpose;
 use crate::{
-    AgentStop, AgentToolRun, Assignment, Attempt, Billing, CommandPermission, CommandRequest,
-    CommandRun, CommandStop, CrewBinding, CrewRef, CrewRevision, Effort, ExecutionPreferences,
-    ExecutionSelection, ModelCapabilities, ModelId, Outcome, Policy, PromptInput,
-    PullRequestObservation, Speed, StopEvidence, StopScope, TaskState,
+    AgentStop, AgentToolRun, Assignment, Attempt, Billing, CrewBinding, CrewRef, CrewRevision,
+    Effort, ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId, Outcome, Policy,
+    PromptInput, PullRequestObservation, Speed, StopEvidence, StopScope, TaskState,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -286,8 +285,8 @@ pub(super) const QUEUED_INPUT: &str =
     "Not run: the user added to the request. End this turn now; their message comes next.";
 
 /// Implemented by the trusted application, never deserialized from model output.
-/// Command authorization must cover the exact invocation; cleanup evidence must
-/// cover detached/remote work too. There is deliberately no permissive default.
+/// Cleanup evidence must cover detached/remote work too. There is deliberately
+/// no permissive default.
 pub trait Host {
     fn approval_queue(&mut self, _queued: usize) {}
     fn accepted_approval(&mut self, _request: &NativeApproval) -> Result<Option<ApprovalResponse>> {
@@ -297,14 +296,6 @@ pub trait Host {
     /// enqueue bounded UI work rather than rendering or doing blocking I/O here.
     /// This callback has no permission or cancellation semantics.
     fn activity(&mut self, _activity: Activity<'_>) {}
-    /// Return promptly with None while input is pending. The core must keep
-    /// observing task cancellation before it admits a command.
-    fn command_permission(&mut self, request: &CommandRequest)
-        -> Result<Option<CommandPermission>>;
-    /// Called only after local process cleanup, with the workspace still leased.
-    /// New tasks call this only when process/output observations cannot confirm
-    /// cleanup. Historical tasks retain the host receipt for every command.
-    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop>;
     fn cancelled(&mut self, active: Active) -> Result<bool>;
     /// Authorize the exact live request, preserving its provider-defined scope:
     /// Codex's command, file and permission requests, every enabled Claude tool

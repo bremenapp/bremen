@@ -93,7 +93,6 @@ fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     });
     let mut host = InteractiveHost {
         shared: controller.execution.shared.clone(),
-        policy_revision: "fixture".into(),
         input_request: None,
     };
     assert_eq!(host.poll_request("fixture_prompt", || Ok(json!({})))?, None);
@@ -589,7 +588,6 @@ fn form_prompts_reject_invalid_or_stale_answers_and_keep_user_content() -> Resul
         let (_root, mut controller, _) = fixture()?;
         let mut host = InteractiveHost {
             shared: controller.execution.shared.clone(),
-            policy_revision: "fixture".into(),
             input_request: None,
         };
         // A display-only prompt: no attempt stands behind it.

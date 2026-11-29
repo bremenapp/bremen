@@ -7,9 +7,8 @@ use super::{Project, Provider};
 use anyhow::{ensure, Result};
 use app_core::providers::NativeApproval;
 use app_core::{
-    codex, orchestration as flow, AgentStop, AgentToolRun, Attempt, CommandPermission,
-    CommandRequest, CommandRun, CommandStop, Effort, ExecutionPreferences, ModelCapabilities,
-    ModelPolicy, Policy, Preference, QuotaLimit,
+    codex, orchestration as flow, AgentStop, AgentToolRun, Attempt, Effort, ExecutionPreferences,
+    ModelCapabilities, ModelPolicy, Policy, Preference, QuotaLimit,
 };
 use serde_json::json;
 use std::fs;
@@ -17,17 +16,6 @@ use std::process::Command;
 
 pub const BAD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name + '!'}\n";
 pub const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.strip() + '!'}\n";
-pub fn check() -> CommandRequest {
-    CommandRequest {
-        program: "/usr/bin/python3".into(),
-        args: vec![
-            "-B".into(),
-            "-c".into(),
-            "import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}".into(),
-        ],
-        directory: ".".into(),
-    }
-}
 /// A point inside a run where a test acts as the app's other threads would.
 pub enum Moment {
     /// A run is being prepared and no execution exists for it yet.
@@ -45,9 +33,7 @@ pub struct Host {
     pub cancel: bool,
     /// Reports the user's Stop once set, from another thread.
     pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    pub calls: usize,
     pub cleanup_requests: usize,
-    pub command: CommandRequest,
     pub activity: Vec<String>,
     pub probe_question: Option<(std::path::PathBuf, i64)>,
     /// Writes once to the first role call while it runs.
@@ -76,9 +62,7 @@ impl Host {
             native_command: None,
             cancel: false,
             stop: None,
-            calls: 0,
             cleanup_requests: 0,
-            command: check(),
             activity: Vec::new(),
             probe_question: None,
             queue_to_role: None,
@@ -247,22 +231,6 @@ impl flow::Host for Host {
         self.activity.push(label);
     }
 
-    fn command_permission(
-        &mut self,
-        request: &CommandRequest,
-    ) -> Result<Option<CommandPermission>> {
-        self.calls += 1;
-        Ok(Some(CommandPermission {
-            policy_revision: "fixture".into(),
-            allowed: self.allow && *request == self.command,
-            reason: "independent fixture invocation".into(),
-        }))
-    }
-    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
-        self.cleanup_requests += 1;
-        Ok(CommandStop { scope: app_core::StopScope::AllWriters, command_id: Some(command.id), external_writers_stopped: true,
-            detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into(), confirmed_by: None })
-    }
     fn agent_stop(
         &mut self,
         attempt: &Attempt,
