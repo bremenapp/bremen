@@ -116,27 +116,31 @@ export function tileRadius(size: number): number {
 // thinks or works its B's four parts part and gather like a breath. One motion
 // for whoever is working, and none for anyone else. With Reduce Motion both
 // stop and a still piece of arc stays on the one working.
-export function RoleTile({ symbol, size = 28, working = false }: {
-  symbol: RoleSymbol; size?: number; working?: boolean;
+// A bare mark has no tile: the conversation draws marks this way, and the arc
+// around it is a circle.
+export function RoleTile({ symbol, size = 28, working = false, bare = false }: {
+  symbol: RoleSymbol; size?: number; working?: boolean; bare?: boolean;
 }) {
-  const radius = tileRadius(size);
+  const radius = bare ? size / 2 : tileRadius(size);
   const art = symbol === "compass" ? null : drawing(symbol);
   const lead = symbol === "compass";
+  // Product decision: a bare B fills 90% of its square, a tiled one 70%.
+  const mark = size * (bare ? 0.9 : 0.7);
   return (
     <span
-      class={`role-tile${lead ? " lead" : ""}${working ? " working" : ""}`}
+      class={`role-tile${lead ? " lead" : ""}${working ? " working" : ""}${bare ? " bare" : ""}`}
       style={{ width: size, height: size, borderRadius: radius }}
       aria-hidden="true"
     >
       {working ? <WorkingArc size={size} radius={radius} breathing={lead} /> : null}
       {symbol === "compass" ? (
-        <span style={{ width: size * 0.7, height: size * 0.7, display: "block" }}>
+        <span style={{ width: mark, height: mark, display: "block" }}>
           <ProductMark fill="var(--role-lead-mark)" />
         </span>
       ) : art ? (
         <svg width={size} height={size} viewBox="0 0 16 16">{art}</svg>
       ) : (
-        <RoleMark symbol={symbol} size={size * 0.64} color="var(--role-ink)" />
+        <RoleMark symbol={symbol} size={size * (bare ? 1 : 0.64)} color="var(--role-ink)" />
       )}
     </span>
   );

@@ -5,7 +5,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { memo } from "preact/compat";
 import { useContext, useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import { replyFlight } from "../../app/flight";
-import { basename, clock, counted, seconds } from "../../app/format";
+import { basename, clock, counted, duration, seconds } from "../../app/format";
 import { previewKind } from "../../app/preview";
 import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL, native } from "../../native/host";
@@ -94,7 +94,7 @@ function content({ entry, continues, joined, alone, leadWorking, choosingTeam, o
     // what happened and what to do in quiet words that open when long.
     if (title) {
       return (
-        <div class="problem-mark-line">
+        <div>
           <MarkLine title={title} text={detail ?? ""}>{detail ? <CopyButton text={() => detail} tip="Copy error" /> : null}</MarkLine>
         </div>
       );
@@ -118,15 +118,13 @@ export function AuthorRow({ symbol, name, accessory, pulled, working, children }
 }) {
   return (
     <div class={`author-row${pulled ? " pulled" : ""}`}>
-      <span class="author-tile"><RoleTile symbol={symbol ?? "compass"} size={28} working={working} /></span>
-      <div class="author-body">
-        <div class="author-head">
-          <span class="author-name">{name}</span>
-          {/* A short line beside the name, such as how long the author thought. */}
-          {accessory}
-        </div>
-        <div class="author-content">{children}</div>
+      <div class="author-head">
+        <span class="author-tile"><RoleTile symbol={symbol ?? "compass"} size={14} working={working} bare /></span>
+        <span class="author-name">{name}</span>
+        {/* A short line beside the name, such as how long the author thought. */}
+        {accessory}
       </div>
+      <div class="author-content">{children}</div>
     </div>
   );
 }
@@ -153,9 +151,11 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
   return <AuthorRow symbol="compass" name="Lead" accessory={accessory} pulled={pulled} working={working}>{list(below)}{quiet}</AuthorRow>;
 }
 
-// Work the Lead handed to a role, under the Lead's words and one step below
-// them: the role's name runs into what it was asked, wrapping rather than cut,
-// then what it is doing, its report, or Failed with the CLI's words. The name opens the role's conversation.
+// Work the Lead handed to a role: back-to-back calls share one card, a row
+// each, at the column's full width. The role's bare mark and name run into
+// what it was asked, wrapping rather than cut; a finished call ends in how long
+// it took. Below come what it is doing with a still clock, its report quietly,
+// or Failed with the CLI's words. The name opens the role's conversation.
 // A call whose file changes a rewind took back steps back and says so.
 // Product decision: the request shows its first line, up to three lines wrapped;
 // the report folds after two lines and opens in place.
@@ -175,13 +175,17 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
   const task = useContext(PaneContext);
   const open = useStore(task!.panel, (p) => p.open && p.tab === "role" && p.role === id);
   return (
-    <div class={`relay continuing copy-host${rewound ? " rewound" : ""}${open ? " selected" : ""}`}>
-      <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={22} working={branch.state === "now"} /></span>
-      <div class="relay-body">
+    <div class={`relay copy-host${rewound ? " rewound" : ""}${open ? " selected" : ""}`}>
+      <div class="relay-head">
+        <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={14} working={branch.state === "now"} bare /></span>
         <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-current={open ? "true" : undefined} aria-description={`Opens ${branch.role}'s conversation`}>
           <span class="relay-role">{branch.role}</span>
           {ask ? <span class="relay-question">{`  ${ask}`}</span> : null}
         </button>
+        {branch.state !== "now" && branch.startedMs != null && branch.endedMs != null
+          ? <span class="relay-time">{duration(branch.endedMs - branch.startedMs)}</span> : null}
+      </div>
+      <div class="relay-body">
         {rewound ? <div class="relay-rewound">Files rewound</div> : null}
         {caught ? <div class="catches">{caught.problems.map((p) => <CaughtLine key={p.id} problem={p} />)}</div> : null}
         {branch.state === "now" ? (
@@ -270,20 +274,20 @@ function firstLine(text: string): string | undefined {
   return text.split("\n").find((line) => line !== "");
 }
 
-// A work call that starts when the role changing files finishes; it has no
-// conversation yet, so nothing opens.
+// A work call that starts when the role changing files finishes: the next row
+// of the card, dimmed whole. It has no conversation yet, so nothing opens; its
+// tip says when it starts.
 export function QueuedView({ call }: { call: QueuedRoleData }) {
   const name = call.role?.name ?? "Role";
   const first = firstLine(call.instructions);
   return (
-    <div class="relay continuing queued">
-      <span class="relay-tile"><RoleTile symbol={call.role?.symbol ?? "sparkles"} size={22} /></span>
-      <div class="relay-body">
+    <div class="relay queued" title="Starts after the current file changes">
+      <div class="relay-head">
+        <span class="relay-tile"><RoleTile symbol={call.role?.symbol ?? "sparkles"} size={14} bare /></span>
         <div class="relay-ask">
           <span class="relay-role">{name}</span>
           {first ? <span class="relay-question">{`  ${first}`}</span> : null}
         </div>
-        <div class="relay-live"><span class="relay-doing">Starts after the current file changes</span></div>
       </div>
     </div>
   );
