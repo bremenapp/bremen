@@ -91,14 +91,6 @@
   /* Lines under folded detail. */
   --trunk: #18191C;
   --branch: color-mix(in srgb, var(--ink) 20%, transparent);
-  /* Check output: a quiet gray panel in the light appearance, a terminal block in the dark. */
-  --check-background: #F4F5F7;
-  --check-edge: #E6E8EB;
-  --check-text: #22252A;
-  --check-command: #18191C;
-  --check-muted: #6B7079;
-  --check-failure: #C8321A;
-  --check-failure-edge: #C8321A;
   /* Brand keys come from the host. A new brand needs no UI provider-list change.
      Product decision: the Anthropic and OpenAI colors are at least 3 to 1 on
      an unlit usage cell, so their gauges read in both appearances. */
@@ -191,13 +183,6 @@
     --brass-stop-2: #A9783A;
     --tile-ink: #74777E;
     --trunk: #C6C8CC;
-    --check-background: #111214;
-    --check-edge: #303236;
-    --check-text: #C8CCD2;
-    --check-command: #F2F3F5;
-    --check-muted: #8C929C;
-    --check-failure: #FF8B7E;
-    --check-failure-edge: #FF6B5B;
     --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.5), 0 8px 16px rgba(0, 0, 0, 0.45);
     --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.6), 0 14px 24px rgba(0, 0, 0, 0.55);
     --role-lead-mark: var(--brass-fill);

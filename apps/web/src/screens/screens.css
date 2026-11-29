@@ -307,16 +307,6 @@
 .files-line { font: 12px var(--mono); color: var(--quiet); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cut-tag { height: 20px; padding: 0 7px; display: inline-flex; align-items: center; border: 1px dashed var(--branch); border-radius: 999px; font-size: 12px; color: var(--fog); }
 .author-line { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fog); }
-.check { position: relative; max-width: 600px; align-self: stretch; border-radius: var(--radius-m); background: var(--check-background);
-  box-shadow: inset 0 0 0 1px var(--check-edge); overflow: hidden; }
-.check.failed::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--check-failure-edge); }
-.check.flush { animation: flush 0.6s ease-out 0.05s; }
-@keyframes flush { from { box-shadow: inset 0 0 0 1px var(--check-edge), 0 0 0 4px color-mix(in srgb, var(--check-failure-edge) 45%, transparent); } }
-.check-head { height: 38px; padding: 0 14px; display: flex; align-items: center; gap: 9px; color: var(--check-text); }
-.check-command { font: 12px var(--mono); color: var(--check-command); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.check-state { display: inline-flex; gap: 4px; font-size: 12px; color: var(--check-muted); }
-.check.failed .check-state, .check.failed .check-icon { color: var(--check-failure); }
-.check-log { margin: 0; padding: 2px 14px 12px; font: 12px/1.7 var(--mono); color: var(--check-failure); white-space: pre-wrap; }
 .notice-line { padding-left: 40px; font-size: 12px; color: var(--fog); }
 .problem-line { padding-left: 40px; font-size: 12px; color: var(--red); }
 .problem-mark-line { padding-left: 40px; }

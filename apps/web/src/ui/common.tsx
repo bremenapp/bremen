@@ -230,9 +230,9 @@ export function SendButton({ stops = false, on }: { stops?: boolean; on: boolean
 
 // Beside a failure that has more to say than its first line: the same
 // chevron and name as every other fold.
-export function LogToggle({ open, tint, toggle }: { open: boolean; tint?: string; toggle: () => void }) {
+export function LogToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
   return (
-    <Button tactile="ghost" class="log-toggle" style={tint ? { color: tint } : undefined} aria-expanded={open} onClick={toggle}>
+    <Button tactile="ghost" class="log-toggle" aria-expanded={open} onClick={toggle}>
       <Chevron open={open} />
       <span>Log</span>
     </Button>

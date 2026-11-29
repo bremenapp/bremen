@@ -181,7 +181,6 @@ export function steps(blocks: readonly TrunkBlock[]): TrunkBlock[] {
 }
 
 export function blockID(block: TrunkBlock): string {
-  if ("check" in block) return `check-${block.check._0.command_id}`;
   const [, fields] = caseOf(block);
   return (fields as { id: string }).id;
 }

@@ -323,7 +323,7 @@ function StopChoices({ task, detail, recovery }: { task: TaskView; detail: JSONV
     task.action(recovery ? { kind: "recover" } : { kind: "respond", accept: chosen === 0 });
   };
   useNumberKeys(titles.length, setChosen);
-  const record = (command: string, directory: string, truncated: boolean, reference: { kind: "tool" | "command"; id: number } | null, key: number) => {
+  const record = (command: string, directory: string, truncated: boolean, reference: { kind: "tool"; id: number } | null, key: number) => {
     const folder = basename(directory);
     const block = (
       <div class="sheet-block" title={directory}>
@@ -347,8 +347,7 @@ function StopChoices({ task, detail, recovery }: { task: TaskView; detail: JSONV
         {targets.length === 0 ? record("", "", false, null, -1) : null}
         {targets.map((target, index) => {
           const tool = Number(at(target, "tool_id") ?? 0);
-          const commandID = Number(at(target, "command_id") ?? 0);
-          const reference = tool > 0 ? { kind: "tool" as const, id: tool } : commandID > 0 ? { kind: "command" as const, id: commandID } : null;
+          const reference = tool > 0 ? { kind: "tool" as const, id: tool } : null;
           return record(text(at(target, "command")), text(at(target, "working_directory")), flag(at(target, "truncated")), reference, index);
         })}
         {flag(at(detail, "targets_omitted")) ? <div class="sheet-note">More commands aren't shown. See the task history.</div> : null}
