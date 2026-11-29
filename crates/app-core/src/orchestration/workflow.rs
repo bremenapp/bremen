@@ -854,16 +854,17 @@ impl<H: Host> Runner<'_, H> {
         result: Result<RunResult>,
     ) -> Result<RunResult> {
         let retired = live.session.retire_approval(self.host);
-        let response = match result.and_then(|response| retired.map(|()| response)) {
+        let attempt = live.attempt.clone();
+        let settled = result
+            .and_then(|response| retired.map(|()| response))
+            .and_then(|response| {
+                observe(store, self.host, Activity::Settling(&attempt))?;
+                live.session.settle(store, self.host).map(|()| response)
+            });
+        let response = match settled {
             Ok(response) => response,
             Err(error) => return Err(self.abort(store, flow, live, error)),
         };
-        let attempt = live.attempt.clone();
-        observe(store, self.host, Activity::Settling(&attempt))?;
-        if let Err(error) = live.session.settle(store, self.host) {
-            let _ = live.session.abort(store);
-            return Err(error);
-        }
         let evidence = live.session.close(store, self.host)?;
         observe(
             store,
