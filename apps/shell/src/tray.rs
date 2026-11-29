@@ -62,7 +62,8 @@ pub fn set_shown(app: &AppHandle, shown: bool) {
     }
 }
 
-/// Redraws the item when what it shows changed; Home refreshes often.
+/// Redraws the item when what it shows changed; Home refreshes often. A redraw
+/// that fails is not remembered, so the next refresh tries it again.
 pub fn update(app: &AppHandle, tasks: Tasks, badge: u64, working: bool) {
     let Some(tray) = app.tray_by_id(ID) else {
         return;
@@ -74,18 +75,23 @@ pub fn update(app: &AppHandle, tasks: Tasks, badge: u64, working: bool) {
     };
     let Ok(mut last) = LAST.lock() else { return };
     let previous = last.take();
+    let mut drawn = true;
     if previous.as_ref().map(|p| p.working) != Some(working) {
-        let _ = tray.set_icon_with_as_template(Some(mark(working)), true);
+        drawn &= tray
+            .set_icon_with_as_template(Some(mark(working)), true)
+            .is_ok();
     }
     if previous.as_ref().map(|p| p.badge) != Some(badge) {
-        let _ = tray.set_title((badge > 0).then(|| badge.to_string()));
+        drawn &= tray
+            .set_title((badge > 0).then(|| badge.to_string()))
+            .is_ok();
     }
     if previous.as_ref().map(|p| &p.tasks) != Some(&next.tasks) {
-        if let Ok(menu) = menu(app, &next.tasks) {
-            let _ = tray.set_menu(Some(menu));
-        }
+        drawn &= menu(app, &next.tasks)
+            .and_then(|menu| tray.set_menu(Some(menu)))
+            .is_ok();
     }
-    *last = Some(next);
+    *last = drawn.then_some(next);
 }
 
 fn menu(app: &AppHandle, tasks: &Tasks) -> tauri::Result<Menu<Wry>> {
