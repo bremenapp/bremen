@@ -14,8 +14,7 @@ use super::tests;
 use crate::providers::{ApprovalDecision, ApprovalResponse, NativeApproval};
 use crate::{
     orchestration as flow, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt,
-    CommandPermission, CommandRequest, CommandRun, CommandStop, ModelCapabilities, Policy,
-    ProcessOwner, PullRequestObservation, Store, TaskState,
+    ModelCapabilities, Policy, ProcessOwner, PullRequestObservation, Store, TaskState,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -89,11 +88,6 @@ impl Prompt {
             detail: self.detail.clone(),
             approval: None,
         }
-    }
-    pub(super) fn survives_cancel(&self) -> bool {
-        // Local commands have already stopped before this prompt. A native
-        // session is still owned and must be allowed to abort on cancellation.
-        self.kind == "command_cleanup"
     }
 }
 
@@ -778,7 +772,7 @@ impl TaskController {
                     store.cancel_task(self.task_id)?;
                 }
                 state.cancelling = true;
-                if state.pending.as_ref().is_some_and(|p| !p.survives_cancel()) {
+                if state.pending.is_some() {
                     state.pending = None;
                     state.answer = Some(ApprovalDecision::Cancel.into());
                 }
@@ -888,7 +882,7 @@ impl TaskController {
                     "This request was already handled or belongs to another execution"
                 );
                 ensure!(
-                    !state.cancelling || prompt.survives_cancel(),
+                    !state.cancelling,
                     "A cancelled execution cannot be approved"
                 );
                 let decision = if accept {
@@ -1384,7 +1378,6 @@ pub(super) fn run(
     let mut config = shared_config.snapshot();
     let mut host = InteractiveHost {
         shared,
-        policy_revision: config.policy.revision.clone(),
         input_request: None,
     };
     let mut saved = store
@@ -1431,7 +1424,6 @@ pub(super) fn run(
             .read()
             .expect("Runtime settings must not be used after a panicking update")
             .clone();
-        host.policy_revision = config.policy.revision.clone();
         // A copy, so a turn never holds the lock the host updates through.
         let catalog = shared_config
             .connections
@@ -1491,7 +1483,6 @@ pub(super) fn run(
 
 pub(super) struct InteractiveHost {
     pub(super) shared: Arc<Shared>,
-    pub(super) policy_revision: String,
     pub(super) input_request: Option<InputRequest>,
 }
 pub(super) struct InputRequest {
@@ -1574,7 +1565,7 @@ impl InteractiveHost {
             "The request exceeds the display limit. Execution stopped without approval."
         );
         let mut state = self.shared.lock();
-        if state.closed || (state.cancelling && kind != "command_cleanup") {
+        if state.closed || state.cancelling {
             return Ok(None);
         }
         ensure!(
@@ -1724,19 +1715,6 @@ impl flow::Host for InteractiveHost {
             Ok(None)
         }
     }
-    /// Checks are delegated by the task; permissions, limits and cancellation
-    /// are checked again immediately before execution.
-    fn command_permission(
-        &mut self,
-        _request: &CommandRequest,
-    ) -> Result<Option<CommandPermission>> {
-        let state = self.shared.lock();
-        Ok(Some(CommandPermission {
-            policy_revision: self.policy_revision.clone(),
-            allowed: !state.closed && !state.cancelling,
-            reason: "This check is delegated by the task. Permissions, limits and cancellation are checked again immediately before execution.".into(),
-        }))
-    }
     fn approval_response(&mut self, request: &NativeApproval) -> Result<Option<ApprovalResponse>> {
         self.native_approval(request.clone())
     }
@@ -1745,31 +1723,6 @@ impl flow::Host for InteractiveHost {
     }
     fn approval_retired(&mut self, request: &NativeApproval) -> Result<()> {
         self.native_approval_resolved(request.clone(), true)
-    }
-    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
-        let mut detail = serde_json::to_value(command)?;
-        detail
-            .as_object_mut()
-            .expect("The display detail was constructed as a JSON object")
-            .extend(
-                cleanup::command(command)
-                    .as_object()
-                    .expect("The display detail was constructed as a JSON object")
-                    .clone(),
-            );
-        let confirmed = self.ask("command_cleanup", detail)?;
-        Ok(CommandStop {
-            scope: crate::StopScope::AllWriters,
-            command_id: Some(command.id),
-            external_writers_stopped: confirmed,
-            detail: if confirmed {
-                "The user confirmed that external or detached writes started by this command have stopped"
-            } else {
-                "Could not confirm that external or detached writes have stopped"
-            }
-            .into(),
-            confirmed_by: None,
-        })
     }
     fn agent_stop(
         &mut self,

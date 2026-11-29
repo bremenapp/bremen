@@ -670,15 +670,6 @@ pub struct CommandRequest {
     pub directory: PathBuf,
 }
 
-/// Trusted permission decision for this invocation, never supplied by model text.
-/// This authorizes execution; it is not an OS sandbox or a command classifier.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CommandPermission {
-    pub policy_revision: String,
-    pub allowed: bool,
-    pub reason: String,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandRun {
     /// Display attribution captured at admission; absent in older records.
