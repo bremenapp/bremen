@@ -3,7 +3,7 @@
 //! A task's only session reads a note instead of the timeline it already holds.
 use crate::Store;
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -40,11 +40,8 @@ impl History {
                 "Use report_offset without a history offset"
             );
             let attempt = self.attempt_id.context("Report pages require attempt_id")?;
-            let report: Option<String> = store.db.query_row(
-                "SELECT json_extract(j.value,'$.report') FROM orchestrations o,json_each(o.data,'$.calls') j WHERE o.task_id=?1 AND json_extract(j.value,'$.attempt_id')=?2",
-                params![task, attempt],
-                |row| row.get(0),
-            ).optional()?.context("The role call was not found")?;
+            let (_, report) = crate::orchestration::storage::call_texts(&store.db, task, attempt)?
+                .context("The role call was not found")?;
             let report = report.context("The role call has no completed report")?;
             ensure!(
                 report.is_char_boundary(offset),
@@ -87,6 +84,16 @@ impl History {
         for row in rows {
             let (kind, id, raw) = row?;
             let mut value: Value = serde_json::from_str(&raw)?;
+            // A received call's texts are saved outside the workflow row.
+            if kind == "call" && value["instructions"] == "" {
+                let attempt = value["attempt_id"].as_i64().unwrap_or_default();
+                if let Some((instructions, report)) =
+                    crate::orchestration::storage::call_texts(&store.db, task, attempt)?
+                {
+                    value["instructions"] = json!(instructions);
+                    value["report"] = json!(report);
+                }
+            }
             if kind == "command" {
                 let mut outputs = store.db.prepare(
                     "SELECT stream,substr(bytes,-4096),total_bytes FROM command_output WHERE command_id=?1",
@@ -251,6 +258,64 @@ mod tests {
             "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
             params![id, task, attempt.to_string()],
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_received_calls_saved_texts_read_and_page_whole() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let task = store.create_task("Fix the cart", &workspace)?;
+        insert_attempt(&store, 1, task.id, "orchestrator")?;
+        insert_attempt(&store, 2, task.id, "implementation")?;
+        let report = "Fixed the cart and its tests. ".repeat(1000);
+        // The row keeps the call with its texts moved to the saved event.
+        let call = json!({"role":"implementation","purpose":"work","instructions":"","attempt_id":2,"report":"","undelivered":false});
+        store.db.execute(
+            "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+            params![task.id, json!({"calls":[call]}).to_string()],
+        )?;
+        crate::store::audit(
+            &store.db,
+            task.id,
+            Some(2),
+            crate::orchestration::storage::CALL_TEXT,
+            &json!({"instructions":"Fix the cart","report":report}),
+        )?;
+        let mut paged = String::new();
+        let mut offset = Some(0);
+        while let Some(at) = offset {
+            let page = History {
+                attempt_id: Some(2),
+                report_offset: Some(at),
+                ..History::default()
+            }
+            .read(&store, task.id)?;
+            let page: Value = serde_json::from_str(&page)?;
+            paged.push_str(page["report"].as_str().unwrap());
+            offset = page["next_report_offset"].as_u64().map(|o| o as usize);
+        }
+        assert_eq!(paged, report);
+        let page: Value = serde_json::from_str(
+            &History {
+                attempt_id: Some(2),
+                ..History::default()
+            }
+            .read(&store, task.id)?,
+        )?;
+        let call = page["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "call")
+            .unwrap();
+        assert_eq!(call["data"]["instructions"], "Fix the cart");
+        assert!(call["data"]["report"]
+            .as_str()
+            .unwrap()
+            .starts_with("Fixed the cart"));
         Ok(())
     }
 

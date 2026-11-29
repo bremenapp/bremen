@@ -213,7 +213,7 @@ impl Store {
             store::workspace_free(&tx, &current.workspace)?;
             // Preparation may have read the old text before admission. Changing
             // the same revision checked by admission makes that prompt unusable.
-            let mut flow = crate::orchestration::storage::read(&tx, task_id)?
+            let mut flow = crate::orchestration::storage::read_state(&tx, task_id)?
                 .context("missing message workflow")?;
             if matches!(
                 flow.active,
@@ -464,7 +464,7 @@ pub(crate) fn insert(
         crate::orchestration::direct::check_target(tx, task_id, call)?;
     }
     let question = if let Some(revision) = reply_to {
-        let flow = crate::orchestration::storage::read(tx, task_id)?
+        let flow = crate::orchestration::storage::read_state(tx, task_id)?
             .context("task orchestration has not been initialized")?;
         let task = store::task(tx, task_id)?;
         // The Lead may ask while its roles still work.

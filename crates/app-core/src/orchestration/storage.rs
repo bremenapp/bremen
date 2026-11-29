@@ -1,9 +1,13 @@
+//! The saved workflow row and the facts Home reads beside it. A role call's
+//! instructions and report leave the row once the Lead has received them and
+//! come back when the row is read.
 use super::{
     ensure, json, Action, ActiveStep, Context, CrewRevision, ModelRequest, Outcome, Progress,
-    Result, Store, Task, TaskState, Workflow,
+    Result, RoleCall, Store, Task, TaskState, Workflow,
 };
 use crate::{store, ProcessOwner};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use std::collections::HashMap;
 
 pub(crate) const WORKSPACE_CHANGED: &str =
     "Files changed outside the saved work. Review them and choose Use current files.";
@@ -30,7 +34,7 @@ const FACT_VALUES: &str = "json_extract(d,'$.action.kind'),json_extract(d,'$.act
 
 /// Keep an `orchestration_facts` row beside every `orchestrations` row, so
 /// Home scans a few small columns instead of parsing each task's whole
-/// workflow, which holds every role report. Triggers cover every writer,
+/// workflow. Triggers cover every writer,
 /// raw SQL included. A save that leaves the facts as they were does not
 /// write the facts row. Rows saved before the table existed are filled when
 /// it is created.
@@ -98,7 +102,19 @@ pub(crate) fn stale_facts(db: &rusqlite::Connection) -> Result<Vec<i64>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The saved workflow with every role call's instructions and report.
 pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
+    read_with(db, id, true)
+}
+
+/// The saved workflow for callers that never read `calls[].instructions` or
+/// `calls[].report`: calls the Lead received have them empty. Saving it keeps
+/// their saved texts.
+pub(crate) fn read_state(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
+    read_with(db, id, false)
+}
+
+fn read_with(db: &rusqlite::Connection, id: i64, texts: bool) -> Result<Option<Workflow>> {
     let raw: Option<(i64, String)> = db
         .query_row(
             "SELECT revision,data FROM orchestrations WHERE task_id=?1",
@@ -109,9 +125,135 @@ pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
     raw.map(|(revision, data)| {
         let mut value: Workflow = serde_json::from_str(&data)?;
         value.revision = revision;
+        // Only a moved call has empty instructions in the row.
+        if value.calls.iter().any(|call| call.instructions.is_empty()) {
+            let mut saved = saved_texts(db, id, texts)?;
+            for call in value.calls.iter_mut().filter(|c| c.instructions.is_empty()) {
+                let Some(text) = saved.remove(&call.attempt_id) else {
+                    continue;
+                };
+                value.saved_texts.insert(call.attempt_id);
+                if let Some(text) = text {
+                    let text: CallText = store::decode(text)?;
+                    call.instructions = text.instructions;
+                    call.report = Some(text.report);
+                }
+            }
+        }
         Ok(value)
     })
     .transpose()
+}
+
+// Product decision: once the Lead has received a role call's report, the
+// call's instructions and report move out of the workflow row into one
+// `role_call_text` event, written once. Every save rewrites the row, so its
+// size then follows the calls still in flight rather than the task's length.
+// The moved fields stay in the row as empty strings and `report` stays
+// `Some`, so a build without this split still reads the row and does not take
+// a finished call for an interrupted one; it only sees those texts as empty.
+// Running and unread calls keep their text in the row.
+pub(crate) const CALL_TEXT: &str = "role_call_text";
+
+#[derive(serde::Deserialize)]
+struct CallText {
+    instructions: String,
+    report: String,
+}
+
+/// The attempt ids of this task's moved calls, with their saved texts when
+/// `texts`.
+fn saved_texts(
+    db: &rusqlite::Connection,
+    task: i64,
+    texts: bool,
+) -> Result<HashMap<i64, Option<String>>> {
+    let mut query = db.prepare_cached(
+        "SELECT attempt_id,CASE WHEN ?3 THEN data END FROM events INDEXED BY events_attempt_kind
+        WHERE kind=?2 AND attempt_id IN (SELECT id FROM attempts WHERE task_id=?1)",
+    )?;
+    let rows = query.query_map(params![task, CALL_TEXT, texts], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One role call's instructions and report, from the row or, for a moved
+/// call, from its saved texts. None when the task has no such call.
+pub(crate) fn call_texts(
+    db: &rusqlite::Connection,
+    task: i64,
+    attempt: i64,
+) -> Result<Option<(String, Option<String>)>> {
+    let saved: Option<(String, Option<String>)> = db
+        .prepare_cached(
+            "SELECT json_extract(j.value,'$.instructions'),json_extract(j.value,'$.report') FROM orchestrations o,json_each(o.data,'$.calls') j WHERE o.task_id=?1 AND json_extract(j.value,'$.attempt_id')=?2",
+        )?
+        .query_row(params![task, attempt], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((instructions, report)) = saved else {
+        return Ok(None);
+    };
+    if !instructions.is_empty() {
+        return Ok(Some((instructions, report)));
+    }
+    let moved: Option<String> = db
+        .prepare_cached(
+            "SELECT data FROM events WHERE attempt_id=?1 AND kind=?2 ORDER BY id DESC LIMIT 1",
+        )?
+        .query_row(params![attempt, CALL_TEXT], |r| r.get(0))
+        .optional()?;
+    Ok(Some(match moved {
+        Some(moved) => {
+            let text: CallText = store::decode(moved)?;
+            (text.instructions, Some(text.report))
+        }
+        None => (instructions, report),
+    }))
+}
+
+/// Whether the Lead has received this finished call: a role call's report or
+/// a direct turn's reply.
+fn delivered(flow: &Workflow, call: &RoleCall) -> bool {
+    call.report.is_some()
+        && match call.question_for {
+            Some(_) => call.attempt_id <= flow.delivered_exchange.unwrap_or(0),
+            None => !call.undelivered,
+        }
+}
+
+/// The row's JSON without delivered calls' texts, and the calls whose texts
+/// this save moved. A call without a saved attempt keeps its texts in the row.
+fn encode_row(db: &rusqlite::Connection, flow: &Workflow) -> Result<(String, Vec<i64>)> {
+    let mut value = serde_json::to_value(flow)?;
+    let mut moved = Vec::new();
+    for (i, call) in flow.calls.iter().enumerate() {
+        if !delivered(flow, call) {
+            continue;
+        }
+        if !flow.saved_texts.contains(&call.attempt_id) {
+            let (saved, attempt): (bool, bool) = db
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE attempt_id=?1 AND kind=?2),
+                    EXISTS(SELECT 1 FROM attempts WHERE id=?1)",
+                )?
+                .query_row(params![call.attempt_id, CALL_TEXT], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            if !saved && attempt {
+                let text = json!({"instructions":call.instructions,"report":call.report});
+                store::audit(db, flow.task_id, Some(call.attempt_id), CALL_TEXT, &text)?;
+            }
+            if !saved && !attempt {
+                continue;
+            }
+            moved.push(call.attempt_id);
+        }
+        let saved = &mut value["calls"][i];
+        saved["instructions"] = json!("");
+        saved["report"] = json!("");
+    }
+    Ok((value.to_string(), moved))
 }
 
 /// A new Lead or direct turn may start beside running role calls.
@@ -192,14 +334,16 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
         .checked_add(1)
         .context("workflow revision overflow")?;
     flow.track_question(next);
+    let (data, moved) = encode_row(db, flow)?;
     ensure!(
         db.execute(
             "UPDATE orchestrations SET revision=?2,data=?3 WHERE task_id=?1 AND revision=?4",
-            params![flow.task_id, next, store::encode(flow)?, flow.revision]
+            params![flow.task_id, next, data, flow.revision]
         )? == 1,
         Stale
     );
     flow.revision = next;
+    flow.saved_texts.extend(moved);
     store::audit(
         db,
         flow.task_id,
@@ -438,6 +582,7 @@ impl Store {
             asked: None,
             queued: vec![],
             start_failures: vec![],
+            saved_texts: Default::default(),
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",

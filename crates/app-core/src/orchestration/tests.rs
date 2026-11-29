@@ -406,6 +406,119 @@ fn lead_can_choose_a_review_role_and_the_app_only_validates_its_settings() -> Re
     Ok(())
 }
 
+fn saved_row(f: &Fixture) -> Result<String> {
+    Ok(f.store.db.query_row(
+        "SELECT data FROM orchestrations WHERE task_id=?1",
+        [f.flow.task_id],
+        |r| r.get(0),
+    )?)
+}
+
+fn saved_texts(f: &Fixture) -> Result<i64> {
+    Ok(f.store.db.query_row(
+        "SELECT count(*) FROM events WHERE task_id=?1 AND kind=?2",
+        rusqlite::params![f.flow.task_id, storage::CALL_TEXT],
+        |r| r.get(0),
+    )?)
+}
+
+/// A finished call by a new role attempt under `parent`.
+fn finished_call(f: &mut Fixture, parent: i64, instructions: &str, report: &str) -> Result<i64> {
+    let child = f.role(parent, Purpose::ReadOnly)?;
+    f.flow.calls.push(RoleCall {
+        question_for: None,
+        role: "implementation".into(),
+        purpose: Purpose::ReadOnly,
+        instructions: instructions.into(),
+        attempt_id: child.id,
+        report: Some(report.into()),
+        undelivered: true,
+    });
+    Ok(child.id)
+}
+
+#[test]
+fn delivered_call_texts_leave_the_saved_row_and_read_back_whole() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let instructions = "Change the handler. ".repeat(200);
+    let report = "Changed the handler; checks pass. ".repeat(600);
+    finished_call(&mut f, parent.id, &instructions, &report)?;
+    // An unread report stays in the row until the Lead receives it.
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(saved_row(&f)?.contains(&report));
+    f.flow.calls[0].undelivered = false;
+    let restored = prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?.0;
+    f.store.save_workflow(&mut f.flow)?;
+    f.store.save_workflow(&mut f.flow)?;
+    let row = saved_row(&f)?;
+    assert!(!row.contains(&report) && !row.contains(&instructions));
+    // The texts are saved once, however often the workflow is saved.
+    assert_eq!(saved_texts(&f)?, 1);
+    let read = f.store.workflow(f.flow.task_id)?.unwrap();
+    assert_eq!(read.calls[0].instructions, instructions);
+    assert_eq!(read.calls[0].report.as_deref(), Some(&*report));
+    // A new Lead session restores the same text from the read workflow.
+    let again = prompt::build(&f.store, &read, &read.source, true, false)?.0;
+    assert_eq!(again.text, restored.text);
+    // A save from a reader without the texts keeps them.
+    let mut state = storage::read_state(&f.store.db, f.flow.task_id)?.unwrap();
+    assert!(state.calls[0].instructions.is_empty());
+    storage::update(&f.store.db, &mut state)?;
+    let read = f.store.workflow(f.flow.task_id)?.unwrap();
+    assert_eq!(read.calls[0].report.as_deref(), Some(&*report));
+    assert_eq!(saved_texts(&f)?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_direct_turn_keeps_its_texts_in_the_row_until_the_lead_receives_them() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let call = finished_call(&mut f, parent.id, "Inspect", "Observed files")?;
+    let reply = f.role(parent.id, Purpose::ReadOnly)?;
+    let words = "Please also check the docs. ".repeat(50);
+    f.flow.calls.push(RoleCall {
+        question_for: Some(call),
+        role: "implementation".into(),
+        purpose: Purpose::ReadOnly,
+        instructions: words.clone(),
+        attempt_id: reply.id,
+        report: Some("Checked the docs".into()),
+        undelivered: false,
+    });
+    f.flow.delivered_exchange = Some(reply.id - 1);
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(saved_row(&f)?.contains(&words));
+    f.flow.delivered_exchange = Some(reply.id);
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(!saved_row(&f)?.contains(&words));
+    let read = f.store.workflow(f.flow.task_id)?.unwrap();
+    assert_eq!(read.calls[1].instructions, words);
+    Ok(())
+}
+
+#[test]
+fn a_row_saved_with_inline_call_texts_still_reads() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    finished_call(&mut f, parent.id, "Inspect", "Observed files")?;
+    f.flow.calls[0].undelivered = false;
+    f.store.save_workflow(&mut f.flow)?;
+    // As an older build saved it: the texts in the row and no saved event.
+    f.store.db.execute(
+        "UPDATE orchestrations SET data=json_set(data,'$.calls[0].instructions','Old','$.calls[0].report','Old report') WHERE task_id=?1",
+        [f.flow.task_id],
+    )?;
+    f.store
+        .db
+        .execute("DELETE FROM events WHERE kind=?1", [storage::CALL_TEXT])?;
+    let read = f.store.workflow(f.flow.task_id)?.unwrap();
+    assert_eq!(read.calls[0].instructions, "Old");
+    assert_eq!(read.calls[0].report.as_deref(), Some("Old report"));
+    Ok(())
+}
+
 #[test]
 fn finish_preserves_the_leads_judgment_after_more_work_or_changed_files() -> Result<()> {
     let mut f = Fixture::try_new()?;

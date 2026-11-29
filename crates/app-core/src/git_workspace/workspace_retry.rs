@@ -219,7 +219,7 @@ impl Store {
             load(&tx, task_id)? == Some(old.clone()),
             "The worktree changed before retrying"
         );
-        if let Some(flow) = crate::orchestration::storage::read(&tx, task_id)? {
+        if let Some(flow) = crate::orchestration::storage::read_state(&tx, task_id)? {
             ensure!(
                 flow.active.is_none(),
                 "Confirm the previous execution stopped before retrying"

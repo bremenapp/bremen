@@ -11,8 +11,13 @@ use std::path::Path;
 use std::time::Duration;
 
 // Per-event display payload limits; the journal never ages out task history.
+// A role call's instructions share the text limit and its role name the source
+// fields' limit; the full instructions stay with the role call. Assignment and
+// transition instructions stay whole, because the thread compares them to
+// count a role's redos. A user's question to a role is kept whole.
 pub(super) const TEXT_LIMIT: usize = 8192;
 pub(super) const DETAIL_LIMIT: usize = 2048;
+const FIELD_LIMIT: usize = 512;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineSource {
@@ -166,12 +171,23 @@ pub(crate) fn append(db: &Connection, task_id: i64, mut value: TimelineEntry) ->
     let (detail, shortened) = clip(&value.detail, DETAIL_LIMIT);
     value.detail = detail;
     value.truncated |= shortened;
+    let mut fields: Vec<(&mut String, usize)> = Vec::new();
     if let Some(source) = &mut value.source {
         for field in [&mut source.role, &mut source.provider, &mut source.model] {
-            let (text, cut) = clip(field, 512);
-            *field = text;
-            value.truncated |= cut;
+            fields.push((field, FIELD_LIMIT));
         }
+    }
+    if let Some(TimelinePayload::RoleCall {
+        role, instructions, ..
+    }) = &mut value.payload
+    {
+        fields.push((role, FIELD_LIMIT));
+        fields.push((instructions, TEXT_LIMIT));
+    }
+    for (field, limit) in fields {
+        let (text, cut) = clip(field, limit);
+        *field = text;
+        value.truncated |= cut;
     }
     db.execute(
         "INSERT INTO timeline_entries(task_id,seq,at_ms,data) VALUES(?1,?2,?3,?4)",

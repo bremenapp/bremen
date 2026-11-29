@@ -169,6 +169,10 @@ pub struct Workflow {
     /// Queued calls that could not start, for the Lead's next input.
     #[serde(default)]
     pub start_failures: Vec<String>,
+    /// Calls whose texts are saved outside the row (see `storage::CALL_TEXT`),
+    /// as read or saved; never itself saved.
+    #[serde(skip)]
+    pub(crate) saved_texts: std::collections::BTreeSet<i64>,
 }
 /// What the user sees as the Lead's question: its text, choices and any team
 /// proposal.
