@@ -75,6 +75,7 @@ export function Thread({ task, alone, openRole, result }: {
     return hidden.size === 0 ? all : all.filter((e) => !hidden.has(e.id));
   }, [all, caught, loops]);
   const turns = useMemo(() => turnFacts(items, running, rewind, thread.hasEarlier), [items, running, rewind, thread.hasEarlier]);
+  const cards = useMemo(() => cardParts(items, queued.length, turns), [items, queued.length, turns]);
   const lastTurn = items[items.length - 1]?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
   const live = useMemo(() => livePart(items), [items]);
@@ -559,7 +560,7 @@ export function Thread({ task, alone, openRole, result }: {
             const facts = turns.get(entry.id);
             const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
-                doneShown={doneShown} alone={alone} hold={hold} openRole={openRole}
+                doneShown={doneShown} alone={alone} hold={hold} openRole={openRole} card={cards[index]!}
                 caught={caught.get(entry.id)} refold={refold} rewound={rewound(entry, rewind)}
                 leadWorking={leadWorking.has(entry.id)} choosingTeam={choosingTeam && "lead" in entry.value && entry.value.lead._0.live} lastUser={entry.id === lastUser} />
             );
@@ -577,7 +578,7 @@ export function Thread({ task, alone, openRole, result }: {
           {span.end < items.length
             ? <div ref={below} aria-hidden="true" style={{ height: spacer(tops[items.length]! - tops[span.end]!) }} />
             : null}
-          {queued.map((waiting, index) => <QueuedView key={index} call={waiting} />)}
+          {queued.map((waiting, index) => <QueuedView key={index} call={waiting} card={cards[items.length + index]!} />)}
           {result}
         </div>
       </div>
@@ -657,6 +658,23 @@ function scrollStatus({ opened, count, total, loading, atEnd, atStart, earlier }
 }
 
 const NONE: readonly QueuedRoleData[] = [];
+// Where each entry, then each queued call, sits in a call card. Back-to-back
+// role calls share one card, and so does a notice between two of them, such as
+// a usage-limit wait, so the card keeps time order without breaking. Queued
+// calls join the card after the last entry. A turn's footer ends the card.
+// Returns "" outside a card, else "call-card" with "card-top" and "card-bottom" at its ends.
+function cardParts(items: readonly TrunkEntry[], queued: number, turns: ReadonlyMap<string, unknown>): string[] {
+  const total = items.length + queued;
+  const call = (i: number) => i >= items.length ? i < total : i >= 0 && "branch" in items[i]!.value;
+  const member = (i: number) => call(i) || (i >= 0 && i < items.length && "notice" in items[i]!.value && call(i - 1) && call(i + 1));
+  // An entry with a footer under it ends any card it is in.
+  const joins = (i: number) => member(i) && member(i + 1) && !(i < items.length && turns.has(items[i]!.id));
+  return Array.from({ length: total }, (_, i) => {
+    if (!member(i)) return "";
+    return `call-card${joins(i - 1) ? "" : " card-top"}${joins(i) ? "" : " card-bottom"}`;
+  });
+}
+
 function sameQueue(a: readonly QueuedRoleData[], b: readonly QueuedRoleData[]): boolean {
   return a.length === b.length && a.every((call, i) => call.role?.id === b[i]!.role?.id && call.instructions === b[i]!.instructions);
 }

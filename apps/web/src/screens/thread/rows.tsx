@@ -52,6 +52,8 @@ export interface RowProps {
   readonly refold: () => void;
   // A rewind took this call's file changes back.
   readonly rewound: boolean;
+  // Its place in a call card, as classes: "" outside one.
+  readonly card: string;
 }
 
 // Rows redraw only when their entry's revision or their neighbours change,
@@ -72,12 +74,12 @@ export const Row = memo(function Row(props: RowProps) {
   }), [entry.revision, props.doneShown, opened]);
   return (
     <RowContext.Provider value={row}>
-      <div class="entry" data-id={entry.id}>{content(props)}</div>
+      <div class={`entry ${props.card}`} data-id={entry.id}>{content(props)}</div>
     </RowContext.Provider>
   );
 }, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
   && a.joined === b.joined && a.doneShown === b.doneShown && a.choosingTeam === b.choosingTeam && a.alone?.id === b.alone?.id && a.alone?.name === b.alone?.name && a.opened === b.opened
-  && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser && a.caught === b.caught && a.rewound === b.rewound);
+  && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser && a.caught === b.caught && a.rewound === b.rewound && a.card === b.card);
 
 function content({ entry, continues, joined, alone, leadWorking, choosingTeam, openRole, lastUser, caught, refold, rewound }: RowProps): JSX.Element {
   const value = entry.value;
@@ -277,11 +279,11 @@ function firstLine(text: string): string | undefined {
 // A work call that starts when the role changing files finishes: the next row
 // of the card, dimmed whole. It has no conversation yet, so nothing opens; its
 // tip says when it starts.
-export function QueuedView({ call }: { call: QueuedRoleData }) {
+export function QueuedView({ call, card }: { call: QueuedRoleData; card: string }) {
   const name = call.role?.name ?? "Role";
   const first = firstLine(call.instructions);
   return (
-    <div class="relay queued" data-tip="Starts after the current file changes">
+    <div class={card}><div class="relay queued" data-tip="Starts after the current file changes">
       <div class="relay-head">
         <span class="relay-tile"><RoleTile symbol={call.role?.symbol ?? "sparkles"} size={14} bare /></span>
         <div class="relay-ask">
@@ -289,7 +291,7 @@ export function QueuedView({ call }: { call: QueuedRoleData }) {
           {first ? <span class="relay-question">{`  ${first}`}</span> : null}
         </div>
       </div>
-    </div>
+    </div></div>
   );
 }
 

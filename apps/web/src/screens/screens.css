@@ -313,15 +313,15 @@
 .quiet-call { display: inline-flex; align-items: center; gap: 7px; height: 22px; font-size: 12px; color: var(--quiet); }
 .relay-live .quiet-call { margin-left: 4px; }
 .gap-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }
-/* Back-to-back calls share one card at the column's width, a row each with a
-   hair between. A call entry, or a queued call, that follows another pulls up
-   over the column's gap and drops its top corners.
+/* Back-to-back calls, and a notice between two of them, share one card at the
+   column's width, a row each with a hair between; Thread marks the card's ends.
+   Rows inside pull up over the column's gap.
    Product decision: a row is set in 10pt by 14pt; the card has 8pt corners. */
-.thread-column > :is(.entry:has(> .relay), .relay) { border: 1px solid var(--rule); border-radius: var(--radius-m); }
-.thread-column > :is(.entry:has(> .relay), .relay):is(:has(+ .entry > .relay), :has(+ .relay)) {
-  border-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-.thread-column > :is(.entry:has(> .relay), .relay) + :is(.entry:has(> .relay), .relay) {
-  margin-top: -24px; border-top-color: var(--hair); border-top-left-radius: 0; border-top-right-radius: 0; }
+.call-card { border: 1px solid var(--rule); border-top-color: var(--hair); border-bottom: 0; margin-top: -24px; }
+.call-card.card-top { border-top-color: var(--rule); margin-top: 0; border-top-left-radius: var(--radius-m); border-top-right-radius: var(--radius-m); }
+.call-card.card-bottom { border-bottom: 1px solid var(--rule); border-bottom-left-radius: var(--radius-m); border-bottom-right-radius: var(--radius-m); }
+/* A notice in a card lines up with the calls' names. */
+.call-card > .notice-line { padding: 8px 14px 8px 38px; }
 .relay { padding: 10px 14px; border-radius: inherit; }
 /* The call open in the panel's role tab, filled as a file row the panel shows is. */
 .relay.selected { background: var(--soft); }
