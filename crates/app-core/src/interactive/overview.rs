@@ -305,12 +305,13 @@ impl TaskRuntime {
             let (id, state, mut saved, pull_requests, request, _matches, title) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
-            // Only tasks waiting for the user's answer; a stopped task is not.
-            response_needed += usize::from(
-                status
-                    .as_ref()
-                    .is_some_and(|s| s.kind == TaskStatusKind::ResponseNeeded),
-            );
+            // Tasks waiting for the user's answer, including one stopped on an
+            // error (its failure card asks what to do); one the user stopped is not.
+            response_needed += usize::from(status.as_ref().is_some_and(|s| {
+                s.kind == TaskStatusKind::ResponseNeeded
+                    || (s.kind == TaskStatusKind::Stopped
+                        && s.reason == Some(TaskStatusReason::Error))
+            }));
             // Reuse the badge scan and status calculation. No task/controller,
             // history, workspace or file reads for entries outside the page.
             notification_tasks.push(TaskNotificationState {
@@ -487,15 +488,31 @@ mod tests {
     }
 
     #[test]
-    fn stopped_tasks_stay_in_the_global_list_but_leave_the_badge() -> Result<()> {
-        let (_root, mut original, _) = super::super::tests::fixture()?;
+    fn a_task_the_user_stopped_leaves_the_badge_but_one_stopped_on_an_error_counts() -> Result<()> {
+        let (root, mut original, mut flow) = super::super::tests::fixture()?;
         original.store.cancel_task(original.task_id)?;
-        let app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+        let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
         let overview = app.overview(None, 1)?;
         assert_eq!(overview.response_needed, 0);
         let status = overview.notification_tasks[0].status.as_ref().unwrap();
         assert_eq!(status.kind, TaskStatusKind::Stopped);
         assert_eq!(status.reason, Some(TaskStatusReason::Interrupted));
+
+        // A saved step with no worker left to run it: stopped on an error.
+        let project = root.path().join("other-project");
+        std::fs::create_dir(&project)?;
+        let failed = app.store.create_task("Failed", &project.canonicalize()?)?;
+        flow["task_id"] = json!(failed.id);
+        flow["active"] = json!({"kind": "role"});
+        app.store.db.execute(
+            "INSERT INTO orchestrations VALUES(?1,1,?2)",
+            rusqlite::params![failed.id, flow.to_string()],
+        )?;
+        let overview = app.overview(None, 2)?;
+        let status = overview.notification_tasks[0].status.as_ref().unwrap();
+        assert_eq!(status.kind, TaskStatusKind::Stopped);
+        assert_eq!(status.reason, Some(TaskStatusReason::Error));
+        assert_eq!(overview.response_needed, 1);
         Ok(())
     }
     #[test]

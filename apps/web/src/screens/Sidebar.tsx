@@ -83,7 +83,7 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
 // page: loaded ones in the sidebar's order, folded groups included, then the
 // rest. `keep` stays in the order whatever it shows, so stepping starts after it.
 function needingYou(model: AppModel, state = model.store.state, keep: number | null = null): { id: number }[] {
-  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => waits(task.status)).map((task) => task.id));
+  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => needsAnswer(task.status)).map((task) => task.id));
   const loaded = sidebarGroups(model.taskRows(state)).flatMap((g) => g.members.map((task) => task.id));
   const later = [...waiting].filter((id) => !loaded.includes(id));
   return [...loaded.filter((id) => waiting.has(id) || id === keep), ...later].map((id) => ({ id }));
@@ -113,7 +113,7 @@ export function goToTask(model: AppModel): void {
     const name = folderName(model, g.project);
     const rest: Choice[] = [];
     for (const task of g.members) {
-      if (waits(task.status)) needed.push(choice(task, name));
+      if (needsAnswer(task.status)) needed.push(choice(task, name));
       else rest.push(choice(task));
     }
     if (rest.length > 0) folders.push({ title: name, choices: rest });
@@ -547,10 +547,15 @@ function failed(status: TaskStatus | null): boolean {
   return status?.kind === "stopped" && status.reason === "error";
 }
 
-// The state that waits for the user's answer (a question, an approval, a team
-// proposal, a limit, a direct chat not handed back): the amber dot. ⌥⌘], ⌘K,
-// Needs you and folded groups count only these, as the Dock badge does; a task
-// the user stopped or that stopped on an error is not waiting for an answer.
+// The states that wait for the user's answer: the amber dot (a question, an
+// approval, a team proposal, a limit, a direct chat not handed back) and the
+// red triangle, whose failure card asks Hand back, Retry or Stop. ⌥⌘], ⌘K,
+// Needs you and folded groups count these, as the Dock badge does; a task the
+// user stopped (the pause) waits for nothing.
+function needsAnswer(status: TaskStatus | null): boolean {
+  return status?.kind === "response_needed" || failed(status);
+}
+// The amber dot alone.
 function waits(status: TaskStatus | null): boolean {
   return status?.kind === "response_needed";
 }
