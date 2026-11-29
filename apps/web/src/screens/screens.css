@@ -138,6 +138,7 @@
    shown in the other pane or finished unread; unread is also semibold. */
 .task-name { flex: 1; min-width: 0; font-size: 14px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .task-row.selected .task-name, .task-row.shown .task-name, .task-row.unread .task-name { color: var(--ink); }
+.task-row.selected .task-name { font-weight: 500; }
 .task-row.unread .task-name { font-weight: 600; }
 .task-row.provisional .task-name { color: var(--fog); }
 /* Product decision: renaming swaps the name for a field in the row itself, its
@@ -172,7 +173,6 @@
   box-shadow: inset 0 0 0 1.2px var(--quiet); color: var(--quiet); font-size: 9px; font-weight: 600; line-height: 1; }
 .usage-name { width: 57px; flex: none; font-size: 12px; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; text-align: left;
   color: var(--quiet); white-space: nowrap; overflow: hidden; }
-.usage-span { flex: none; font-size: 12px; color: var(--fog); }
 .domino { --dot: var(--ink); display: flex; flex-direction: column; gap: 1px; }
 .domino.warn { --dot: var(--turn); }
 .domino.over { --dot: var(--red); }

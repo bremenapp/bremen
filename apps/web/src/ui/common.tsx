@@ -79,8 +79,8 @@ export type IconName = keyof typeof ICONS;
 // The width for a drawing `size` points wide on a `grid`-unit view box.
 export const lineWidth = (size: number, grid = 16) => (1.2 * grid) / size;
 
-// GitHub's colors, except closed: red means a problem in Bremen, and a closed pull
-// request is not one. The sidebar passes its own tone (see its row marks).
+// Product decision: open is ink, merged GitHub's purple and closed red, in the
+// sidebar and on the result card alike; green is kept for a verified check.
 const PR_PATHS: Record<"open" | "merged" | "closed", string> = {
   merged: "M2.8 3.8v3.4M2.8 3.8Q2.8 6.2 6.7 6.2",
   closed: "M2.8 3.8v3.4M6.8 1.4l2.8 2.8M9.6 1.4 6.8 4.2",
@@ -88,9 +88,9 @@ const PR_PATHS: Record<"open" | "merged" | "closed", string> = {
 };
 // Three rings: a merge's third sits beside the line, the others' at its foot.
 const prRings = (merged: boolean): [number, number][] => [[2.8, 2.3], [2.8, 8.7], [8.2, merged ? 6.2 : 8.7]];
-export function PullRequestGlyph({ state, size = 11, color }: { state: TaskPullRequest["state"]; size?: number; color?: string }) {
+export function PullRequestGlyph({ state, size = 11 }: { state: TaskPullRequest["state"]; size?: number }) {
   const kind = state ?? "open";
-  const tone = color ?? (state === "open" ? "var(--added)" : state === "merged" ? "var(--merged)" : "var(--fog)");
+  const tone = state === "merged" ? "var(--merged)" : state === "closed" ? "var(--red)" : "var(--ink)";
   return (
     <svg width={size} height={size} viewBox="0 0 11 11" aria-hidden="true" fill="none" stroke={tone}
       stroke-width={lineWidth(size, 11)} stroke-linecap="round" stroke-linejoin="round">
@@ -183,6 +183,14 @@ export function providerColors(id: string): string[] {
 // The provider's one tint, for a mark drawn in a single colour.
 export function providerTint(id: string): string {
   return providerColors(id)[0] ?? "var(--fog)";
+}
+// Product decision: a platform's mark is one letter chosen by its brand key,
+// not its display name, so Claude (C) and Codex (O, for OpenAI) never share
+// one. Logo drawings will hang off this table too; an unlisted brand falls
+// back to its name's first letter.
+const PROVIDER_LETTERS: Record<string, string> = { anthropic: "C", openai: "O", google: "G" };
+export function providerLetter(id: string): string {
+  return PROVIDER_LETTERS[providers.info(id)?.brand_key ?? ""] ?? ([...providers.name(id)][0]?.toUpperCase() ?? "");
 }
 // Provider marks use the palette selected by host metadata.
 export function ProviderMark({ provider, size = 6 }: { provider: string; size?: number }) {

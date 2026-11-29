@@ -1,14 +1,14 @@
 // Task window frame: the sidebar beside the screen. Search and Settings, New
 // task and Teams, the task list by folder with No folder last, and usage at the bottom.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { capitalized, countdown, observedAt, spanLabel, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
+import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers, type AppState, type SidebarNote } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
-import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
 import { openChooser, type Choice, type ChoiceSection } from "../ui/Chooser";
 import { followRowDrag, type Side } from "./rowDrag";
@@ -509,22 +509,16 @@ function TaskRowView({ task, selected, shown, shortcut, unread, drafted, disable
 // A row's one mark, most urgent first: the task's status (arc, triangle, dot
 // or pause), then a message the user left unsent, then its last pull request.
 // The tip names it, since the mark alone carries no words.
-// Product decision: the canvas draws an open pull request in ink and a closed
-// one in red, unlike the result card's green and gray.
-const PR_MARKS: Record<string, { color: string; tip: string }> = {
-  open: { color: "var(--ink)", tip: "PR open" },
-  merged: { color: "var(--merged)", tip: "PR merged" },
-  closed: { color: "var(--red)", tip: "PR closed" },
-};
+const PR_TIPS: Record<string, string> = { open: "PR open", merged: "PR merged", closed: "PR closed" };
 function rowMark(task: TaskRow, drafted: boolean): { icon: preact.JSX.Element; tip: string } | null {
   const status = task.status;
-  if (runs(status) || failed(status) || waits(status)) {
+  if (runs(status) || status?.kind === "stopped" || waits(status)) {
     return { icon: <StatusIcon status={status} />, tip: statusLabel(status) };
   }
   if (drafted) return { icon: <span class="mark-in" key="draft"><Icon name="pencil" size={11} color="var(--fog)" /></span>, tip: "Unsent draft" };
   const state = lastPullRequest(task)?.state ?? null;
-  const pr = state ? PR_MARKS[state] : undefined;
-  return pr ? { icon: <span class="mark-in" key={state}><PullRequestGlyph state={state} size={12} color={pr.color} /></span>, tip: pr.tip } : null;
+  const tip = state ? PR_TIPS[state] : undefined;
+  return tip ? { icon: <span class="mark-in" key={state}><PullRequestGlyph state={state} size={12} /></span>, tip } : null;
 }
 function lastPullRequest(task: TaskRow): TaskRow["pull_requests"][number] | undefined {
   return task.pull_requests[task.pull_requests.length - 1];
@@ -553,11 +547,12 @@ function failed(status: TaskStatus | null): boolean {
   return status?.kind === "stopped" && status.reason === "error";
 }
 
-// The states that need the user: the dot, the pause, or the triangle for an
-// error, which StatusIcon tells apart. ⌥⌘], ⌘K, Needs you and folded groups
-// count them all, as the Dock badge does.
+// The state that waits for the user's answer (a question, an approval, a team
+// proposal, a limit, a direct chat not handed back): the amber dot. ⌥⌘], ⌘K,
+// Needs you and folded groups count only these, as the Dock badge does; a task
+// the user stopped or that stopped on an error is not waiting for an answer.
 function waits(status: TaskStatus | null): boolean {
-  return status?.kind === "response_needed" || status?.kind === "stopped";
+  return status?.kind === "response_needed";
 }
 
 export function statusLabel(status: TaskStatus | null): string {
@@ -627,18 +622,18 @@ function OlderLoader({ loading, load }: { loading: boolean; load: () => void }) 
 type Window = ProviderUsage["windows"][number];
 
 // Product decision: one line per connected platform: a 14pt tile with the
-// platform's first letter in one ink, its name in capitals, and a domino of 14
-// dots per shared window, 4pt wide and 3pt apart. The shorter window (5h) is a
-// 3pt row in a lighter ink above the longer one (7d) at 4pt, and a partly
-// reached dot is lighter still. Past 70% of any window every dot of the line
-// turns amber; at a saved cap or used up, red. A window that is neither 5h nor
-// 7d (day, month) puts its name at the end. With several accounts the line
+// platform's letter (providerLetter) in one ink, its name in capitals, and a
+// domino of 14 dots per shared window, 4pt wide and 3pt apart. The shorter
+// window (5h) is a 3pt row in a lighter ink above the longer one (7d) at 4pt,
+// and a partly reached dot is lighter still. Past 70% of any window every dot
+// of the line turns amber; at a saved cap or used up, red. A window that is
+// neither 5h nor 7d (day, month) is named only in the tip: at 232pt about 10pt
+// is left after the bar, too little for a word. With several accounts the line
 // shows the first connected one. Hover tells every window's figure and reset
 // and each model's own window, such as Fable's; a press opens the popover
 // with every account, refresh, errors and Check.
 const DOTS = 14;
 const WARN_FROM = 70;
-const STANDARD_SPANS = new Set([300, 10080]);
 
 function UsageMeters({ model, usage, visible }: { model: AppModel; usage: ProviderUsage[]; visible: boolean }) {
   const [open, setOpen] = useState(false);
@@ -669,7 +664,6 @@ function UsageLine({ model, reading, open, toggle }: { model: AppModel; reading:
   const name = providers.name(reading.provider);
   const shared = model.sharedWindows(reading).slice(0, 2);
   const tone = usageTone(model, reading, shared);
-  const odd = shared.filter((w) => !STANDARD_SPANS.has(w.duration_minutes ?? 0)).map(spanName).join(" · ");
   // The account needs the user (signed out, an update): the amber dot of a task
   // waiting on them. Else a failed read: the popover says why.
   const problem = model.accountProblem(reading.provider, reading.account);
@@ -678,10 +672,9 @@ function UsageLine({ model, reading, open, toggle }: { model: AppModel; reading:
     // An old read fades instead of passing for the current value.
     <Button class="usage-line" tip={usageTip(model, reading, problem?.title ?? failure)} aria-expanded={open} onClick={toggle}
       aria-label={`${name} usage`} style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}>
-      <span class="usage-tile">{initial(name)}</span>
+      <span class="usage-tile">{providerLetter(reading.provider)}</span>
       <span class="usage-name">{name}</span>
       {shared.length > 0 ? <Domino windows={shared} tone={tone} /> : <span class="spacer" />}
-      {odd ? <span class="usage-span">{odd}</span> : null}
       {problem ? <TurnDot /> : failure ? <ProblemMark /> : null}
     </Button>
   );
@@ -693,17 +686,9 @@ function usageTone(model: AppModel, reading: ProviderUsage, windows: readonly Wi
   return windows.some((w) => (w.used_percent ?? 0) > WARN_FROM) ? "warn" : "";
 }
 
-// A folder's or platform's first letter, in place of its logo.
+// A folder's first letter, in place of its repository icon.
 function initial(name: string): string {
   return [...name][0]?.toUpperCase() ?? "";
-}
-
-// "day" and "month" by name; other spans as "5h" or "2d".
-function spanName(window: Window): string {
-  const minutes = window.duration_minutes ?? 0;
-  if (minutes === 1440) return "day";
-  if (minutes >= 28 * 1440 && minutes <= 31 * 1440) return "month";
-  return spanLabel(minutes, window.window);
 }
 
 // One line per window with a reading: its figure and time to reset, model
@@ -766,7 +751,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
         return (
           <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
             <div class="usage-popover-head">
-              <span class="usage-tile">{initial(name)}</span>
+              <span class="usage-tile">{providerLetter(reading.provider)}</span>
               <span class="usage-popover-name">
                 {name}
                 {model.accounts(reading.provider).length > 1

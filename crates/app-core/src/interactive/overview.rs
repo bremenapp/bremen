@@ -305,12 +305,12 @@ impl TaskRuntime {
             let (id, state, mut saved, pull_requests, request, _matches, title) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
-            response_needed += usize::from(status.as_ref().is_some_and(|s| {
-                matches!(
-                    s.kind,
-                    TaskStatusKind::ResponseNeeded | TaskStatusKind::Stopped
-                )
-            }));
+            // Only tasks waiting for the user's answer; a stopped task is not.
+            response_needed += usize::from(
+                status
+                    .as_ref()
+                    .is_some_and(|s| s.kind == TaskStatusKind::ResponseNeeded),
+            );
             // Reuse the badge scan and status calculation. No task/controller,
             // history, workspace or file reads for entries outside the page.
             notification_tasks.push(TaskNotificationState {
@@ -487,12 +487,12 @@ mod tests {
     }
 
     #[test]
-    fn stopped_tasks_remain_in_the_global_response_list_without_a_view() -> Result<()> {
+    fn stopped_tasks_stay_in_the_global_list_but_leave_the_badge() -> Result<()> {
         let (_root, mut original, _) = super::super::tests::fixture()?;
         original.store.cancel_task(original.task_id)?;
         let app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
         let overview = app.overview(None, 1)?;
-        assert_eq!(overview.response_needed, 1);
+        assert_eq!(overview.response_needed, 0);
         let status = overview.notification_tasks[0].status.as_ref().unwrap();
         assert_eq!(status.kind, TaskStatusKind::Stopped);
         assert_eq!(status.reason, Some(TaskStatusReason::Interrupted));
