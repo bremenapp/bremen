@@ -45,7 +45,7 @@ fn rename(host: &mut AppHost, client: &Client, label: &str) -> Result<Value> {
     host.home(None)
 }
 
-fn remove(
+pub(super) fn remove(
     host: &mut AppHost,
     client: &Client,
     confirmed_uses: Option<Vec<AccountUse>>,
