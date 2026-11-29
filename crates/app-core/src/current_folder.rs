@@ -421,24 +421,7 @@ mod tests {
             SCAN.with_borrow_mut(|slot| *slot = None);
         }
     }
-    fn admit(store: &mut Store, task: i64) -> crate::CommandRun {
-        store
-            .admit_command(
-                task,
-                crate::CommandRequest {
-                    program: "/usr/bin/true".into(),
-                    args: vec![],
-                    directory: ".".into(),
-                },
-                &crate::CommandPermission {
-                    policy_revision: "fixture".into(),
-                    allowed: true,
-                    reason: "Storage fixture does not launch a process".into(),
-                },
-                None,
-            )
-            .unwrap()
-    }
+    use crate::command_store::tests::leftover;
     fn fixture() -> Result<(tempfile::TempDir, Store, PathBuf)> {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("project");
@@ -466,7 +449,7 @@ mod tests {
         let other_root = temp.path().join("other");
         fs::create_dir(&other_root)?;
         let other_task = store.create_task("other", &other_root)?;
-        let command = admit(&mut store, other_task.id);
+        let command = leftover(&mut store, other_task.id);
         let mut other = Store::open(&store.path)?;
         other.db.busy_timeout(std::time::Duration::ZERO)?;
         let _hook = ScanHook::install(move || {
@@ -492,7 +475,7 @@ mod tests {
             let mut other = Store::open(&store.path)?;
             other.db.busy_timeout(std::time::Duration::ZERO)?;
             let _hook = ScanHook::install(move || {
-                let command = admit(&mut other, borrower.id);
+                let command = leftover(&mut other, borrower.id);
                 if finish {
                     other
                         .finish_command(

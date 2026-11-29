@@ -492,6 +492,7 @@ pub struct Assessment {
     pub limitations: Vec<String>,
 }
 impl Assessment {
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.summary.trim().is_empty() && !self.evidence.trim().is_empty(),
@@ -724,26 +725,6 @@ pub struct PullRequestObservation {
     pub observed_ms: i64,
     #[serde(flatten)]
     pub pr: PublishedPullRequest,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OutputStream {
-    Stdout,
-    Stderr,
-}
-
-/// A bounded tail of raw bytes. Display with lossy UTF-8 decoding if necessary.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CommandOutput {
-    pub bytes: Vec<u8>,
-    pub total_bytes: i64,
-    pub closed: bool,
-}
-impl CommandOutput {
-    #[must_use]
-    pub fn truncated(&self) -> bool {
-        self.total_bytes > self.bytes.len() as i64
-    }
 }
 
 /// Fresh execution-layer evidence for work outside the owned process group.

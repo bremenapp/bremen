@@ -6,10 +6,10 @@ use crate::providers::ConnectionCache;
 use crate::{
     Assignment, Attempt, Checkpoint, CrewRef, FileIdentity, GitWorkspace, Outcome, Policy,
     ProcessOwner, ProcessPhase, ProcessRecord, Progress, PromptInput, QuotaObservation,
-    StopEvidence, Task, TaskState, Usage, Verification,
+    StopEvidence, Task, TaskState, Usage,
 };
 #[cfg(any(test, feature = "test-support"))]
-use crate::{Event, Handoff};
+use crate::{Event, Handoff, Verification};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::de::DeserializeOwned;
@@ -677,6 +677,7 @@ fn put_provider_state<S: crate::providers::State>(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn insert_verification(
     db: &Connection,
     id: i64,

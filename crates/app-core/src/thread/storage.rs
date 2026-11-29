@@ -716,23 +716,6 @@ pub(crate) fn refresh(db: &Connection, task: i64) -> Result<()> {
     recontext(db, task, next)
 }
 
-pub(crate) fn command_output(db: &Connection, task: i64, command: i64) -> Result<()> {
-    let Some(context) = saved_context(db, task)? else {
-        return Ok(());
-    };
-    let Some(check) = crate::timeline::check(db, command)? else {
-        return Ok(());
-    };
-    if !save_fact(db, task, "check", command, &check)? {
-        return Ok(());
-    }
-    let input = input(db, task, &context)?;
-    let mut update = Update::try_new(db, task)?;
-    if let Some(attempt) = check.after_attempt_id {
-        project_chapter(&mut update, &input, attempt)?;
-    }
-    update.finish(&context, false)
-}
 fn recontext(db: &Connection, task: i64, next: ContextFacts) -> Result<()> {
     reproject(db, task, next, true)
 }

@@ -16,7 +16,6 @@ mod presentation;
 mod projection;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::Capture;
-pub(crate) use presentation::check;
 pub(crate) use presentation::page_facts;
 pub use presentation::*;
 #[cfg(test)]

@@ -8,7 +8,6 @@ use crate::store;
 use crate::FileIdentity;
 use crate::GitWorkspace;
 use crate::GitWorkspacePhase;
-use crate::ProcessIdentity;
 use crate::Task;
 use std::cell::RefCell;
 use std::fs;
@@ -60,24 +59,68 @@ struct Fixture {
     task: Task,
     command: i64,
 }
-fn admit(store: &mut Store, task: i64) -> i64 {
-    store
-        .admit_command(
-            task,
-            CommandRequest {
-                program: "/usr/bin/true".into(),
-                args: vec![],
-                directory: ".".into(),
-            },
-            &CommandPermission {
-                policy_revision: "fixture".into(),
-                allowed: true,
-                reason: "Storage fixture only; no process is spawned".into(),
-            },
-            None,
+/// Write the row an older build's command admission left: the command, its
+/// workspace lease, both empty output tails and a running task. Current builds
+/// never write one; startup recovery settles it.
+pub(crate) fn leftover(store: &mut Store, task_id: i64) -> CommandRun {
+    let tx = store.db.unchecked_transaction().unwrap();
+    let task = store::task(&tx, task_id).unwrap();
+    let input = match store::latest_checkpoint(&tx, task_id).unwrap() {
+        Some(value) => value,
+        None => store::checkpoint(&tx, &task, None, crate::Progress::default()).unwrap(),
+    };
+    tx.execute(
+        "INSERT INTO commands(task_id,data) VALUES(?1,'{}')",
+        [task_id],
+    )
+    .unwrap();
+    let value = CommandRun {
+        after_attempt_id: None,
+        id: tx.last_insert_rowid(),
+        task_id,
+        request: crate::CommandRequest {
+            program: "/usr/bin/true".into(),
+            args: vec![],
+            directory: ".".into(),
+        },
+        working_directory: task.workspace.clone(),
+        policy_revision: "fixture".into(),
+        permission_reason: "Row an older build left".into(),
+        input_checkpoint: input.id,
+        input_revision: input.workspace_revision,
+        started_ms: store::now().unwrap(),
+        ended_ms: None,
+        outcome: None,
+        stop_requested: None,
+        stop: None,
+        process: None,
+        final_revision: None,
+    };
+    save(&tx, &value).unwrap();
+    tx.execute(
+        "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
+        params![task.workspace.to_str(), task_id, value.id],
+    )
+    .unwrap();
+    for stream in ["stdout", "stderr"] {
+        tx.execute(
+            "INSERT INTO command_output VALUES(?1,?2,?3,0,0)",
+            params![value.id, stream, Vec::<u8>::new()],
         )
-        .unwrap()
-        .id
+        .unwrap();
+    }
+    store::state(&tx, task_id, TaskState::Running).unwrap();
+    tx.commit().unwrap();
+    value
+}
+/// Give a leftover row the process record its older build saved.
+pub(crate) fn record_process(store: &Store, process: &ProcessRecord) {
+    let ProcessOwner::Command { command_id } = process.owner else {
+        panic!("expected a command process");
+    };
+    let mut value = run(&store.db, command_id).unwrap();
+    value.process = Some(process.clone());
+    save(&store.db, &value).unwrap();
 }
 impl Fixture {
     fn new() -> Self {
@@ -89,7 +132,7 @@ impl Fixture {
         let task = store
             .create_task("Inspect command transaction boundaries", &workspace)
             .unwrap();
-        let command = admit(&mut store, task.id);
+        let command = leftover(&mut store, task.id).id;
         Self {
             _root: root,
             store,
@@ -103,17 +146,6 @@ impl Fixture {
         // not hold SQLite's write lock, without a timing assertion.
         store.db.busy_timeout(Duration::ZERO).unwrap();
         store
-    }
-    fn register(&mut self) {
-        let mut process = self.store.prepare_command_process(self.command).unwrap();
-        // Storage-only identity; never passed to the process supervisor.
-        process.leader = Some(ProcessIdentity {
-            pid: 424242,
-            started_seconds: 0,
-            started_microseconds: 0,
-        });
-        process.phase = ProcessPhase::Registered;
-        self.store.save_command_process(&process).unwrap();
     }
     fn finish(&mut self) -> Result<CommandRun> {
         self.store.finish_command(
@@ -145,7 +177,7 @@ fn final_scan_allows_other_task_cancellation_but_keeps_workspace_lease() {
         .store
         .create_task("Other command", &other_workspace)
         .unwrap();
-    let other_command = admit(&mut f.store, other_task.id);
+    let other_command = leftover(&mut f.store, other_task.id).id;
     let workspace = f.task.workspace.clone();
     let mut writer = f.other();
     let _hook = ScanHook::during(move |_| {
@@ -164,26 +196,6 @@ fn final_scan_allows_other_task_cancellation_but_keeps_workspace_lease() {
 }
 
 #[test]
-fn cancellation_committed_during_activation_scan_prevents_exec() {
-    let mut f = Fixture::new();
-    f.register();
-    let mut writer = f.other();
-    let _hook =
-        ScanHook::during(move |id| writer.request_command_stop(id, Outcome::Cancelled).unwrap());
-    let mut activated = false;
-    let error = f
-        .store
-        .activate_command_process(f.command, || {
-            activated = true;
-            Ok(())
-        })
-        .unwrap_err();
-    assert!(error.to_string().contains("cannot launch"));
-    assert!(!activated);
-    f.retained();
-}
-
-#[test]
 fn cancellation_committed_during_final_scan_wins_over_success() {
     let mut f = Fixture::new();
     let mut writer = f.other();
@@ -199,29 +211,6 @@ fn cancellation_committed_during_final_scan_wins_over_success() {
 }
 
 #[test]
-fn activation_still_reads_same_size_same_mtime_content_changes() {
-    let mut f = Fixture::new();
-    f.register();
-    let file = f.task.workspace.join("file");
-    let modified = fs::metadata(&file).unwrap().modified().unwrap();
-    let _hook = ScanHook::during(move |_| {
-        fs::write(&file, "after!").unwrap();
-        fs::File::open(&file)
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(modified))
-            .unwrap();
-    });
-    let error = f
-        .store
-        .activate_command_process(f.command, || panic!("changed contents reached exec"))
-        .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("workspace changed before command activation"));
-    f.retained();
-}
-
-#[test]
 fn final_scan_rejects_changed_checkpoint_and_retains_command() {
     let mut f = Fixture::new();
     let writer = f.other();
@@ -233,7 +222,7 @@ fn final_scan_rejects_changed_checkpoint_and_retains_command() {
             &writer.db,
             &task,
             None,
-            Progress::default(),
+            crate::Progress::default(),
             "replacement".into(),
         )
         .unwrap();
@@ -279,9 +268,17 @@ fn final_scan_cannot_release_a_lost_lease() {
 #[test]
 fn final_scan_rechecks_process_cleanup_before_releasing_owner() {
     let mut f = Fixture::new();
-    let mut process = f.store.prepare_command_process(f.command).unwrap();
-    process.phase = ProcessPhase::NeverExecuted;
-    f.store.save_command_process(&process).unwrap();
+    let mut process = ProcessRecord {
+        owner: ProcessOwner::Command {
+            command_id: f.command,
+        },
+        phase: ProcessPhase::NeverExecuted,
+        leader: None,
+        members: Vec::new(),
+        exit_code: None,
+        exit_signal: None,
+    };
+    record_process(&f.store, &process);
     let mut writer = f.other();
     let _hook = ScanHook::after(move |_| {
         process.phase = ProcessPhase::Running;

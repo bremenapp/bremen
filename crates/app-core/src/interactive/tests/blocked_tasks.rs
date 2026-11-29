@@ -1,7 +1,7 @@
 //! Recovery through the runtime: what a blocked task keeps, and when it may
 //! release the workspace.
 use super::*;
-use crate::supervisor::tests::{host, until, HostGuard, Project};
+use crate::supervisor::tests::{host, until, Group, HostGuard, Project};
 use crate::TaskState;
 use std::time::{Duration, Instant};
 
@@ -474,16 +474,6 @@ fn shown_notes(store: &Store, task_id: i64) -> Result<Vec<String>> {
     Ok(notes)
 }
 
-/// Kills a process group the dead host left, on every exit path; the group's
-/// forked children share its ID.
-struct Group(i32);
-impl Drop for Group {
-    fn drop(&mut self) {
-        // SAFETY: killpg takes no pointers; the ID is the group this test started.
-        unsafe { libc::killpg(self.0, libc::SIGKILL) };
-    }
-}
-
 /// A run whose app host died, once `ready` holds, leaving its CLI group
 /// running, and the group's leader.
 fn crashed(stage: &str, ready: impl Fn(&Project) -> bool) -> Result<(Project, Group)> {
@@ -585,30 +575,15 @@ fn app_launch_never_signals_a_process_whose_identity_changed() -> Result<()> {
 #[test]
 fn app_launch_stops_a_command_group_the_previous_run_left_and_releases_a_clean_workspace(
 ) -> Result<()> {
-    // A previous app run started the user's check command, then died with the
-    // command's group still running and writing in the workspace.
+    // An older app run started the user's check command, then died with the
+    // command's group still running in the workspace.
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&workspace)?;
     let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
     let task = store.create_task("run the user's check", &workspace)?;
-    let ready = root.path().join("host-ready");
-    let mut previous = HostGuard(crate::commands::tests::command_host(
-        &store.path,
-        task.id,
-        &ready,
-    ));
-    until(|| ready.exists());
-    let command_id: i64 = std::fs::read_to_string(&ready)?.parse()?;
-    let leader = store
-        .command(command_id)?
-        .process
-        .and_then(|record| record.leader)
-        .context("the command registered its group")?
-        .pid;
-    let leader = Group(leader);
-    previous.0.kill()?;
-    previous.0.wait()?;
+    let (command_id, leader) =
+        crate::supervisor::tests::leftover_running(&mut store, task.id, root.path());
     assert!(alive(leader.0), "the group outlives the app");
     assert_eq!(
         recovery::owner(&store, task.id)?,

@@ -875,7 +875,6 @@ fn followup_is_persisted_and_cancel_survives_restart() -> Result<()> {
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(!snapshot(&host)?.running);
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
-    assert!(host.store.commands(p.task.id)?.is_empty());
     let messages = host.store.user_messages(p.task.id, 0, 10)?;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].text, "Use the new direction");
@@ -1204,7 +1203,6 @@ fn trash_cancels_a_pending_approval_before_hiding_the_task() -> Result<()> {
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(!snapshot(&host)?.running);
     assert!(respond(&mut host, &pending).is_err());
-    assert!(host.store.commands(p.task.id)?.is_empty());
     Ok(())
 }
 
@@ -1239,7 +1237,6 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
     assert!(!host.runtime.has_active_work());
     assert!(respond(&mut host, &pending).is_err());
     assert!(!p.workspace.join("must-not-run").exists());
-    assert!(host.store.commands(p.task.id)?.is_empty());
     let owner = s.recovery.context("recovery owner")?;
     apply(
         &mut host,
