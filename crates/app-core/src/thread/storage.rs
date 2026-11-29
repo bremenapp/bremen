@@ -1,8 +1,8 @@
 use super::projection::{ChapterSummary, Input, Row, PROGRESS_ROWS};
 use super::{
     AttemptChapter, BTreeMap, BTreeSet, Content, Deserialize, Item, MessageDelivery,
-    MessageDeliveryState, Serialize, ThreadItem, ThreadRole, TimelineCheck, TimelineEntry,
-    TimelinePayload, TimelineReference, TimelineTask, Words,
+    MessageDeliveryState, Serialize, ThreadItem, ThreadRole, TimelineEntry, TimelinePayload,
+    TimelineReference, TimelineTask, Words,
 };
 use crate::store::{self};
 #[cfg(test)]
@@ -28,13 +28,27 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS thread_facts(task_id INTEGER NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,id INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,kind,id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS thread_chapter_roles ON thread_facts(task_id,json_extract(data,'$.source.role'),json_extract(data,'$.started_ms'),id) WHERE kind='chapter';
         CREATE INDEX IF NOT EXISTS thread_conversations ON thread_facts(task_id) WHERE kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation';
-        CREATE INDEX IF NOT EXISTS thread_check_attempts ON thread_facts(task_id,json_extract(data,'$.after_attempt_id')) WHERE kind='check';
         CREATE INDEX IF NOT EXISTS thread_question_replies ON thread_facts(task_id,json_extract(data,'$.question_for')) WHERE kind='chapter';
         CREATE TABLE IF NOT EXISTS thread_items(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,revision INTEGER NOT NULL,unit TEXT NOT NULL,data TEXT,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS thread_items_order ON thread_items(task_id,ordinal) WHERE data IS NOT NULL;
         CREATE INDEX IF NOT EXISTS thread_items_revision ON thread_items(task_id,revision);
         CREATE INDEX IF NOT EXISTS thread_items_unit ON thread_items(task_id,unit);
+        DROP INDEX IF EXISTS thread_check_attempts;
     ")?;
+    Ok(())
+}
+
+/// Forgets a task's derived thread, which is populated again from its
+/// journal when the task is next shown.
+pub(crate) fn discard(db: &Connection, task: i64) -> Result<()> {
+    for table in [
+        "thread_items",
+        "thread_rows",
+        "thread_facts",
+        "thread_heads",
+    ] {
+        db.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [task])?;
+    }
     Ok(())
 }
 
@@ -179,7 +193,6 @@ fn input(db: &Connection, task: i64, context: &ContextFacts) -> Result<Input> {
     Ok(Input {
         task: Some(context.task.clone()),
         chapters: facts(db, task, "chapter")?,
-        checks: facts(db, task, "check")?,
         messages: facts(db, task, "message")?,
         lead_role: context.lead_role.clone(),
         running: context.running,
@@ -187,7 +200,7 @@ fn input(db: &Connection, task: i64, context: &ContextFacts) -> Result<Input> {
         ..Default::default()
     })
 }
-// Text fragments need one chapter and its checks. Global chapter relationships
+// Text fragments need one chapter. Global chapter relationships
 // come from indexed facts, without decoding every past chapter or message.
 fn stream_input(db: &Connection, task: i64, context: &ContextFacts, attempt: i64) -> Result<Input> {
     let raw: Option<String> = db
@@ -211,9 +224,6 @@ fn stream_input(db: &Connection, task: i64, context: &ContextFacts, attempt: i64
     } else {
         0
     };
-    let checks = db.prepare("SELECT id,data FROM thread_facts WHERE task_id=?1 AND kind='check' AND json_extract(data,'$.after_attempt_id')=?2")?
-        .query_map(params![task,attempt], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, String>(1)?)))?
-        .map(|r| {let (id,raw)=r?;Ok((id,store::decode(raw)?))}).collect::<Result<_>>()?;
     Ok(Input {
         summary: Some(ChapterSummary {
             conversation,
@@ -223,7 +233,6 @@ fn stream_input(db: &Connection, task: i64, context: &ContextFacts, attempt: i64
         }),
         task: Some(context.task.clone()),
         chapters: BTreeMap::from([(attempt, chapter)]),
-        checks,
         lead_role: context.lead_role.clone(),
         running: context.running,
         question: context.question.clone(),
@@ -506,7 +515,7 @@ fn refresh_facts(
     entries: &[TimelineEntry],
     context: &mut ContextFacts,
 ) -> Result<Refreshed> {
-    let (chapters, checks, messages) = crate::timeline::page_facts(db, task, entries)?;
+    let (chapters, messages) = crate::timeline::page_facts(db, task, entries)?;
     let mut dirty = BTreeSet::new();
     for chapter in chapters {
         let previous: Option<String> = db
@@ -526,26 +535,6 @@ fn refresh_facts(
                 context.changes_revision += 1;
             }
             dirty.insert(chapter.attempt_id);
-        }
-    }
-    for check in checks {
-        let previous: Option<String> = db
-            .query_row(
-                "SELECT data FROM thread_facts WHERE task_id=?1 AND kind='check' AND id=?2",
-                params![task, check.command_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let previous = previous.map(store::decode::<TimelineCheck>).transpose()?;
-        if save_fact(db, task, "check", check.command_id, &check)? {
-            if previous
-                .as_ref()
-                .is_none_or(|c| c.ended_ms != check.ended_ms)
-            {
-                context.changes_revision += 1;
-            }
-            dirty.extend(previous.and_then(|c| c.after_attempt_id));
-            dirty.extend(check.after_attempt_id);
         }
     }
     let mut messages_changed = false;
@@ -860,14 +849,7 @@ pub(super) fn replay_fixture(
     page: &TimelinePage,
     lead: &str,
 ) -> Result<()> {
-    for table in [
-        "thread_items",
-        "thread_rows",
-        "thread_facts",
-        "thread_heads",
-    ] {
-        db.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [task])?;
-    }
+    discard(db, task)?;
     let mut task_fact = page.task.clone();
     task_fact.id = task;
     let context = ContextFacts {
@@ -890,9 +872,6 @@ pub(super) fn replay_fixture(
     }
     for chapter in &page.chapters {
         save_fact(db, task, "chapter", chapter.attempt_id, chapter)?;
-    }
-    for check in &page.checks {
-        save_fact(db, task, "check", check.command_id, check)?;
     }
     for message in &page.messages {
         save_fact(db, task, "message", message.message_id, message)?;

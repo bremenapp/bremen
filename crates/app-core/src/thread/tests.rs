@@ -23,11 +23,6 @@ fn recorded_586_events_match_materialized_items_in_full() {
             .iter()
             .map(|c| (c.attempt_id, c.clone()))
             .collect(),
-        checks: page
-            .checks
-            .iter()
-            .map(|c| (c.command_id, c.clone()))
-            .collect(),
         messages: page
             .messages
             .iter()

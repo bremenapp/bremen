@@ -706,67 +706,96 @@ fn screen_message_receipts_distinguish_queue_transfer_failure_delivery_and_cance
 }
 #[cfg(target_os = "macos")]
 #[test]
-fn screen_checks_refresh_output_without_a_new_entry_and_return_to_the_actual_role() {
-    use serde_json::json;
-    let (_root, store, task) = project();
-    let mut a = saved_attempt(&store, task.id, 42);
-    a.ended_ms = Some(200);
-    a.outcome = Some(Outcome::Succeeded);
+fn opening_drops_the_local_command_rows_an_older_build_left() {
+    let (root, store, task) = project();
+    let path = root.path().join("tasks.sqlite");
+    store.thread_open(task.id, 40).unwrap();
+    // The tables, rows and display records a build with the local command
+    // runner saved: a check that still held the workspace.
+    store.db.execute_batch("
+        CREATE TABLE commands(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),data TEXT NOT NULL);
+        CREATE INDEX commands_task ON commands(task_id,id);
+        CREATE TABLE command_leases(workspace TEXT PRIMARY KEY,task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),command_id INTEGER NOT NULL UNIQUE REFERENCES commands(id));
+        CREATE TABLE command_output(command_id INTEGER NOT NULL REFERENCES commands(id),stream TEXT NOT NULL,bytes BLOB NOT NULL,total_bytes INTEGER NOT NULL,closed INTEGER NOT NULL,PRIMARY KEY(command_id,stream));
+        CREATE INDEX thread_check_attempts ON thread_facts(task_id,json_extract(data,'$.after_attempt_id')) WHERE kind='check';
+    ").unwrap();
+    store
+        .db
+        .execute("INSERT INTO commands VALUES(1,?1,'{}')", [task.id])
+        .unwrap();
     store
         .db
         .execute(
-            "UPDATE attempts SET data=?2 WHERE id=?1",
-            params![a.id, store::encode(&a).unwrap()],
+            "INSERT INTO command_leases VALUES(?1,?2,1)",
+            params![task.workspace.to_str(), task.id],
         )
         .unwrap();
-    let mut raw = json!({"id":1,"task_id":task.id,"after_attempt_id":42,"request":{"program":"check","args":["--fixture"],"directory":"."},"working_directory":task.workspace,"policy_revision":"fixture","permission_reason":"fixture","input_checkpoint":1,"input_revision":"base","started_ms":200,"ended_ms":null,"outcome":null,"stop_requested":null,"stop":null,"process":null,"final_revision":null});
     store
         .db
         .execute(
-            "INSERT INTO commands VALUES(1,?1,?2)",
-            params![task.id, raw.to_string()],
+            "INSERT INTO command_output VALUES(1,'stdout',x'6f6b',2,1)",
+            [],
         )
         .unwrap();
-    let bytes = format!(
-        "{}\n100 tests passed (unstructured output)",
-        "x".repeat(5000)
-    )
-    .into_bytes();
+    let mut check = super::entry(TimelineKind::Waiting, "Check command completed".into());
+    check.seq = store.timeline(task.id, None, 100).unwrap().cursor + 1;
+    let mut raw = serde_json::to_value(&check).unwrap();
+    raw["kind"] = "check".into();
+    raw["reference"] = serde_json::json!({"kind":"command","id":1});
     store
         .db
         .execute(
-            "INSERT INTO command_output VALUES(1,'stdout',?1,?2,0)",
-            params![bytes, bytes.len() as i64],
+            "INSERT INTO timeline_entries(task_id,seq,at_ms,data) VALUES(?1,?2,0,?3)",
+            params![task.id, check.seq, raw.to_string()],
         )
         .unwrap();
-    let start = store.timeline(task.id, None, 100).unwrap();
-    let check = &start.checks[0];
-    assert_eq!(check.state, CheckState::Running);
-    assert_eq!(check.after_attempt_id, Some(42));
-    assert!(check.counts.is_none() && check.duration_ms.is_none());
-    assert!(check.stdout.truncated && check.stdout.text.len() == 4096);
     store
         .db
         .execute(
-            "UPDATE command_output SET bytes=?1,total_bytes=?2 WHERE command_id=1",
-            params![b"next line".to_vec(), 9],
+            "UPDATE timeline_heads SET seq=?2 WHERE task_id=?1",
+            params![task.id, check.seq],
         )
         .unwrap();
-    let next = store.timeline(task.id, Some(&start.cursor), 100).unwrap();
-    assert!(next.entries.is_empty());
-    assert_eq!(next.checks[0].stdout.text, "next line");
-    raw["ended_ms"] = json!(350);
-    raw["outcome"] = json!("Failed");
     store
         .db
-        .execute("UPDATE commands SET data=?1 WHERE id=1", [raw.to_string()])
+        .execute(
+            "INSERT INTO thread_facts VALUES(?1,'check',1,'{\"after_attempt_id\":null}')",
+            [task.id],
+        )
         .unwrap();
-    // A command completion normally appends the observation that refreshes
-    // this historical standalone check after it leaves the active set.
-    crate::store::audit(&store.db, task.id, None, "command_ended", &raw).unwrap();
-    let failed = store.timeline(task.id, Some(&next.cursor), 100).unwrap();
-    assert_eq!(failed.checks[0].state, CheckState::Failed);
-    assert_eq!(failed.checks[0].duration_ms, Some(150));
+    store
+        .db
+        .execute(
+            "INSERT INTO thread_items VALUES(?1,'check-1',999,0,'check','{\"check\":{}}')",
+            [task.id],
+        )
+        .unwrap();
+    let state = store.task(task.id).unwrap().state;
+    drop(store);
+    // A second open finds nothing left to remove.
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap();
+        let left: i64 = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name IN ('commands','commands_task','command_leases','command_output','thread_check_attempts')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        let page = store.timeline(task.id, None, 100).unwrap();
+        assert!(page
+            .entries
+            .iter()
+            .all(|e| e.text != "Check command completed"));
+        let thread = store.thread_open(task.id, 40).unwrap();
+        assert!(thread.items.iter().all(|item| item.id != "check-1"));
+        // The task keeps its state, and its workspace is no longer held.
+        assert_eq!(store.task(task.id).unwrap().state, state);
+        crate::store::workspace_free(&store.db, &task.workspace).unwrap();
+    }
+    Store::open(&path).unwrap().trash_task(task.id).unwrap();
 }
 
 #[cfg(target_os = "macos")]

@@ -44,11 +44,8 @@ impl StopPoll {
     }
 }
 
-fn owner_label(owner: ProcessOwner) -> String {
-    match owner {
-        ProcessOwner::Attempt { attempt_id } => format!("attempt {attempt_id}"),
-        ProcessOwner::Command { command_id } => format!("command {command_id}"),
-    }
+fn owner_label(ProcessOwner { attempt_id }: ProcessOwner) -> String {
+    format!("attempt {attempt_id}")
 }
 fn signal_name(signal: i32) -> &'static str {
     match signal {
@@ -113,21 +110,10 @@ impl Drop for ClaimFile {
     }
 }
 impl Claim {
-    fn acquire(store: &Store, id: i64) -> Result<Self> {
-        Self::acquire_owner(store, ProcessOwner::Attempt { attempt_id: id })
-    }
-    pub(crate) fn acquire_owner(store: &Store, owner: ProcessOwner) -> Result<Self> {
+    fn acquire(store: &Store, attempt_id: i64) -> Result<Self> {
         let dir = store.path.with_extension("process-locks");
-        let (task_id, name) = match owner {
-            ProcessOwner::Attempt { attempt_id } => (
-                store.attempt(attempt_id)?.task_id,
-                format!("{attempt_id}.lock"),
-            ),
-            ProcessOwner::Command { command_id } => (
-                store.command(command_id)?.task_id,
-                format!("command-{command_id}.lock"),
-            ),
-        };
+        let task_id = store.attempt(attempt_id)?.task_id;
+        let name = format!("{attempt_id}.lock");
         let workspace = store.task(task_id)?.workspace;
         fs::create_dir_all(&dir)?;
         ensure!(
@@ -787,34 +773,23 @@ fn cleanup(
 }
 fn block_process_failure(
     store: &mut Store,
-    owner: ProcessOwner,
+    ProcessOwner { attempt_id }: ProcessOwner,
     error: &anyhow::Error,
 ) -> Result<()> {
     // An inspection failure is not termination evidence. Keep the active
     // owner and lease so this handle or restart recovery can retry.
     crate::diagnostic!(
         "process",
-        "{} cleanup failed, task blocked: {error:#}",
-        owner_label(owner)
+        "attempt {attempt_id} cleanup failed, task blocked: {error:#}"
     );
     let tx = store.db.transaction()?;
-    let (task_id, attempt_id) = match owner {
-        ProcessOwner::Attempt { attempt_id } => {
-            let attempt = crate::store::attempt(&tx, attempt_id)?;
-            crate::store::owns_lease(&tx, &attempt)?;
-            (attempt.task_id, Some(attempt_id))
-        }
-        ProcessOwner::Command { command_id } => {
-            let command = crate::command_store::run(&tx, command_id)?;
-            crate::command_store::owns(&tx, &command)?;
-            (command.task_id, None)
-        }
-    };
-    crate::store::state(&tx, task_id, TaskState::Blocked)?;
+    let attempt = crate::store::attempt(&tx, attempt_id)?;
+    crate::store::owns_lease(&tx, &attempt)?;
+    crate::store::state(&tx, attempt.task_id, TaskState::Blocked)?;
     crate::store::audit(
         &tx,
-        task_id,
-        attempt_id,
+        attempt.task_id,
+        Some(attempt_id),
         "process_cleanup_failed",
         &format!("{error:#}"),
     )?;
@@ -957,8 +932,7 @@ impl RunningProcess {
             spec.program.is_absolute(),
             "executable path must be absolute"
         );
-        let owner = ProcessOwner::Attempt { attempt_id };
-        let claim = Claim::acquire_owner(store, owner)?;
+        let claim = Claim::acquire(store, attempt_id)?;
         let mut record = store.prepare_process(attempt_id)?;
         let task_id = store.attempt(attempt_id)?.task_id;
         let workspace = store.task(task_id)?.workspace;
@@ -1067,8 +1041,7 @@ impl RunningProcess {
             .inspect_err(|_| {
                 crate::diagnostic!(
                     "process",
-                    "{} spawn of {program} did not settle within {START_WAIT:?}",
-                    owner_label(owner)
+                    "attempt {attempt_id} spawn of {program} did not settle within {START_WAIT:?}"
                 )
             })
             .context("spawn has not settled; ownership and recovery are retained")?;
@@ -1085,15 +1058,13 @@ impl RunningProcess {
                 if let Err(error) = &activation {
                     crate::diagnostic!(
                         "process",
-                        "{} activation of {program} pid={pid} failed: {error:#}",
-                        owner_label(owner)
+                        "attempt {attempt_id} activation of {program} pid={pid} failed: {error:#}"
                     );
                 }
                 activation?; // Drop cleans a child even if the activation commit failed.
                 crate::diagnostic!(
                     "process",
-                    "{} started {program} pid={pid}",
-                    owner_label(owner)
+                    "attempt {attempt_id} started {program} pid={pid}"
                 );
                 running.record = store
                     .process(attempt_id)?
@@ -1103,8 +1074,7 @@ impl RunningProcess {
             Err(error) => {
                 crate::diagnostic!(
                     "process",
-                    "{} could not start {program}: {error}",
-                    owner_label(owner)
+                    "attempt {attempt_id} could not start {program}: {error}"
                 );
                 never_executed(store, attempt_id, &mut record)?;
                 activation?;
@@ -1240,31 +1210,6 @@ impl RunningProcess {
     }
 }
 
-pub(crate) fn recover_command_group(store: &mut Store, id: i64) -> Result<(Claim, bool)> {
-    crate::diagnostic!("process", "command {id} recovery requested");
-    let claim = Claim::acquire_owner(store, ProcessOwner::Command { command_id: id })?;
-    let value = store.command(id)?;
-    ensure!(
-        !value.stop.as_ref().is_some_and(StopEvidence::confirmed),
-        "command already reconciled"
-    );
-    if value.stop_requested.is_none() {
-        store.request_command_stop(id, Outcome::Failed)?;
-    }
-    let Some(mut record) = value.process else {
-        return Ok((claim, true));
-    };
-    if matches!(
-        record.phase,
-        ProcessPhase::Preparing | ProcessPhase::NeverExecuted
-    ) {
-        record.phase = ProcessPhase::NeverExecuted;
-        store.save_process(&record)?;
-        return Ok((claim, true));
-    }
-    let stopped = cleanup(store, &mut record, None)?;
-    Ok((claim, stopped))
-}
 impl Drop for RunningProcess {
     fn drop(&mut self) {
         // Best-effort shutdown on caller error/unwind, never evidence for lease

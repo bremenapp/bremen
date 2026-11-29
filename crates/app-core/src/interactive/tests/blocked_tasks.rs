@@ -234,7 +234,7 @@ fn recovery_rejects_a_live_supervisor_and_stale_owner_or_workflow() -> Result<()
     let s = view.snapshot()?;
     for (owner, workflow_revision) in [
         (
-            ProcessOwner::Attempt {
+            ProcessOwner {
                 attempt_id: 999_999,
             },
             s.workflow_revision,
@@ -366,7 +366,7 @@ fn killed_runtime_restores_the_task_without_replaying_its_command() -> Result<()
     let s = view.snapshot()?;
     assert_eq!(
         s.recovery,
-        Some(ProcessOwner::Attempt {
+        Some(ProcessOwner {
             attempt_id: p.attempt.id
         })
     );
@@ -412,7 +412,7 @@ fn stop_after_a_crash_cleans_up_the_owned_run_without_replaying_input() -> Resul
             (before.workflow_revision + 1, before.recovery),
             (
                 before.workflow_revision,
-                Some(ProcessOwner::Attempt {
+                Some(ProcessOwner {
                     attempt_id: p.attempt.id + 1,
                 }),
             ),
@@ -569,38 +569,5 @@ fn app_launch_never_signals_a_process_whose_identity_changed() -> Result<()> {
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Blocked);
     assert!(recovery::owner(&p.store, p.task.id)?.is_some());
     assert!(shown_notes(&p.store, p.task.id)?.is_empty());
-    Ok(())
-}
-
-#[test]
-fn app_launch_stops_a_command_group_the_previous_run_left_and_releases_a_clean_workspace(
-) -> Result<()> {
-    // An older app run started the user's check command, then died with the
-    // command's group still running in the workspace.
-    let root = tempfile::tempdir()?;
-    let workspace = root.path().join("workspace");
-    std::fs::create_dir(&workspace)?;
-    let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
-    let task = store.create_task("run the user's check", &workspace)?;
-    let (command_id, leader) =
-        crate::supervisor::tests::leftover_running(&mut store, task.id, root.path());
-    assert!(alive(leader.0), "the group outlives the app");
-    assert_eq!(
-        recovery::owner(&store, task.id)?,
-        Some(ProcessOwner::Command { command_id })
-    );
-
-    launch(&store)?;
-    until(|| !alive(leader.0));
-    let stop = store.command(command_id)?.stop.context("stop saved")?;
-    assert!(stop.confirmed(), "the scan found nothing left: {stop:?}");
-    assert_eq!(recovery::owner(&store, task.id)?, None);
-    let notes = shown_notes(&store, task.id)?;
-    assert_eq!(notes.len(), 1, "one note for one stop: {notes:?}");
-    assert!(notes[0].contains("found nothing else using the workspace"));
-
-    // A later launch finds nothing left and adds no note.
-    launch(&store)?;
-    assert_eq!(shown_notes(&store, task.id)?, notes);
     Ok(())
 }

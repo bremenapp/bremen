@@ -757,7 +757,11 @@ fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Re
             "{which:?}"
         );
         let db = rusqlite::Connection::open(&p.db)?;
-        let leases: i64 = db.query_row("SELECT (SELECT count(*) FROM leases WHERE task_id=?1) + (SELECT count(*) FROM command_leases WHERE task_id=?1)", [p.task.id], |row| row.get(0))?;
+        let leases: i64 = db.query_row(
+            "SELECT count(*) FROM leases WHERE task_id=?1",
+            [p.task.id],
+            |row| row.get(0),
+        )?;
         assert_eq!(leases, 0, "{which:?}");
         host.runtime.shutdown()?;
     }

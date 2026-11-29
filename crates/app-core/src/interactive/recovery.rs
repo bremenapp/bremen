@@ -1,45 +1,30 @@
 //! Recovery is a separate worker: it never drains input or replays workflow steps.
 //! It also runs once at launch for the groups a previous app run left.
 use super::{
-    cleanup, commands, ensure, json, supervisor, thread, Arc, CommandStop, Context,
-    InteractiveHost, Path, ProcessOwner, Result, Shared, StopEvidence, Store, TaskController,
+    cleanup, ensure, json, supervisor, thread, Arc, Context, InteractiveHost, Path, ProcessOwner,
+    Result, Shared, StopEvidence, Store, TaskController,
 };
 use crate::supervisor::survivors;
-use rusqlite::OptionalExtension;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The next execution to confirm stopped. Executions that ran together are
 /// confirmed one at a time, newest first, so role calls go before the Lead.
 pub(super) fn owner(store: &Store, task_id: i64) -> Result<Option<ProcessOwner>> {
-    let attempt = store
+    Ok(store
         .db
         .query_row(
             "SELECT MAX(attempt_id) FROM lease_holders WHERE task_id=?1",
             [task_id],
             |row| row.get::<_, Option<i64>>(0),
         )?
-        .map(|attempt_id| ProcessOwner::Attempt { attempt_id });
-    let command = store
-        .db
-        .query_row(
-            "SELECT command_id FROM command_leases WHERE task_id=?1",
-            [task_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .map(|command_id| ProcessOwner::Command { command_id });
-    ensure!(
-        attempt.is_none() || command.is_none(),
-        "The workspace has multiple execution owners"
-    );
-    Ok(attempt.or(command))
+        .map(|attempt_id| ProcessOwner { attempt_id }))
 }
 
 /// Tasks that still have an execution owner.
 pub(super) fn owned_tasks(store: &Store) -> Result<Vec<i64>> {
-    let mut query = store.db.prepare(
-        "SELECT task_id FROM lease_holders UNION SELECT task_id FROM command_leases ORDER BY 1",
-    )?;
+    let mut query = store
+        .db
+        .prepare("SELECT DISTINCT task_id FROM lease_holders ORDER BY 1")?;
     let tasks = query
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -72,21 +57,12 @@ fn stop_left_by_restart(store: &mut Store, task_id: i64) -> Result<()> {
             .process(attempt.id)?
             .is_some_and(|p| p.phase.is_live())
         {
-            targets.push(ProcessOwner::Attempt {
+            targets.push(ProcessOwner {
                 attempt_id: attempt.id,
             });
         }
     }
-    if let Some(ProcessOwner::Command { command_id }) = owner(store, task_id)? {
-        if store
-            .command(command_id)?
-            .process
-            .is_some_and(|p| p.phase.is_live())
-        {
-            targets.push(ProcessOwner::Command { command_id });
-        }
-    }
-    let Some(&first) = targets.first() else {
+    let Some(&ProcessOwner { attempt_id: first }) = targets.first() else {
         return Ok(());
     };
     for &target in &targets {
@@ -116,15 +92,11 @@ fn stop_left_by_restart(store: &mut Store, task_id: i64) -> Result<()> {
             break false;
         }
     };
-    // An attempt's note joins its chapter, beside the stop it explains.
-    let attempt = match first {
-        ProcessOwner::Attempt { attempt_id } => Some(attempt_id),
-        ProcessOwner::Command { .. } => None,
-    };
+    // The note joins the first attempt's chapter, beside the stop it explains.
     crate::store::audit(
         &store.db,
         task_id,
-        attempt,
+        Some(first),
         "restart_stopped",
         &json!({ "released": released }),
     )?;
@@ -158,10 +130,8 @@ fn stop_and_scan(
         "Could not confirm termination of the owned processes"
     );
     recheck(store)?;
-    let started_ms = match target {
-        ProcessOwner::Attempt { attempt_id } => store.attempt(attempt_id)?.started_ms,
-        ProcessOwner::Command { command_id } => store.command(command_id)?.started_ms,
-    };
+    let ProcessOwner { attempt_id } = target;
+    let started_ms = store.attempt(attempt_id)?.started_ms;
     // Anything the run left behind started after it did. A process that kept
     // its working directory or a file in the workspace could still write there.
     let workspace = store.task(task_id)?.workspace;
@@ -211,33 +181,19 @@ fn reconcile(store: &mut Store, target: ProcessOwner, evidence: Evidence) -> Res
         Evidence::UserConfirmed => (Some(crate::StopConfirmer::User), "The user confirmed that provider tasks and queues, and all external or detached file writes, have stopped".to_owned()),
     };
     let confirmed = confirmed_by.is_some();
-    match target {
-        ProcessOwner::Attempt { attempt_id } => supervisor::recover(
-            store,
-            attempt_id,
-            supervisor::ProviderStop {
-                scope: crate::StopScope::AllWriters,
-                attempt_id: Some(attempt_id),
-                provider_finished: confirmed,
-                external_writers_stopped: confirmed,
-                detail,
-                confirmed_by,
-            },
-        ),
-        ProcessOwner::Command { command_id } => commands::recover(
-            store,
-            command_id,
-            CommandStop {
-                scope: crate::StopScope::AllWriters,
-                command_id: Some(command_id),
-                external_writers_stopped: confirmed,
-                detail,
-                confirmed_by,
-            },
-        )?
-        .stop
-        .context("Command termination evidence was not found"),
-    }
+    let ProcessOwner { attempt_id } = target;
+    supervisor::recover(
+        store,
+        attempt_id,
+        supervisor::ProviderStop {
+            scope: crate::StopScope::AllWriters,
+            attempt_id: Some(attempt_id),
+            provider_finished: confirmed,
+            external_writers_stopped: confirmed,
+            detail,
+            confirmed_by,
+        },
+    )
 }
 
 impl TaskController {
@@ -344,13 +300,10 @@ fn recover(
     let mut target = target;
     // Capture the executions that ran together before cleanup, so a newly
     // admitted, unrelated owner is never followed.
-    let together: Vec<ProcessOwner> = match target {
-        ProcessOwner::Attempt { .. } => crate::store::holders(&Store::open(path)?.db, task_id)?
-            .iter()
-            .map(|a| ProcessOwner::Attempt { attempt_id: a.id })
-            .collect(),
-        ProcessOwner::Command { .. } => vec![target],
-    };
+    let together: Vec<ProcessOwner> = crate::store::holders(&Store::open(path)?.db, task_id)?
+        .iter()
+        .map(|a| ProcessOwner { attempt_id: a.id })
+        .collect();
     loop {
         let store = Store::open(path)?;
         check(&store, task_id, revision, target)?;
@@ -389,16 +342,9 @@ fn recover_owner(
         Stopped::Released => return Ok(true),
         Stopped::Survivors(found) => found,
     };
-    let execution = match target {
-        ProcessOwner::Attempt { attempt_id } => {
-            let attempt = store.attempt(attempt_id)?;
-            json!({"provider": attempt.assignment.model.provider, "model": attempt.assignment.model.model, "role": attempt.assignment.role, "started_ms": attempt.started_ms, "outcome": attempt.outcome, "stop": attempt.stop})
-        }
-        ProcessOwner::Command { command_id } => {
-            let command = store.command(command_id)?;
-            json!({"request": command.request, "working_directory": command.working_directory, "started_ms": command.started_ms, "outcome": command.outcome, "stop": command.stop})
-        }
-    };
+    let ProcessOwner { attempt_id } = target;
+    let attempt = store.attempt(attempt_id)?;
+    let execution = json!({"provider": attempt.assignment.model.provider, "model": attempt.assignment.model.model, "role": attempt.assignment.role, "started_ms": attempt.started_ms, "outcome": attempt.outcome, "stop": attempt.stop});
     let host = InteractiveHost {
         shared: shared.clone(),
         input_request: None,

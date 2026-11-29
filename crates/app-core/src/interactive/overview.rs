@@ -265,7 +265,7 @@ impl TaskRuntime {
         // every saved workflow, transcript, provider state, plan, catalog or
         // project tree.
         let mut scan = tx.prepare(&format!("SELECT t.id,t.state,f.task_id,f.action,f.question,coalesce(f.active,0),
-            EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
+            EXISTS(SELECT 1 FROM leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
             coalesce(f.pr_open,0),f.pull_requests,substr(t.request,1,180),
             1,

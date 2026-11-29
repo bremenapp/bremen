@@ -193,7 +193,7 @@ impl TaskRuntime {
         let mut ids: Vec<i64> = self
             .store
             .db
-            .prepare("SELECT task_id FROM leases UNION SELECT task_id FROM command_leases")?
+            .prepare("SELECT task_id FROM leases")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         ids.extend(
@@ -219,16 +219,10 @@ impl TaskRuntime {
                     || matches!(&flow.action, flow::Action::Model { request } if belongs(&request.model))
             });
             let uses_owner = match super::recovery::owner(&self.store, id)? {
-                Some(ProcessOwner::Attempt { attempt_id }) => {
+                Some(ProcessOwner { attempt_id }) => {
                     belongs(&self.store.attempt(attempt_id)?.assignment.model)
                 }
-                Some(ProcessOwner::Command { command_id }) => {
-                    match self.store.command(command_id)?.after_attempt_id {
-                        Some(id) => belongs(&self.store.attempt(id)?.assignment.model),
-                        None => false,
-                    }
-                }
-                _ => false,
+                None => false,
             };
             ensure!(!uses_team && !uses_workflow && !uses_owner,
                 "This account is used by task {id}. Stop the task and confirm that all writes have stopped before removing it.");

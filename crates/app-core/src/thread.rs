@@ -4,9 +4,9 @@
 //! which keeps its first position and shows the latest state. Opening a task
 //! merges duplicate tool rows left by older caches; the journal stays as it is.
 use crate::timeline::{
-    AttemptChapter, AttemptEndReason, CheckState, MessageDelivery, MessageDeliveryState,
-    ProblemCause, TimelineCheck, TimelineEntry, TimelineKind, TimelinePayload, TimelineReference,
-    TimelineTask, ToolActivity, ToolKind, ToolTarget,
+    AttemptChapter, AttemptEndReason, MessageDelivery, MessageDeliveryState, ProblemCause,
+    TimelineEntry, TimelineKind, TimelinePayload, TimelineReference, TimelineTask, ToolActivity,
+    ToolKind, ToolTarget,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,7 @@ mod projection;
 mod render;
 mod storage;
 pub use render::*;
-pub(crate) use storage::{append, install, refresh};
+pub(crate) use storage::{append, discard, install, refresh};
 pub use storage::{ThreadChanges, ThreadMatch, ThreadPage};
 mod item;
 #[cfg(test)]

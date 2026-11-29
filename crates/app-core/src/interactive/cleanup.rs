@@ -1,7 +1,6 @@
 //! Bounded display facts only. These never count as proof that writing stopped.
 use super::{
-    json, AgentTool, AgentToolRun, AgentToolStatus, CommandRun, ProcessOwner, Result, Serialize,
-    Store, Value,
+    json, AgentTool, AgentToolRun, AgentToolStatus, ProcessOwner, Result, Serialize, Store, Value,
 };
 
 const TARGET_LIMIT: usize = 8;
@@ -9,7 +8,6 @@ const TARGET_LIMIT: usize = 8;
 #[derive(Serialize)]
 struct Target {
     tool_id: Option<i64>,
-    command_id: Option<i64>,
     command: Option<String>,
     working_directory: Option<String>,
     truncated: bool,
@@ -29,7 +27,6 @@ impl Target {
         let (working_directory, directory_cut) = field(directory);
         Self {
             tool_id,
-            command_id: None,
             command,
             working_directory,
             truncated: command_cut || directory_cut,
@@ -80,57 +77,41 @@ pub(super) fn agent(tools: &[AgentToolRun]) -> Value {
     details(targets, count > TARGET_LIMIT)
 }
 
-pub(super) fn command(run: &CommandRun) -> Value {
-    // JSON preserves argument boundaries instead of inventing a shell command.
-    let invocation = format!(
-        "{}\nArguments: {}",
-        run.request.program.display(),
-        json!(run.request.args)
-    );
-    let mut target = Target::new(None, &invocation, &run.working_directory.to_string_lossy());
-    target.command_id = Some(run.id);
-    details(vec![target], false)
-}
-
 pub(super) fn recovered(store: &Store, owner: ProcessOwner) -> Result<Value> {
-    match owner {
-        ProcessOwner::Command { command_id } => Ok(command(&store.command(command_id)?)),
-        ProcessOwner::Attempt { attempt_id } => {
-            let attempt = store.attempt(attempt_id)?;
-            if attempt
-                .stop
-                .as_ref()
-                .is_some_and(|stop| stop.owned_processes_stopped)
-            {
-                let workspace = store.task(attempt.task_id)?.workspace;
-                if let crate::supervisor::survivors::Scan::Found(found) =
-                    crate::supervisor::survivors::scan(&workspace, attempt.started_ms)?
-                {
-                    return Ok(survivors(&found));
-                }
-            }
-            // Read only a bounded page of command facts, without tool outputs or a
-            // full-history count on every blocked-task snapshot.
-            let mut query = store.db.prepare(
-                "SELECT id,substr(json_extract(data,'$.tool.Command.command'),1,513),substr(json_extract(data,'$.tool.Command.directory'),1,513) FROM agent_tools WHERE attempt_id=?1 AND json_extract(data,'$.status')!='Declined' AND json_type(data,'$.tool.Command') IS NOT NULL ORDER BY id DESC LIMIT ?2"
-            )?;
-            let mut targets = query
-                .query_map(
-                    rusqlite::params![attempt_id, (TARGET_LIMIT + 1) as i64],
-                    |row| {
-                        Ok(Target::new(
-                            Some(row.get(0)?),
-                            &row.get::<_, String>(1)?,
-                            &row.get::<_, String>(2)?,
-                        ))
-                    },
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let omitted = targets.len() > TARGET_LIMIT;
-            targets.truncate(TARGET_LIMIT);
-            Ok(details(targets, omitted))
+    let ProcessOwner { attempt_id } = owner;
+    let attempt = store.attempt(attempt_id)?;
+    if attempt
+        .stop
+        .as_ref()
+        .is_some_and(|stop| stop.owned_processes_stopped)
+    {
+        let workspace = store.task(attempt.task_id)?.workspace;
+        if let crate::supervisor::survivors::Scan::Found(found) =
+            crate::supervisor::survivors::scan(&workspace, attempt.started_ms)?
+        {
+            return Ok(survivors(&found));
         }
     }
+    // Read only a bounded page of command facts, without tool outputs or a
+    // full-history count on every blocked-task snapshot.
+    let mut query = store.db.prepare(
+        "SELECT id,substr(json_extract(data,'$.tool.Command.command'),1,513),substr(json_extract(data,'$.tool.Command.directory'),1,513) FROM agent_tools WHERE attempt_id=?1 AND json_extract(data,'$.status')!='Declined' AND json_type(data,'$.tool.Command') IS NOT NULL ORDER BY id DESC LIMIT ?2"
+    )?;
+    let mut targets = query
+        .query_map(
+            rusqlite::params![attempt_id, (TARGET_LIMIT + 1) as i64],
+            |row| {
+                Ok(Target::new(
+                    Some(row.get(0)?),
+                    &row.get::<_, String>(1)?,
+                    &row.get::<_, String>(2)?,
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let omitted = targets.len() > TARGET_LIMIT;
+    targets.truncate(TARGET_LIMIT);
+    Ok(details(targets, omitted))
 }
 
 #[cfg(test)]

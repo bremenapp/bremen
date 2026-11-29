@@ -1,8 +1,8 @@
 use super::{
     AttemptChapter, AttemptEndReason, BTreeMap, Block, Branch, BranchState, CommandRecord,
     Deserialize, Item, Lead, LeadKind, MessageDelivery, MessageDeliveryState, ProblemCause,
-    ProseAuthor, Serialize, TimelineCheck, TimelineEntry, TimelineKind, TimelinePayload,
-    TimelineReference, TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget,
+    ProseAuthor, Serialize, TimelineEntry, TimelineKind, TimelinePayload, TimelineReference,
+    TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget,
 };
 use crate::content::{ContentOperation, ContentStatus};
 use crate::{AgentToolStatus, RoleSymbol};
@@ -195,7 +195,6 @@ pub(super) struct Input {
     pub task: Option<TimelineTask>,
     pub rows: Vec<Row>,
     pub chapters: BTreeMap<i64, AttemptChapter>,
-    pub checks: BTreeMap<i64, TimelineCheck>,
     pub messages: BTreeMap<i64, MessageDelivery>,
     pub lead_role: Option<String>,
     pub running: bool,
@@ -365,13 +364,6 @@ impl Input {
         first: bool,
         final_segment: bool,
     ) -> Item {
-        let mut checks: Vec<_> = self
-            .checks
-            .values()
-            .filter(|c| c.after_attempt_id == Some(chapter.attempt_id))
-            .cloned()
-            .collect();
-        checks.sort_by_key(|c| c.started_ms);
         let live = chapter.ended_ms.is_none() && self.running;
         if self.is_lead(chapter) {
             let rows: Vec<_> = rows
@@ -415,7 +407,7 @@ impl Input {
                         .first()
                         .map_or_else(|| "pending".into(), |r| r.id.clone()),
                     blocks: attribute(
-                        blocks(&rows, &checks, chapter.ended_ms.is_some(), vec![]),
+                        blocks(&rows, chapter.ended_ms.is_some(), vec![]),
                         self.has_conversation()
                             && matches!(kind, LeadKind::Final | LeadKind::Conversation),
                     ),
@@ -452,10 +444,7 @@ impl Input {
                     end_reason: chapter.end_reason,
                     summary: end_label(chapter.end_reason).map(str::to_owned),
                     redo: self.redo(chapter),
-                    blocks: attribute(
-                        blocks(rows, &checks, chapter.ended_ms.is_some(), vec![]),
-                        false,
-                    ),
+                    blocks: attribute(blocks(rows, chapter.ended_ms.is_some(), vec![]), false),
                     live_label: if live { live_label(rows) } else { None },
                     last_output_ms: last_output(rows),
                 },
@@ -463,23 +452,8 @@ impl Input {
         }
     }
     pub fn merge(&self, branch: &mut Branch, rows: &[&Row]) {
-        let mut checks: Vec<_> = self
-            .checks
-            .values()
-            .filter(|c| c.after_attempt_id == Some(branch.attempt_id))
-            .cloned()
-            .collect();
-        checks.sort_by_key(|c| c.started_ms);
-        let before = branch
-            .blocks
-            .iter()
-            .filter(|b| !matches!(b, Block::Check { .. }))
-            .cloned()
-            .collect();
-        branch.blocks = attribute(
-            blocks(rows, &checks, branch.ended_ms.is_some(), before),
-            false,
-        );
+        let before = std::mem::take(&mut branch.blocks);
+        branch.blocks = attribute(blocks(rows, branch.ended_ms.is_some(), before), false);
         if branch.state == BranchState::Now {
             branch.live_label = live_label(rows).or(branch.live_label.take());
         }
@@ -656,12 +630,7 @@ impl Tools {
         self.references.clear();
     }
 }
-pub(super) fn blocks(
-    rows: &[&Row],
-    checks: &[TimelineCheck],
-    ended: bool,
-    before: Vec<Block>,
-) -> Vec<Block> {
+pub(super) fn blocks(rows: &[&Row], ended: bool, before: Vec<Block>) -> Vec<Block> {
     let mut files: Vec<ToolTarget> = vec![];
     let mut out = before
         .into_iter()
@@ -845,7 +814,6 @@ pub(super) fn blocks(
             files,
         });
     }
-    out.extend(checks.iter().cloned().map(|check| Block::Check { check }));
     out
 }
 fn group(blocks: Vec<Block>) -> Vec<Block> {

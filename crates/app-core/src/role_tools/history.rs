@@ -66,9 +66,8 @@ impl History {
             "SELECT kind,id,data FROM (
              SELECT 0 AS ordering,'call' AS kind,CAST(j.key AS INTEGER) AS id,j.value AS data,json_extract(j.value,'$.attempt_id') AS attempt FROM orchestrations o,json_each(o.data,'$.calls') j WHERE o.task_id=?1
              UNION ALL SELECT 1,'tool',id,data,attempt_id FROM agent_tools WHERE task_id=?1
-             UNION ALL SELECT 2,'command',id,data,json_extract(data,'$.after_attempt_id') FROM commands WHERE task_id=?1
-             UNION ALL SELECT 3,'timeline',seq,data,json_extract(data,'$.source.attempt_id') FROM timeline_entries WHERE task_id=?1
-             UNION ALL SELECT 4,'notes',id,json_extract(data,'$.progress'),json_extract(data,'$.attempt_id') FROM checkpoints WHERE task_id=?1
+             UNION ALL SELECT 2,'timeline',seq,data,json_extract(data,'$.source.attempt_id') FROM timeline_entries WHERE task_id=?1
+             UNION ALL SELECT 3,'notes',id,json_extract(data,'$.progress'),json_extract(data,'$.attempt_id') FROM checkpoints WHERE task_id=?1
              ) WHERE (?2 IS NULL OR attempt=?2 OR attempt IN (SELECT id FROM attempts WHERE task_id=?1 AND json_extract(data,'$.question_for')=?2) OR kind='notes') ORDER BY ordering,id LIMIT 201 OFFSET ?3"
         )?;
         let rows = query.query_map(params![task, self.attempt_id, self.offset as i64], |r| {
@@ -93,24 +92,6 @@ impl History {
                     value["instructions"] = json!(instructions);
                     value["report"] = json!(report);
                 }
-            }
-            if kind == "command" {
-                let mut outputs = store.db.prepare(
-                    "SELECT stream,substr(bytes,-4096),total_bytes FROM command_output WHERE command_id=?1",
-                )?;
-                let rows = outputs.query_map([id], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Vec<u8>>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                })?;
-                let mut tails = Vec::new();
-                for row in rows {
-                    let (stream, bytes, total) = row?;
-                    tails.push(json!({"stream":stream,"output":String::from_utf8_lossy(&bytes),"output_truncated":total > bytes.len() as i64}));
-                }
-                value["outputs"] = json!(tails);
             }
             let mut truncated = Vec::new();
             clip(&mut value, "", (budget / 8).min(4096), &mut truncated);
@@ -145,15 +126,14 @@ fn page(records: &[Value], next: Option<usize>, scope: &str) -> Result<String> {
     }))?)
 }
 
-/// The caller is the task's one attempt and no role call or saved command
-/// exists, so its own context already holds the record. Checkpoints do not
-/// count: the app saves one when the workspace is ready, before any session.
+/// The caller is the task's one attempt and no role call exists, so its own
+/// context already holds the record. Checkpoints do not count: the app saves
+/// one when the workspace is ready, before any session.
 /// Indexed checks run before the call list parse.
 fn only_caller(store: &Store, task: i64) -> Result<bool> {
     Ok(store.db.query_row(
         "SELECT EXISTS(SELECT 1 FROM attempts WHERE task_id=?1)
          AND NOT EXISTS(SELECT 1 FROM attempts WHERE task_id=?1 LIMIT 1 OFFSET 1)
-         AND NOT EXISTS(SELECT 1 FROM commands WHERE task_id=?1)
          AND NOT EXISTS(SELECT 1 FROM orchestrations o,json_each(o.data,'$.calls') WHERE o.task_id=?1)",
         [task],
         |row| row.get(0),

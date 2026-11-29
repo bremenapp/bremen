@@ -1,9 +1,7 @@
 use super::presentation;
-use super::presentation::{
-    AttemptChapter, MessageDelivery, MessageReceipt, TimelineCheck, TimelinePayload,
-};
+use super::presentation::{AttemptChapter, MessageDelivery, MessageReceipt, TimelinePayload};
 use crate::store::{self};
-use crate::{AgentTool, AgentToolRun, CommandRun, Store, TaskState, Verification};
+use crate::{AgentTool, AgentToolRun, Store, TaskState, Verification};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -39,7 +37,6 @@ pub enum TimelineKind {
     Tool,
     Approval,
     Handoff,
-    Check,
     Cleanup,
     Waiting,
     Error,
@@ -51,7 +48,6 @@ pub enum TimelineKind {
 pub enum TimelineReference {
     Message(i64),
     Tool(i64),
-    Command(i64),
     Verification(i64),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,8 +93,6 @@ pub struct TimelineTask {
 pub struct TimelinePage {
     #[serde(default)]
     pub chapters: Vec<AttemptChapter>,
-    #[serde(default)]
-    pub checks: Vec<TimelineCheck>,
     #[serde(default)]
     pub messages: Vec<MessageDelivery>,
     pub cursor: i64,
@@ -266,11 +260,10 @@ pub(super) fn read_page(
         .collect::<Result<Vec<TimelineEntry>>>()?;
     let next = entries.last().map_or(after.max(omitted), |e| e.seq);
     drop(query);
-    let (chapters, checks, messages) = presentation::page_facts(&tx, task_id, &entries)?;
+    let (chapters, messages) = presentation::page_facts(&tx, task_id, &entries)?;
     tx.commit()?;
     Ok(TimelinePage {
         chapters,
-        checks,
         messages,
         cursor: next,
         has_more: next < head,
@@ -324,8 +317,6 @@ impl TimelineReader {
     }
 
     pub fn reference(&self, task_id: i64, reference: &TimelineReference) -> Result<String> {
-        use std::fmt::Write as _;
-
         crate::trash::ensure_active(&self.db, task_id)?;
         match reference {
             TimelineReference::Message(id) => Ok(self.db.query_row(
@@ -365,37 +356,6 @@ impl TimelineReader {
                         result.unwrap_or_default(), if result_truncated { "\n[Result truncated]" } else { "" }
                     ),
                 })
-            }
-            TimelineReference::Command(id) => {
-                let raw: String = self.db.query_row(
-                    "SELECT data FROM commands WHERE task_id=?1 AND id=?2",
-                    params![task_id, id],
-                    |r| r.get(0),
-                )?;
-                let run: CommandRun = store::decode(raw)?;
-                let mut output = format!("{:?}\n{:?}", run.request, run.outcome);
-                let mut q = self.db.prepare(
-                    "SELECT stream,bytes,total_bytes FROM command_output WHERE command_id=?1",
-                )?;
-                let rows = q.query_map([id], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Vec<u8>>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                })?;
-                for row in rows {
-                    let (stream, bytes, total) = row?;
-                    let text = String::from_utf8_lossy(&bytes);
-                    let (text, cut) = clip(&text, 16 * 1024);
-                    write!(output, "\n{stream}:\n{text}{}",
-                        if cut || total > bytes.len() as i64 {
-                            "\n[Output truncated]"
-                        } else {
-                            ""
-                        }).expect("Writing to a String cannot fail");
-                }
-                Ok(output)
             }
             TimelineReference::Verification(id) => {
                 let raw: String = self.db.query_row(

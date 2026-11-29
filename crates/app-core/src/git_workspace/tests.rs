@@ -1,7 +1,6 @@
 use super::*;
-use crate::command_store::tests::leftover;
 use crate::git_workspace::workspace::DIFF_LIMIT;
-use crate::supervisor::tests::try_admit;
+use crate::supervisor::tests::{finish_confirmed, try_admit};
 use crate::workspace;
 use crate::AccountLabel;
 use crate::CheckResult;
@@ -748,17 +747,15 @@ fn diff_scan_allows_other_workspace_cancellation() {
     let mut p = Project::new();
     let task = p.create();
     let other_task = p.store.create_task("other", &p.source).unwrap();
-    let command = leftover(&mut p.store, other_task.id);
+    let attempt = try_admit(&mut p.store, other_task.id).unwrap();
     let mut other = Store::open(&p.store.path).unwrap();
     other.db.busy_timeout(Duration::ZERO).unwrap();
     let _hook = DiffHook::install(move || {
-        other
-            .request_command_stop(command.id, Outcome::Cancelled)
-            .unwrap();
+        other.request_stop(attempt.id, Outcome::Cancelled).unwrap();
     });
     assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
     assert_eq!(
-        p.store.command(command.id).unwrap().stop_requested,
+        p.store.attempt(attempt.id).unwrap().stop_requested,
         Some(Outcome::Cancelled)
     );
 }
@@ -772,46 +769,13 @@ fn diff_scan_rejects_overlapping_execution_even_after_it_finishes() {
         let mut other = Store::open(&p.store.path).unwrap();
         other.db.busy_timeout(Duration::ZERO).unwrap();
         let _hook = DiffHook::install(move || {
-            let command = leftover(&mut other, borrower.id);
+            let attempt = try_admit(&mut other, borrower.id).unwrap();
             if finish {
-                other
-                    .finish_command(
-                        command.id,
-                        Outcome::Succeeded,
-                        StopEvidence {
-                            scope: crate::StopScope::AllWriters,
-                            provider_finished: true,
-                            owned_processes_stopped: true,
-                            external_writers_stopped: true,
-                            detail: "Storage fixture never launched a process".into(),
-                            confirmed_by: None,
-                        },
-                    )
-                    .unwrap();
+                finish_confirmed(&mut other, attempt.id).unwrap();
             }
         });
         assert!(p.store.git_diff(task.id).is_err());
     }
-}
-
-#[test]
-fn leftover_command_blocks_diff_and_recovery_never_releases_its_lease() {
-    let mut p = Project::new();
-    let task = p.create();
-    let command = leftover(&mut p.store, task.id);
-    p.reopen();
-    assert_eq!(
-        p.store.recover_git_workspace(task.id).unwrap().phase,
-        GitWorkspacePhase::Ready
-    );
-    assert!(p.store.git_diff(task.id).is_err());
-    assert!(try_admit(&mut p.store, task.id).is_err());
-    let recovered = crate::commands::recover(&mut p.store, command.id, Default::default()).unwrap();
-    assert!(recovered.stop.unwrap().confirmed());
-    assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
-    // The same admission succeeds once the lease is gone, so the refusal
-    // above came from the leftover command.
-    try_admit(&mut p.store, task.id).unwrap();
 }
 
 #[test]
@@ -2534,13 +2498,13 @@ fn checkout_retry_rejects_a_replaced_directory() -> Result<()> {
 fn changes_during_an_owned_writer_are_pending_not_a_failed_diff() -> Result<()> {
     let mut p = Project::new();
     let task = p.create();
-    let writer = leftover(&mut p.store, task.id);
+    let writer = try_admit(&mut p.store, task.id)?;
     fs::write(task.workspace.join("tracked.txt"), "writer edit\n")?;
     let busy = p.store.workspace_changes(task.id)?;
     assert!(busy.updating && busy.files.is_empty() && busy.baseline_available);
     // Display reads do not grant execution or clear the writer's lease.
     assert!(p.store.git_diff(task.id).is_err());
-    crate::commands::recover(&mut p.store, writer.id, Default::default())?;
+    finish_confirmed(&mut p.store, writer.id)?;
     let ready = p.store.workspace_changes(task.id)?;
     assert!(!ready.updating);
     assert!(ready.files.iter().any(|file| file.path == b"tracked.txt"));

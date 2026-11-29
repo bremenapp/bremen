@@ -641,12 +641,11 @@ impl ProcessPhase {
     }
 }
 
-/// The flattened representation keeps existing attempt process records readable.
+/// The attempt that owns a process group. Flattened into its process record,
+/// it keeps the saved `attempt_id` field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ProcessOwner {
-    Attempt { attempt_id: i64 },
-    Command { command_id: i64 },
+pub struct ProcessOwner {
+    pub attempt_id: i64,
 }
 
 /// One launch per admitted execution. Arguments, environment and output are not stored here.
@@ -659,37 +658,6 @@ pub struct ProcessRecord {
     pub members: Vec<ProcessIdentity>,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
-}
-
-/// A proposed local invocation. The execution layer authorizes it separately.
-/// `directory` is relative to the task workspace; no shell is inserted.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandRequest {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-    pub directory: PathBuf,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CommandRun {
-    /// Display attribution captured at admission; absent in older records.
-    #[serde(default)]
-    pub after_attempt_id: Option<i64>,
-    pub id: i64,
-    pub task_id: i64,
-    pub request: CommandRequest,
-    pub working_directory: PathBuf,
-    pub policy_revision: String,
-    pub permission_reason: String,
-    pub input_checkpoint: i64,
-    pub input_revision: String,
-    pub started_ms: i64,
-    pub ended_ms: Option<i64>,
-    pub outcome: Option<Outcome>,
-    pub stop_requested: Option<Outcome>,
-    pub stop: Option<StopEvidence>,
-    pub process: Option<ProcessRecord>,
-    pub final_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -716,17 +684,6 @@ pub struct PullRequestObservation {
     pub observed_ms: i64,
     #[serde(flatten)]
     pub pr: PublishedPullRequest,
-}
-
-/// Fresh execution-layer evidence for work outside the owned process group.
-/// Exit code zero cannot establish this. The default deliberately remains unknown.
-#[derive(Clone, Debug, Default)]
-pub struct CommandStop {
-    pub scope: StopScope,
-    pub command_id: Option<i64>,
-    pub external_writers_stopped: bool,
-    pub detail: String,
-    pub confirmed_by: Option<StopConfirmer>,
 }
 
 #[cfg(test)]

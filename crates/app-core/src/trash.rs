@@ -70,7 +70,11 @@ pub(crate) fn ensure_workspace_available(db: &Connection, workspace: &Path) -> R
 }
 
 fn stopped(db: &Connection, id: i64, workspace: &Path) -> Result<()> {
-    let leased: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM leases WHERE task_id=?1 UNION ALL SELECT 1 FROM command_leases WHERE task_id=?1)", [id], |r| r.get(0))?;
+    let leased: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM leases WHERE task_id=?1)",
+        [id],
+        |r| r.get(0),
+    )?;
     ensure!(
         !leased,
         "Confirm execution has stopped before moving the task to Trash"
@@ -323,7 +327,6 @@ impl Store {
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE attempt_id IN (SELECT id FROM attempts WHERE task_id=?1)"), [id])?;
         }
-        tx.execute("DELETE FROM command_output WHERE command_id IN (SELECT id FROM commands WHERE task_id=?1)", [id])?;
         let hashes = {
             let mut query = tx.prepare("SELECT DISTINCT text_hash FROM workspace_files WHERE task_id=?1 AND text_hash IS NOT NULL")?;
             let rows = query
@@ -353,7 +356,6 @@ impl Store {
             "agent_tools",
             "blocking_problems",
             "events",
-            "commands",
             "verifications",
             "checkpoints",
             "attempts",
@@ -630,24 +632,11 @@ mod tests {
         expire(&store, task.id);
         assert!(store.restore_task(task.id).is_err());
     }
+    #[cfg(target_os = "macos")]
     #[test]
     fn unconfirmed_writer_blocks_trash() {
         let (_root, mut store, task) = fixture();
-        store
-            .db
-            .execute(
-                "INSERT INTO commands(task_id,data) VALUES(?1,'{}')",
-                [task.id],
-            )
-            .unwrap();
-        let command = store.db.last_insert_rowid();
-        store
-            .db
-            .execute(
-                "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
-                params![task.workspace.to_str(), task.id, command],
-            )
-            .unwrap();
+        crate::supervisor::tests::try_admit(&mut store, task.id).unwrap();
         assert!(store.trash_task(task.id).is_err());
         assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
     }
@@ -981,21 +970,7 @@ mod tests {
         expire(&store, unrelated.id);
         // New work in the original project blocks all fifty old tasks.
         let active = store.create_task("active", &first.workspace).unwrap();
-        store
-            .db
-            .execute(
-                "INSERT INTO commands(task_id,data) VALUES(?1,'{}')",
-                [active.id],
-            )
-            .unwrap();
-        let command = store.db.last_insert_rowid();
-        store
-            .db
-            .execute(
-                "INSERT INTO command_leases(workspace,task_id,command_id) VALUES(?1,?2,?3)",
-                params![first.workspace.to_str(), active.id, command],
-            )
-            .unwrap();
+        crate::supervisor::tests::try_admit(&mut store, active.id).unwrap();
         assert_eq!(store.purge_expired_tasks().unwrap().len(), 50);
         assert!(store
             .trashed_tasks(None, 100)

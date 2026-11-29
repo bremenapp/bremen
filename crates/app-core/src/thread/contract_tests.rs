@@ -16,19 +16,6 @@ fn completed(attempt: i64, role: &str, parent: Option<i64>) -> AttemptChapter {
     chapter
 }
 
-fn check_fixture(id: i64, attempt: i64, running: bool) -> TimelineCheck {
-    serde_json::from_value(serde_json::json!({
-        "command_id":id,"after_attempt_id":attempt,
-        "command":{"program":"pnpm","args":["vitest"],"directory":"."},
-        "working_directory":".","state":if running { "running" } else { "failed" },
-        "counts":null,"started_ms":5000,"ended_ms":if running { None } else { Some(5600) },
-        "duration_ms":if running { None } else { Some(600) },"exit_code":1,
-        "stdout":{"text":"","truncated":false},
-        "stderr":{"text":"retry failed","truncated":false}
-    }))
-    .unwrap()
-}
-
 fn tool_entry(seq: i64, attempt: i64, item: &str, status: &str) -> TimelineEntry {
     let mut entry = row_fixture(seq, attempt, TimelineKind::Tool, "");
     entry.payload = Some(
@@ -211,7 +198,7 @@ fn a_clipped_question_does_not_hide_unrelated_or_unmarked_prose() {
 }
 
 #[test]
-fn earlier_chapters_still_determine_authors_retries_and_checks_on_a_small_page() {
+fn earlier_chapters_still_determine_authors_and_retries_on_a_small_page() {
     let (_root, mut store, task) = project();
     let mut page = store.timeline(task, None, 40).unwrap();
     let mut conversation = completed(2, "lead", Some(1));
@@ -223,7 +210,6 @@ fn earlier_chapters_still_determine_authors_retries_and_checks_on_a_small_page()
         completed(45, "worker", Some(1)),
         completed(46, "lead", None),
     ];
-    page.checks.push(check_fixture(8, 45, false));
     page.entries.extend([
         row_fixture(2, 1, TimelineKind::Answer, "Plan"),
         row_fixture(3, 2, TimelineKind::Answer, "Earlier conversation"),
@@ -255,7 +241,6 @@ fn earlier_chapters_still_determine_authors_retries_and_checks_on_a_small_page()
     };
     assert_eq!(branch.attempt_id, 45);
     assert_eq!(branch.redo, 1);
-    assert!(matches!(branch.blocks.last(), Some(Block::Check { check }) if check.command_id == 8));
     let Item::Lead { lead } = &shown.items[1].value else {
         panic!()
     };
@@ -297,11 +282,10 @@ fn earlier_chapters_still_determine_authors_retries_and_checks_on_a_small_page()
 }
 
 #[test]
-fn an_ended_rowless_branch_disappears_even_with_a_running_check() {
+fn an_ended_rowless_branch_disappears() {
     let (_root, store, task) = project();
     let mut page = store.timeline(task, None, 40).unwrap();
     page.chapters.push(chapter_fixture(9, "worker", Some(1)));
-    page.checks.push(check_fixture(1, 9, true));
     storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
     store.thread_runtime(task, true, None).unwrap();
     let before = store.thread_open(task, 40).unwrap();
