@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use tauri::{Manager, WebviewWindow};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 struct Views {
@@ -518,22 +519,41 @@ fn clear(label: &str) {
     if alert.runModal() != NSAlertFirstButtonReturn {
         return;
     }
-    VIEWS.with_borrow_mut(|views| views.remove(label));
     let app = window.app_handle().clone();
-    let _ = window.destroy();
+    if let Err(error) = window.destroy() {
+        app_desktop::diagnostic!(
+            "shell",
+            "could not close the browser to clear its data: {error}"
+        );
+        clear_failed(&app);
+        return;
+    }
+    // The window's Destroyed handler forgets its controls.
+    let profile = browser::profile(&project);
     tauri::async_runtime::spawn(async move {
         // WebKit refuses while the closing web view still holds the store.
-        for _ in 0..20 {
+        for attempt in 1..=20 {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            if app
-                .remove_data_store(browser::profile(&project))
-                .await
-                .is_ok()
-            {
-                return;
+            match app.remove_data_store(profile).await {
+                Ok(()) => return,
+                Err(error) if attempt == 20 => {
+                    app_desktop::diagnostic!("shell", "could not clear browsing data: {error}");
+                }
+                Err(_) => {}
             }
         }
+        clear_failed(&app);
     });
+}
+
+/// Clearing is a privacy request, so a failure is said out loud rather than
+/// left looking done.
+fn clear_failed(app: &tauri::AppHandle) {
+    app.dialog()
+        .message("Logins, cookies and site data for this project are still saved. Open the browser and choose Clear Browsing Data again.")
+        .title("Couldn't clear browsing data")
+        .kind(MessageDialogKind::Error)
+        .show(|_| {});
 }
 
 #[cfg(test)]
