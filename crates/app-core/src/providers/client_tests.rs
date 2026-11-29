@@ -23,6 +23,7 @@ fn verified_account_email_is_display_metadata_and_survives_serialization() -> Re
         role_tools: true,
         source_tag_supported: false,
         turns_list: false,
+        thread_revert: false,
     }));
     let saved = serde_json::to_value(&client)?;
     let restored: Client = serde_json::from_value(saved)?;

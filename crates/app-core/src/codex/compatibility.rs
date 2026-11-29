@@ -13,6 +13,8 @@ pub(super) struct Schema {
     pub role_tools: bool,
     /// `thread/turns/list` can name a child's latest turn without its history.
     pub turns_list: bool,
+    /// `thread/revert` can drop an overloaded turn before its resend.
+    pub thread_revert: bool,
 }
 
 pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Result<Schema> {
@@ -416,6 +418,8 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
         role_tools,
         // Without it a full-history read finds the turn; nothing is lost.
         turns_list: method(requests, "thread/turns/list"),
+        // Without it an overloaded turn's resend adds another copy of its input.
+        thread_revert: method(requests, "thread/revert"),
     })
 }
 

@@ -13,6 +13,9 @@ pub struct ConnectionEvidence {
     /// Codex `thread/turns/list`. Evidence saved without it uses the full-history read.
     #[serde(default)]
     pub(crate) turns_list: bool,
+    /// Codex `thread/revert`. Evidence saved without it resends without reverting.
+    #[serde(default)]
+    pub(crate) thread_revert: bool,
 }
 
 /// Only a changed executable/version permits a full metadata retry.

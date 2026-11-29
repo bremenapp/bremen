@@ -40,7 +40,7 @@ if 'generate-json-schema' in sys.argv:
  def schema(methods, definitions={}):
   return {'oneOf':[{'properties':{'method':{'enum':[method]},'params':{'$ref':'#/definitions/'+{'thread/start':'ThreadStartParams','thread/resume':'ThreadResumeParams','turn/start':'TurnStartParams'}.get(method,'MetadataParams')}}} for method in methods], 'definitions':{name:{'properties':{field:({'type':'boolean'} if field in ['allowProviderModelFallback','ephemeral'] else {'type':'array','items':{'type':'string'}} if field=='runtimeWorkspaceRoots' else {'type':'string'}) for field in fields}} for name,fields in definitions.items()}}
  fields=['approvalPolicy','approvalsReviewer','permissions','model','modelProvider','runtimeWorkspaceRoots']
- requests=schema(['account/read','account/rateLimits/read','model/list','config/read','hooks/list','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/turns/list','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
+ requests=schema(['account/read','account/rateLimits/read','model/list','config/read','hooks/list','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/turns/list','thread/revert','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
  approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
  if fixture_mode != 'no-crew-tools':
   requests['definitions']['ThreadStartParams']['properties']['dynamicTools']={'type':'array'}
@@ -50,6 +50,7 @@ if 'generate-json-schema' in sys.argv:
  if fixture_mode=='missing-stop-protocol': requests['oneOf'].pop()
  if fixture_mode=='missing-hook-protocol': requests['oneOf'] = [v for v in requests['oneOf'] if v['properties']['method']['enum'] != ['hooks/list']]
  if fixture_mode=='missing-turns-list': requests['oneOf'] = [v for v in requests['oneOf'] if v['properties']['method']['enum'] != ['thread/turns/list']]
+ if fixture_mode=='missing-thread-revert': requests['oneOf'] = [v for v in requests['oneOf'] if v['properties']['method']['enum'] != ['thread/revert']]
  if fixture_mode=='missing-hidden-protocol': del requests['definitions']['ThreadStartParams']['properties']['threadSource']
  if fixture_mode=='missing-fallback-protocol': del requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']
  if fixture_mode=='missing-resume-model': del requests['definitions']['ThreadResumeParams']['properties']['model']
@@ -137,6 +138,8 @@ detached_workers = []
 interrupted = threading.Event()
 child_status = {}
 child_history = [0]
+# This process's turns per thread, in order, as `thread/turns/list` reports them.
+history = {}
 def complete(state):
     global status
     status = 'idle'
@@ -566,6 +569,7 @@ for line in sys.stdin:
                 with (root/'native-turns').open('a') as log:
                     log.write(json.dumps({'thread':thread_id,'turn':turn,'pid':os.getpid(),'params':p})+'\n')
         with open(root/'turn-requests','a') as f: f.write(turn+'\n')
+        history.setdefault(thread_id, []).append({'id':turn,'items':[{'type':'userMessage','id':'input-'+turn,'content':p['input']}]})
         with open(root/'account-turns','a') as f: f.write(account_identity()+'\n')
         if mode() == 'start-reply-first': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
         notify('turn/started', {'threadId':thread_id,'turn':{'id':turn,'status':'inProgress','items':[]}})
@@ -712,7 +716,19 @@ for line in sys.stdin:
             if p.get('includeTurns'): thread['turns'] = [{'id':'old-turn','items':[{'type':'agentMessage','text':'x'*child_history[0]}]}, {'id':'child-turn'}]
             reply(i, {'thread':thread})
         else: reply(i, {'thread':{'id':thread_id,'status':{'type':status}}})
+    elif method == 'thread/revert':
+        with (root/'thread-reverts').open('a') as log: log.write(json.dumps(p)+'\n')
+        turns = history.get(p['threadId'], [])
+        kept = next((n for n, t in enumerate(turns) if t['id'] == p['beforeTurnId']), None)
+        if (root/'revert-error').exists() or kept is None:
+            send({'id':i,'error':{'code':-32600,'message':'thread/revert only supports paginated threads'}});continue
+        del turns[kept:]
+        notify('thread/reverted', {'threadId':p['threadId']})
+        reply(i, {'thread':{'id':p['threadId'],'ephemeral':False,'turns':[]},'turnsBackwardsCursor':None,'itemsBackwardsCursor':None})
+    elif method == 'thread/turns/list' and p['threadId'] == thread_id:
+        reply(i, {'data':history.get(thread_id, []),'nextCursor':None})
     elif method == 'thread/turns/list':
+        # Only a child's latest turn is listed.
         assert p == {'threadId':p['threadId'],'limit':1,'sortDirection':'desc','itemsView':'notLoaded'}
         with (root/'child-reads').open('a') as log: log.write(json.dumps({'turnsList':p['threadId']})+'\n')
         reply(i, {'data':[{'id':'child-turn','items':[],'itemsView':'notLoaded'}],'nextCursor':None})

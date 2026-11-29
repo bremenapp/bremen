@@ -146,25 +146,27 @@ impl Client {
             self.provider == provider,
             "Connection evidence belongs to another provider"
         );
-        let (models, role_tools, source_tag_supported, turns_list) = match discovery {
-            Discovery::Codex(d) => (
-                serde_json::to_value(&d.models)?,
-                d.role_tools,
-                d.source_tag_supported,
-                d.turns_list,
-            ),
-            Discovery::Claude(d) => (serde_json::to_value(&d.models)?, d.role_tools, false, false),
-        };
         let identity = match discovery.rehearsal() {
             Some(identity) => identity.clone(),
             None => super::Rehearsal::read(discovery.cli_version(), &[&self.executable])?,
         };
-        self.connection_evidence = Some(Box::new(super::ConnectionEvidence {
-            identity,
-            models,
-            role_tools,
-            source_tag_supported,
-            turns_list,
+        self.connection_evidence = Some(Box::new(match discovery {
+            Discovery::Codex(d) => super::ConnectionEvidence {
+                identity,
+                models: serde_json::to_value(&d.models)?,
+                role_tools: d.role_tools,
+                source_tag_supported: d.source_tag_supported,
+                turns_list: d.turns_list,
+                thread_revert: d.thread_revert,
+            },
+            Discovery::Claude(d) => super::ConnectionEvidence {
+                identity,
+                models: serde_json::to_value(&d.models)?,
+                role_tools: d.role_tools,
+                source_tag_supported: false,
+                turns_list: false,
+                thread_revert: false,
+            },
         }));
         self.connection_checked_at_ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
