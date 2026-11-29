@@ -5,6 +5,7 @@
 // of that account. The card also offers waiting for the reset, checking again
 // after usage falls, or continuing to 100% at a Bremen cap. The composer's stop
 // button stops the task.
+import { useState } from "preact/hooks";
 import {
   effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, limitWindow, usageBelowLimit, usageFor,
   type LimitFacts, type LimitPick,
@@ -54,6 +55,8 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
   const used = facts.used === null ? null : Math.round(facts.used);
 
   const stamped = stamp(question.resets_ms);
+  // Continuing to 100% passes the cap the user saved, so it asks once more.
+  const [confirming, setConfirming] = useState(false);
   const choose = (value: LimitPick) => {
     const reply = limitAnswer(facts, value, effort);
     if (reply && canAct) task.action({ kind: "answerLimit", choice: reply });
@@ -80,7 +83,9 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
   // another connected model in one row (the role, its model struck out, an
   // arrow, the model to continue with). Continuing with it is the main step;
   // waiting for the reset is the next; continuing to 100% at a Bremen cap or
-  // checking again once usage fell are quiet steps at the right.
+  // checking again once usage fell are quiet steps at the right. Each answers
+  // in one press, except continuing to 100%: it passes the user's saved cap,
+  // so the row turns into a confirm (Continue / Cancel) first.
   return (
     <div class="limit-card">
       <div class="card-text">
@@ -120,6 +125,14 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
           ) : null}
         </div>
       ) : null}
+      {confirming ? (
+        <div class="card-actions limit-confirm">
+          <span class="limit-confirm-text">Use up to 100% of {span ? `the ${span} window` : "this window"} until {stamped}?</span>
+          <Button tactile="solid" class="card-primary" disabled={!canAct}
+            onClick={() => { setConfirming(false); choose({ kind: "continueTo100" }); }}>Continue</Button>
+          <Button tactile="ghost" class="card-secondary" onClick={() => setConfirming(false)}>Cancel</Button>
+        </div>
+      ) : (
       <div class="card-actions">
         {others.length > 0 ? (
           <Button tactile="solid" class="card-primary" disabled={switchAnswer === null || !canAct}
@@ -138,11 +151,12 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
           ) : question.can_continue ? (
             <Button tactile="ghost" class="card-tertiary" disabled={!canAct}
               tip={used !== null ? `${named}${used}% → 100%. Your saved cap stays the same` : "Your saved cap stays the same"}
-              onClick={() => choose({ kind: "continueTo100" })}>Continue to 100%</Button>
+              onClick={() => setConfirming(true)}>Continue to 100%</Button>
           ) : null}
           {usage ? <UsageRefreshButton model={model} usages={[usage]} /> : null}
         </span>
       </div>
+      )}
     </div>
   );
 }

@@ -16,3 +16,5 @@
 /* A usage window as a row of cells (ui/UsageCells.tsx). */
 .gauge-row { display: flex; gap: 2px; }
 .gauge-cell { flex: 1; border-radius: 1.5px; }
+/* The confirm that continuing to 100% passes the saved cap. */
+.limit-confirm-text { flex: 1; min-width: 0; font-size: 13px; }
