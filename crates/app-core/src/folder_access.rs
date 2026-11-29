@@ -49,7 +49,7 @@ fn states() -> &'static Mutex<HashMap<PathBuf, State>> {
 }
 
 /// Fails fast while macOS waits for the user, and when it was refused.
-/// A granted folder is not probed again in this process.
+/// A granted folder is not probed again in this process until it is forgotten.
 pub fn ensure(folder: &Path) -> anyhow::Result<()> {
     let folder = folder.to_path_buf();
     match states()
@@ -106,6 +106,22 @@ pub fn refused_or_pending(folder: &Path) -> bool {
         .is_some_and(|state| *state != State::Granted)
 }
 
+/// Drops what this process saw for `folder`, a removed checkout's Git folder,
+/// so each task does not leave an entry behind. macOS still decides access;
+/// a later `ensure` only probes again.
+pub(crate) fn forget(folder: &Path) {
+    states()
+        .lock()
+        .expect("Folder access state must not be poisoned")
+        .remove(folder);
+}
+
+/// Whether this process holds any state for `folder`.
+#[cfg(test)]
+pub(crate) fn seen(folder: &Path) -> bool {
+    states().lock().unwrap().contains_key(folder)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +148,21 @@ mod tests {
             denied.to_string().contains("“Desktop”")
                 && denied.to_string().contains("System Settings")
         );
+    }
+
+    #[test]
+    fn a_forgotten_folder_is_probed_again_and_others_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let refused = dir.path().join("refused");
+        states()
+            .lock()
+            .unwrap()
+            .insert(refused.clone(), State::Denied);
+        ensure(dir.path()).unwrap();
+        forget(dir.path());
+        assert!(!seen(dir.path()));
+        assert!(refused_or_pending(&refused));
+        ensure(dir.path()).unwrap();
+        assert_eq!(states().lock().unwrap()[dir.path()], State::Granted);
     }
 }
