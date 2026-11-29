@@ -309,12 +309,16 @@ pub(super) fn remove_kept_index(index: &Path) -> Result<()> {
 /// parent commit records HEAD at capture time without moving it or the task
 /// branch. A failed capture drops the kept index, so the next one starts fresh.
 /// The task's commits are imported first: the snapshot's parent and every
-/// object it names must be in the repository's own store.
+/// object it names must be in the repository's own store. When a ref under
+/// the task's `pinned` prefix already holds a commit with this tree and HEAD,
+/// such as a start that repeats the previous end, capture returns that commit
+/// and writes no commit or ref. Refs leave only with the whole prefix.
 fn capture(
     lock: &Lock,
     database: &Path,
     workspace: &GitWorkspace,
-    reference: &str,
+    pinned: &str,
+    name: &str,
 ) -> Result<String> {
     validate(workspace)?;
     ensure!(!workspace.retired, "Restore the managed worktree first");
@@ -324,23 +328,44 @@ fn capture(
     #[cfg(test)]
     super::tests::snapshots::during_capture();
     let selected = paths(lock, root, true)?;
-    let temporary = tempfile::Builder::new().prefix("snapshot-").tempdir()?;
-    // SQLite may reuse an id after a rolled-back transaction. An orphaned ref
-    // must remain recoverable without blocking or replacing a later boundary.
-    let reference = format!(
-        "{reference}/{}",
-        temporary
-            .path()
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("Invalid snapshot reference")?
-    );
     let overrides = without_filters(lock, root, true)?;
     let index = snapshot_index(database, root)?;
     let snapshot_tree = kept_index_tree(lock, workspace, &selected, &index, &overrides)
         .inspect_err(|_| {
             let _ = remove_kept_index(&index);
         })?;
+    let held = metadata(
+        lock,
+        root,
+        true,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(tree) %(parent)",
+            pinned,
+        ],
+    )?;
+    let same = std::str::from_utf8(&held)?.lines().find_map(|line| {
+        let mut fields = line.split(' ');
+        let commit = fields.next()?;
+        (fields.next() == Some(&snapshot_tree)
+            && fields.next() == Some(&head)
+            && fields.next().is_none())
+        .then(|| oid(commit.as_bytes()))
+    });
+    if let Some(commit) = same {
+        return commit;
+    }
+    let temporary = tempfile::Builder::new().prefix("snapshot-").tempdir()?;
+    // SQLite may reuse an id after a rolled-back transaction. An orphaned ref
+    // must remain recoverable without blocking or replacing a later boundary.
+    let reference = format!(
+        "{pinned}{name}/{}",
+        temporary
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("Invalid snapshot reference")?
+    );
     let commit = oid(&metadata(
         lock,
         root,
@@ -402,7 +427,8 @@ pub(crate) fn capture_attempt_snapshot(
             &lock,
             database,
             &workspace,
-            &format!("{}attempt-{}", prefix(db, attempt.task_id)?, attempt.id),
+            &prefix(db, attempt.task_id)?,
+            &format!("attempt-{}", attempt.id),
         )
     })();
     let (commit, error) = match result {
@@ -971,7 +997,8 @@ impl Store {
                 &lock,
                 &self.path,
                 &workspace,
-                &format!("{}{}", prefix(&self.db, task_id)?, saved.id),
+                &prefix(&self.db, task_id)?,
+                &saved.id.to_string(),
             )?;
             let tx = self
                 .db
@@ -1106,6 +1133,8 @@ impl Store {
         )))
     }
 
+    /// Checkpoints of one task can share a snapshot ref, so refs leave only
+    /// with the task's whole prefix.
     pub(crate) fn remove_workspace_snapshots(&self, task_id: i64) -> Result<()> {
         let Some(workspace) = load(&self.db, task_id)? else {
             return Ok(());
@@ -1220,7 +1249,8 @@ mod tests {
             &lock,
             &store.path,
             &workspace,
-            "refs/bremen/measurement/warmup",
+            "refs/bremen/measurement/warmup/",
+            "snapshot",
         )?;
         let expected_tree = metadata(
             &lock,
@@ -1243,7 +1273,8 @@ mod tests {
                         &lock,
                         &store.path,
                         &workspace,
-                        &format!("refs/bremen/measurement/{pass}"),
+                        &format!("refs/bremen/measurement/{pass}/"),
+                        "snapshot",
                     )?;
                     snapshot_ms.push(started.elapsed().as_secs_f64() * 1000.);
                     assert_eq!(
