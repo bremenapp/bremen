@@ -85,9 +85,12 @@ function DialogCard({ spec, choose }: { spec: DialogSpec; choose: (id: string) =
 }
 
 // A team's name, asked like the native alert with a field.
-export function askName(title: string, action: string, create: (name: string) => void): void {
+// `initial` fills the name; `body` shows under the field, as the roles a
+// saved team keeps.
+export function askName(title: string, action: string, create: (name: string) => void,
+  { initial = "", body = null }: { initial?: string; body?: ComponentChildren } = {}): void {
   function Card() {
-    const [name, setName] = useState("");
+    const [name, setName] = useState(initial);
     const ok = name.trim() !== "";
     const done = () => {
       if (!ok) return;
@@ -97,9 +100,10 @@ export function askName(title: string, action: string, create: (name: string) =>
     return (
       <div class="dialog" role="dialog" aria-label={title}>
         <div class="dialog-title">{title}</div>
-        <input class="text-field" placeholder="Team name" aria-label="Team name" value={name} ref={(field) => field?.focus()}
+        <input class="text-field" placeholder="Team name" aria-label="Team name" value={name} ref={(field) => { if (field && document.activeElement !== field) { field.focus(); field.select(); } }}
           onInput={(event) => setName(event.currentTarget.value)}
           onKeyDown={(event) => { if (event.key === "Enter" && !composingKey(event)) done(); }} />
+        {body}
         <div class="dialog-buttons">
           <button type="button" class="dialog-button secondary" onClick={dismiss}>Cancel</button>
           <button type="button" class="dialog-button primary" disabled={!ok} onClick={done}>{action}</button>

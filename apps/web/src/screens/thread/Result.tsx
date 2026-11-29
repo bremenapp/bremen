@@ -1,10 +1,14 @@
 // What the work produced, under the Lead's last message: its pull requests and
 // the changed files with their branch, drawn as one card. A file opens its
 // diff and stays marked while it shows; the summary row opens Changes, where
-// Finder and Terminal are. Below them, a rewind's state, where the user can
-// tell the Lead why they rewound.
+// Finder and Terminal are. A footer row says the PR merged and offers Save team
+// and, once merged, Archive. Below the card, a rewind's state, where the user
+// can tell the Lead why they rewound.
 import { lineCounts } from "../../app/diff";
-import { restoreAction, restoreFailed, restoreText } from "../../app/model";
+import { effortLevel } from "../../app/effort";
+import { effortTitle, modelTitle } from "../../app/format";
+import { restoreAction, restoreFailed, restoreText, type TaskCrew } from "../../app/model";
+import { rowTitle } from "../../app/text";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
 import { useState } from "preact/hooks";
@@ -15,6 +19,8 @@ import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { MarkLine } from "../../ui/MarkLine";
+import { askName } from "../../ui/Modal";
+import { RoleMark } from "../../ui/RoleTile";
 import { tipped } from "../../ui/tips";
 
 export function Result({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
@@ -61,8 +67,58 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
         </div>
       ) : null}
       {changed.length > 0 ? <ChangedFiles files={changed} branch={branch} shown={shown} open={openFile} /> : null}
+      <ResultFooter task={task} merged={prs.some((pr) => pr.state === "merged")} />
     </div>
   );
+}
+
+// Product decision: the card's last row. "Merged" with the merge glyph once a
+// PR merged; at the right, Save team for an Auto team the user has not saved,
+// and Archive once merged. Archiving leaves the same Undo line as the sidebar.
+function ResultFooter({ task, merged }: { task: TaskView; merged: boolean }) {
+  const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
+  const crew = useStore(task.store, (s) => s.taskCrew);
+  const busy = useStore(task.app.store, (s) => s.busy);
+  const saveable = !row?.alone && crew !== null && crew.name === null;
+  if (!row || (!merged && !saveable)) return null;
+  const archive = () => {
+    task.app.archiveTasks([row.id]);
+    task.app.setNote({ kind: "archived", ids: [row.id], name: rowTitle(row) });
+  };
+  return (
+    <div class="result-foot">
+      {merged ? <span class="result-merged"><PullRequestGlyph state="merged" size={11} />Merged</span> : null}
+      <span class="spacer" />
+      {saveable ? (
+        <Button tactile="ghost" class="result-save" disabled={busy} onClick={() => askSaveTeam(task, crew, rowTitle(row))}>
+          <Icon name="plus" size={10} />Save team
+        </Button>
+      ) : null}
+      {merged ? (
+        <Button tactile="ghost" class="result-archive" disabled={busy} onClick={archive}>
+          <Icon name="archive" size={11} />Archive
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+// Product decision: saving a task's team names it after the task and lists the
+// roles with the models and effort the team keeps.
+export function askSaveTeam(task: TaskView, crew: TaskCrew, name: string): void {
+  const body = (
+    <div class="save-team-roles">
+      {crew.members.map((member) => (
+        <div key={member.id} class="save-team-role">
+          <RoleMark symbol={member.symbol} size={12} />
+          <span class="save-team-name">{member.name}</span>
+          <span class="save-team-model">{member.model ? modelTitle(member.model.model) : ""}</span>
+          <span class="save-team-effort">{effortTitle(effortLevel(member.effort) ?? "")}</span>
+        </div>
+      ))}
+    </div>
+  );
+  askName("Save this team", "Save", (value) => task.app.saveTeam(crew.reference, value), { initial: name, body });
 }
 
 // Product decision: a push that failed is a Mark Line under the pull requests,
