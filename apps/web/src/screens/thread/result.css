@@ -24,15 +24,19 @@
 /* The folder gives way first; the tip shows the whole path. */
 .changed-files .file-name { flex: 0 1 auto; min-width: 2em; font-size: 12px; font-weight: 400; }
 .changed-files .file-folder { flex: 0 1000 auto; min-width: 0; }
-/* In the text column, as the card above it is. */
-.restore-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--quiet); }
+/* Product decision: the rewind is a quiet card in the text column (E46):
+   one 14pt sentence with Undo at its right, then Add reason or the reason box. */
+.restore-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 12px 12px; border-radius: var(--radius-m); background: var(--soft); }
+.restore-line { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); }
+.restore-reason { align-self: flex-start; height: 24px; padding: 0; font-size: 12px; font-weight: 500; color: var(--quiet); }
+.restore-reason-label { font-size: 12px; color: var(--fog); }
+.restore-card .comment-card { background: var(--sheet); }
 /* Product decision: the reason box is as wide as the result card above the line. */
 .result .comment-card { max-width: 560px; }
-.restore-what { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.restore-more { color: var(--fog); }
-.restore-action { flex: none; height: 24px; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--ink); white-space: nowrap; }
+.restore-what { flex: 1; display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.restore-action { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; font-size: 14px; color: var(--quiet); white-space: nowrap; }
 /* The rewind line's long name gives way in a narrow pane. */
-.restore-line .mark-title { flex: 0 1 auto; min-width: 0; font-size: 12px; }
+.restore-line .mark-title { flex: 0 1 auto; min-width: 0; font-size: 14px; }
 /* Product decision: the card's footer row, 40pt: Merged at the left, Save
    team (quiet) and Archive (outlined) at the right. */
 .result-foot { height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; font-size: 12px; }
@@ -44,3 +48,7 @@
 .save-team-role { height: 28px; display: grid; grid-template-columns: 16px 1fr 1fr auto; align-items: center; gap: 8px; font-size: 13px; }
 .save-team-model { color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .save-team-effort { color: var(--fog); font-size: 12px; }
+.restore-card .comment-card { max-width: none; }
+/* Sending the reason is the card's one action, so it is the ink button. */
+.restore-card .comment-card-add { background: var(--ink); border-color: var(--ink); color: var(--sheet); }
+.restore-card .comment-card-add:disabled { background: var(--soft); border-color: var(--rule); color: var(--fog); }
