@@ -206,6 +206,8 @@ def next_crew_call():
  if not crew_pending:complete();return
  crew_serial+=1;crew_key='crew-tool-'+str(crew_serial)
  crew_call=crew_pending.pop(0)
+ # The Lead keeps its turn open, as while it thinks between tool calls.
+ if crew_call['name']=='__pause':time.sleep(crew_call['seconds']);return next_crew_call()
  name='mcp__app_team__'+crew_call['name'];args=crew_call.get('arguments',{})
  send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':crew_key,'name':name,'input':args}]}})
  send({'type':'control_request','request_id':'crew-permission-'+str(crew_serial),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':crew_key,'input':args}})
