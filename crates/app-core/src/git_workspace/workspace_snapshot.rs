@@ -27,7 +27,7 @@ pub(crate) fn ensure_no_workspace_restore(
     recovering: Option<i64>,
 ) -> Result<()> {
     let mut query = db.prepare(
-        "SELECT t.workspace FROM tasks t JOIN checkpoints c ON c.id=(SELECT max(id) FROM checkpoints WHERE task_id=t.id) WHERE json_extract(c.data,'$.workspace_snapshot.restore.pending')=1 AND (?1 IS NULL OR t.id!=?1)",
+        "SELECT t.workspace FROM checkpoints c INDEXED BY checkpoints_restore JOIN tasks t ON t.id=c.task_id WHERE json_extract(c.data,'$.workspace_snapshot.restore') IS NOT NULL AND json_extract(c.data,'$.workspace_snapshot.restore.pending')=1 AND c.id=(SELECT max(id) FROM checkpoints WHERE task_id=c.task_id) AND (?1 IS NULL OR t.id!=?1)",
     )?;
     for path in query.query_map([recovering], |r| r.get::<_, String>(0))? {
         let path = PathBuf::from(path?);
@@ -718,8 +718,9 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
     Ok(())
 }
 
-/// The task view reads the latest restore on every refresh, and most tasks
-/// have none; this index keeps that read from decoding every checkpoint.
+/// The task view reads the latest restore on every refresh, and every turn
+/// start and Changes read checks all tasks for an unfinished one. Most tasks
+/// have none; this index keeps those reads from decoding every checkpoint.
 pub(crate) fn install(db: &rusqlite::Connection) -> Result<()> {
     db.execute_batch("CREATE INDEX IF NOT EXISTS checkpoints_restore ON checkpoints(task_id,id) WHERE json_extract(data,'$.workspace_snapshot.restore') IS NOT NULL;")?;
     Ok(())
@@ -1193,6 +1194,52 @@ mod tests {
         ] {
             assert_eq!(restored_mode(before, executable), restored, "{before:o}");
         }
+    }
+
+    #[test]
+    fn only_a_tasks_latest_pending_restore_holds_its_workspace() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        let other = root.path().join("other");
+        fs::create_dir_all(&project)?;
+        fs::create_dir_all(&other)?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let restoring = store.create_task("restore", &project)?;
+        let finished = store.create_task("finished", &other)?.id;
+        let (restoring, project) = (restoring.id, restoring.workspace);
+        let checkpoint = |task: i64, pending: Option<bool>| -> Result<()> {
+            let data = pending.map_or_else(
+                || serde_json::json!({}),
+                |p| serde_json::json!({"workspace_snapshot":{"restore":{"pending":p}}}),
+            );
+            store.db.execute(
+                "INSERT INTO checkpoints(task_id,data) VALUES(?1,?2)",
+                params![task, data.to_string()],
+            )?;
+            Ok(())
+        };
+        checkpoint(restoring, None)?;
+        checkpoint(restoring, Some(true))?;
+        // An older pending restore no longer counts once a later one finished.
+        checkpoint(finished, Some(true))?;
+        checkpoint(finished, Some(false))?;
+        let busy = |path: &Path, recovering: Option<i64>| {
+            ensure_no_workspace_restore(&store.db, path, recovering)
+                .is_err_and(|e| e.is::<store::WorkspaceBusy>())
+        };
+        assert!(busy(&project, None));
+        assert!(
+            busy(&project.join("src"), None),
+            "A folder inside is held too"
+        );
+        assert!(
+            !busy(&project, Some(restoring)),
+            "Its own recovery may enter"
+        );
+        assert!(!busy(&other, None));
+        checkpoint(restoring, None)?;
+        assert!(!busy(&project, None), "Only the latest checkpoint counts");
+        Ok(())
     }
 
     /// Offline comparison on a clean Bremen checkout, or on the local
