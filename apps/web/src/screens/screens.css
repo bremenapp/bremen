@@ -685,9 +685,28 @@
 /* Product decision: the mark, heading and empty composer (about 250pt) center
    at 42% of the height, so more space sits below than above. The top stays
    fixed while typing, so the composer grows downward. */
-.new-task-stack { padding-top: max(40px, calc(42cqh - 125px)); display: flex; flex-direction: column; align-items: center; overflow-y: auto; height: 100%; }
-.new-task-mark { width: 64px; height: 64px; padding: 9px; border-radius: 16px; background: var(--mark-tile); box-shadow: inset 0 0 0 0.5px var(--mark-edge); margin-bottom: 20px; flex: none; }
-.new-task-question { margin: 0 0 26px; font-size: 22px; font-weight: 600; }
+/* Product decision: New task sits high in the window, the question left over
+   the box, so Since you left has room below. */
+.new-task-stack { padding-top: max(40px, calc(14cqh - 20px)); display: flex; flex-direction: column; align-items: center; overflow-y: auto; height: 100%; }
+.new-task-question { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
+/* Under the box: Since you left, or a new folder's first tries. */
+.home-list { margin-top: 30px; display: flex; flex-direction: column; gap: 8px; }
+.home-list-head { display: flex; align-items: baseline; gap: 10px; font-size: 13px; font-weight: 500; }
+.home-list-counts { font-size: 11px; font-weight: 400; color: var(--quiet); }
+.home-card { display: flex; flex-direction: column; border-radius: var(--radius-l); border: 1px solid var(--rule); background: var(--card); overflow: hidden; }
+.home-card > * + * { border-top: 1px solid var(--hair); }
+.home-card :focus-visible { outline-offset: -2px; }
+.home-try, .home-since { display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; }
+.home-try { height: 38px; font-size: 13px; }
+.home-try-number { width: 12px; flex: none; font-size: 11px; color: var(--fog); }
+.home-try-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-try-kind { flex: none; font-size: 11px; color: var(--quiet); }
+.home-since { min-height: 64px; align-items: flex-start; padding-top: 12px; padding-bottom: 12px; }
+.home-since-mark { width: 10px; flex: none; display: inline-flex; justify-content: center; padding-top: 3px; }
+.home-since-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.home-since-title { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-since-summary { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--quiet); }
+.home-since-time { flex: none; font-size: 11px; color: var(--quiet); }
 .new-task-column { width: 100%; max-width: 680px; padding: 0 28px; box-sizing: content-box; display: flex; flex-direction: column; gap: 10px; }
 .new-task-card { padding: 14px 10px 10px 14px; display: flex; flex-direction: column; gap: 12px; }
 .new-task-editor { margin-left: -5px; }

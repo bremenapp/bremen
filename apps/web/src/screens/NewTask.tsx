@@ -1,17 +1,21 @@
 // New task: the goal, who works and where it works. Who and where are
 // independent: Auto, a saved team or one saved role, with or without a folder.
+// Under the box, Since you left lists finishes not yet seen, tasks waiting on
+// the user and failures; a folder with no tasks yet offers small first tries.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AppModel, AUTO, checkForAccount, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
 import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
-import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation } from "../native/types";
+import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation, TaskRow } from "../native/types";
 import { showDialog } from "../ui/Modal";
-import { Chooser, folderChoice, type ChoiceSection } from "../ui/Chooser";
-import { Button, CopyButton, Glyph, Icon, IconAction, ProviderMark, SendButton, Spinner } from "../ui/common";
+import { Chooser, folderChoice, openNext, type ChoiceSection } from "../ui/Chooser";
+import { Button, CopyButton, Glyph, Icon, IconAction, ProblemMark, ProviderMark, PullRequestGlyph, SendButton, Spinner, TurnDot } from "../ui/common";
 import { RoleTile } from "../ui/RoleTile";
-import { AutoChip, ModelLabel, RoleChip, TeamChip, TeamTile } from "../ui/Who";
-import { ProductMark } from "../ui/ProductMark";
+import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
+import { stamp } from "../app/format";
+import { rowTitle } from "../app/text";
+import { statusLabel, useSeenActivity } from "./Sidebar";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
@@ -63,23 +67,11 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
   const team = who.kind === "team" ? teams.find((t) => t.reference.id === who.id) : undefined;
   const role = who.kind === "role" ? roles.find((r) => r.reference.id === who.id) : undefined;
   const whoName = team?.config.name ?? role?.definition.name ?? "Auto";
-  const whoChoices = (): ChoiceSection[] => [
+  // The folder's remembered team reads "Last used in" in the list.
+  const remembered = s.project === "" ? null : s.home?.project_preferences[s.project]?.who ?? null;
+  const roleChoices = (): ChoiceSection[] => [
     {
-      choices: [{
-        id: "auto", title: "Auto", note: "Lead proposes a team for you to approve", plate: true,
-        selected: who.kind === "auto", pick: () => { setGlint((n) => n + 1); model.setNewChoice(AUTO); },
-      }],
-    },
-    {
-      title: "Teams",
-      choices: teams.map((t) => ({
-        id: `team-${t.reference.id}`, title: t.config.name, leading: <TeamTile size={22} />, note: teamMembers(t.config),
-        selected: who.kind === "team" && who.id === t.reference.id,
-        pick: () => model.setNewChoice({ kind: "team", id: t.reference.id }),
-      })),
-    },
-    {
-      title: "Roles",
+      title: "One role",
       choices: roles.map((r) => {
         const chosen = r.definition.model;
         return {
@@ -91,6 +83,34 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
         };
       }),
     },
+  ];
+  // Product decision: Auto, then saved teams, then One role…, which opens the
+  // roles in the list's place; Manage teams goes to Teams.
+  const whoChoices = (): ChoiceSection[] => [
+    {
+      choices: [{
+        id: "auto", title: "Auto", note: "Lead proposes a team for each task", plate: true,
+        selected: who.kind === "auto", pick: () => { setGlint((n) => n + 1); model.setNewChoice(AUTO); },
+      }],
+    },
+    ...(teams.length > 0 ? [{
+      title: "Saved teams",
+      choices: teams.map((t) => ({
+        id: `team-${t.reference.id}`, title: t.config.name, leading: <Glyph kind="people" size={13} />,
+        note: remembered?.kind === "team" && remembered.id === t.reference.id ? `Last used in ${model.projectName(s.project)}` : teamMembers(t.config),
+        selected: who.kind === "team" && who.id === t.reference.id,
+        pick: () => model.setNewChoice({ kind: "team", id: t.reference.id }),
+      })),
+    }] : []),
+    ...(roles.length > 0 ? [{
+      choices: [{
+        id: "roles", title: role ? `${role.definition.name} alone…` : "One role…", leading: <Glyph kind="person" size={13} />,
+        note: `${roles.slice(0, 3).map((r) => r.definition.name).join(", ")}${roles.length > 3 ? "…" : ""} on its own`,
+        selected: who.kind === "role",
+        pick: () => openNext({ width: 340, sections: roleChoices(), filterPrompt: "Find a role" }),
+      }],
+    }] : []),
+    { choices: [{ id: "manage", title: "Manage teams", leading: <Icon name="gear" size={12} />, pick: () => model.setScreen("teams") }] },
   ];
   const folderChoices = (): ChoiceSection[] => [
     {
@@ -112,11 +132,8 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
   return (
     <div class={floating ? "new-task floating" : "new-task sheet-screen"} data-drop-zone>
       <div class="new-task-stack">
-        {floating ? null : <>
-          <span class="new-task-mark"><ProductMark fill="var(--mark-fill)" /></span>
-          <h1 class="new-task-question">What should we work on?</h1>
-        </>}
         <div class="new-task-column">
+          {floating ? null : <h1 class="new-task-question">What should we work on?</h1>}
           <ErrorLine model={model} />
           {s.creation ? (
             <div class="input-card creation">
@@ -186,10 +203,78 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
           ) : s.project !== "" && s.projectInfo?.setup ? (
             <FolderSetup model={model} path={s.project} setup={s.projectInfo.setup} busy={s.busy} />
           ) : null}
+          {floating || s.creation ? null : <HomeBelow model={model} />}
         </div>
       </div>
     </div>
   );
+}
+
+// Product decision: a folder with no tasks yet offers three small first tries
+// that fill the box; otherwise Since you left lists, newest first, finishes
+// not yet seen, tasks waiting on the user and failures, each opening its task.
+function HomeBelow({ model }: { model: AppModel }) {
+  const s = useStoreKeys(model.store, ["home", "project"]);
+  const { seen, loaded } = useSeenActivity();
+  const rows = s.home?.tasks ?? [];
+  if (s.project !== "" && !rows.some((row) => row.project === s.project)) {
+    return (
+      <div class="home-list">
+        <div class="home-list-head">Small ones are a good first try</div>
+        <div class="home-card">
+          {FIRST_TRIES.map(([text, kind], i) => (
+            <button key={text} type="button" class="tactile row home-try" onClick={() => { model.setNewRequest(text); focusGoal(); }}>
+              <span class="home-try-number">{i + 1}</span>
+              <span class="home-try-text">{text}</span>
+              <span class="home-try-kind">{kind}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  if (!loaded) return null;
+  const kind = (row: TaskRow) => row.status?.kind === "response_needed" ? "turn"
+    : row.status?.kind === "stopped" && row.status.reason === "error" ? "failed"
+      : row.status?.kind === "done" && (row.last_activity_ms ?? 0) > (seen[String(row.id)] ?? 0) ? "done" : null;
+  const listed = rows.filter((row) => kind(row) !== null)
+    .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN);
+  if (listed.length === 0) return null;
+  const counts = (["done", "turn", "failed"] as const).map((k) => [k, listed.filter((row) => kind(row) === k).length] as const)
+    .filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k === "turn" ? "your turn" : k}`).join(" · ");
+  return (
+    <div class="home-list">
+      <div class="home-list-head">Since you left<span class="home-list-counts">{counts}</span></div>
+      <div class="home-card">
+        {listed.map((row) => {
+          const k = kind(row);
+          const pr = row.pull_requests.at(-1);
+          return (
+            <button key={row.id} type="button" class="tactile row home-since" onClick={() => model.openTask(row.id)}>
+              <span class="home-since-mark">{k === "turn" ? <TurnDot /> : k === "failed" ? <ProblemMark size={10} /> : null}</span>
+              <span class="home-since-words">
+                <span class="home-since-title">{rowTitle(row)}</span>
+                <span class="home-since-summary">
+                  {pr ? <><PullRequestGlyph state={pr.state ?? null} size={10} />{`PR #${pr.number} · `}</> : null}{statusLabel(row.status)}
+                </span>
+              </span>
+              <span class="home-since-time">{row.last_activity_ms != null ? stamp(row.last_activity_ms) : ""}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+// Product decision: at most five rows; the sidebar holds the rest.
+const SINCE_SHOWN = 5;
+const FIRST_TRIES: readonly (readonly [string, string])[] = [
+  ["Explain how this repository is organized", "no files change"],
+  ["Find one failing test and fix it", "small fix"],
+  ["Update the README to match the current code", "docs"],
+];
+function focusGoal(): void {
+  document.querySelector<HTMLTextAreaElement>(".new-task-editor textarea")?.focus();
 }
 
 // The CLIs Settings lists, in its order.

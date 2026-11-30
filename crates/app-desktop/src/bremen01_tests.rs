@@ -1709,6 +1709,12 @@ fn one_role_works_alone_in_a_git_folder_then_hands_to_a_team_in_place() -> Resul
     let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
     assert_eq!(created["state"], "ready", "{created}");
     let id = created["result"]["task_id"].as_i64().unwrap();
+    // The folder remembers who worked last, for New task to pick again.
+    let folder = p.workspace.to_string_lossy().into_owned();
+    assert_eq!(
+        host.home(None)?["project_preferences"][folder.as_str()]["who"],
+        json!({"kind": "role", "id": role.reference.id})
+    );
     approve_fixture_file(&mut host)?;
     assert!(host.store.is_standalone_chat(id)?);
     let crew = host.store.task_crew_revision(id)?;

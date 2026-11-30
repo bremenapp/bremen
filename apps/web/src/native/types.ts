@@ -925,7 +925,9 @@ export type CLIConnectionProgress = Infer<typeof CLIConnectionProgress>;
 // name when display_name is nil; renaming trims whitespace and clears empty names.
 // hidden omits only the sidebar group. Tasks, history and response_needed remain
 // intact. Successfully creating a task reveals its project and keeps its name.
-export const ProjectPreferences = obj({ display_name: optional(str), hidden: bool });
+// who: who worked on the last task started in the folder; New task picks it
+// again when the folder is chosen.
+export const ProjectPreferences = obj({ display_name: optional(str), hidden: bool, who: optional(Who) });
 
 // All non-trashed tasks, independent of Home's 50-row page and project visibility.
 // Reuses the core's global status scan. request is at most 180 characters.

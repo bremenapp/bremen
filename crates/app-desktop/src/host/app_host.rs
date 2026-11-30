@@ -461,6 +461,10 @@ impl Default for Settings {
 pub(super) struct ProjectPreferences {
     pub(super) display_name: Option<String>,
     pub(super) hidden: bool,
+    /// Who worked on the last task started in this folder; New task picks it
+    /// again when the folder is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) who: Option<Who>,
 }
 
 pub(crate) struct AppHost {
@@ -2032,6 +2036,15 @@ impl AppHost {
                     team_id: None,
                     project: project.clone(),
                 };
+                if let Some(folder) = project
+                    .as_deref()
+                    .filter(|path| !self.internal_workspace(path))
+                {
+                    next.project_preferences
+                        .entry(folder.into())
+                        .or_default()
+                        .who = Some(who);
+                }
                 self.save_settings(&next)?;
                 self.replace_settings(next)?;
                 let response = self.create_task(project, base, request, selection)?;

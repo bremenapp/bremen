@@ -6,7 +6,7 @@ import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, duration, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { limitWindow } from "../app/effort";
-import { recall, STATUS_LABEL } from "../app/text";
+import { recall, rowTitle, STATUS_LABEL } from "../app/text";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
@@ -16,12 +16,12 @@ import { MarkLine } from "../ui/MarkLine";
 import { focusMessageBox } from "../ui/dropTarget";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
-import { askName } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
 import type { LeadStopReason, RoleIdentity, TaskStatus } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
+import { askSaveTeam } from "./thread/Result";
 import { attachedMessage } from "./thread/rows";
 import { tipped } from "../ui/tips";
 
@@ -364,7 +364,7 @@ function WhoRow({ task }: { task: TaskView }) {
   if (crew.name !== null) return <TeamChip name={crew.name} menu={false} />;
   if (!plate.approved) return <AutoChip menu={false} />;
   // An approved Auto team can be saved to reuse in later tasks.
-  const save = () => askName("Save team", "Save", (name) => task.app.saveTeam(crew.reference, name));
+  const save = () => askSaveTeam(task, crew, row ? rowTitle(row) : "");
   return (
     <Chooser width={200} tactile="plain" label="Auto team" sections={() => [{
       choices: [{ id: "save", title: "Save team…", pick: save }],

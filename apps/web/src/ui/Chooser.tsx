@@ -67,14 +67,23 @@ const close = () => {
 export const chooserOpen = (): boolean => popover.state.open !== null;
 
 type Show = { width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean };
+// Where the last list opened, for a pick that opens a second list in its place.
+let lastAnchor: { anchor: DOMRect; width: number } | null = null;
 function show(anchor: DOMRect, o: Show): void {
   if (!popover.state.open) returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  lastAnchor = { anchor, width: o.width ?? 260 };
   popover.set({
     open: {
       anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter,
       filterPrompt: o.filterPrompt ?? "Filter", emptyMessage: o.emptyMessage ?? "No options available",
     },
   });
+}
+
+// A pick that leads to more choices (New task's One role…) opens them where
+// the list it came from was.
+export function openNext(o: Show): void {
+  if (lastAnchor) show(lastAnchor.anchor, { width: lastAnchor.width, ...o });
 }
 
 // Product decision: without a button, as ⌘K opens it, the chooser hangs 46pt

@@ -288,6 +288,8 @@ export class AppModel {
   // gone can take it back: the folder chip says so instead.
   private projectReadFailed: { path: string; error: string | null } | null = null;
   private whoChosen = false;
+  // Who the user picked in each folder this session, before any task starts there.
+  private readonly pickedWho = new Map<string, Who>();
   // stay: the task was asked for from the floating composer, so the task on screen stays.
   private creationDone: { request: string | null; done: () => void; stay: boolean } | null = null;
   private creationPolling = false;
@@ -744,6 +746,7 @@ export class AppModel {
   }
   setNewChoice(choice: Who): void {
     this.whoChosen = true;
+    this.pickedWho.set(this.s.project, choice);
     this.set({ newChoice: choice });
   }
   setBase(base: string): void {
@@ -753,7 +756,12 @@ export class AppModel {
   // Read the project's branches; a new project starts from its default branch.
   selectProject(path: string, chosen = true): void {
     if (chosen) this.projectChosen = true;
-    this.set({ project: path, projectInfo: null, ...(this.s.project !== path ? { base: "" } : {}) });
+    // Product decision: moving to a folder brings back who the user picked
+    // there this session, else who worked on its last task; a folder with
+    // neither keeps the current choice.
+    const remembered = this.s.project === path ? null
+      : this.pickedWho.get(path) ?? (path === "" ? null : this.s.home?.project_preferences[path]?.who ?? null);
+    this.set({ project: path, projectInfo: null, ...(this.s.project !== path ? { base: "" } : {}), ...(remembered ? { newChoice: remembered } : {}) });
     // A folder that is gone has nothing to read; the folder chip says so.
     if (!this.s.opened || this.s.closing || path === "" || this.folderMissing(path)) return;
     call(requests.projectInfo(path)).then(

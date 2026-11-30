@@ -151,10 +151,11 @@ export function Icon({ name, size = 12, color = "currentColor" }: { name: IconNa
 }
 
 // The app's own line icons, on a 16 grid.
-export type GlyphKind = "plus" | "people" | "clock" | "folder" | "branch" | "panel" | "terminal" | "globe";
+export type GlyphKind = "plus" | "people" | "person" | "clock" | "folder" | "branch" | "panel" | "terminal" | "globe";
 const GLYPHS: Record<GlyphKind, string> = {
   plus: "M8 3v10M3 8h10",
   people: "M6 3a2.4 2.4 0 1 1 0 4.8A2.4 2.4 0 0 1 6 3zM1.8 13C2.1 10.5 3.8 9.2 6 9.2s3.9 1.3 4.2 3.8M10.4 3.2a2.4 2.4 0 0 1 0 4.4M11.7 9.5c1.5.4 2.3 1.6 2.5 3.5",
+  person: "M8 3a2.4 2.4 0 1 1 0 4.8A2.4 2.4 0 0 1 8 3zM3.8 13c.3-2.5 2-3.8 4.2-3.8s3.9 1.3 4.2 3.8",
   clock: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM8 4.8V8l2.2 1.4",
   folder: "M2 4h4.2l1.5 1.6H14V13H2z",
   branch: "M4.5 1.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM4.5 10.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM11.5 3.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM4.5 5.1v5.8M11.5 7.1c0 2.5-3 2.6-7 3.8",
