@@ -158,22 +158,26 @@ def native_result(allowed):
  send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
  if mode()=='crew-tools' and crew_pending:next_crew_call()
  else:complete()
+BACKGROUND_MODES=('native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool','native-child-background-late-ask')
+late_write={'file_path':str(Path('late.txt').absolute()),'content':'not authorized'}
 def child_start():
  (state/'child-started').touch()
  cid='child-'+str(turn);pid='tool-'+str(turn)
  if mode()=='native-child-inventory':send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':cid,'task_type':'local_agent','description':'inspection'}]})
  send({'type':'system','subtype':'task_started','session_id':session,'task_id':cid,'tool_use_id':pid,'subagent_type':'app-reader','task_type':'local_agent','is_backgrounded':False,'spawn_depth':1})
- if mode() in ['native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':False,'content':'background task started'}]},'tool_use_result':{'status':'async_launched','agentId':cid}})
+ if mode() in BACKGROUND_MODES:send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':False,'content':'background task started'}]},'tool_use_result':{'status':'async_launched','agentId':cid}})
  if mode() in ['native-child-hold','native-child-stop-ack']:return
  send({'type':'system','subtype':'task_progress','session_id':session,'task_id':cid,'tool_use_id':pid,'usage':{'total_tokens':1,'tool_uses':0,'duration_ms':1}})
  name='Write' if mode()=='native-child-write' else 'Read'
  args={'file_path':str(Path('fixture.txt').absolute())}
  send({'type':'assistant','session_id':session,'parent_tool_use_id':pid,'message':{'id':'child-message','model':'wrong-model' if mode()=='native-child-model' else model,'content':[{'type':'tool_use','id':'read-'+str(turn),'name':name,'input':args}]}})
+ # The child's next tool is announced while the parent runs; its approval request comes only after the parent's result.
+ if mode()=='native-child-background-late-ask':send({'type':'assistant','session_id':session,'parent_tool_use_id':pid,'message':{'model':model,'content':[{'type':'tool_use','id':'late-write','name':'Write','input':late_write}]}})
  send({'type':'control_request','request_id':'child-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'read-'+str(turn),'input':args,'agent_id':'unknown' if mode()=='native-child-identity' else cid}})
 def child_done(allowed,read=True):
  cid='child-'+str(turn);pid='tool-'+str(turn)
  if read and mode()!='native-child-missing-read':send({'type':'user','session_id':session,'parent_tool_use_id':pid,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'read-'+str(turn),'is_error':not allowed,'content':'fixture contents' if allowed else 'cancelled'}]}})
- if mode() in ['native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:
+ if mode() in BACKGROUND_MODES:
   send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'completed' if allowed else 'stopped','tool_use_id':pid,'summary':'done','output_file':''})
   if mode()=='native-child-background-late':
    send({'type':'stream_event','session_id':session,'parent_tool_use_id':pid,'event':{'type':'message_stop'}})
@@ -235,8 +239,14 @@ for line in sys.stdin:
    allowed=m['response'].get('response',{}).get('behavior')=='allow'
    if native_name=='Agent' and allowed:child_start()
    else:native_result(allowed)
+  if m['response']['request_id']=='child-request-late':
+   (state/'child-late-reply').write_text(json.dumps(m))
+   if m['response'].get('response',{}).get('behavior')=='allow':Path(late_write['file_path']).write_text(late_write['content'])
+   send({'type':'user','session_id':session,'parent_tool_use_id':'tool-'+str(turn),'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'late-write','is_error':True,'content':'denied'}]}})
+   child_done(False)
+   continue
   if m['response']['request_id'].startswith('child-request-'):
-   if mode() in ['native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:complete()
+   if mode() in BACKGROUND_MODES[2:]:complete()
    else:child_done(m['response'].get('response',{}).get('behavior')=='allow')
   if m['response']['request_id'].startswith('tool-request-'):
    (state/'tool-reply').write_text(json.dumps(m))
@@ -386,7 +396,9 @@ for line in sys.stdin:
  elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'app_team','source':'sdk','config':{'type':'sdk','name':'app_team'},'status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'app_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'app','source':'sdk','status':'connected','tools':[{'name':'app_read_file'},{'name':'app_write_file'}]}])})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
-  if mode()=='native-child-background-late-tool':
+  if mode()=='native-child-background-late-ask':
+   send({'type':'control_request','request_id':'child-request-late','request':{'subtype':'can_use_tool','tool_name':'Write','tool_use_id':'late-write','input':late_write,'agent_id':'child-'+str(turn)}})
+  elif mode()=='native-child-background-late-tool':
    send({'type':'assistant','session_id':session,'parent_tool_use_id':'tool-'+str(turn),'message':{'model':model,'content':[{'type':'tool_use','id':'late-write','name':'Write','input':{'file_path':'late.txt','content':'not authorized'}}]}})
   elif mode()=='native-child-background-late':
    send({'type':'assistant','session_id':session,'parent_tool_use_id':'tool-'+str(turn),'message':{'model':model,'content':[{'type':'text','text':'stopping child'}]}})

@@ -651,10 +651,9 @@ impl ClaudeAttempt {
         id: &str,
         params: &Value,
     ) -> Result<()> {
+        let running = self.state.turn_status == Some(TurnStatus::Running);
         ensure!(
-            self.state.turn_status == Some(TurnStatus::Running)
-                && self.state.isolation_verified
-                && !self.state.protocol_failed,
+            self.state.isolation_verified && !self.state.protocol_failed,
             "The Claude tool request does not belong to the current primary execution"
         );
         let key = protocol::text(params, "tool_use_id")?;
@@ -676,6 +675,24 @@ impl ClaudeAttempt {
                 && self.native.approvals.len() < 64,
             "The Claude approval request changed or was duplicated"
         );
+        // A background child can outlive its parent's turn until it is
+        // settled. Nobody can answer the request of a tool it announced
+        // earlier, so that request is denied; anything else still fails.
+        ensure!(
+            running || tool.parent.is_some(),
+            "The Claude tool request does not belong to the current primary execution"
+        );
+        if !running {
+            self.native
+                .tools
+                .get_mut(key)
+                .context("The Claude tool record is missing")?
+                .permission = Some(false);
+            return self.wire.reply(
+                id,
+                json!({"behavior":"deny","message":"The parent turn has ended","toolUseID":key}),
+            );
+        }
         if tool
             .name
             .strip_prefix("mcp__app_team__")
