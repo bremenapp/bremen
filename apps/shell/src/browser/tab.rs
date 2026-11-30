@@ -4,22 +4,27 @@
 use super::chrome;
 use anyhow::{Context, Result};
 use app_desktop::browser;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 pub struct Tab {
     pub label: String,
-    /// The user paused roles in this window; their steps fail until resumed.
-    pub paused: AtomicBool,
     /// One step at a time, from any task of the project.
     pub busy: Mutex<()>,
 }
 
 static TABS: LazyLock<Mutex<HashMap<String, Arc<Tab>>>> = LazyLock::new(Mutex::default);
+/// Projects whose roles the user paused in the browser. The pause belongs to
+/// the project, not the window: closing the window keeps it until the user
+/// resumes, so roles cannot open the window again on their own.
+static PAUSED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// Why a role's step stops while the user has paused roles.
+pub const PAUSED_ERROR: &str =
+    "The user paused roles in the browser. Don't retry; say what you were doing and wait for the user.";
 
 fn label(project: &Path) -> String {
     let id = browser::profile(project);
@@ -33,6 +38,23 @@ pub fn find(label: &str) -> Option<Arc<Tab>> {
 
 pub fn existing(project: &Path) -> Option<Arc<Tab>> {
     find(&label(project))
+}
+
+/// The user paused roles in the project's browser.
+pub fn paused(project: &Path) -> bool {
+    is_paused(&label(project))
+}
+
+fn is_paused(label: &str) -> bool {
+    PAUSED.lock().is_ok_and(|paused| paused.contains(label))
+}
+
+/// Pauses or resumes roles in the window and says which it is now.
+pub fn toggle_pause(label: &str) -> bool {
+    let Ok(mut paused) = PAUSED.lock() else {
+        return false;
+    };
+    !paused.remove(label) && paused.insert(label.to_owned())
 }
 
 /// The project's window, opened without taking focus if it is not.
@@ -62,7 +84,6 @@ fn open_here(app: &AppHandle, project: &Path, data: &Path) -> Result<Arc<Tab>> {
     let window = build(app, &label, project, downloads)?;
     let tab = Arc::new(Tab {
         label: label.clone(),
-        paused: AtomicBool::new(false),
         busy: Mutex::new(()),
     });
     TABS.lock()
@@ -195,12 +216,24 @@ fn build(
 
 impl Tab {
     pub fn paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
+        is_paused(&self.label)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// The pause belongs to the project, so a closed window keeps it.
+    #[test]
+    fn a_pause_lasts_until_the_user_resumes() {
+        let project = std::path::Path::new("/tmp/paused-project");
+        let label = super::label(project);
+        assert!(!super::paused(project));
+        assert!(super::toggle_pause(&label));
+        assert!(super::paused(project));
+        assert!(!super::toggle_pause(&label));
+        assert!(!super::paused(project));
+    }
+
     /// Browser pages never reach Bremen's commands: every capability names
     /// the main window alone and no remote page.
     #[test]

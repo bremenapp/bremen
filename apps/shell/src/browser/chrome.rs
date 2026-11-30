@@ -18,7 +18,6 @@ use objc2_web_kit::WKWebView;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use tauri::{Manager, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
@@ -136,8 +135,7 @@ define_class!(
         #[unsafe(method(togglePause:))]
         fn toggle_pause(&self, _sender: &AnyObject) {
             let label = &self.ivars().label;
-            let Some(tab) = tab::find(label) else { return };
-            let paused = !tab.paused.fetch_xor(true, Ordering::SeqCst);
+            let paused = tab::toggle_pause(label);
             VIEWS.with_borrow(|views| {
                 if let Some(views) = views.get(label) {
                     pause_look(&views.pause, paused);
@@ -297,6 +295,11 @@ pub fn install(window: &WebviewWindow, project: &Path) {
             "Stop Roles in the Browser",
             sel!(togglePause:),
         );
+        // A window the user closed with roles paused opens still paused.
+        if tab::paused(&project) {
+            pause_look(&pause, true);
+            subtitle(&window, idle(true));
+        }
         let more = icon(main, &target, "ellipsis.circle", "More", sel!(showMore:));
         let pick = icon(
             main,
