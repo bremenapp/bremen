@@ -1056,6 +1056,47 @@ fn a_finish_after_the_user_wrote_again_is_noted_and_the_message_comes_next() -> 
     Ok(())
 }
 
+#[test]
+fn a_message_the_lead_already_handled_is_not_sent_again_with_the_next_one() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Renamed"},
+                    finish_with_prices()
+                ]
+            }),
+        )?;
+        let mut host = Host::new();
+        // The Lead finishes its first turn; the user then writes again.
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+        assert!(p
+            .store
+            .send_message(p.task.id, "rename", "Rename the shop")?);
+        // The next message arrives while the Lead handles the first one.
+        host.queue_to_lead = Some(p.db.clone());
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Also mention the prices"),
+            "{which:?}: {inputs}"
+        );
+        assert!(
+            !inputs.contains("Rename the shop"),
+            "{which:?}: the Lead already handled this message: {inputs}"
+        );
+    }
+    Ok(())
+}
+
 /// A message sent right after the task starts is ordinary input: the Lead
 /// reads it, and the thread shows no error, gap or stop for it.
 fn lead_reads_a_message_sent_at(

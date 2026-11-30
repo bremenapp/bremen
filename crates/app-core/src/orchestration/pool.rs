@@ -579,6 +579,12 @@ impl<'a, H: Host> Pool<'a, H> {
             Err(error) => return self.lead_failed(store, flow, error),
         };
         self.idle(flow);
+        // A turn that ended on its own handled its input. Record that before
+        // newer messages are applied: a resumed Lead already holds the
+        // handled ones, so its next turn sends only the newer ones.
+        if result.terminal == Terminal::Completed || result.question.is_some() {
+            flow.consumed_user_message = flow.user_message;
+        }
         if store.task(flow.task_id)?.state == TaskState::Interrupted {
             store.save_workflow(flow)?;
             self.status = Some(Status::Interrupted);
@@ -588,7 +594,6 @@ impl<'a, H: Host> Pool<'a, H> {
         } else if store.apply_pending_messages(flow)? {
             // The Lead starts again with the new messages.
         } else if let Some(question) = result.question {
-            flow.consumed_user_message = flow.user_message;
             flow.feedback.clear();
             flow.action = Action::Ask {
                 question: question.clone(),
@@ -603,7 +608,6 @@ impl<'a, H: Host> Pool<'a, H> {
             ));
         } else {
             flow.last_response = Some(result.text.clone());
-            flow.consumed_user_message = flow.user_message;
             flow.feedback.clear();
             if result.finished || store.is_standalone_chat(flow.task_id)? {
                 self.status = Some(match store.finish_workflow(flow) {
