@@ -444,6 +444,19 @@ test("locating or removing the folder New task has chosen moves the choice with 
   assert.equal(model.store.state.project, "");
 });
 
+test("each folder brings back the team picked there, else the one its last task used", async () => {
+  const host = quiet(setup());
+  host.auto.project_info = () => ({ git: null, setup: null });
+  const research = { kind: "team", id: 4 } as const;
+  const model = await opened(host, home({ projects: ["/a", "/b"], project_preferences: { "/b": { hidden: false, who: research } } }));
+  model.selectProject("/a");
+  model.setNewChoice({ kind: "team", id: 7 });
+  model.selectProject("/b");
+  assert.deepEqual(model.store.state.newChoice, research);
+  model.selectProject("/a");
+  assert.deepEqual(model.store.state.newChoice, { kind: "team", id: 7 });
+});
+
 test("a folder New task only took from the default follows Locate without becoming a choice", async () => {
   const host = quiet(setup());
   host.auto.project_info = () => ({ git: null, setup: null });
