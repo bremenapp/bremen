@@ -1,11 +1,11 @@
 /* A role's conversation, in the panel's role tab. */
 .call-column { display: flex; flex-direction: column; gap: 24px; padding-top: 29px; }
-/* The name starts where the author names below it do: past the 28pt tile and a 12pt gap. */
+/* The role's tile and name head the conversation; the author rows below start at the same edge. */
 .call-head { display: flex; align-items: center; gap: 12px; }
 .call-name { flex: none; font-size: 16px; font-weight: 500; }
 .call-model { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); }
 .call-ask { font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.call-actions { padding-left: 40px; display: flex; flex-direction: column; gap: 13px; }
+.call-actions { display: flex; flex-direction: column; gap: 13px; }
 .call-actions-toggle { all: unset; align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--quiet); }
 .call-actions-chevron { display: inline-flex; transform: rotate(-90deg); transition: transform var(--quick) var(--ease); }
 .call-actions-chevron.open { transform: none; }
@@ -17,7 +17,6 @@
 .call-action-line .mono { font-size: 12px; }
 /* Lines up with the action text, past the mark column. */
 .call-action-earlier { align-self: flex-start; margin-left: 24px; font-size: 12px; font-weight: 500; color: var(--fog); }
-.attempt-files { padding-left: 40px; }
 /* An open file's ground reaches past the row's text, as a sidebar row's does. */
 .attempt-files .file-row.selected { margin: 0 -8px; padding: 9px 8px; width: calc(100% + 16px); border-radius: var(--radius-s); }
 .call-reply { display: flex; flex-direction: column; gap: 12px; }

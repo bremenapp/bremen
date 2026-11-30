@@ -267,14 +267,14 @@
 .thread-loading { min-height: 28px; display: grid; place-items: center; }
 .thread-opening { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .entry { min-width: 0; }
-.author-row { display: flex; gap: 12px; align-items: flex-start; }
+/* Product decision: an author's bare 14pt mark and name sit on one 20pt line
+   with the words under them at the column's edge. */
 .author-row.pulled { margin-bottom: -16px; }
-.author-tile { width: 28px; height: 28px; flex: none; display: grid; place-items: center; }
-.author-body { flex: 1; min-width: 0; }
-.author-head { height: 28px; display: flex; align-items: center; gap: 10px; }
+.author-tile { width: 14px; height: 14px; flex: none; display: grid; place-items: center; }
+.author-head { height: 20px; display: flex; align-items: center; gap: 8px; }
 .author-name { font-size: 14px; font-weight: 500; }
-.author-content { padding: 3px 0 1px; }
-.continuing { padding-left: 40px; margin-top: -8px; }
+.author-content { padding: 4px 0 1px; }
+.continuing { margin-top: -8px; }
 .blocks { display: flex; flex-direction: column; gap: 16px; }
 .block.arriving { animation: block-in var(--standard) var(--ease); }
 @keyframes block-in { from { opacity: 0; transform: translateY(6px); } }
@@ -307,38 +307,58 @@
 .files-line { font: 12px var(--mono); color: var(--quiet); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cut-tag { height: 20px; padding: 0 7px; display: inline-flex; align-items: center; border: 1px dashed var(--branch); border-radius: 999px; font-size: 12px; color: var(--fog); }
 .author-line { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fog); }
-.notice-line { padding-left: 40px; font-size: 12px; color: var(--fog); }
-.problem-line { padding-left: 40px; font-size: 12px; color: var(--red); }
-.problem-mark-line { padding-left: 40px; }
+/* Product decision: a notice is a quiet 12pt line set in 10pt, without a mark. */
+.notice-line { padding-left: 10px; font-size: 12px; color: var(--fog); }
+.problem-line { font-size: 12px; color: var(--red); }
 .quiet-call { display: inline-flex; align-items: center; gap: 7px; height: 22px; font-size: 12px; color: var(--quiet); }
 .relay-live .quiet-call { margin-left: 4px; }
 .gap-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }
-.relay { display: flex; gap: 10px; align-items: flex-start; }
-/* The call open in the panel's role tab, filled as a file row the panel shows
-   is, without moving the row. */
-.relay.selected { margin: -6px -8px; padding: 6px 8px; border-radius: var(--radius-m); background: var(--soft); }
-.relay-body { flex: 1; min-width: 0; padding-top: 2px; display: flex; flex-direction: column; gap: 4px; }
-.relay-ask { all: unset; font-size: 14px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* Back-to-back calls, and a notice between two of them, share one card at the
+   column's width, a row each with a hair between; Thread marks the card's ends.
+   Rows inside pull up over the column's gap.
+   Product decision: a row is set in 10pt by 14pt; the card has 8pt corners. */
+.call-card { border: 1px solid var(--rule); border-top-color: var(--hair); border-bottom: 0; margin-top: -24px; }
+.call-card.card-top { border-top-color: var(--rule); margin-top: 0; border-top-left-radius: var(--radius-m); border-top-right-radius: var(--radius-m); }
+.call-card.card-bottom { border-bottom: 1px solid var(--rule); border-bottom-left-radius: var(--radius-m); border-bottom-right-radius: var(--radius-m); }
+/* A notice in a card lines up with the calls' names. */
+.call-card > .notice-line { padding: 8px 14px 8px 38px; }
+.relay { padding: 10px 14px; border-radius: inherit; }
+/* The call open in the panel's role tab, filled as a file row the panel shows is. */
+.relay.selected { background: var(--soft); }
+.relay-head { display: flex; gap: 10px; align-items: flex-start; }
+.relay-tile { width: 14px; height: 21px; flex: none; display: grid; place-items: center; }
+/* Product decision: what a call does and reports sits under its name, 24pt in. */
+.relay-body { padding-left: 24px; display: flex; flex-direction: column; gap: 4px; }
+.relay-body:empty { display: none; }
+.relay-ask { all: unset; flex: 1; min-width: 0; font-size: 14px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .relay-role { font-weight: 500; }
 .relay-question { color: var(--fog); white-space: pre-wrap; }
-.relay-live { height: 24px; display: flex; align-items: center; gap: 8px; }
-.relay-doing { font-size: 14px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.relay-time { flex: none; font: 12px/21px var(--mono); color: var(--fog); font-variant-numeric: tabular-nums; }
+/* The copy button takes the time's corner while it shows. */
+.relay.copy-host .relay-time { transition: opacity var(--quick); }
+.relay.copy-host:is(:hover, :focus-within) .relay-time { opacity: 0; }
+.relay-body > :first-child { margin-top: 2px; }
+/* Product decision: a running call shows its latest step and a clock counting
+   up, without motion, as one quiet 12pt line. */
+.relay-live { height: 20px; display: flex; align-items: center; gap: 8px; }
+.relay-doing { font-size: 12px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .elapsed { font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
-.relay-report { font-size: 14px; line-height: 1.6; }
-/* A queued work call has not started; its tile stays still and faint. */
-.relay.queued .relay-tile { opacity: 0.5; }
+.relay-report { font-size: 13px; line-height: 1.6; color: var(--quiet); }
+/* A queued work call has not started: the next row of the card, dimmed whole. */
+.relay.queued { opacity: 0.45; }
 /* A call whose file changes a rewind took back. */
 .relay.rewound .relay-report, .relay.rewound .relay-question, .relay.rewound .mark-text { color: var(--fog); }
 .relay-rewound { font-size: 12px; color: var(--quiet); }
 .relay-replies { all: unset; align-self: flex-start; margin-top: 4px; font-size: 12px; color: var(--quiet); cursor: default; }
-/* What a Review call caught: lines and type only, no box and no status colour;
-   a fix's line counts take the diff's colors like every other count.
+/* What a Review call caught: lines and type only, no box. An open problem is
+   a red ring that turns into a check when fixed; a fix's line counts take the
+   diff's colors like every other count.
    Product decision: a problem is one 14px line under the ask with its place at
    the end in 12px; a fixed one opens on who fixed it and its diff lines. */
 .catches { display: flex; flex-direction: column; gap: 2px; }
 .catch-line { all: unset; box-sizing: border-box; width: 100%; display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 22px; cursor: default; }
 .catch-mark { width: 14px; height: 22px; flex: none; display: grid; place-items: center; color: var(--ink); }
-.catch-ring { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.4px var(--quiet); }
+.catch-ring { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.4px var(--red); }
 .catch-text { min-width: 0; overflow-wrap: anywhere; }
 .catch-line .chevron { flex: none; height: 22px; align-items: center; }
 .catch.fixed .catch-text { color: var(--quiet); }
@@ -682,7 +702,7 @@
 .folder-setup .tactile { gap: 6px; flex: none; }
 
 /* Under a finished Lead turn, aligned with its words. */
-.turn-footer { display: flex; align-items: center; gap: 8px; padding-left: 40px; margin-top: -10px; min-height: 22px;
+.turn-footer { display: flex; align-items: center; gap: 8px; margin-top: -10px; min-height: 22px;
   font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .turn-files { height: 22px; padding: 0 6px 0 4px; display: inline-flex; align-items: center; gap: 5px; border-radius: var(--radius-s);
   color: var(--quiet); white-space: nowrap; }
