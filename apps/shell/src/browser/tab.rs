@@ -37,6 +37,21 @@ pub fn existing(project: &Path) -> Option<Arc<Tab>> {
 
 /// The project's window, opened without taking focus if it is not.
 pub fn open(app: &AppHandle, project: &Path, data: &Path) -> Result<Arc<Tab>> {
+    if objc2_foundation::MainThreadMarker::new().is_some() {
+        return open_here(app, project, data);
+    }
+    // Roles of different tasks open from their own threads. Opening on the
+    // main thread, as the user's Open does, finds a window another call is
+    // still building instead of building a second one with the same label.
+    let (sent, reply) = std::sync::mpsc::sync_channel(1);
+    let (handle, project, data) = (app.clone(), project.to_owned(), data.to_owned());
+    app.run_on_main_thread(move || {
+        let _ = sent.send(open_here(&handle, &project, &data));
+    })?;
+    reply.recv().context("The browser window could not open")?
+}
+
+fn open_here(app: &AppHandle, project: &Path, data: &Path) -> Result<Arc<Tab>> {
     let label = label(project);
     if let (Some(tab), Some(_)) = (find(&label), app.get_webview_window(&label)) {
         return Ok(tab);
