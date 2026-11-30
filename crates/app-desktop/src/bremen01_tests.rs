@@ -18,6 +18,13 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
         request: "Discuss this image".into(),
         attachments: vec![attachment["id"].as_str().unwrap().into()],
     })?;
+    // A new draft started while the task is created cannot discard its file.
+    assert!(host
+        .dispatch(Request::DiscardDraftAttachment {
+            id: attachment["id"].as_str().unwrap().into(),
+            draft_id: "new-chat".into(),
+        })
+        .is_err());
     let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
     assert_eq!(created["state"], "ready", "{created}");
     let id = created["result"]["task_id"].as_i64().unwrap();
