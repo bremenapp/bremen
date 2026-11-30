@@ -155,6 +155,10 @@ pub(crate) fn check_workflow_boundary(
 
 /// SQL for an `attempts` row that is a role call or direct turn writing the workspace.
 pub(crate) const WRITING_CALL: &str = "json_extract(data,'$.assignment.writes_workspace')=1 AND (json_extract(data,'$.parent_attempt') IS NOT NULL OR json_extract(data,'$.question_for') IS NOT NULL)";
+/// SQL for an `attempts` row that is a role call not yet ended, asked to stop
+/// or not: it can stream until it ends, across the Lead's turns.
+pub(crate) const RUNNING_ROLE_CALL: &str =
+    "json_extract(data,'$.parent_attempt') IS NOT NULL AND json_extract(data,'$.ended_ms') IS NULL";
 pub(crate) fn encode(value: &impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }

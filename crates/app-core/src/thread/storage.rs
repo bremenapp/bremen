@@ -745,10 +745,20 @@ fn reproject(db: &Connection, task: i64, next: ContextFacts, whole: bool) -> Res
 // original rule using only the persisted capture boundary and terminal state.
 fn interruption_pending(db: &Connection, task: i64) -> Result<bool> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM thread_rows r INDEXED BY thread_rows_streaming JOIN timeline_heads h ON h.task_id=r.task_id JOIN tasks t ON t.id=r.task_id WHERE r.task_id=?1 AND json_extract(r.data,'$.status')='streaming' AND (h.capture_open=0 OR json_extract(t.state,'$') IN ('Blocked','Interrupted','Completed')))",
+        &format!("SELECT EXISTS(SELECT 1 FROM thread_rows r INDEXED BY thread_rows_streaming JOIN timeline_heads h ON h.task_id=r.task_id WHERE r.task_id=?1 AND json_extract(r.data,'$.status')='streaming' AND {} AND (h.capture_open=0 OR {ENDED_TASK}))", settled_row()),
         [task],
         |r| r.get(0),
     ).map_err(Into::into)
+}
+/// SQL for a thread row `r` whose task has ended.
+const ENDED_TASK: &str = "EXISTS(SELECT 1 FROM tasks t WHERE t.id=r.task_id AND json_extract(t.state,'$') IN ('Blocked','Interrupted','Completed'))";
+/// SQL for a thread row `r` that can stop streaming: a role call still running
+/// streams across the Lead's turns until it or its task ends.
+fn settled_row() -> String {
+    format!(
+        "({ENDED_TASK} OR NOT EXISTS(SELECT 1 FROM attempts WHERE id=r.attempt_id AND {}))",
+        store::RUNNING_ROLE_CALL
+    )
 }
 fn interrupt_rows(db: &Connection, task: i64) -> Result<BTreeSet<i64>> {
     if !interruption_pending(db, task)? {
@@ -759,7 +769,7 @@ fn interrupt_rows(db: &Connection, task: i64) -> Result<BTreeSet<i64>> {
 /// Marks the task's streaming rows interrupted and returns their attempts.
 fn mark_interrupted(db: &Connection, task: i64) -> Result<BTreeSet<i64>> {
     // The predicate must match the partial index, or INDEXED BY fails.
-    let attempts = db.prepare("UPDATE thread_rows INDEXED BY thread_rows_streaming SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming' RETURNING attempt_id")?
+    let attempts = db.prepare(&format!("UPDATE thread_rows AS r INDEXED BY thread_rows_streaming SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming' AND {} RETURNING attempt_id", settled_row()))?
         .query_map([task], |r| r.get::<_, Option<i64>>(0))?
         .filter_map(Result::transpose)
         .collect::<rusqlite::Result<BTreeSet<i64>>>()?;

@@ -1184,3 +1184,157 @@ fn concurrent_streams_are_batched_per_stream() {
         assert_eq!(text, expected);
     }
 }
+
+/// A role call keeps streaming while its Lead's turn ends: the Lead's turn
+/// boundary leaves the role's open block alone, and the block ends as the
+/// role ends it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_running_role_calls_output_outlives_the_leads_turn() {
+    use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
+    use crate::orchestration::Activity;
+    let (_root, mut store, task) = project();
+    let mut child = observed_attempt(task.id);
+    child.parent_attempt = Some(7);
+    store
+        .db
+        .execute(
+            "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
+            rusqlite::params![child.id, task.id, crate::store::encode(&child).unwrap()],
+        )
+        .unwrap();
+    store.begin_timeline_turn(task.id).unwrap();
+    let send = |store: &mut Store, kind, operation, text: &str| {
+        let event = crate::providers::Event::content(ContentEvent::new(
+            "turn".into(),
+            format!("{kind:?}"),
+            kind,
+            operation,
+            text.into(),
+        ));
+        store
+            .capture_activity(&Activity::Provider {
+                attempt: &child,
+                event: event.as_ref(),
+            })
+            .unwrap();
+        store.flush_timeline().unwrap();
+    };
+    let status = |store: &Store, item: &str| -> String {
+        store
+            .db
+            .query_row(
+                "SELECT json_extract(data,'$.status') FROM thread_rows WHERE task_id=?1 AND attempt_id=42 AND data LIKE ?2",
+                rusqlite::params![task.id, format!("%{item}%")],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    send(
+        &mut store,
+        ContentKind::Output,
+        ContentOperation::Append,
+        "part one",
+    );
+    send(
+        &mut store,
+        ContentKind::Thinking,
+        ContentOperation::Append,
+        "thinking",
+    );
+    store.end_timeline_turn(task.id).unwrap();
+    let journal = store.timeline(task.id, None, 200).unwrap().entries;
+    assert!(journal
+        .iter()
+        .filter_map(|e| e.stream.as_ref())
+        .all(|s| s.status != ContentStatus::Interrupted));
+
+    send(
+        &mut store,
+        ContentKind::Output,
+        ContentOperation::Append,
+        " part two",
+    );
+    send(&mut store, ContentKind::Thinking, ContentOperation::End, "");
+    store.thread_open(task.id, 40).unwrap();
+    assert_eq!(status(&store, "part two"), "streaming");
+    assert_eq!(status(&store, "thinking"), "complete");
+
+    // Once the role call ends, its block left open is interrupted.
+    child.ended_ms = Some(1);
+    store
+        .db
+        .execute(
+            "UPDATE attempts SET data=?2 WHERE id=?1",
+            rusqlite::params![child.id, crate::store::encode(&child).unwrap()],
+        )
+        .unwrap();
+    store.thread_open(task.id, 40).unwrap();
+    assert_eq!(status(&store, "part two"), "interrupted");
+}
+
+/// A role call's block open across a Lead turn is still found after a crash:
+/// the next Lead turn ends it as interrupted once the role call has ended.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_crash_interrupts_a_role_block_opened_before_the_last_lead_turn() {
+    use crate::content::ContentStatus;
+    use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentOperation as Op};
+    use crate::orchestration::Activity;
+    let (root, mut store, task) = project();
+    let mut child = observed_attempt(task.id);
+    child.parent_attempt = Some(7);
+    let save = |store: &Store, child: &Attempt| {
+        store
+            .db
+            .execute(
+                "INSERT OR REPLACE INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
+                rusqlite::params![
+                    child.id,
+                    child.task_id,
+                    crate::store::encode(child).unwrap()
+                ],
+            )
+            .unwrap();
+    };
+    save(&store, &child);
+    store.begin_timeline_turn(task.id).unwrap();
+    let event = crate::providers::Event::content(ContentEvent::new(
+        "turn".into(),
+        "out".into(),
+        ContentKind::Output,
+        ContentOperation::Append,
+        "role words".into(),
+    ));
+    store
+        .capture_activity(&Activity::Provider {
+            attempt: &child,
+            event: event.as_ref(),
+        })
+        .unwrap();
+    store.flush_timeline().unwrap();
+    store.end_timeline_turn(task.id).unwrap();
+    store.begin_timeline_turn(task.id).unwrap();
+
+    // The app stops without ending either turn; the restart ends the role call.
+    drop(store);
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    child.ended_ms = Some(1);
+    save(&store, &child);
+    store.begin_timeline_turn(task.id).unwrap();
+    let last = store
+        .timeline(task.id, None, 200)
+        .unwrap()
+        .entries
+        .into_iter()
+        .rev()
+        .find_map(|e| {
+            e.stream
+                .filter(|_| e.source.is_some_and(|s| s.attempt_id == child.id))
+        })
+        .unwrap();
+    assert_eq!(
+        (last.operation, last.status),
+        (Op::End, ContentStatus::Interrupted)
+    );
+}
