@@ -79,8 +79,7 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
                     <Glyph kind="globe" />
                   </Button>
                 )}
-                {/* Open, the column's header holds these buttons in the same window corner. */}
-                {shows ? null : <ColumnButtons column={task.panel} panel={false} terminal={false} bare={bare} />}
+                <ColumnButtons column={task.panel} panel={panel} terminal={terminal} bare={bare} />
                 {close ? (
                   <Button tactile="ghost" class="screen-bar-action" tip="Close" aria-label={`Close ${title}`} onClick={close}>
                     <Icon name="xmark" size={11} />
@@ -95,7 +94,7 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
             </div>
             {shows ? (
               <TaskPanel view={task} file={panel ? file : null} select={(next) => task.panel.set({ file: next })}
-                panel={panel} terminal={terminal} bare={bare} />
+                panel={panel} terminal={terminal} />
             ) : null}
           </div>
         </CallLinksContext.Provider>

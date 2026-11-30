@@ -1,4 +1,4 @@
-// What one role call changed, for its conversation and the Record tab. Only
+// What one role call changed, for its conversation and the Changed by filter. Only
 // those read immutable call snapshots and patches, and only while they show;
 // the task's changes stay in the app state and this never replaces them.
 import { call } from "../native/host";

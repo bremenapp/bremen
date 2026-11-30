@@ -1,11 +1,11 @@
-// A pane's right column: whether the panel is open, its tab (Plan, Changes,
-// Record or an open role conversation) and the file it shows, and whether the
-// terminal shows under it.
+// A pane's right column: whether the panel is open, its tab (Team, Plan,
+// Changes or an open role conversation), the file it shows and the role whose
+// changes Changes shows, and whether the terminal shows under it.
 import type { FileChange } from "../native/types";
 import type { ReviewBasis } from "./review";
 import { Store } from "./store";
 
-export type PaneTab = "plan" | "changes" | "record" | "role";
+export type PaneTab = "team" | "plan" | "changes" | "role";
 // What the panel's Changes tab shows: the list, a changed file, a role call's
 // file, or another workspace file named in the conversation. A line, from a
 // path such as main.rs:42, is where the diff or file opens.
@@ -19,8 +19,9 @@ export interface PanelState {
   readonly open: boolean;
   readonly tab: PaneTab;
   readonly file: PanelFile;
-  // The role chosen in Record; it stays while one of its files is open.
-  readonly recordRole: string | null;
+  // The role whose changes Changes lists, or null for the task's; it stays
+  // while one of its files is open.
+  readonly changedBy: string | null;
   // The role conversation open as the last tab, by its thread entry.
   readonly role: string | null;
   readonly terminal: boolean;
@@ -32,8 +33,8 @@ export type Panel = Store<PanelState>;
 // task and close. The terminal shows only if this task's terminal was shown
 // before: showing it starts the task's shell.
 export function newPanel(from?: PanelState, terminalShown = false): Panel {
-  const tab = from?.tab === "role" ? "changes" : from?.tab ?? "changes";
-  return new Store<PanelState>({ open: from?.open ?? false, tab, file: null, recordRole: null, role: null, terminal: (from?.terminal ?? false) && terminalShown });
+  const tab = from?.tab === "role" ? "team" : from?.tab ?? "team";
+  return new Store<PanelState>({ open: from?.open ?? false, tab, file: null, changedBy: null, role: null, terminal: (from?.terminal ?? false) && terminalShown });
 }
 export function togglePane(panel: Panel): void {
   panel.set({ open: !panel.state.open, file: null });
@@ -48,7 +49,7 @@ export function showPaneRole(panel: Panel, entry: string): void {
   showPaneTab(panel, "role");
 }
 export function closePaneRole(panel: Panel): void {
-  panel.set({ role: null, ...(panel.state.tab === "role" ? { tab: "changes" as const } : {}) });
+  panel.set({ role: null, ...(panel.state.tab === "role" ? { tab: "team" as const } : {}) });
 }
 export function showPaneFile(panel: Panel, file: PanelFile): void {
   panel.set({ open: true, file });

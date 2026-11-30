@@ -24,6 +24,7 @@ import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
 import { askSaveTeam } from "./thread/Result";
 import { attachedMessage } from "./thread/rows";
 import { tipped } from "../ui/tips";
+import { ContextMeter } from "./ContextMeter";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
 // Given `to`, the box in a role's tab, it writes to that role call directly.
@@ -215,6 +216,7 @@ function MessageField({ task, to, openCall }: {
   // takes it: the Lead reads it at its next safe point and roles keep working.
   const button = (
     <>
+      {to ? null : <ContextMeter task={task} />}
       {stoppable ? (
         <Button tactile="ghost" class="stop" disabled={!canAct} tip="Stop, ⌘." aria-label="Stop"
           onClick={() => task.action({ kind: "cancel" })}>

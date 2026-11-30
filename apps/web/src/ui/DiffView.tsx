@@ -4,13 +4,16 @@
 // replaces it show the words that differ on a stronger tint. With `review`, a
 // press on a line's number (a + while the pointer or focus is on the line)
 // starts a comment on that line, and a Shift-press extends it to a range.
+// A role call's diff names the role on each hunk.
 import { Fragment, type JSX } from "preact";
 import { memo } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { chunkHeight, diffLines, hangColumns, wordRuns, type DiffLine, type DiffMetrics } from "../app/diff";
 import { addComment, editComment, lineRange, removeComments, reviews, type ReviewBasis, type ReviewComment } from "../app/review";
 import { useStore } from "../app/store";
+import type { RoleSymbol } from "../native/types";
 import { CommentCard, CommentEditor } from "./Comments";
+import { RoleTile } from "./RoleTile";
 
 export interface DiffReview {
   readonly task: number;
@@ -24,7 +27,10 @@ const sameBasis = (a: ReviewBasis, b: ReviewBasis) => a.kind === "call"
   ? b.kind === "call" && a.attempt === b.attempt && a.start === b.start && a.end === b.end
   : b.kind === "task" && a.baseline === b.baseline && a.baseBranch === b.baseBranch;
 
-export const DiffView = memo(function DiffView({ patch, review, line }: { patch: string; review?: DiffReview; line?: number }) {
+// `by`: the role whose call this diff is; its hunks and the comment box name it.
+export const DiffView = memo(function DiffView({ patch, review, line, by }: {
+  patch: string; review?: DiffReview; line?: number; by?: { name: string; symbol: RoleSymbol };
+}) {
   const lines = useMemo(() => diffLines(patch), [patch]);
   const words = useMemo(() => wordRuns(lines), [lines]);
   const first = lines[0]?.id ?? 0;
@@ -61,12 +67,12 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
     setRange(extend && range ? { from: Math.min(range.from, index), to: Math.max(range.from, index) } : { from: index, to: index });
   };
   act.current.card = (comment) => editing === comment.id
-    ? <CommentEditor key={comment.id} initial={comment.text} label={lineRange(comment.lines)} cancel={() => setEditing(null)}
+    ? <CommentEditor key={comment.id} initial={comment.text} cancel={() => setEditing(null)}
         save={(text) => { editComment(comment.id, text); setEditing(null); }} />
     : <CommentCard key={comment.id} label={lineRange(comment.lines)} text={comment.text}
         edit={() => { setRange(null); setEditing(comment.id); }} remove={() => removeComments([comment.id])} />;
   act.current.editor = () => (review ? (
-    <CommentEditor label={lineRange(picked)} cancel={() => setRange(null)}
+    <CommentEditor info={by ? wroteBy(by, picked) : undefined} cancel={() => setRange(null)}
       save={(text) => { addComment({ ...review, lines: picked, text }); setRange(null); }} />
   ) : null);
   // Lines go in chunks the browser lays out only near the view, so a large
@@ -111,7 +117,7 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
         const comments = new Map([...placed].filter(([index]) => inside(index)));
         const writing = editing !== null && [...comments.values()].some((list) => list.some((c) => c.id === editing));
         return (
-          <DiffChunk key={from} rows={rows} from={from} words={words} first={first} review={review !== undefined}
+          <DiffChunk key={from} rows={rows} from={from} words={words} first={first} review={review !== undefined} by={by}
             chosen={range && range.from <= to && range.to >= from ? `${Math.max(range.from, from)}-${Math.min(range.to, to)}` : null}
             ends={range && inside(range.to) ? range.to : null} comments={comments.size > 0 ? comments : NO_COMMENTS}
             commentKey={comments.size > 0 ? [...comments.values()].flat().map((c) => `${c.id}:${c.text}`).join() + (writing ? editing : "") : ""}
@@ -128,8 +134,9 @@ type ChunkActions = { press: (index: number, extend: boolean) => void; card: (co
 // One chunk of a diff's lines. `chosen` is the part of the chosen rows in this
 // chunk ("from-to"), `ends` the chosen row the comment editor follows, and
 // `commentKey` names its comments, so an unchanged chunk skips its redraw.
-const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, chosen, ends, comments, here, target, act }: {
+const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, chosen, ends, comments, here, target, act, by }: {
   rows: readonly DiffLine[]; from: number; words: ReturnType<typeof wordRuns>; first: number; review: boolean; chosen: string | null;
+  by: { name: string; symbol: RoleSymbol } | undefined;
   ends: number | null; comments: ReadonlyMap<number, ReviewComment[]>; commentKey: string; here: number | null;
   target: { current: HTMLDivElement | null }; act: ChunkActions;
 }) {
@@ -140,7 +147,12 @@ const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, ch
         const index = from + offset;
         if (row.kind === "hunk") {
           if (row.id <= first + 3 && row.text === "") return null;
-          return <div key={row.id} class="diff-hunk">{row.text === "" ? "⋯" : row.text}</div>;
+          return (
+            <div key={row.id} class="diff-hunk">
+              <span class="diff-hunk-text">{row.text === "" ? "⋯" : row.text}</span>
+              {by ? <span class="diff-hunk-by"><RoleTile symbol={by.symbol} size={12} bare />{by.name}</span> : null}
+            </div>
+          );
         }
         const runs = words.get(row.id);
         const number = row.new ?? row.old;
@@ -165,7 +177,7 @@ const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, ch
     </div>
   );
 // The comments map is new each render; its key says whether they changed.
-}, (a, b) => a.rows === b.rows && a.from === b.from && a.words === b.words && a.first === b.first && a.review === b.review
+}, (a, b) => a.rows === b.rows && a.from === b.from && a.words === b.words && a.first === b.first && a.review === b.review && a.by?.name === b.by?.name
   && a.chosen === b.chosen && a.ends === b.ends && a.commentKey === b.commentKey && a.here === b.here);
 
 // The diff's measures at its width, read from unseen sample lines drawn with
@@ -195,4 +207,13 @@ const CHUNK = 100;
 // A wrapped line's later rows start past its indent (app/diff.ts hangColumns).
 function hang(text: string) {
   return { "--hang": `${hangColumns(text)}ch` };
+}
+
+// The role whose call wrote, removed or changed the chosen lines; nothing for
+// lines its call left as they were.
+function wroteBy(by: { name: string }, lines: readonly DiffLine[]): string | undefined {
+  const kinds = new Set(lines.map((l) => l.kind));
+  if (!kinds.has("added") && !kinds.has("removed")) return undefined;
+  if (kinds.size === 1) return `${by.name} ${kinds.has("added") ? "wrote" : "removed"} ${lines.length > 1 ? "these lines" : "this line"}`;
+  return `${by.name} changed ${lines.length > 1 ? "these lines" : "this line"}`;
 }

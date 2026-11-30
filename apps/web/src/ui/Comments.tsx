@@ -1,7 +1,8 @@
 // A comment for the Lead that waits to be sent, and the box that writes one:
 // on a diff's lines, on a row of the plan, or as the reason for a rewind.
-// `label` says what it points at.
+// A card's `label` says what it points at; the box sits where it points.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { Icon } from "./common";
 import { sendsOnReturn } from "./sendsOnReturn";
 
 export function CommentCard({ label, text, edit, remove }: { label: string; text: string; edit: () => void; remove: () => void }) {
@@ -20,8 +21,11 @@ export function CommentCard({ label, text, edit, remove }: { label: string; text
 
 // Return adds the comment, Shift-Return starts a new line and Escape cancels.
 // `blocked`: the words cannot go yet; they stay in the box until they can.
-export function CommentEditor({ initial = "", label, save, cancel, placeholder = "Comment for the Lead", action = initial ? "Save" : "Add Comment", blocked = false }: {
-  initial?: string; label: string; save: (text: string) => void; cancel: () => void; placeholder?: string; action?: string; blocked?: boolean;
+// `info`: a quiet fact at the box's foot, such as which role wrote the line.
+// Product decision: the box is ringed in ink like a focused field, its button
+// at the foot names Return; Cancel stays as quiet text.
+export function CommentEditor({ initial = "", label, info, save, cancel, placeholder = "Comment for the Lead", action = initial ? "Save" : "Add comment", blocked = false }: {
+  initial?: string; label?: string; info?: string; save: (text: string) => void; cancel: () => void; placeholder?: string; action?: string; blocked?: boolean;
 }) {
   const [text, setText] = useState(initial);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -41,13 +45,17 @@ export function CommentEditor({ initial = "", label, save, cancel, placeholder =
   }, []);
   return (
     <div class="comment-card editing">
-      <div class="comment-card-head"><span class="comment-card-label">{label}</span></div>
-      <textarea ref={field} class="text-field comment-card-field" rows={2} value={text} placeholder={placeholder}
+      {label ? <div class="comment-card-head"><span class="comment-card-label">{label}</span></div> : null}
+      <textarea ref={field} class="comment-card-field" rows={1} value={text} placeholder={placeholder} aria-label={label ?? placeholder}
         onInput={(event) => setText(event.currentTarget.value)}
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }} />
-      <div class="dialog-buttons">
-        <button type="button" class="dialog-button secondary" onClick={cancel}>Cancel</button>
-        <button type="button" class="dialog-button primary" disabled={!ready || blocked} onClick={submit}>{action}</button>
+      <div class="comment-card-foot">
+        {info ? <span class="comment-card-info">{info}</span> : null}
+        <span class="spacer" />
+        <button type="button" class="comment-card-action" onClick={cancel}>Cancel</button>
+        <button type="button" class="comment-card-add" disabled={!ready || blocked} onClick={submit}>
+          {action}<Icon name="return" size={10} />
+        </button>
       </div>
     </div>
   );

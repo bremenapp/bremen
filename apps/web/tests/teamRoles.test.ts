@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TaskCrew } from "../src/app/model";
 import { lineCounts } from "../src/app/diff";
-import { recordRoles, recordScale, roleFiles, workingAttempts, RECORD_FLOOR } from "../src/app/record";
+import { roleFiles, teamRoles, workingAttempts } from "../src/app/teamRoles";
 import type { AttemptDiffReply, ControlSnapshot, TaskUsageReport } from "../src/native/types";
 
 const model = (provider: string) => ({ provider, account: "a", product: "p", model: "m" });
@@ -34,7 +34,7 @@ test("roles follow the team's order, waiting members included, and the calls at 
   assert.deepEqual(workingAttempts({ running: false } as unknown as ControlSnapshot, attempts), []);
   // The Lead works beside its running role.
   assert.deepEqual(workingAttempts(control([{ attempt_id: 3 }]), attempts), [1, 3]);
-  const roles = recordRoles(attempts, crew, workingAttempts(control([{ attempt_id: 3 }]), attempts), label);
+  const roles = teamRoles(attempts, crew, workingAttempts(control([{ attempt_id: 3 }]), attempts), label);
   assert.deepEqual(roles.map((r) => r.id), ["lead", "coding", "review", "outsider"]);
   assert.deepEqual(roles.map((r) => r.tokens), [110, 275, 0, 2]);
   assert.deepEqual(roles.map((r) => r.working), [true, true, false, false]);
@@ -42,10 +42,12 @@ test("roles follow the team's order, waiting members included, and the calls at 
   assert.equal(roles[2]!.calls.length, 0);
 });
 
-test("the scale never drops below the floor", () => {
-  const roles = recordRoles(report([attempt(1, "lead", [10, 0], 1)]), null, [], label);
-  assert.equal(recordScale(roles), RECORD_FLOOR);
-  assert.equal(recordScale(recordRoles(report([attempt(1, "lead", [300_000, 0], 1)]), null, [], label)), 300_000);
+test("a role's context is its latest call's last reported prompt and window", () => {
+  const call = attempt(1, "lead", [10, 0], 1);
+  const later = attempt(2, "lead", [10, 0], null);
+  later.usage = [{ ...later.usage[0]!, context_tokens: 124_000, context_window: 200_000 } as never, { ...later.usage[0]!, context_tokens: undefined } as never];
+  assert.deepEqual(teamRoles(report([call, later]), null, [], label)[0]!.context, { tokens: 124_000, window: 200_000 });
+  assert.equal(teamRoles(report([call]), null, [], label)[0]!.context, null);
 });
 
 test("a path changed by several calls shows once with the role's lines summed and opens the latest call", () => {

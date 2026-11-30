@@ -25,9 +25,9 @@ const PAGE_COMMANDS: &[&str] = &[
     "newTask",
     "togglePane",
     "toggleTerminal",
+    "showTeam",
     "showPlan",
     "showChanges",
-    "showRecord",
     "openSettings",
     "openBrowser",
     "focusMessage",
@@ -92,9 +92,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .build()?;
     let view = SubmenuBuilder::new(app, "View")
         .item(&item("togglePane", "Right Panel", "CmdOrCtrl+Alt+0")?)
-        .item(&item("showPlan", "Plan", "CmdOrCtrl+Alt+1")?)
-        .item(&item("showChanges", "Changes", "CmdOrCtrl+Alt+2")?)
-        .item(&item("showRecord", "Record", "CmdOrCtrl+Alt+3")?)
+        .item(&item("showTeam", "Team", "CmdOrCtrl+Alt+1")?)
+        .item(&item("showPlan", "Plan", "CmdOrCtrl+Alt+2")?)
+        .item(&item("showChanges", "Changes", "CmdOrCtrl+Alt+3")?)
         .item(&item(
             "nextFile",
             "Next Changed File",
