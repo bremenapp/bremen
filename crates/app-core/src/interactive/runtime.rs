@@ -266,8 +266,9 @@ impl TaskRuntime {
         for client in &config.clients {
             client.validate()?;
         }
-        let store = Store::open(path)?;
+        let mut store = Store::open(path)?;
         crate::terminal::reconcile(&store)?;
+        store.release_limit_waits()?;
         Ok(Self {
             store,
             config: Arc::new(RuntimeSettings::new(config)),
