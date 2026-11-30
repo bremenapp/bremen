@@ -637,6 +637,27 @@ fn cleanup_retains_uncommitted_worktrees_even_when_records_are_trashed() {
 
 /// A task with a saved workflow, which is where an observed pull request lives.
 fn task_with_workflow(p: &mut Project) -> Result<(Task, crate::orchestration::Workflow)> {
+    fixed_models(p)?;
+    let selected = start(p, "main");
+    let task = create(p, &selected, &control())?;
+    let crew = p.store.task_crew_revision(task.id)?;
+    let flow = start_flow(p, task.id, crew.config.orchestrator.as_deref().unwrap())?;
+    Ok((task, flow))
+}
+/// Start the task's workflow with `role` taking the first turn.
+fn start_flow(p: &mut Project, id: i64, role: &str) -> Result<crate::orchestration::Workflow> {
+    let crew = p.store.task_crew_revision(id)?;
+    let request = crate::orchestration::ModelRequest::configured(
+        &crew,
+        role,
+        None,
+        "Continue".into(),
+        "Fixture".into(),
+    )?;
+    p.store.start_workflow(id, request)
+}
+/// Give the default team's roles a fixed model, so they can take a turn.
+fn fixed_models(p: &mut Project) -> Result<()> {
     let saved = p.store.default_crew()?;
     let mut config = saved.config;
     config.preferences = crate::ExecutionPreferences {
@@ -654,18 +675,7 @@ fn task_with_workflow(p: &mut Project) -> Result<(Task, crate::orchestration::Wo
         role.execution = crate::ExecutionOverrides::default();
     }
     p.store.update_crew(saved.reference, config)?;
-    let selected = start(p, "main");
-    let task = create(p, &selected, &control())?;
-    let crew = p.store.task_crew_revision(task.id)?;
-    let request = crate::orchestration::ModelRequest::configured(
-        &crew,
-        crew.config.orchestrator.as_deref().unwrap(),
-        None,
-        "Continue".into(),
-        "Fixture".into(),
-    )?;
-    let flow = p.store.start_workflow(task.id, request)?;
-    Ok((task, flow))
+    Ok(())
 }
 fn observe_merged_pull_request(
     p: &mut Project,
@@ -1147,4 +1157,38 @@ fn a_purge_that_cannot_remove_the_workspace_deletes_nothing() {
     assert_eq!(purge(&mut p, task.id).len(), 1);
     assert!(!p.store.trashed_tasks(None, 50).unwrap()[0].purging);
     assert!(crate::store::task_including_trash(&p.store.db, task.id).is_ok());
+}
+
+#[test]
+fn a_chat_whose_promotion_failed_still_hands_over_to_the_lead() {
+    let mut p = Project::new();
+    fixed_models(&mut p).unwrap();
+    let crew = CrewSelection::Saved {
+        crew: p.store.default_crew().unwrap().reference,
+    };
+    let chat = p
+        .store
+        .create_chat_task_notified("chat", &crew, &crate::TaskSettings::default(), |_| {})
+        .unwrap();
+    // As if one role worked alone; the team's models let it take a turn.
+    crate::task_plan::mark_alone(&p.store.db, chat.id).unwrap();
+    let revision = p.store.task_crew_revision(chat.id).unwrap();
+    start_flow(&mut p, chat.id, &revision.config.roles[0].id).unwrap();
+    let start = start(&p, "main");
+    let blocker = p.source.join(".git/worktrees");
+    fs::write(&blocker, "x").unwrap();
+    p.store
+        .promote_chat_to_git_task(chat.id, &p.source, &start, &crew, &control())
+        .unwrap_err();
+    fs::remove_file(blocker).unwrap();
+    try_again(&mut p, chat.id);
+    let flow = p.store.workflow(chat.id).unwrap().unwrap();
+    assert_eq!(Some(flow.crew), p.store.task(chat.id).unwrap().crew);
+    assert!(
+        flow.feedback.contains("as the Lead's task"),
+        "{}",
+        flow.feedback
+    );
+    let git = p.store.git_workspace(chat.id).unwrap().unwrap();
+    assert_eq!(git.base_branch.as_deref(), Some("main"));
 }

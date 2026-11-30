@@ -1384,10 +1384,11 @@ impl Store {
         request: &str,
         source: &Path,
         base: &str,
-        control: Option<&GitCreationControl>,
+        controlled: Option<(&GitCreationControl, &super::GitStart)>,
         existing_task: Option<i64>,
         select: impl FnOnce(&Connection) -> Result<(CrewRef, crate::TaskSettings, bool)>,
     ) -> Result<Task> {
+        let (control, start) = controlled.unzip();
         ensure!(!request.trim().is_empty(), "request is required");
         if let Some(control) = control {
             control.check()?;
@@ -1421,23 +1422,34 @@ impl Store {
                 &format!("{base}^{{commit}}"),
             ],
         )?)?;
-        let base_name = metadata(
-            &lock,
-            &source,
-            false,
-            &[
-                "rev-parse",
-                "--symbolic-full-name",
-                "--verify",
-                "--end-of-options",
-                base,
-            ],
-        )?;
-        let base_name = std::str::from_utf8(&base_name)?.trim_end_matches('\n');
-        let base_branch = base_name
-            .strip_prefix("refs/heads/")
-            .or_else(|| base_name.strip_prefix("refs/remotes/"))
-            .map(str::to_owned);
+        // A chosen start already names its branch; `base` is then its commit.
+        let (base_branch, base_reference) = match start {
+            Some(start) => (
+                Some(start.base_branch.clone()),
+                Some(start.base_reference.clone()),
+            ),
+            None => {
+                let name = metadata(
+                    &lock,
+                    &source,
+                    false,
+                    &[
+                        "rev-parse",
+                        "--symbolic-full-name",
+                        "--verify",
+                        "--end-of-options",
+                        base,
+                    ],
+                )?;
+                let name = std::str::from_utf8(&name)?.trim_end_matches('\n');
+                let branch = name
+                    .strip_prefix("refs/heads/")
+                    .or_else(|| name.strip_prefix("refs/remotes/"))
+                    .map(str::to_owned);
+                let reference = branch.as_ref().map(|_| name.to_owned());
+                (branch, reference)
+            }
+        };
         // Validate committed paths, not the unrelated source index or dirty files.
         let entries = metadata(
             &lock,
@@ -1487,7 +1499,7 @@ impl Store {
             .to_str()
             .context("invalid workspace name")?
             .to_owned();
-        let id = if let Some(id) = existing_task {
+        let (id, promoted) = if let Some(id) = existing_task {
             let original = store::task(&tx, id)?;
             ensure!(
                 crate::task_plan::is_chat(&tx, id)?,
@@ -1505,7 +1517,7 @@ impl Store {
                 params![id, directory.to_str(), store::encode(&TaskState::Blocked)?],
             )?;
             crate::task_plan::mark_team(&tx, id)?;
-            id
+            (id, Some(flow))
         } else {
             tx.execute(
                 "INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')",
@@ -1513,13 +1525,25 @@ impl Store {
             )?;
             let id = tx.last_insert_rowid();
             crate::task_settings::pin(&tx, id, &settings)?;
-            id
+            (id, None)
         };
         crate::crews::attach(&tx, id, reference)?;
         if alone {
             crate::task_plan::mark_alone(&tx, id)?;
         }
-        crate::accounts::capture_labels(&tx, id, &crate::crews::revision(&tx, reference)?.config)?;
+        let crew = crate::crews::revision(&tx, reference)?;
+        crate::accounts::capture_labels(&tx, id, &crew.config)?;
+        // The Lead takes over with the promotion, so a worktree that fails
+        // below and is tried again still continues as the team's task.
+        if let Some(mut flow) = promoted {
+            crate::task_chat::seat_lead(
+                &mut flow,
+                &crew,
+                "Continue the saved conversation as the Lead's task in this Git workspace. Choose the needed roles from the saved team.",
+                "The user made this chat a task",
+            )?;
+            crate::orchestration::storage::update(&tx, &mut flow)?;
+        }
         let mut value = GitWorkspace {
             checkout_commit: None,
             retired: false,
@@ -1537,9 +1561,9 @@ impl Store {
             source,
             directory: directory.clone(),
             source_head,
-            base_reference: base_branch.as_ref().map(|_| base_name.to_owned()),
+            base_reference,
             base_branch,
-            fetch_error: None,
+            fetch_error: start.and_then(|start| start.fetch_error.clone()),
             include_error: None,
             initial_revision: None,
             phase: GitWorkspacePhase::Preparing,
