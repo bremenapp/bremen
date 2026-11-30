@@ -1838,3 +1838,46 @@ fn assert_auto_awaits_approval(host: &AppHost, id: i64) -> Result<()> {
     assert!(flow.auto_team.is_some_and(|auto| !auto.approved));
     Ok(())
 }
+
+#[test]
+fn a_git_task_whose_checkout_failed_keeps_its_attachments_for_try_again() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let source = p.root.path().join("reference.png");
+    fs::write(&source, b"offline reference")?;
+    let attachment = host.dispatch(Request::ImportAttachment {
+        source,
+        task_id: None,
+        draft_id: Some("new-task".into()),
+    })?;
+    let attachment = attachment["id"].as_str().unwrap().to_owned();
+    // A file where Git keeps worktrees makes `git worktree add` fail.
+    let blocker = p.workspace.join(".git/worktrees");
+    fs::write(&blocker, "x")?;
+    let creation = host.dispatch(Request::NewTask {
+        project: Some(p.workspace.clone()),
+        base: "main".into(),
+        who: Who::Auto,
+        request: "Use the image".into(),
+        attachments: vec![attachment.clone()],
+    })?;
+    let failed = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    let task = failed["retained_task_id"].as_i64().unwrap();
+    fs::remove_file(blocker)?;
+    let info = host.dispatch(Request::WorkspaceRetryInfo { task_id: task })?;
+    let operation = host.dispatch(Request::RetryWorkspace {
+        task_id: task,
+        token: info["retry"]["token"].as_str().unwrap().to_owned(),
+    })?;
+    let done = finish_creation(&mut host, operation["operation_id"].as_str().unwrap())?;
+    assert_eq!(done["state"], "ready", "{done}");
+    let db = rusqlite::Connection::open(&p.db)?;
+    let initial: Vec<String> = db
+        .prepare("SELECT attachment_id FROM initial_attachments WHERE task_id=?1")?
+        .query_map([task], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(initial, vec![attachment]);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
