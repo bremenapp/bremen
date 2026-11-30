@@ -26,7 +26,7 @@ pub(crate) use workspace::{
     alternate_path, current_paths, current_status, ensure_no_nested_git, ensure_removable,
     for_workspace, open_regular, revision, validate_managed, GitWorkspaceBusy, Lock,
 };
-use workspace::{args, git_in, metadata, oid, save, GitContext};
+use workspace::{args, git_in, metadata, oid, GitContext};
 pub(crate) use workspace_snapshot::{
     capture_attempt_snapshot, ensure_no_workspace_restore, save_attempt_snapshot,
 };

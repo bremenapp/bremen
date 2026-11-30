@@ -504,7 +504,7 @@ impl Store {
             &original.request,
             source,
             &start.commit,
-            Some(control),
+            Some((control, start)),
             Some(id),
             |db| {
                 Ok((
@@ -514,22 +514,6 @@ impl Store {
                 ))
             },
         )?;
-        let mut git = self
-            .git_workspace(id)?
-            .context("The promoted task has no worktree")?;
-        git.base_branch = Some(start.base_branch.clone());
-        git.base_reference = Some(start.base_reference.clone());
-        git.fetch_error = start.fetch_error.clone();
-        super::save(&self.db, &git)?;
-        let crew = self.task_crew_revision(id)?;
-        let mut flow = self.workflow(id)?.context("The chat history is missing")?;
-        crate::task_chat::seat_lead(
-            &mut flow,
-            &crew,
-            "Continue the saved conversation as the Lead's task in this Git workspace. Choose the needed roles from the saved team.",
-            "The user made this chat a task",
-        )?;
-        self.save_workflow(&mut flow)?;
         control.phase(GitCreationPhase::Ready)?;
         Ok(task)
     }
@@ -547,7 +531,7 @@ impl Store {
             request,
             source,
             &start.commit,
-            Some(control),
+            Some((control, start)),
             None,
             |db| {
                 Ok((
@@ -557,13 +541,6 @@ impl Store {
                 ))
             },
         )?;
-        let mut workspace = self
-            .git_workspace(task.id)?
-            .context("missing created workspace")?;
-        workspace.base_branch = Some(start.base_branch.clone());
-        workspace.base_reference = Some(start.base_reference.clone());
-        workspace.fetch_error = start.fetch_error.clone();
-        super::save(&self.db, &workspace)?;
         control.phase(GitCreationPhase::Ready)?;
         Ok(task)
     }
