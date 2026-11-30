@@ -399,6 +399,8 @@ for line in sys.stdin:
             crew_fixture.record(root, message['result'])
             notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'crew-request','tool':crew_call['name']}})
             next_crew_call();continue
+        if message.get('id') == 'child-approval':
+            publish_json(root/'child-approval-answer', message['result']); continue
         if message.get('id') == 'file-request':
             publish_json(root/'file-result', message['result'])
             notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'app_write_file'}})
@@ -711,6 +713,11 @@ for line in sys.stdin:
             else: send({'id':i,'error':{'code':-32600,'message':'thread not loaded: '+p['threadId']}})
         elif p['threadId'] in child_status:
             with (root/'child-reads').open('a') as log: log.write(json.dumps(p)+'\n')
+            # A running child can still ask for approval after the parent's turn ended.
+            late = root/'child-approval-after-turn'
+            if late.exists():
+                late.unlink()
+                send({'id':'child-approval','method':'item/commandExecution/requestApproval','params':{'threadId':p['threadId'],'turnId':'child-turn','itemId':'child-command','command':'touch late.txt'}})
             thread = {'id':p['threadId'],'status':{'type':child_status[p['threadId']]}}
             # `child_history_bytes` of earlier turn text can exceed the frame limit.
             if p.get('includeTurns'): thread['turns'] = [{'id':'old-turn','items':[{'type':'agentMessage','text':'x'*child_history[0]}]}, {'id':'child-turn'}]
