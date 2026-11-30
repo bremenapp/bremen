@@ -318,6 +318,13 @@ impl Store {
         let composition = task.crew;
         // Numbers stay in the record book; the task's text and files go.
         crate::record_book::keep(&tx, id)?;
+        let attempts = {
+            let mut query = tx.prepare("SELECT id FROM attempts WHERE task_id=?1")?;
+            let rows = query
+                .query_map([id], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
         for table in [
             "usage",
             "speed_observations",
@@ -394,6 +401,7 @@ impl Store {
             [],
         )?;
         tx.commit()?;
+        crate::supervisor::Claim::forget(self, &attempts);
         Ok(())
     }
 }
@@ -674,6 +682,42 @@ mod tests {
             })
             .unwrap();
         assert_eq!(violations, 0);
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn expiry_removes_the_purged_calls_free_process_locks() {
+        use std::os::fd::AsRawFd;
+        let (_root, mut store, task) = fixture();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            store
+                .db
+                .execute(
+                    "INSERT INTO attempts(task_id,data) VALUES(?1,?2)",
+                    params![
+                        task.id,
+                        r#"{"assignment":{"model":{"provider":"google","account":"fixture"}}}"#
+                    ],
+                )
+                .unwrap();
+            ids.push(store.db.last_insert_rowid());
+        }
+        let locks = store.path.with_extension("process-locks");
+        fs::create_dir_all(&locks).unwrap();
+        let lock = |id: i64| locks.join(format!("{id}.lock"));
+        for id in &ids {
+            fs::write(lock(*id), "").unwrap();
+        }
+        let held = fs::File::open(lock(ids[1])).unwrap();
+        // SAFETY: the File owns a live descriptor for this call.
+        let locked = unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(locked, 0);
+        store.trash_task(task.id).unwrap();
+        expire(&store, task.id);
+        assert!(store.purge_expired_tasks().unwrap().is_empty());
+        assert!(store.task(task.id).is_err());
+        assert!(!lock(ids[0]).exists(), "A free lock goes with its call");
+        assert!(lock(ids[1]).exists(), "A lock someone holds stays");
     }
     #[cfg(target_os = "macos")]
     #[test]
