@@ -13,14 +13,19 @@ pub(crate) fn refresh_observation(
     flow: &mut crate::orchestration::Workflow,
     attempt_id: i64,
 ) -> Result<()> {
-    // Tool ids only grow, so outputs already recorded are never read or
-    // re-stamped again.
-    let seen = flow
-        .pull_requests
-        .iter()
-        .map(|o| o.tool_id)
-        .max()
-        .unwrap_or(0);
+    // A tool id is taken when its command starts, so a command that started
+    // earlier can end later. Read from the last point below which every
+    // command had ended, and move that point only up to the oldest one still
+    // running. A command of an ended attempt never changes again.
+    let seen = flow.observed_through;
+    let through: i64 = db.query_row(
+        "SELECT coalesce((SELECT min(t.id)-1 FROM agent_tools t INDEXED BY agent_tools_running
+             JOIN attempts a ON a.id=t.attempt_id WHERE t.task_id=?1 AND t.id>?2
+             AND json_extract(t.data,'$.status')='Running' AND json_extract(a.data,'$.ended_ms') IS NULL),
+             (SELECT max(id) FROM agent_tools WHERE task_id=?1),?2)",
+        params![flow.task_id, seen],
+        |r| r.get(0),
+    )?;
     let mut stmt = db.prepare(
         "SELECT id,json_extract(data,'$.tool.Command.output') FROM agent_tools
          WHERE task_id=?1 AND id>?2 AND json_extract(data,'$.status')='Completed'
@@ -35,17 +40,18 @@ pub(crate) fn refresh_observation(
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if rows.is_empty() {
-        return Ok(());
+    if !rows.is_empty() {
+        let owner = store::attempt(db, attempt_id)?;
+        let crew = crate::limits::effective_execution(db, flow.task_id)?;
+        if owner.task_id != flow.task_id
+            || crew.config.orchestrator.as_deref() != Some(owner.assignment.role.as_str())
+        {
+            // Only the lead attaches PR observations, so another role's
+            // refresh leaves these outputs for the lead's.
+            return Ok(());
+        }
     }
-    let owner = store::attempt(db, attempt_id)?;
-    let crew = crate::limits::effective_execution(db, flow.task_id)?;
-    if owner.task_id != flow.task_id
-        || crew.config.orchestrator.as_deref() != Some(owner.assignment.role.as_str())
-    {
-        // Only the lead attaches PR observations.
-        return Ok(());
-    }
+    flow.observed_through = through;
     // An unrelated JSON object is not a PR observation. Its command still
     // remains in the timeline with its original result. Only the newest valid
     // output per URL in this batch is audited, as before.
@@ -56,6 +62,15 @@ pub(crate) fn refresh_observation(
         }
     }
     for value in fresh {
+        // An output read again because an older command was still running
+        // keeps its first observation.
+        if flow
+            .pull_requests
+            .iter()
+            .any(|o| o.tool_id == value.tool_id && o.pr.url == value.pr.url)
+        {
+            continue;
+        }
         store::audit(
             db,
             flow.task_id,

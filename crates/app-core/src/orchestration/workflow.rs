@@ -141,6 +141,10 @@ pub struct Workflow {
     #[serde(default)]
     /// One entry per PR URL in first-observed order; each holds its latest observation.
     pub pull_requests: Vec<PullRequestObservation>,
+    /// Every command at or below this tool id had ended when PR observations
+    /// were last refreshed, so its output was already read.
+    #[serde(default)]
+    pub observed_through: i64,
     /// The last `git push` in the task's app-managed worktree, saved when the
     /// Lead's turn ends.
     #[serde(default)]

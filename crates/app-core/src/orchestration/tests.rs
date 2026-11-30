@@ -1043,6 +1043,42 @@ fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> 
         [(1, "merged"), (2, "open"), (3, "closed"), (4, "open")]
     );
     assert_eq!(f.flow.pull_requests[2].tool_id, last);
+
+    // A command that started before a recorded one but ends after it is
+    // still read, and outputs read again are not stamped again.
+    let watch =
+        "gh pr checks 5 --watch && gh pr view 5 --json url,number,state,headRefOid,baseRefName";
+    f.command(
+        parent.id,
+        "watch",
+        AgentToolStatus::Running,
+        watch,
+        None,
+        "",
+    )?;
+    observe(&mut f, "sixth", pr(6, "OPEN"))?;
+    let stamped: Vec<_> = f.flow.pull_requests.iter().map(|o| o.observed_ms).collect();
+    f.command(
+        parent.id,
+        "watch",
+        AgentToolStatus::Completed,
+        watch,
+        Some(0),
+        &pr(5, "MERGED").to_string(),
+    )?;
+    crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent.id)?;
+    let seen: Vec<_> = f
+        .flow
+        .pull_requests
+        .iter()
+        .map(|o| (o.pr.number, o.pr.state.as_str()))
+        .collect();
+    assert_eq!(&seen[4..], [(6, "open"), (5, "merged")]);
+    let restamped: Vec<_> = f.flow.pull_requests[..5]
+        .iter()
+        .map(|o| o.observed_ms)
+        .collect();
+    assert_eq!(restamped, stamped);
     Ok(())
 }
 
