@@ -535,18 +535,27 @@ impl CodexAttempt {
             .get("id")
             .filter(|v| v.is_string() || v.is_u64())
             .context("invalid Codex approval ID")?;
+        let running = self.state.turn_status == Some(TurnStatus::Running);
+        let owned_child = params
+            .get("threadId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| self.owned_children.contains_key(id));
+        // A spawned child can outlive the parent's turn until it is settled.
+        // Nobody can answer its request any more, so it is cancelled.
+        if !running && owned_child {
+            let method = value["method"].as_str().unwrap_or_default();
+            let result = approval_result(method, params, ApprovalDecision::Cancel, None)?;
+            return self.wire.send(&json!({"id":request_id,"result":result}));
+        }
         ensure!(
-            self.state.turn_status == Some(TurnStatus::Running)
+            running
                 && ((params.get("threadId").and_then(Value::as_str)
                     == self.state.thread_id.as_deref()
                     && (params.get("turnId").and_then(Value::as_str)
                         == self.state.turn_id.as_deref()
                         || (value["method"] == "mcpServer/elicitation/request"
                             && params.get("turnId").is_none_or(Value::is_null))))
-                    || params
-                        .get("threadId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| self.owned_children.contains_key(id))),
+                    || owned_child),
             "Codex approval does not belong to the active turn"
         );
         ensure!(
@@ -682,20 +691,7 @@ impl CodexAttempt {
         }
         // The platform's own option, unless the app sent another decision.
         let chosen = content.filter(|_| decision == requested);
-        let result = if request.method == super::user_input::METHOD {
-            super::user_input::response(&request.params, decision, chosen)?
-        } else if request.method == "mcpServer/elicitation/request" {
-            json!({"action":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" },
-                "content":if decision == ApprovalDecision::Approve && request.params["mode"] != "url" { chosen.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
-        } else if let Some(content) = chosen {
-            content.clone()
-        } else if request.method == "item/permissions/requestApproval" {
-            json!({"permissions":if decision == ApprovalDecision::Approve {
-                request.params.get("permissions").cloned().context("missing requested Codex permissions")?
-            } else { json!({}) },"scope":"turn"})
-        } else {
-            json!({"decision":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" }})
-        };
+        let result = approval_result(&request.method, &request.params, decision, chosen)?;
         let response = json!({"id":request.request_id,"result":result});
         if decision == ApprovalDecision::Approve {
             let state = self.state.clone();
@@ -819,4 +815,34 @@ impl CodexAttempt {
         self.state.settled_turn = self.state.turn_id.clone();
         store.save_provider_state(self.state.attempt_id, &self.state)
     }
+}
+
+/// The reply Codex expects for `decision` on a request of `method`. `chosen`
+/// is the platform's own option or the user's answers, kept only when the
+/// decision is the one the user sent.
+fn approval_result(
+    method: &str,
+    params: &Value,
+    decision: ApprovalDecision,
+    chosen: Option<&Value>,
+) -> Result<Value> {
+    let word = match decision {
+        ApprovalDecision::Approve => "accept",
+        ApprovalDecision::Decline => "decline",
+        ApprovalDecision::Cancel => "cancel",
+    };
+    Ok(if method == super::user_input::METHOD {
+        super::user_input::response(params, decision, chosen)?
+    } else if method == "mcpServer/elicitation/request" {
+        json!({"action":word,
+            "content":if decision == ApprovalDecision::Approve && params["mode"] != "url" { chosen.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
+    } else if let Some(content) = chosen {
+        content.clone()
+    } else if method == "item/permissions/requestApproval" {
+        json!({"permissions":if decision == ApprovalDecision::Approve {
+            params.get("permissions").cloned().context("missing requested Codex permissions")?
+        } else { json!({}) },"scope":"turn"})
+    } else {
+        json!({"decision":word})
+    })
 }

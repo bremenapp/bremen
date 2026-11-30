@@ -2737,6 +2737,34 @@ fn native_platform_tools_preserve_grants_and_stop_known_children() -> Result<()>
     Ok(())
 }
 
+#[test]
+fn a_child_asking_for_approval_after_the_turn_ended_is_cancelled() -> Result<()> {
+    let mut p = Project::new("workflow");
+    fs::write(p.root.path().join("child-approval-after-turn"), "")?;
+    fs::write(p.root.path().join("workflow.json"), json!({
+        "text":"done", "native_commands":[["/usr/bin/true"]],
+        "platform_items":[{"id":"child-call","type":"collabAgentToolCall","tool":"spawnAgent",
+            "receiverThreadIds":["child-fixture"],"agentsStates":{"child-fixture":{"status":"running"}}}]
+    }).to_string())?;
+    let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    session.start_turn(&mut p.store, "spawn a child")?;
+    completed(&mut session, &mut p.store);
+    // The child asks while it is being settled; the completed turn stays settled.
+    session.settle_native(&mut p.store)?;
+    let answer = p.root.path().join("child-approval-answer");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !answer.exists() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(answer)?)?,
+        json!({"decision":"cancel"})
+    );
+    session.abort(&mut p.store, Outcome::Cancelled)?;
+    Ok(())
+}
+
 /// Settles one spawned child and returns the child reads the CLI received.
 fn settle_child(p: &mut Project, child: Value) -> Result<Vec<Value>> {
     let mut plan = json!({
