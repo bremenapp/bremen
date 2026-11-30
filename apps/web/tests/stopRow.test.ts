@@ -8,8 +8,8 @@ import type { TaskStatus } from "../src/native/types";
 const failed = (status: Partial<TaskStatus>): TaskStatus => ({ kind: "stopped", reason: "error", ...status });
 
 test("a CLI that stalled before any model request is named, not the network", () => {
-  assert.deepEqual(transportStop("unresponsive", "Codex"), { network: false, text: "Codex not responding" });
-  assert.deepEqual(transportStop("disconnected", "Codex"), { network: true, text: "Connection lost" });
+  assert.deepEqual(transportStop("unresponsive", "Codex"), { network: false, title: "Codex not responding", text: "" });
+  assert.deepEqual(transportStop("disconnected", "Codex"), { network: true, title: "Offline", text: "Lead continues when the connection is back" });
   for (const reason of ["signed_out", "other", null, undefined] as const) assert.equal(transportStop(reason, "Codex"), null);
 });
 

@@ -33,7 +33,7 @@ test("a close and reopen during opening reattaches fresh; stale replies never ap
   assert.equal(pane(model).store.state.control?.session, "task-two");
 });
 
-test("a failed send keeps the draft and retries with the same message ID; newer typing survives", async () => {
+test("a failed send shows Not sent and retries with the same message ID; newer typing survives", async () => {
   const host = quiet(setup());
   const model = await opened(host);
   model.openTask(2);
@@ -42,10 +42,13 @@ test("a failed send keeps the draft and retries with the same message ID; newer 
   pane(model).sendMessage();
   const first = actionOf(host.request("action"));
   await host.fail("action", "temporary failure");
-  assert.equal(pane(model).store.state.draft, "follow up");
-  pane(model).sendMessage();
-  assert.equal(actionOf(host.request("action")).message_id, first.message_id);
+  assert.equal(pane(model).store.state.outgoing?.text, "follow up");
+  assert.notEqual(pane(model).store.state.outgoing?.error ?? null, null);
+  assert.equal(pane(model).store.state.error, null);
   pane(model).setDraft("new unsent input");
+  pane(model).retryOutgoing();
+  assert.equal(actionOf(host.request("action")).message_id, first.message_id);
+  assert.equal(pane(model).store.state.draft, "new unsent input");
   await host.reply("action", { control: taskView("task-two").control });
   assert.equal(pane(model).store.state.draft, "new unsent input");
 });
@@ -167,7 +170,7 @@ test("a message sent before a question appeared keeps no reply; a stale-question
   const question = withQuestion("one", "Usage limit question", 5);
   pane(model).poll();
   await host.reply("poll", question);
-  pane(model).sendMessage();
+  pane(model).retryOutgoing();
   const retry = actionOf(host.request("action"));
   assert.equal(retry.message_id, first.message_id);
   assert.equal(retry.reply_to, undefined);
@@ -256,9 +259,13 @@ test("an invalid reply changes nothing on screen, blocks actions and keeps the d
   const receipt = actionOf(host.request("action")).message_id;
   await host.reply("action", { control: {} });
   assert.equal(pane(model).canAct(), false);
-  assert.equal(pane(model).store.state.draft, "keep my input");
+  // The message shows as not sent; the saved draft brings it back on reopening.
+  assert.equal(pane(model).store.state.outgoing?.text, "keep my input");
+  assert.notEqual(pane(model).store.state.outgoing?.error ?? null, null);
+  assert.equal(pane(model).store.state.error, null);
   model.openTask(1);
   await host.reply("open_task", good);
+  assert.equal(pane(model).store.state.draft, "keep my input");
   pane(model).sendMessage();
   assert.equal(actionOf(host.request("action")).message_id, receipt);
   await host.reply("action", { control: good.control });

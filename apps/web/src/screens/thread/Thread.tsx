@@ -17,7 +17,8 @@ import { requests } from "../../native/requests";
 import { FindBar, FindMatches } from "./FindBar";
 import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { RewindTurn, TurnFooter } from "./TurnFooter";
-import { QueuedView, Row } from "./rows";
+import { QueuedView, Row, UserBubble } from "./rows";
+import { OutgoingRetry } from "../Composer";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
 import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, tabNext, tabSpan, union, type Span } from "./window";
 
@@ -45,6 +46,9 @@ export function Thread({ task, alone, openRole, result }: {
   const choosingTeam = useStore(task.store, (s) => s.control?.awaiting_team === true);
   // Work calls waiting for the role that is changing files.
   const queued = useStore(task.store, (s) => s.control?.queued_roles ?? NONE, sameQueue);
+  // A message to the Lead on its way, shown at the end while the task is idle;
+  // a running task shows it in the queue over the message box.
+  const outgoing = useStore(task.store, (s) => s.control?.running ? null : s.outgoing);
   const thread = task.thread;
   // A Lead run that ended before it wrote anything has only its name to show,
   // and a failure right after a failed call repeats that call's red line.
@@ -579,6 +583,10 @@ export function Thread({ task, alone, openRole, result }: {
             ? <div ref={below} aria-hidden="true" style={{ height: spacer(tops[items.length]! - tops[span.end]!) }} />
             : null}
           {queued.map((waiting, index) => <QueuedView key={index} call={waiting} card={cards[items.length + index]!} />)}
+          {outgoing ? (
+            <UserBubble text={outgoing.text} delivery={null} flight={false} outgoing
+              failed={outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} /> : undefined} />
+          ) : null}
           {result}
         </div>
       </div>

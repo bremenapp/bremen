@@ -21,6 +21,7 @@ import { FileCounts } from "../../ui/FileRow";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
 import { dismiss, present } from "../../ui/Modal";
+import { focusMessageBox } from "../../ui/dropTarget";
 import { RoleTile } from "../../ui/RoleTile";
 import { BlockList, leadsIn, shownBlocks } from "./blocks";
 import { RowContext, type RowState } from "./context";
@@ -381,10 +382,24 @@ export function attachedMessage(text: string): { body: string; files: { name: st
 // Product decision: a sent message folds after 8 lines so a long paste doesn't
 // push the thread away; the chevron opens it in place.
 const FOLD_LINES = 8;
-export function UserBubble({ text, delivery, flight }: { text: string; delivery: string | null; flight: boolean }) {
+// Product decision: a message the core did not send reads "Not sent" in red,
+// with Back to composer to edit and send it again. A message on its way shows
+// at once, quiet (`outgoing`); one that never reached the core is red with
+// Retry (`failed`, the composer's).
+export const NOT_SENT = "Not sent";
+export function UserBubble({ text, delivery, flight, outgoing, failed }: {
+  text: string; delivery: string | null; flight: boolean; outgoing?: boolean; failed?: ComponentChildren;
+}) {
   const message = attachedMessage(text);
+  const task = useContext(PaneContext);
+  const back = () => {
+    if (!task) return;
+    task.setDraft(message.body);
+    const pane = task.app.store.state.panes.findIndex((shown) => shown.id === task.id);
+    if (pane >= 0) focusMessageBox(pane);
+  };
   return (
-    <div class="user">
+    <div class={`user${outgoing ? " outgoing" : ""}${failed ? " failed" : ""}`}>
       <div class="user-line copy-host">
         {message.body ? <CopyButton text={() => message.body} reveal /> : null}
         <div class="user-bubble" style={flight ? replyFlight(text) : undefined}>
@@ -396,7 +411,13 @@ export function UserBubble({ text, delivery, flight }: { text: string; delivery:
           ) : null}
         </div>
       </div>
-      {delivery ? <div class="user-delivery"><Icon name="clock" size={11} />{delivery}</div> : null}
+      {failed ? <div class="user-delivery failed">{failed}</div>
+        : delivery === NOT_SENT ? (
+          <div class="user-delivery failed">
+            <span>{NOT_SENT}</span>
+            {task && message.body ? <Button tactile="ghost" class="user-back" onClick={back}>Back to composer</Button> : null}
+          </div>
+        ) : delivery ? <div class="user-delivery"><Icon name="clock" size={11} />{delivery}</div> : null}
     </div>
   );
 }

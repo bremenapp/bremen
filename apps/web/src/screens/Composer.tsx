@@ -3,14 +3,14 @@
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
-import { activeMs, clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
+import { activeMs, clock, countdown, counted, duration, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { limitWindow } from "../app/effort";
 import { recall, STATUS_LABEL } from "../app/text";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
-import { Chooser, folderChoice, modelSections, type ChoiceSection } from "../ui/Chooser";
+import { Chooser, modelSections } from "../ui/Chooser";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, TurnDot } from "../ui/common";
 import { MarkLine } from "../ui/MarkLine";
 import { focusMessageBox } from "../ui/dropTarget";
@@ -31,9 +31,11 @@ export function Composer({ task, to = null, openCall, back }: {
   task: TaskView; to?: RoleCallEntry | null; openCall: (entry: string) => void; back: () => void;
 }) {
   const queued = useStore(task.store, (s) => s.queued);
+  // While the task runs, a message on its way joins the queue it is headed for.
+  const outgoing = useStore(task.store, (s) => s.control?.running ? s.outgoing : null);
   return (
     <div class="composer">
-      {queued.length > 0 ? <QueueTray task={task} queued={queued} /> : null}
+      {queued.length > 0 || (outgoing && !to) ? <QueueTray task={task} queued={queued} outgoing={to ? null : outgoing} /> : null}
       <HandBack task={task} to={to} back={back} />
       <MessageField task={task} to={to} openCall={openCall} />
     </div>
@@ -113,8 +115,8 @@ function MessageField({ task, to, openCall }: {
   const mentionsNow = useRef(mentions);
   mentionsNow.current = mentions;
 
-  // Return sends, Shift- or Option-Return adds a line, with a Hangul syllable
-  // still being composed committed first.
+  // Return and Option-Return send, Shift-Return adds a line, with a Hangul
+  // syllable still being composed committed first.
   useEffect(() => {
     const element = field.current;
     if (!element) return;
@@ -125,7 +127,7 @@ function MessageField({ task, to, openCall }: {
       if (task.canAct() && (role ? state.roleDraft.trim() !== "" : state.draft.trim() !== "" || state.attachments.length > 0)) {
         task.sendMessage(role?.attempt);
       }
-    }, () => mentionsNow.current.open());
+    }, () => mentionsNow.current.open(), { optionSends: true });
   }, []);
   // The model's draft wins when it changes from outside: a sent message, a
   // browser note or a filled suggestion. Never while the input method composes.
@@ -208,17 +210,22 @@ function MessageField({ task, to, openCall }: {
       {mentions.pills(draft)}
     </div>
   );
-  // One button: it sends what is typed and otherwise stops what can be stopped.
-  const button = stoppable && !sendable ? (
-    <Button tactile="solid" class="send" disabled={!canAct} tip="Stop, ⌘." aria-label="Stop"
-      onClick={() => task.action({ kind: "cancel" })}>
-      <SendButton stops on />
-    </Button>
-  ) : (
-    <Button tactile="solid" class="send" disabled={!sendable} tip="↩ to send, ⇧↩ for a new line"
-      aria-label={to ? `Send to ${to.role}` : "Send"} onClick={() => task.sendMessage(to?.attempt)}>
-      <SendButton on={sendable} />
-    </Button>
+  // Product decision: Send is always there; while work can be stopped, Stop
+  // sits beside it. A message sent during work goes the one way the core
+  // takes it: the Lead reads it at its next safe point and roles keep working.
+  const button = (
+    <>
+      {stoppable ? (
+        <Button tactile="ghost" class="stop" disabled={!canAct} tip="Stop, ⌘." aria-label="Stop"
+          onClick={() => task.action({ kind: "cancel" })}>
+          <span class="stop-square" />
+        </Button>
+      ) : null}
+      <Button tactile="solid" class="send" disabled={!sendable} tip="↩ to send, ⇧↩ for a new line"
+        aria-label={to ? `Send to ${to.role}` : "Send"} onClick={() => task.sendMessage(to?.attempt)}>
+        <SendButton on={sendable} />
+      </Button>
+    </>
   );
   return (
     <div class="input-card message-card" data-attach={to ? undefined : "task"} data-task={task.id}>
@@ -240,10 +247,14 @@ function MessageField({ task, to, openCall }: {
   );
 }
 
-// Messages sent during work, stacked on the message box in send order. The
-// Lead reads them at its next turn; then they move into the thread. Until the
-// core delivers one, it can be edited in place or dropped.
-function QueueTray({ task, queued }: { task: TaskView; queued: readonly QueuedMessage[] }) {
+// Messages sent during work, stacked on the message box in send order, with
+// no heading. The Lead reads them at its next turn; then they move into the
+// thread. Until the core delivers one, it can be edited in place or dropped.
+// A message still on its way to the core is the last row, quiet, or red with
+// Retry when the send failed.
+function QueueTray({ task, queued, outgoing }: {
+  task: TaskView; queued: readonly QueuedMessage[]; outgoing: TaskView["store"]["state"]["outgoing"];
+}) {
   const busy = useStore(task.store, (s) => s.busy);
   const [editing, setEditing] = useState<number | null>(null);
   // A message delivered while being edited leaves the queue; so does its field.
@@ -252,7 +263,6 @@ function QueueTray({ task, queued }: { task: TaskView; queued: readonly QueuedMe
   }, [queued]);
   return (
     <div class="queue-tray" aria-busy={busy}>
-      <div class="queue-count"><Icon name="clock" size={10} />Queued {queued.length}</div>
       {queued.map((item, index) => (
         // The next message to go carries the name of the reply it becomes.
         <div key={item.id} class="queue-item" style={index === 0 ? replyFlight(item.text) : undefined}>
@@ -264,6 +274,7 @@ function QueueTray({ task, queued }: { task: TaskView; queued: readonly QueuedMe
           ) : (
             <div class="queue-line">
               <QueueRecipient task={task} to={item.to} />
+              {item.to === null ? <span class="queue-mark"><Icon name="queue" size={12} /></span> : null}
               <span class="queue-text">{item.text}</span>
               {item.editable ? (
                 <span class="queue-actions">
@@ -277,11 +288,33 @@ function QueueTray({ task, queued }: { task: TaskView; queued: readonly QueuedMe
           )}
         </div>
       ))}
+      {outgoing ? (
+        <div class={`queue-item outgoing${outgoing.error !== null ? " failed" : ""}`}>
+          <div class="queue-line">
+            <span class="queue-mark"><Icon name="queue" size={12} /></span>
+            <span class="queue-text">{outgoing.text}</span>
+            {outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} /> : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-// A message to a role call carries that role's tile; the Lead's carry none.
+// Under a message that did not reach the core: Not sent, and Retry sends the same text.
+// The failure's own words are its tip and its copy button.
+export function OutgoingRetry({ task, error }: { task: TaskView; error: string }) {
+  const canAct = useCanAct(task);
+  return (
+    <span class="outgoing-failed">
+      <span data-tip={error}>Not sent</span>
+      <CopyButton text={() => error} tip="Copy error" />
+      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} onClick={() => task.retryOutgoing()}>Retry</Button>
+    </span>
+  );
+}
+
+// A message to a role call carries that role's tile; the Lead's carry the queue mark.
 function QueueRecipient({ task, to }: { task: TaskView; to: number | null }) {
   const call = to === null ? null : callByAttempt(task, to);
   if (!call) return null;
@@ -324,17 +357,17 @@ function WhoRow({ task }: { task: TaskView }) {
   const crew = useStore(task.store, (s) => s.taskCrew);
   const awaiting = useStore(task.store, (s) => s.control?.awaiting_team === true);
   const plate = useApprovedPlate(task, !awaiting);
-  if (row?.alone) return <AloneActions task={task} role={row.alone} noFolder={row.no_folder} />;
+  if (row?.alone) return <AloneActions task={task} role={row.alone} />;
   if (!crew) return null;
   // A saved team keeps its name. Auto's team is ad hoc and has no name; it
   // shows as approved once the core says so and its tiles have landed.
   if (crew.name !== null) return <TeamChip name={crew.name} menu={false} />;
   if (!plate.approved) return <AutoChip menu={false} />;
   // An approved Auto team can be saved to reuse in later tasks.
-  const save = () => askName("Save as Team", "Save", (name) => task.app.saveTeam(crew.reference, name));
+  const save = () => askName("Save team", "Save", (name) => task.app.saveTeam(crew.reference, name));
   return (
     <Chooser width={200} tactile="plain" label="Auto team" sections={() => [{
-      choices: [{ id: "save", title: "Save as Team…", pick: save }],
+      choices: [{ id: "save", title: "Save team…", pick: save }],
     }]}>
       <AutoChip approved glint={plate.glint} />
     </Chooser>
@@ -361,26 +394,13 @@ function useApprovedPlate(task: TaskView, approved: boolean): { approved: boolea
   return { approved: approved && landed !== null, glint: landed === "glint" };
 }
 
-function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIdentity; noFolder: boolean }) {
+function AloneActions({ task, role }: { task: TaskView; role: RoleIdentity }) {
   const model = task.app;
-  const app = useStoreKeys(model.store, ["crews", "home"]);
+  const app = useStoreKeys(model.store, ["crews"]);
   const s = useStore(task.store, (state) => state);
   const capabilities = model.modelChoices(app);
   const chosen = s.chatSettings?.task_id === task.id ? s.chatSettings.model : null;
   const idle = s.control?.running !== true;
-  // A task with no folder can move into a Git folder as the team takes over.
-  const places = (): ChoiceSection[] => [
-    { choices: [{ id: "here", title: "No folder", pick: () => task.promoteChat() }] },
-    {
-      choices: (app.home?.projects ?? []).map((path) => folderChoice(path, model.projectName(path), model.folderMissing(path, app), () => task.promoteChat(path), () => void model.locateProject(path))),
-    },
-    {
-      choices: [{
-        id: "pick", title: "Choose folder…",
-        pick: () => void model.askForFolder().then((path) => { if (path) task.promoteChat(path); }),
-      }],
-    },
-  ];
   return (
     <>
       <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
@@ -388,13 +408,10 @@ function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIden
         sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c), model.accountProblemTitle)}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
-      {noFolder ? (
-        <Chooser width={260} sections={places} tactile="plain" disabled={!idle} label="Add a team">
-          <span class="make-task">Add a team<Icon name="chevronDown" size={8} /></span>
-        </Chooser>
-      ) : (
-        <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => task.promoteChat()}>Add a team</Button>
-      )}
+      {/* Product decision: Add a team hands the chat straight to an Auto team, no menu. */}
+      <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => task.promoteChat()}>
+        <Icon name="plus" size={10} />Add a team
+      </Button>
     </>
   );
 }
@@ -408,18 +425,23 @@ export function UsageStrip({ task }: { task: TaskView }) {
     <div class="usage-strip">
       <span class="who-row"><WhoRow task={task} /></span>
       <span class="spacer" />
+      {/* Product decision: time and tokens in one quiet mono line, apart by a dot. */}
       {totals ? (
-        <span class="usage-strip-time">
-          <Glyph kind="clock" size={12} />
-          {clock(activeMs(totals, now))}
+        <span class="usage-strip-figures">
+          {[duration(activeMs(totals, now)),
+            totals.total_tokens ? `${tokenCount(totals.total_tokens)}${totals.tokens_incomplete ? "+" : ""} tokens` : null,
+          ].filter(Boolean).join(" · ")}
         </span>
       ) : null}
-      {totals?.total_tokens ? <span>{tokenCount(totals.total_tokens)}{totals.tokens_incomplete ? "+" : ""} tokens</span> : null}
     </div>
   );
 }
 
-// When the Lead stops: its tile, what happened and the one thing to do.
+// Above the message box while the Lead waits or stops: one line with a mark,
+// a short name, a quiet sentence and the one thing to do, without a tile.
+// Product decision: no progress line sits here; only waiting (connection,
+// limit, a retry, a worktree being made) and a stop. A stop the user made is
+// quiet and does not count as needing them.
 export function LeadStopRow({ task: view }: { task: TaskView }) {
   const model = view.app;
   const s = useStoreKeys(model.store, ["home", "older", "busy", "creation", "retryingTask", "workspaceRetry"]);
@@ -447,7 +469,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   );
   if (s.creation && creationActive(s.creation) && s.retryingTask === id) {
     return (
-      <StopRow line={<><Spinner size={10.5} color="var(--quiet)" /><span>Creating a worktree</span></>}
+      <StopRow line={<><Spinner size={10.5} color="var(--quiet)" /><b>Creating a worktree</b></>}
         action={<IconAction icon="stop" title="Stop" onClick={() => model.cancelCreation()} />} />
     );
   }
@@ -455,26 +477,30 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     const retry = s.workspaceRetry.info;
     return (
       <StopRow
-        line={<><ProblemMark /><span class="stop-retry"><span>Couldn't create a worktree</span><RetryNote retry={retry} /></span></>}
+        line={<><ProblemMark /><span class="stop-retry"><b>Couldn't create a worktree</b><RetryNote retry={retry} /></span></>}
         action={<IconAction icon="refresh" title="Try again" disabled={s.busy} onClick={() => model.retryWorkspace()} />} />
     );
   }
   const stall = transportStop(control?.lead_stop_reason, providerName);
-  const stallLine = stall && <>{stall.network ? <Icon name="wifiSlash" size={11} /> : <ProblemMark />}<span>{stall.text}</span></>;
+  const stallLine = (retrying: boolean) => stall && (
+    <>{stall.network ? <Icon name="wifiSlash" size={12} /> : <ProblemMark />}<b>{stall.title}</b>
+      {retrying && stall.text ? <span class="stop-text">{stall.text}</span> : null}</>
+  );
   const retry = control?.request_retry;
   if (retry) {
     return (
-      <StopRow line={<><ProblemMark /><span>{requestRetryText(providers.name(retry.provider))}</span></>}
+      <StopRow line={<><ProblemMark /><b>{requestRetryText(providers.name(retry.provider))}</b></>}
         action={<RetryClock at={retry.at_ms} />} />
     );
   }
   if (control?.retrying_connection) {
-    return <StopRow line={stallLine} action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
+    return <StopRow line={stallLine(true)} action={<RetryClock at={control.connection_retry_at_ms ?? null} />} />;
   }
   if (waitingUntil != null) {
     return (
       <StopRow
-        line={<>{provider ? <ProviderMark provider={provider} size={6} /> : null}<span>{providerName} {span ? `${span} ` : ""}limit</span></>}
+        line={<>{provider ? <ProviderMark provider={provider} size={6} /> : null}<b>{providerName} {span ? `${span} ` : ""}limit</b>
+          <span class="stop-text">Continues when it resets</span></>}
         action={<span class="stop-countdown"><Glyph kind="clock" size={12} /><Countdown until={waitingUntil} /></span>} />
     );
   }
@@ -492,7 +518,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
           onClick={() => { if (info) model.beginConnection(info.provider, control.lead_account ?? undefined); }}>Reconnect</Button>} />
     );
   }
-  if (stallLine) return <StopRow line={stallLine} action={resume("Try again")} />;
+  if (stall) return <StopRow line={stallLine(false)} action={resume("Try again")} />;
   const stopped = leadStopLine(control?.lead_stop_reason, providerName, task?.status, control?.lead_stop_detail);
   if (stopped) {
     const said = stopped.text;
@@ -503,16 +529,17 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     );
   }
   if (control?.can_resume || control?.can_run) {
-    return <StopRow line={<><Icon name="pause" size={9} /><span>Stopped</span></>} action={resume("Resume")} />;
+    return <StopRow line={<><Icon name="pause" size={9} /><b>Stopped</b></>} action={resume("Resume")} />;
   }
   return null;
 }
 // A stop the connection retry waits out: a lost network connection, or a CLI
-// that never answered while starting its session, with the network fine.
+// that never answered while starting its session, with the network fine. The
+// text says what happens while the retry waits.
 export function transportStop(reason: LeadStopReason | null | undefined, providerName: string):
-  { network: boolean; text: string } | null {
-  if (reason === "disconnected") return { network: true, text: "Connection lost" };
-  if (reason === "unresponsive") return { network: false, text: `${providerName} not responding` };
+  { network: boolean; title: string; text: string } | null {
+  if (reason === "disconnected") return { network: true, title: "Offline", text: "Lead continues when the connection is back" };
+  if (reason === "unresponsive") return { network: false, title: `${providerName} not responding`, text: "" };
   return null;
 }
 // The Lead's error row: its title and the error under it, or null for no error.
@@ -536,7 +563,6 @@ export function requestRetryText(providerName: string): string {
 function StopRow({ line, action }: { line: preact.ComponentChildren; action: preact.ComponentChildren }) {
   return (
     <div class="stop-row">
-      <RoleTile symbol="compass" size={28} />
       <span class="stop-line">{line}</span>
       <span class="spacer" />
       {action}

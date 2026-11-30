@@ -84,7 +84,7 @@
 .role-tile .cut { fill: var(--tile-bg); }
 
 /* The square button at the end of a message box.
-   Product decision: only Send is solid ink. Stop is a soft button with an ink square. */
+   Product decision: Send is solid ink, faint while there is nothing to send. */
 .send-button {
   width: 28px;
   height: 28px;
@@ -94,8 +94,9 @@
   background: var(--soft);
   color: var(--fog);
 }
-.send-button.on { background: var(--brand); color: var(--on-brand); }
-.send-button.stops { color: var(--ink); }
+.send-button { background: var(--brand); color: var(--on-brand); opacity: 0.35; }
+.send-button.on { opacity: 1; }
+.send-button.stops { background: var(--soft); color: var(--ink); opacity: 1; }
 .stop-square { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
 
 .log-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; white-space: nowrap; }

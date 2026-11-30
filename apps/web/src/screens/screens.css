@@ -378,6 +378,12 @@
 .user-bubble { max-width: 420px; padding: 8px 14px; border-radius: var(--radius-l) var(--radius-l) var(--radius-xs) var(--radius-l); background: var(--soft); display: flex; flex-direction: column; gap: 8px; }
 .user-text { font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .user-delivery { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--faint); }
+/* A message the core did not send, or one that never reached it: red, with
+   the way back. A message on its way is quiet. */
+.user-delivery.failed { gap: 8px; color: var(--red); }
+.user.outgoing .user-text { color: var(--fog); }
+.user.outgoing.failed .user-text { color: var(--red); }
+.user-back { height: 22px; padding: 0 6px; font-size: 12px; font-weight: 500; color: var(--ink); }
 .attached-open { align-self: flex-start; display: flex; border-radius: var(--radius-m); }
 .attached-image { max-width: 220px; max-height: 140px; border-radius: var(--radius-m); object-fit: contain; }
 /* Product decision: a viewed picture fits in 90% of the window, never larger than itself. */
@@ -511,6 +517,8 @@
 .suggestion-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tab-key { font: 12px var(--mono); padding: 0 4px; border-radius: var(--radius-xs); box-shadow: inset 0 0 0 1px var(--rule); }
 .send { border-radius: var(--radius-s); flex: none; }
+/* Stop beside Send while work can be stopped: a soft square with an ink stop. */
+.stop { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--ink); }
 /* The role call the box writes to, inside the card. Product decision: it
    slides in once as the role conversation opens; reduced motion skips it. */
 .recipient { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px;
@@ -535,15 +543,19 @@
 .attachment-remove { all: unset; flex: none; width: 24px; height: 24px; margin-right: -6px; display: inline-grid; place-items: center; border-radius: var(--radius-s); color: var(--fog); }
 .attachment-remove:hover { color: var(--ink); background: var(--soft); }
 .attachment-remove:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.queue-tray { margin: 0 10px -10px; padding: 10px 14px 18px; border-radius: var(--radius-l) var(--radius-l) 0 0; background: var(--soft); display: flex; flex-direction: column; gap: 6px; }
-.queue-count { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--fog); font-variant-numeric: tabular-nums; }
-.queue-item { position: relative; padding-left: 16px; }
-.queue-item::before { content: ""; position: absolute; left: 0; top: 2px; bottom: 2px; width: 2px; border-radius: 1px; background: var(--rule); }
-.queue-line { display: flex; align-items: flex-start; gap: 6px; }
-.queue-text { flex: 1; min-width: 0; font-size: 14px; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.queue-actions { display: flex; color: var(--fog); opacity: 0; }
-.queue-actions > button { width: 22px; height: 18px; display: grid; place-items: center; }
-.queue-line:hover .queue-actions, .queue-actions:focus-within { opacity: 1; }
+/* Product decision: queued messages sit in their own soft card 8pt above the
+   message box, one row each with the queue mark, and Edit and Remove always shown. */
+.queue-tray { margin-bottom: 8px; padding: 4px 8px 4px 12px; border-radius: var(--radius-m); background: var(--soft); display: flex; flex-direction: column; }
+.queue-line { min-height: 30px; display: flex; align-items: center; gap: 8px; }
+.queue-mark { flex: none; display: inline-flex; color: var(--fog); }
+.queue-text { flex: 1; min-width: 0; padding: 5px 0; font-size: 14px; line-height: 20px; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.queue-actions { display: flex; gap: 2px; color: var(--fog); }
+.queue-actions > button { width: 24px; height: 24px; display: grid; place-items: center; }
+/* A message still on its way is quiet; one that did not reach the core is red. */
+.queue-item.outgoing .queue-text { color: var(--fog); }
+.queue-item.outgoing.failed .queue-text { color: var(--red); }
+.outgoing-failed { flex: none; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--red); }
+.outgoing-retry { height: 24px; padding: 0 6px; font-size: 12px; font-weight: 500; color: var(--ink); }
 .queue-edit { display: flex; align-items: center; gap: 6px; }
 .queue-edit textarea { flex: 1; padding: 5px 8px; border: 0; border-radius: var(--radius-s); background: var(--sheet); color: var(--ink); font: 14px/20px var(--text); resize: none; outline: none; }
 .queue-cancel { font-size: 12px; color: var(--fog); }
@@ -554,19 +566,23 @@
 .make-task { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); white-space: nowrap; }
 .usage-strip { min-height: 18px; margin-bottom: 8px; padding: 0 6px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .usage-strip > * { white-space: nowrap; }
-.usage-strip-time { display: inline-flex; align-items: center; gap: 6px; }
+.usage-strip-figures { font-family: var(--mono); }
 .error-banner { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--red); }
 .error-banner > span { flex: 1; }
 .error-settings { font-size: 12px; font-weight: 500; color: var(--ink); }
 .error-close { all: unset; display: inline-flex; padding-top: 2px; }
-.stop-row { min-height: 36px; display: flex; align-items: center; gap: 14px; }
-.stop-line { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+/* Product decision: a waiting or stopped Lead is one 12pt line 8pt above the
+   message box: a mark, its short name, then a quiet sentence. */
+.stop-row { min-height: 28px; margin-bottom: 4px; padding: 0 4px; display: flex; align-items: center; gap: 12px; }
+.stop-line { display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; color: var(--fog); }
+.stop-line > b { font-weight: 500; color: var(--ink); white-space: nowrap; }
+.stop-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stop-retry { display: flex; flex-direction: column; gap: 2px; }
 /* A stop with words to read is a Mark Line that takes the row's width. */
 .stop-line:has(> .mark-line) { flex: 1; }
 .stop-line:has(> .mark-line) + .spacer { display: none; }
-.stop-action { font-size: 14px; font-weight: 500; }
-.stop-countdown { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.stop-action { font-size: 12px; font-weight: 500; }
+.stop-countdown { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .retry-note { display: inline-flex; align-items: center; gap: 12px; min-width: 0; font-size: 12px; color: var(--quiet); }
 .retry-mark { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
 .retry-commit { font: inherit; font-family: var(--mono); }
