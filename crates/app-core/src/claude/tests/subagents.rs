@@ -616,6 +616,29 @@ fn terminal_parent_stops_and_drains_its_background_child() {
 }
 
 #[test]
+fn a_background_childs_approval_after_its_parent_ended_is_denied() {
+    let mut p = Project::new();
+    p.mode("native-child-background-late-ask");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate in background")
+        .unwrap();
+    for _ in 0..2 {
+        let approval = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+            .unwrap();
+    }
+    super::completed(&mut s, &mut p.store);
+    // Nobody can answer the child after its parent ended, so it is denied
+    // and the completed turn stays completed.
+    settle(&mut s, &mut p.store);
+    let reply: Value =
+        serde_json::from_slice(&fs::read(p.root.path().join("child-late-reply")).unwrap()).unwrap();
+    assert_eq!(reply["response"]["response"]["behavior"], "deny");
+    assert!(!p.task.workspace.join("late.txt").exists());
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
 fn a_resumed_child_can_reuse_a_retired_task_id() {
     let mut p = Project::new();
     p.mode("native-child");
