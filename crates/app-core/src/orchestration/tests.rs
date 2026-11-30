@@ -1250,6 +1250,23 @@ fn stopping_at_a_limit_question_discards_the_queued_work_calls() -> Result<()> {
 }
 
 #[test]
+fn a_limit_wait_left_by_a_crash_goes_back_to_the_user_at_launch() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let limit = crate::policy::QuotaLimitReached {
+        can_continue: false,
+        window: "fixture".into(),
+        resets_ms: store::now()? + 60_000,
+    };
+    f.store.ask_limit(&mut f.flow, &[], &limit)?;
+    assert!(crate::limits::read(&f.store.db, task)?.unwrap().waiting);
+    // No worker survives a crash; launch finds only the saved wait.
+    f.store.release_limit_waits()?;
+    assert!(!crate::limits::read(&f.store.db, task)?.unwrap().waiting);
+    Ok(())
+}
+
+#[test]
 fn a_team_approval_during_a_running_turn_says_to_wait_for_it() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let task = f.flow.task_id;

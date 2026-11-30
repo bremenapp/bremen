@@ -437,6 +437,22 @@ impl Store {
         })
     }
 
+    /// A limit wait belongs to the app session that started it. At launch,
+    /// hand any wait a crash left behind back to the user, as a quit does.
+    pub(crate) fn release_limit_waits(&mut self) -> Result<()> {
+        let waiting = self
+            .db
+            .prepare("SELECT task_id FROM task_limits WHERE json_extract(data,'$.waiting')=1")?
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for task in waiting {
+            if let Err(error) = self.cancel_task_on_shutdown(task) {
+                crate::diagnostic!("limits", "task {task} still waits for its limit: {error:#}");
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn limit_status(
         &mut self,
         flow: &mut crate::orchestration::Workflow,
