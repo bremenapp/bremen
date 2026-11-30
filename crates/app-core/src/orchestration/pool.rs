@@ -95,6 +95,10 @@ const FINISHED: &str = "Task finished. Give the user your final response.";
 /// text names nothing the Lead could explain to the user.
 const FINISH_WHILE_WORKING: &str =
     "Noted. Tell the user briefly what is under way; you continue once that work is done.";
+/// A finish before the Lead has read a role's report or failed start: it
+/// reads them in its next turn.
+const FINISH_BEFORE_REPORTS: &str =
+    "Noted. Results you have not read yet arrive in your next input; continue with them there.";
 
 impl<'a, H: Host> Pool<'a, H> {
     pub(super) fn new(runner: Runner<'a, H>, catalog: &'a [ModelCapabilities]) -> Self {
@@ -179,6 +183,12 @@ impl<'a, H: Host> Pool<'a, H> {
 
     fn busy(&self, flow: &Workflow) -> bool {
         !self.roles.is_empty() || !flow.queued.is_empty()
+    }
+
+    /// Whether the Lead has role work to wait for or read before the task
+    /// can close, including reports from roles that ended during its turn.
+    fn pending(&self, flow: &Workflow) -> bool {
+        self.busy(flow) || unread(flow)
     }
 
     /// One execution changes the files at a time.
@@ -609,7 +619,10 @@ impl<'a, H: Host> Pool<'a, H> {
         } else {
             flow.last_response = Some(result.text.clone());
             flow.feedback.clear();
-            if result.finished || store.is_standalone_chat(flow.task_id)? {
+            // A role that ends after the Lead's accepted finish still reports
+            // before the task closes.
+            let pending = self.pending(flow);
+            if (result.finished && !pending) || store.is_standalone_chat(flow.task_id)? {
                 self.status = Some(match store.finish_workflow(flow) {
                     Ok(()) => Status::Completed,
                     Err(error) => {
@@ -621,7 +634,7 @@ impl<'a, H: Host> Pool<'a, H> {
                         Status::paused(&error)
                     }
                 });
-            } else if self.busy(flow) || unread(flow) {
+            } else if pending {
                 // The Lead wakes with the reports once no role is running,
                 // including reports from roles that ended during its turn.
                 flow.awaiting_roles = true;
@@ -842,7 +855,13 @@ impl<'a, H: Host> Pool<'a, H> {
                 let later = if store.pending_messages(flow.task_id)? != 0 {
                     Some(FINISHED)
                 } else {
-                    self.busy(flow).then_some(FINISH_WHILE_WORKING)
+                    self.pending(flow).then(|| {
+                        if self.busy(flow) {
+                            FINISH_WHILE_WORKING
+                        } else {
+                            FINISH_BEFORE_REPORTS
+                        }
+                    })
                 };
                 if let Some(noted) = later {
                     live.finished = false;

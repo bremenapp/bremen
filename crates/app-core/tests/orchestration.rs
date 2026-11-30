@@ -1384,6 +1384,55 @@ fn roles_called_together_work_in_parallel_and_the_lead_wakes_once_with_both_repo
     Ok(())
 }
 
+/// A role that ends while the Lead's turn goes on has an unread report; the
+/// Lead's finish in that turn waits for it, and the next turn reads it.
+#[test]
+fn a_finish_after_a_role_ended_mid_turn_reads_its_report_first() -> Result<()> {
+    let which = Provider::Claude;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[
+                {"calls":[call(&p,"verification","read_only"),
+                    {"name":"__pause","seconds":2},
+                    {"name":"team_finish","arguments":{}}],
+                    "text":"Verification is under way"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final with the report","record_input":true}
+            ],
+            "verification":[{"text":"Verification findings"}]
+        }),
+    )?;
+    let mut host = Host::new();
+    let status = models.advance(&mut p, &mut host)?;
+    assert_eq!(status, flow::Status::Completed, "{:?}", host.activity);
+    let report = p.store.report(p.task.id)?;
+    let role = report
+        .attempts
+        .iter()
+        .find(|a| a.attempt.parent_attempt.is_some())
+        .context("role call")?;
+    let lead = report
+        .attempts
+        .iter()
+        .find(|a| a.attempt.parent_attempt.is_none())
+        .context("Lead turn")?;
+    assert!(
+        role.attempt.ended_ms < lead.attempt.ended_ms,
+        "the role ended during the Lead's turn"
+    );
+    let inputs = evidence(&p, which, "crew-inputs")?;
+    assert!(inputs.contains("Verification findings"), "{inputs}");
+    let flow = p.store.workflow(p.task.id)?.context("workflow")?;
+    assert_eq!(flow.last_response.as_deref(), Some("Final with the report"));
+    assert!(flow.calls.iter().all(|c| !c.undelivered));
+    Ok(())
+}
+
 /// One request at a time, as the app's sheet holds it: while one is shown,
 /// another execution's request is refused. The first execution that asks
 /// never gets an answer.
