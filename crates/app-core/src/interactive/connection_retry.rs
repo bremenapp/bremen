@@ -77,7 +77,9 @@ fn eligible(store: &Store, task_id: i64) -> Result<bool> {
     {
         return Ok(false);
     }
-    let uncertain:bool=store.db.query_row("SELECT json_extract(initial_delivery,'$.state') IS NULL OR EXISTS(SELECT 1 FROM user_messages WHERE task_id=?1 AND delivery='sending') FROM tasks WHERE id=?1",[task_id],|r|r.get(0))?;
+    // A cancelled message is never sent again, so its unknown delivery does
+    // not make a resumed session uncertain.
+    let uncertain:bool=store.db.query_row("SELECT json_extract(initial_delivery,'$.state') IS NULL OR EXISTS(SELECT 1 FROM user_messages WHERE task_id=?1 AND delivery='sending' AND status!='cancelled') FROM tasks WHERE id=?1",[task_id],|r|r.get(0))?;
     Ok(!uncertain)
 }
 
@@ -211,6 +213,12 @@ mod tests {
             [id],
         )?;
         assert!(!eligible(&view.store, id)?);
+        // Stop cancels the message whose start failed; it is not sent again.
+        view.store.db.execute(
+            "UPDATE user_messages SET status='cancelled' WHERE task_id=?1",
+            [id],
+        )?;
+        assert!(eligible(&view.store, id)?);
         view.store.db.execute(
             "UPDATE user_messages SET delivery='pending' WHERE task_id=?1",
             [id],
