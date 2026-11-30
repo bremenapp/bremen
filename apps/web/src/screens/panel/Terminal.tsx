@@ -12,7 +12,8 @@ import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
 import { TerminalLink } from "../../app/terminal";
 import type { TerminalState } from "../../native/types";
-import { Button, CopyButton } from "../../ui/common";
+import { Button, CopyButton, Glyph, IconAction } from "../../ui/common";
+import { toggleTerminal } from "../../app/pane";
 import { composingKey } from "../../ui/sendsOnReturn";
 import { finders, type FindAction } from "../thread/FindBar";
 
@@ -89,6 +90,7 @@ function theme(): ITheme {
 
 export function TerminalView({ view, below }: { view: TaskView; below: boolean }) {
   const task = view.id;
+  const branch = useStore(view.store, (s) => s.workspace?.branch ?? "");
   const session = useStore(view.store, (s) => s.control?.session ?? null);
   // The view reattaches under a new session when the window shows again; the
   // shell and its screen carry on.
@@ -214,6 +216,13 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
   const ended = state !== null && !state.running;
   return (
     <section class={`terminal-pane${below ? " below" : ""}`} aria-label="Terminal" ref={pane}>
+      <div class="terminal-head">
+        <Glyph kind="terminal" size={14} />
+        <span class="terminal-title">Terminal</span>
+        {branch ? <span class="terminal-branch">{branch}</span> : null}
+        <span class="terminal-private">Only you · the team never sees it</span>
+        <IconAction icon="xmark" title="Hide terminal, ⌃`" onClick={() => toggleTerminal(view.panel)} />
+      </div>
       {finding ? (
         <div class="find-bar" role="search">
           <input

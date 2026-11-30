@@ -230,8 +230,10 @@
    layout or paint. Its responsive rules are container queries, not the
    viewport's. Floating layers (tips, ghosts, popovers) live on the body. */
 .task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; contain: strict; }
-/* The pane the sidebar and shortcuts act on keeps its title in ink. */
+/* Product decision: the pane the sidebar and shortcuts act on keeps its title
+   in ink and a 2pt ink line along its top edge (E47). */
 .task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }
+.task-panes.split .task-pane.focused::before { content: ""; position: absolute; z-index: 3; top: 0; left: 0; right: 0; height: 2px; background: var(--ink); pointer-events: none; }
 /* A pane too narrow for its center and panel side by side lays the panel over
    its own conversation, never over the other pane or its message box. */
 @container (max-width: 760px) {
