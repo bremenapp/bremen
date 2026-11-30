@@ -12,11 +12,19 @@ int bremen_listeners(int pid, struct bremen_listener *out, int capacity) {
     int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
     if (size <= 0) return errno ? -errno : 0;
     size += 32 * (int)sizeof(struct proc_fdinfo);
-    struct proc_fdinfo *fds = malloc((size_t)size);
-    if (!fds) return -ENOMEM;
-    errno = 0;
-    int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size);
-    if (bytes <= 0 && errno) { int e = errno; free(fds); return -e; }
+    struct proc_fdinfo *fds = NULL;
+    int bytes = 0;
+    // A full buffer means the table grew past the slack, as it does while a
+    // server opens many files at startup; read again with twice the room.
+    for (int round = 0; round < 6; ++round, size *= 2) {
+        free(fds);
+        fds = malloc((size_t)size);
+        if (!fds) return -ENOMEM;
+        errno = 0;
+        bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size);
+        if (bytes <= 0 && errno) { int e = errno; free(fds); return -e; }
+        if (bytes < size) break;
+    }
     if (bytes == size) { free(fds); return -EAGAIN; }
     int count = 0;
     for (int i = 0; i < bytes / (int)sizeof(*fds); ++i) {
