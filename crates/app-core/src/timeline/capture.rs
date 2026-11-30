@@ -6,7 +6,7 @@ use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus}
 use crate::orchestration::{Activity, Status};
 use crate::providers::EventView;
 use rusqlite::OptionalExtension;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 /// Each open stream has at most one 8 KiB chunk pending, and at most
@@ -32,21 +32,33 @@ impl Default for Capture {
         }
     }
 }
+/// The task's role calls still running. Their blocks stay open across the
+/// Lead's turns.
+fn running_role_calls(db: &Connection, task_id: i64) -> Result<BTreeSet<i64>> {
+    db.prepare(&format!(
+        "SELECT id FROM attempts WHERE task_id=?1 AND {}",
+        store::RUNNING_ROLE_CALL
+    ))?
+    .query_map([task_id], |r| r.get(0))?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(Into::into)
+}
 fn interrupt_saved_content(db: &Connection, task_id: i64) -> Result<()> {
-    // After a restart there is no in-memory active map. Fold only the interrupted capture
-    // before opening the next capture, and persist the missing interruption ends.
+    // After a restart there is no in-memory active map. Fold the capture
+    // before opening the next one, and persist the missing interruption ends
+    // of every block but a running role call's.
+    let running = running_role_calls(db, task_id)?;
     let mut open = BTreeMap::new();
     let mut query =
         db.prepare("SELECT data FROM timeline_entries WHERE task_id=?1 AND seq>(SELECT capture_start_seq FROM timeline_heads WHERE task_id=?1) ORDER BY seq")?;
     for raw in query.query_map([task_id], |row| row.get::<_, String>(0))? {
         let e: TimelineEntry = store::decode(raw?)?;
         let Some(stream) = &e.stream else { continue };
-        let key = serde_json::to_string(&(
-            e.source.as_ref().map(|s| s.attempt_id),
-            &stream.turn_id,
-            &stream.item_id,
-            e.kind,
-        ))?;
+        let owner = e.source.as_ref().map(|s| s.attempt_id);
+        if owner.is_some_and(|id| running.contains(&id)) {
+            continue;
+        }
+        let key = serde_json::to_string(&(owner, &stream.turn_id, &stream.item_id, e.kind))?;
         if stream.status == ContentStatus::Streaming {
             open.insert(key, e);
         } else {
@@ -70,7 +82,7 @@ fn interrupt_saved_content(db: &Connection, task_id: i64) -> Result<()> {
 }
 impl Store {
     pub(crate) fn begin_timeline_turn(&mut self, task_id: i64) -> Result<()> {
-        self.finish_content(task_id, ContentStatus::Interrupted)?;
+        self.finish_content(task_id, None, ContentStatus::Interrupted)?;
         self.flush_timeline()?;
         // Reserve the writer before reading the capture head. Independent
         // conversations may commit between a deferred read and its write.
@@ -82,8 +94,8 @@ impl Store {
             [task_id],
             |r| r.get(0),
         )?;
+        interrupt_saved_content(&tx, task_id)?;
         if open {
-            interrupt_saved_content(&tx, task_id)?;
             super::append(
                 &tx,
                 task_id,
@@ -94,7 +106,9 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE timeline_heads SET capture_open=1,capture_start_seq=seq WHERE task_id=?1",
+            // A role call still running keeps its blocks open from before
+            // this turn, so the next fold starts where they may have begun.
+            &format!("UPDATE timeline_heads SET capture_open=1,capture_start_seq=CASE WHEN EXISTS(SELECT 1 FROM attempts WHERE task_id=?1 AND {}) THEN capture_start_seq ELSE seq END WHERE task_id=?1", store::RUNNING_ROLE_CALL),
             [task_id],
         )?;
         tx.commit()?;
@@ -102,7 +116,7 @@ impl Store {
         Ok(())
     }
     pub(crate) fn end_timeline_turn(&mut self, task_id: i64) -> Result<()> {
-        self.finish_content(task_id, ContentStatus::Interrupted)?;
+        self.finish_content(task_id, None, ContentStatus::Interrupted)?;
         self.flush_timeline()?;
         self.db.execute(
             "UPDATE timeline_heads SET capture_open=0 WHERE task_id=?1",
@@ -296,13 +310,41 @@ impl Store {
         }
         Ok(())
     }
-    fn finish_content(&mut self, task_id: i64, status: ContentStatus) -> Result<()> {
+    /// Ends the open blocks of one attempt, or with `None` every open block of
+    /// the task except those of role calls still running: a role call keeps
+    /// streaming across the Lead's turns.
+    fn finish_content(
+        &mut self,
+        task_id: i64,
+        attempt: Option<i64>,
+        status: ContentStatus,
+    ) -> Result<()> {
         self.flush_timeline()?;
+        if !self
+            .capture
+            .active
+            .values()
+            .any(|(task, _)| *task == task_id)
+        {
+            return Ok(());
+        }
+        let running = if attempt.is_some() {
+            BTreeSet::new()
+        } else {
+            running_role_calls(&self.db, task_id)?
+        };
         let keys: Vec<_> = self
             .capture
             .active
             .iter()
-            .filter(|(_, (task, _))| *task == task_id)
+            .filter(|(_, (task, entry))| {
+                let owner = entry.source.as_ref().map(|s| s.attempt_id);
+                *task == task_id
+                    && attempt.map_or_else(
+                        || owner.is_none_or(|id| !running.contains(&id)),
+                        |attempt| owner == Some(attempt),
+                    )
+            })
             .map(|(key, _)| key.clone())
             .collect();
         if keys.is_empty() {
@@ -462,7 +504,7 @@ impl Store {
                     } else {
                         ContentStatus::Interrupted
                     };
-                    self.finish_content(a.task_id, status)?;
+                    self.finish_content(a.task_id, Some(a.id), status)?;
                 }
                 EventView::FinalAnswer {
                     turn_id,
