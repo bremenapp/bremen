@@ -118,7 +118,7 @@ fn build(
 ) -> Result<WebviewWindow> {
     let opener = app.clone();
     let opened = label.to_owned();
-    let started = Mutex::new(HashMap::new());
+    let started = Mutex::new(browser::Downloads::default());
     let name = project
         .file_name()
         .map_or_else(|| "Browser".into(), |n| n.to_string_lossy().into_owned());
@@ -154,30 +154,31 @@ fn build(
     })
     // Downloads land in Bremen's folder for this project, never in a worktree
     // or the user's folders. WebKit reports where a download went only when it
-    // starts, so its destination is kept by URL until it finishes.
+    // starts, so its destination is kept by URL, in request order, until it
+    // finishes.
     .on_download(move |webview, event| match event {
         DownloadEvent::Requested { url, destination } => {
-            let ready = std::fs::create_dir_all(&downloads).is_ok();
-            if ready {
+            let mut started = started
+                .lock()
+                .expect("Download destinations must not be poisoned");
+            if std::fs::create_dir_all(&downloads).is_ok() {
                 let suggested = destination
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                *destination = browser::download_path(&downloads, &suggested);
+                *destination = started.start(url.to_string(), &downloads, &suggested);
+                true
             } else {
                 chrome::download_failed(webview.label(), Some(destination));
+                started.keep(url.to_string(), destination.clone());
+                false
             }
-            started
-                .lock()
-                .expect("Download destinations must not be poisoned")
-                .insert(url, destination.clone());
-            ready
         }
         DownloadEvent::Finished { url, path, success } => {
             let saved = started
                 .lock()
                 .expect("Download destinations must not be poisoned")
-                .remove(&url);
+                .finish(url.as_str());
             let path = path.or(saved);
             match (success, path) {
                 (true, Some(path)) => chrome::downloaded(webview.label(), &path),

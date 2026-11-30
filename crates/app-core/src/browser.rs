@@ -155,10 +155,39 @@ pub fn profile(project: &Path) -> [u8; 16] {
     id
 }
 
-/// Where a download lands: inside `folder` under the page's file name, never
-/// replacing a file that is there. The name cannot lead out of the folder.
-#[must_use]
-pub fn download_path(folder: &Path, suggested: &str) -> PathBuf {
+/// One window's downloads under way, oldest first. `WebKit` names a
+/// download only by its address, when it starts and when it ends, and one
+/// address can download twice before either ends; they are taken to end in
+/// the order they started.
+#[derive(Default)]
+pub struct Downloads(Vec<(String, PathBuf)>);
+
+impl Downloads {
+    /// Where a download lands: inside `folder` under the page's file name,
+    /// never replacing a file that is there or that a download under way
+    /// writes. The name cannot lead out of the folder.
+    pub fn start(&mut self, url: String, folder: &Path, suggested: &str) -> PathBuf {
+        let path = download_path(folder, suggested, |path| {
+            path.exists() || self.0.iter().any(|(_, taken)| taken == path)
+        });
+        self.keep(url, path.clone());
+        path
+    }
+
+    /// Keeps the destination of a download Bremen refused, whose failure
+    /// still ends it.
+    pub fn keep(&mut self, url: String, path: PathBuf) {
+        self.0.push((url, path));
+    }
+
+    /// Where the address's oldest download under way went.
+    pub fn finish(&mut self, url: &str) -> Option<PathBuf> {
+        let index = self.0.iter().position(|(started, _)| started == url)?;
+        Some(self.0.remove(index).1)
+    }
+}
+
+fn download_path(folder: &Path, suggested: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let name: String = suggested
         .rsplit(['/', '\\'])
         .next()
@@ -177,7 +206,7 @@ pub fn download_path(folder: &Path, suggested: &str) -> PathBuf {
             1 => folder.join(name),
             n => folder.join(format!("{stem} {n}{extension}")),
         })
-        .find(|path| !path.exists())
+        .find(|path| !taken(path))
         .expect("an unused name exists")
 }
 
@@ -383,7 +412,7 @@ mod tests {
     #[test]
     fn downloads_stay_in_their_folder_and_keep_earlier_files() {
         let folder = tempfile::tempdir().unwrap();
-        let path = |name: &str| download_path(folder.path(), name);
+        let path = |name: &str| download_path(folder.path(), name, Path::exists);
         assert_eq!(path("report.pdf"), folder.path().join("report.pdf"));
         for escape in ["../../etc/passwd", "/etc/passwd", "a/../../b", "..\\..\\c"] {
             assert_eq!(path(escape).parent(), Some(folder.path()), "{escape}");
@@ -392,6 +421,20 @@ mod tests {
         assert_eq!(path(".hidden"), folder.path().join("hidden"));
         std::fs::write(folder.path().join("report.pdf"), "").unwrap();
         assert_eq!(path("report.pdf"), folder.path().join("report 2.pdf"));
+    }
+
+    #[test]
+    fn two_downloads_of_one_address_keep_their_own_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut downloads = Downloads::default();
+        let url = "https://example.test/report.pdf";
+        let first = downloads.start(url.into(), folder.path(), "report.pdf");
+        let second = downloads.start(url.into(), folder.path(), "report.pdf");
+        assert_eq!(first, folder.path().join("report.pdf"));
+        assert_eq!(second, folder.path().join("report 2.pdf"));
+        assert_eq!(downloads.finish(url), Some(first));
+        assert_eq!(downloads.finish(url), Some(second));
+        assert_eq!(downloads.finish(url), None);
     }
 
     #[test]
