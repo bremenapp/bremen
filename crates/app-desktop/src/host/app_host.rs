@@ -510,6 +510,9 @@ impl Drop for AppHost {
     }
 }
 
+/// Product decision: Home offers the 20 folders tasks started in most recently.
+const RECENT_PROJECTS: usize = 20;
+
 impl AppHost {
     /// Claims the app data in `directory` for this process until the file
     /// closes. The lock protects the native host, while core supervisor claims
@@ -943,7 +946,7 @@ impl AppHost {
             Some(index) => next.projects[index] = to.clone(),
             None => {
                 next.projects.insert(0, to.clone());
-                next.projects.truncate(20);
+                next.projects.truncate(RECENT_PROJECTS);
             }
         }
         if let Some(preferences) = next.project_preferences.get(project).cloned() {
@@ -1502,12 +1505,7 @@ impl AppHost {
                 !self.internal_workspace(&project),
                 "Choose No folder instead of a folder inside Bremen's data"
             );
-            let mut next = self.settings.clone();
-            next.projects.retain(|p| p != &project);
-            next.projects.insert(0, project.clone());
-            next.projects.truncate(20);
-            self.save_settings(&next)?;
-            self.replace_settings(next)?;
+            self.remember_project(&project)?;
             Some(project)
         } else {
             None
@@ -1523,6 +1521,19 @@ impl AppHost {
         Ok(
             json!({"operation_id": creation.id, "state": "preparing", "progress": creation.control.snapshot()}),
         )
+    }
+
+    /// The folder a task was just started in leads the recent projects.
+    fn remember_project(&mut self, project: &Path) -> Result<()> {
+        if self.settings.projects.first().map(PathBuf::as_path) == Some(project) {
+            return Ok(());
+        }
+        let mut next = self.settings.clone();
+        next.projects.retain(|p| p != project);
+        next.projects.insert(0, project.to_path_buf());
+        next.projects.truncate(RECENT_PROJECTS);
+        self.save_settings(&next)?;
+        self.replace_settings(next)
     }
 
     pub(super) fn activate_created(
@@ -1966,6 +1977,7 @@ impl AppHost {
                     .store
                     .git_task_start(&project, &base, &control)?
                     .context("Choose a Git repository folder")?;
+                self.remember_project(&project)?;
                 self.runtime.close_task(task_id)?;
                 self.close_view(task_id);
                 let task = self

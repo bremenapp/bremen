@@ -75,6 +75,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
         base: "main".into(),
     })?;
     assert_eq!(promoted["task_id"], id);
+    assert_eq!(host.settings.projects[0], p.workspace.canonicalize()?);
     assert!(!host.store.task_settings(id)?.inherit_cli_extensions);
     approve_fixture_file(&mut host)?;
     assert!(!host.store.is_standalone_chat(id)?);
