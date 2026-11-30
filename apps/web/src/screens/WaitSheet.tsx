@@ -5,7 +5,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { answersInCard } from "../app/model";
-import { basename } from "../app/format";
+import { basename, stamp } from "../app/format";
 import { effortLevel, level } from "../app/effort";
 import { EASE, stillMotion } from "../app/flight";
 import {
@@ -17,9 +17,9 @@ import { DraftPreview } from "../ui/FilePreview";
 import { sameJSON, useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
-import { Chooser, chooserOpen } from "../ui/Chooser";
-import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
-import { Button, Copyable, Icon, IconAction, SendButton } from "../ui/common";
+import { Chooser, chooserOpen, type ChoiceSection } from "../ui/Chooser";
+import { EffortControl, ModelChooser, effortLevelsFor } from "../ui/RoleSettings";
+import { Button, Copyable, Icon, IconAction } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -53,19 +53,36 @@ export function WaitSheet({ task }: { task: TaskView }) {
     });
   }, [key]);
   const queued = s.control?.queued_requests ?? 0;
+  const verb = askVerb(s.control);
+  const resets = s.control?.limit_question?.resets_ms;
   return (
     <div class="wait-sheet" ref={sheet}>
       <button type="button" class="wait-head" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}
-        aria-label={`${who.name}'s request${queued > 0 ? `, ${queued} more waiting` : ""}`}>
-        <RoleTile symbol={who.symbol} size={22} />
-        <span class="wait-who">{who.name}</span>
-        {queued > 0 ? <span class="wait-more">+{queued}</span> : null}
+        aria-label={`${who.name} ${verb}${queued > 0 ? `, 1 of ${queued + 1}` : ""}`}>
+        <span class="card-dot" />
+        <RoleTile symbol={who.symbol} size={14} bare />
+        <span class="card-who"><b>{who.name}</b> {verb}</span>
         <span class="spacer" />
+        {resets != null ? <span class="card-meta"><Icon name="refresh" size={10} />resets {stamp(resets)}</span> : null}
+        {queued > 0 ? <span class="card-meta">1 of {queued + 1}</span> : null}
         <span class={`wait-chevron${collapsed ? " collapsed" : ""}`}><Icon name="chevronDown" size={9} /></span>
       </button>
       {collapsed ? null : <SheetContent key={key} task={task} asker={who.name} />}
     </div>
   );
+}
+
+// The head's verb after the asker's name, for what the sheet holds.
+function askVerb(control: TaskView["store"]["state"]["control"]): string {
+  const prompt = control?.pending ?? null;
+  if (prompt && (prompt.kind === "mcp_elicitation" || answersInCard(prompt.kind))) return "asks";
+  if (prompt && prompt.kind.includes("cleanup")) return "needs a check";
+  if (!prompt && control?.recovery && control.running !== true) return "needs a check";
+  if (prompt) return "needs approval";
+  if (control?.workspace_conflict != null) return "found changed files";
+  if (control?.limit_question) return "hit a usage limit";
+  if (control?.team_proposal) return "proposes this team";
+  return "asks";
 }
 
 function SheetContent({ task, asker }: { task: TaskView; asker: string }) {
@@ -172,9 +189,10 @@ function OwnAnswerRow({ index, prompt, value, set, secret, focus, submit }: {
   );
 }
 
-// Skip, if there is one, and Answer. ↩ answers when no field has the keyboard.
-function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answer }: {
-  skip?: () => void; skipTitle?: string; title?: string; enabled: boolean; answer: () => void;
+// Answer, the field for the user's own words if any, and Skip at the right.
+// ↩ answers when no field has the keyboard.
+function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answer, children }: {
+  skip?: () => void; skipTitle?: string; title?: string; enabled: boolean; answer: () => void; children?: ComponentChildren;
 }) {
   useFocusedKey((event) => {
     const target = event.target as HTMLElement | null;
@@ -185,21 +203,13 @@ function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answ
     answer();
   });
   return (
-    <div class="sheet-footer">
-      {skip ? <Button tactile="ghost" class="sheet-skip" onClick={skip}>{skipTitle}</Button> : null}
-      <span class="spacer" />
-      {/* Answering sends, so it is the message box's send arrow; other
-          final steps such as Open Link keep their words. */}
-      {title === "Answer" || title === "Send" ? (
-        <Button tactile="solid" class="send sheet-send" disabled={!enabled} tip={`${title}, ↩`} aria-label={title} onClick={answer}>
-          <SendButton on={enabled} />
-        </Button>
-      ) : (
-        <Button tactile="solid" class={`sheet-answer${enabled ? " on" : ""}`} disabled={!enabled} onClick={answer}>
-          <span>{title}</span>
-          <Icon name="return" size={10} />
-        </Button>
-      )}
+    <div class="card-actions">
+      <Button tactile="solid" class="card-primary" disabled={!enabled} tip={`${title}, ↩`} onClick={answer}>
+        <span>{title}</span>
+        <Icon name="return" size={10} />
+      </Button>
+      {children}
+      {skip ? <Button tactile="ghost" class="card-tertiary" onClick={skip}>{skipTitle}</Button> : null}
     </div>
   );
 }
@@ -227,9 +237,10 @@ function QuestionChoices({ task, question, options }: { task: TaskView; question
         <ChoiceRow key={index} index={index + 1} title={option.label} note={option.description}
           recommended={option.recommended} selected={chosen === index} action={() => choose(index)} />
       ))}
-      <OwnAnswerRow index={options.length + 1} prompt="Type your own answer" value={typed}
-        set={(value) => change((d) => d.type(value))} submit={answer} />
-      <SheetFooter skip={() => task.answerText("Skip")} enabled={ready} answer={answer} />
+      <SheetFooter skip={() => task.answerText("Skip")} enabled={ready} answer={answer}>
+        <OwnAnswerRow index={null} prompt="Answer in your own words" value={typed}
+          set={(value) => change((d) => d.type(value))} submit={answer} />
+      </SheetFooter>
     </div>
   );
 }
@@ -278,31 +289,30 @@ function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: Appr
         <OwnAnswerRow index={null} focus prompt={`Tell ${asker} what to do instead`} value={typed}
           set={(value) => change((d) => d.type(value))} submit={() => { if (note) send(null, note); }} />
       ) : null}
-      <div class="approval-actions">
-        {decline && !writing ? (
-          <IconAction icon="pencil" title={`Tell ${asker} what to do instead`} onClick={() => setWriting(true)} />
-        ) : null}
-        <span class="spacer" />
-        {refuse.map((index) => (
-          <Button key={index} tactile="ghost" class="approval-refuse" disabled={!canAct}
-            tip={note && choices[index] === decline ? `${titles[index]} with your note` : `${titles[index]}, ${index + 1}`}
-            onClick={() => pick(index)}>
-            {titles[index]}
-          </Button>
-        ))}
+      {/* Product decision: the first allowing choice is the solid main step,
+          the platform's other allowing choices sit beside it outlined, and the
+          refusing choices are quiet at the right. */}
+      <div class="card-actions">
         {main !== undefined ? (
-          <span class="approval-allow">
-            <Button tactile="solid" class="approval-main" disabled={!canAct} tip={`${titles[main]}, ${main + 1}`}
-              onClick={() => pick(main)}>{titles[main]}</Button>
-            {more.length ? (
-              <Chooser tactile="solid" label="More ways to allow" disabled={!canAct} sections={() => [{
-                choices: more.map((index) => ({ id: String(index), title: titles[index]!, pick: () => pick(index) })),
-              }]}>
-                <Icon name="chevronDown" size={9} />
-              </Chooser>
-            ) : null}
-          </span>
+          <Button tactile="solid" class="card-primary approval-main" disabled={!canAct} tip={`${titles[main]}, ${main + 1}`}
+            onClick={() => pick(main)}>{titles[main]}</Button>
         ) : null}
+        {more.map((index) => (
+          <Button key={index} tactile="ghost" class="card-secondary" disabled={!canAct} tip={`${titles[index]}, ${index + 1}`}
+            onClick={() => pick(index)}>{titles[index]}</Button>
+        ))}
+        <span class="card-quiet">
+          {decline && !writing ? (
+            <IconAction icon="pencil" title={`Tell ${asker} what to do instead`} onClick={() => setWriting(true)} />
+          ) : null}
+          {refuse.map((index) => (
+            <Button key={index} tactile="ghost" class="card-tertiary" disabled={!canAct}
+              tip={note && choices[index] === decline ? `${titles[index]} with your note` : `${titles[index]}, ${index + 1}`}
+              onClick={() => pick(index)}>
+              {titles[index]}
+            </Button>
+          ))}
+        </span>
       </div>
     </div>
   );
@@ -550,10 +560,10 @@ function UserInputCard({ task, claude, detail, respond, enabled }: {
 
 // ---- Team proposals ----
 // Auto's Lead proposes the whole team; once a team is set, any Lead may propose
-// roles it lacks, which join this task alone. Each role shows the Lead's reason,
-// model and effort. Edit team changes models and efforts, removes and adds
-// roles; Approve fixes them. Typing what to change and sending it rejects the
-// proposal. Nothing is approved by Return alone.
+// roles it lacks, which join this task alone. Each role shows the Lead's reason
+// and its model and effort chips, which change for this task only; the ⋯ menu
+// adds and removes roles, and the main button approves them. Typing what to
+// change and sending it rejects the proposal. Nothing is approved by Return alone.
 const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 
 // The rows start from the proposal; edits live in the sheet's draft until it is answered.
@@ -565,9 +575,8 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   useEffect(() => { if (app.crews === null) model.loadCrews(); }, []);
   const [draft, change] = useSheetDraft(task);
   const rows = draft.team ?? proposalRows(proposal);
-  const { editing, typed } = draft;
+  const { typed } = draft;
   const setRows = (update: (current: TeamRow[]) => TeamRow[]) => change((d) => { d.team = update(rows); });
-  const setEditing = (on: boolean) => change((d) => { d.editing = on; });
   const setTyped = (value: string) => change((d) => { d.typed = value; });
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => dealFromLead(task, list.current), []);
@@ -594,61 +603,52 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   const onTeam = new Set(members?.map((member) => member.name));
   const library = model.roleList(app).filter((role) => role.definition.name !== "Lead"
     && !taken.has(role.reference.id) && !onTeam.has(role.definition.name));
+  // Product decision: the ⋯ menu at the right adds a role from the library or
+  // removes one; a team keeps at least one role.
+  const edits = (): ChoiceSection[] => [
+    { choices: library.map((role) => ({
+      id: `add${role.reference.id}`, title: `Add ${role.definition.name}`,
+      pick: () => setRows((current) => [...current, {
+        key: `r${role.reference.id}`, role: role.reference, name: role.definition.name,
+        symbol: role.definition.symbol, reason: "",
+        model: role.definition.model ?? null, effort: role.definition.effort ?? null,
+      }]),
+    })) },
+    { choices: rows.length > 1 ? rows.map((row) => ({
+      id: `remove${row.key}`, title: `Remove ${row.name}`,
+      pick: () => setRows((current) => current.filter((r) => r.key !== row.key)),
+    })) : [] },
+  ];
   return (
     <div class="sheet-body team-proposal">
       <SheetTitle>{question}</SheetTitle>
       <div ref={list} class="proposal-rows">
         {shown.map(({ row, levels }) => (
-          <div key={row.key} class={`proposal-row${editing ? " editing" : ""}`}>
+          <div key={row.key} class="proposal-row">
             <ProposalTile symbol={row.symbol} fresh={isNew(row)} />
-            <span class="proposal-words">
-              <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
-              {row.reason ? <span class="proposal-reason" title={row.reason}>{row.reason}</span> : null}
-            </span>
+            <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
+            <span class="proposal-reason" {...tipped(row.reason || undefined)}>{row.reason}</span>
             <span class="proposal-side">
-              {editing ? (
-                <ModelChooser capabilities={capabilities} model={row.model} effort={row.effort} label={`Model for ${row.name}`}
-                  choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })}
-                  problem={model.accountProblemTitle} />
-              ) : <ModelName model={row.model} />}
+              <ModelChooser capabilities={capabilities} model={row.model} effort={row.effort} label={`Model for ${row.name}`}
+                choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })}
+                problem={model.accountProblemTitle} />
               {levels.length > 1 ? (
                 <EffortControl compact label={`Effort for ${row.name}`} levels={levels} model={row.model} value={effortLevel(row.effort)}
-                  choose={editing ? (value) => changeRow(row.key, { effort: level(value) }) : undefined} />
-              ) : <span class="proposal-effort-space" />}
-              {editing ? (
-                <Button tactile="ghost" class="proposal-remove" disabled={rows.length === 1}
-                  onClick={() => setRows((current) => current.filter((r) => r.key !== row.key))}>Remove</Button>
+                  choose={(value) => changeRow(row.key, { effort: level(value) })} />
               ) : null}
             </span>
           </div>
         ))}
-        {editing && library.length > 0 ? (
-          <Chooser width={260} filterPrompt="Filter roles" tactile="row" label="Add role"
-            sections={() => [{
-              choices: library.map((role) => ({
-                id: String(role.reference.id), title: role.definition.name,
-                pick: () => setRows((current) => [...current, {
-                  key: `r${role.reference.id}`, role: role.reference, name: role.definition.name,
-                  symbol: role.definition.symbol, reason: "",
-                  model: role.definition.model ?? null, effort: role.definition.effort ?? null,
-                }]),
-              })),
-            }]}>
-            <span class="proposal-add"><span class="proposal-plus"><Icon name="plus" size={10} /></span>Add role</span>
-          </Chooser>
-        ) : null}
       </div>
-      {editing ? null : (
+      <div class="card-actions">
+        {/* The core titles a proposal for a team already working "Add to this team". */}
+        <Button tactile="solid" class="card-primary" disabled={!approvable} onClick={approve}>
+          {question === "Add to this team" ? "Add to team" : "Start with this team"}
+        </Button>
         <OwnAnswerRow index={null} prompt="Tell Lead what to change" value={typed} set={setTyped} submit={reject} />
-      )}
-      <div class="sheet-footer">
-        {editing ? (
-          <Button tactile="ghost" class="sheet-skip" onClick={() => change((d) => { d.team = null; d.editing = false; })}>Cancel edits</Button>
-        ) : (
-          <Button tactile="ghost" class="sheet-skip" disabled={!canAct} onClick={() => setEditing(true)}>Edit team</Button>
-        )}
-        <span class="spacer" />
-        <Button tactile="solid" class={`sheet-answer${approvable ? " on" : ""}`} disabled={!approvable} onClick={approve}>Approve</Button>
+        <Chooser width={220} tactile="ghost" label="Add or remove roles" disabled={!canAct} sections={edits}>
+          <span class="card-more"><Icon name="ellipsis" size={12} /></span>
+        </Chooser>
       </div>
     </div>
   );
@@ -702,7 +702,7 @@ function dealFromLead(task: TaskView, rows: HTMLElement | null): void {
       { opacity: 1, offset: 0.25 },
       { transform: "none", opacity: 1 },
     ], { duration: DEAL_MS, delay, easing: EASE, fill: "backwards" });
-    row.querySelectorAll<HTMLElement>(".proposal-words, .proposal-side").forEach((words) => words.animate(
+    row.querySelectorAll<HTMLElement>(".proposal-name, .proposal-reason, .proposal-side").forEach((words) => words.animate(
       [{ opacity: 0, transform: "translateX(-6px)" }, { opacity: 1, transform: "none" }],
       { duration: 260, delay: follow, easing: EASE, fill: "backwards" }));
     if (index > 0) {

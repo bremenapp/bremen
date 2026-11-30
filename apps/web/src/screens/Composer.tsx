@@ -11,7 +11,7 @@ import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections } from "../ui/Chooser";
-import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, TurnDot } from "../ui/common";
+import { Button, Copyable, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, TurnDot, providerLetter } from "../ui/common";
 import { MarkLine } from "../ui/MarkLine";
 import { focusMessageBox } from "../ui/dropTarget";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
@@ -458,14 +458,14 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const provider = limit?.model.provider ?? view.chatModel()?.provider ?? null;
   const providerName = provider ? providers.name(provider) : "Lead";
   const span = limit ? limitWindow(s.home?.usage ?? [], limit) : null;
+  const go = () => {
+    view.action({ kind: control?.can_resume ? "resume" : "run" });
+    // The row goes once the run starts, so the keyboard moves to the message box.
+    const pane = model.store.state.panes.findIndex((shown) => shown.id === id);
+    if (pane >= 0) focusMessageBox(pane);
+  };
   const resume = (title: "Resume" | "Try again") => (
-    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct}
-      onClick={() => {
-        view.action({ kind: control?.can_resume ? "resume" : "run" });
-        // The row goes once the run starts, so the keyboard moves to the message box.
-        const pane = model.store.state.panes.findIndex((shown) => shown.id === id);
-        if (pane >= 0) focusMessageBox(pane);
-      }} />
+    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct} onClick={go} />
   );
   if (s.creation && creationActive(s.creation) && s.retryingTask === id) {
     return (
@@ -476,9 +476,9 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (s.workspaceRetry && s.workspaceRetry.task === id) {
     const retry = s.workspaceRetry.info;
     return (
-      <StopRow
-        line={<><ProblemMark /><span class="stop-retry"><b>Couldn't create a worktree</b><RetryNote retry={retry} /></span></>}
-        action={<IconAction icon="refresh" title="Try again" disabled={s.busy} onClick={() => model.retryWorkspace()} />} />
+      <StopCard failure head={<b>Couldn't create a worktree</b>} meta={<RetryNote retry={retry} />}>
+        <Button tactile="solid" class="card-primary" disabled={s.busy} onClick={() => model.retryWorkspace()}>Try again</Button>
+      </StopCard>
     );
   }
   const stall = transportStop(control?.lead_stop_reason, providerName);
@@ -507,25 +507,26 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.running || waits) return null;
   if (control?.lead_stop_reason === "signed_out") {
     const info = provider ? providers.info(provider) : undefined;
-    // Bremen never signs in for the user: the row names the command to copy, then reconnects.
+    // Bremen never signs in for the user: the card names the command to run,
+    // and "I've signed in" checks the account again.
     return (
-      <StopRow
-        line={<MarkLine title={`${info?.cli_name ?? providerName} signed out`} text="">
-          {info ? <CopyButton text={() => info.login_command} tip="Copy command" label={`Copy ${info.login_command}`}
-            class="command-copy"><code>{info.login_command}</code></CopyButton> : null}
-        </MarkLine>}
-        action={<Button tactile="ghost" class="stop-action" disabled={!info}
-          onClick={() => { if (info) model.beginConnection(info.provider, control.lead_account ?? undefined); }}>Reconnect</Button>} />
+      <StopCard head={<>{provider ? <span class="usage-tile">{providerLetter(provider)}</span> : null}
+        <span class="card-who"><b>{providerName}</b> needs you to sign in again</span></>}
+        text="Lead waits until you sign in; nothing is lost. Run this in Terminal, then come back."
+        block={info ? info.login_command : undefined}>
+        <Button tactile="solid" class="card-primary" disabled={!info}
+          onClick={() => { if (info) model.beginConnection(info.provider, control.lead_account ?? undefined); }}>I've signed in</Button>
+      </StopCard>
     );
   }
   if (stall) return <StopRow line={stallLine(false)} action={resume("Try again")} />;
   const stopped = leadStopLine(control?.lead_stop_reason, providerName, task?.status, control?.lead_stop_detail);
   if (stopped) {
-    const said = stopped.text;
     return (
-      <StopRow line={<MarkLine title={stopped.title} text={said}>
-        {said ? <CopyButton text={() => said} tip="Copy error" /> : null}
-      </MarkLine>} action={resume("Try again")} />
+      <StopCard failure head={<><RoleTile symbol="compass" size={14} bare /><span class="card-who"><b>{stopped.title}</b></span></>}
+        block={stopped.text || undefined}>
+        <Button tactile="solid" class="card-primary" disabled={!canAct} onClick={() => go()}>Retry</Button>
+      </StopCard>
     );
   }
   if (control?.can_resume || control?.can_run) {
@@ -559,6 +560,32 @@ export function leadStopLine(reason: LeadStopReason | null | undefined, provider
 // provider whose attempt retries it.
 export function requestRetryText(providerName: string): string {
   return `${providerName} request failed`;
+}
+// Product decision: a stop that needs the user (an error, a sign-in, a failed
+// worktree) is a decision card above the composer, which stays usable: red
+// with a triangle for a failure, amber with a dot otherwise. Its saved text is a
+// mono block to copy; its actions are the card's one row.
+function StopCard({ failure = false, head, meta, text, block, children }: {
+  failure?: boolean; head: preact.ComponentChildren; meta?: preact.ComponentChildren; text?: string; block?: string;
+  children: preact.ComponentChildren;
+}) {
+  return (
+    <div class={`decision-card${failure ? " failure" : ""}`} role="group">
+      <div class="card-head">
+        {failure ? <ProblemMark /> : <span class="card-dot" />}
+        {head}
+        <span class="spacer" />
+        {meta ? <span class="card-meta">{meta}</span> : null}
+      </div>
+      {text ? <div class="card-text">{text}</div> : null}
+      {block ? (
+        <Copyable text={block}>
+          <div class="sheet-block card-block selectable"><span class="clamp-6">{block}</span></div>
+        </Copyable>
+      ) : null}
+      <div class="card-actions">{children}</div>
+    </div>
+  );
 }
 function StopRow({ line, action }: { line: preact.ComponentChildren; action: preact.ComponentChildren }) {
   return (
