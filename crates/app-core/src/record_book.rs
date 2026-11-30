@@ -85,6 +85,10 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Start a call record. SQLite would reuse the ids of the newest calls once
+/// their task is purged, so a new call starts above the calls kept here too.
+pub(crate) const INSERT_ATTEMPT: &str = "INSERT INTO attempts(id,task_id,data) VALUES((SELECT max(coalesce((SELECT max(id) FROM attempts),0),coalesce((SELECT max(attempt_id) FROM record_book),0))+1),?1,'{}')";
+
 /// Copy a task's calls into the record book before its records are purged.
 pub(crate) fn keep(db: &Connection, task_id: i64) -> Result<()> {
     for call in live_calls(db, Some(task_id))? {
@@ -442,6 +446,7 @@ mod tests {
         call(&f, 1, &f.lead.0, "first", (1_000, Some(2_000)), "Succeeded");
         usage(&f, 1, Some(10), Some(2));
         let before = f.store.record_book().unwrap();
+        let workspace = f.store.task(f.task).unwrap().workspace;
         f.store.trash_task(f.task).unwrap();
         assert_eq!(
             f.store.record_book().unwrap(),
@@ -452,6 +457,13 @@ mod tests {
         f.store.purge_expired_tasks().unwrap();
         assert!(f.store.task(f.task).is_err());
         assert_eq!(f.store.record_book().unwrap(), before);
+        let next = f.store.create_task("next", &workspace).unwrap();
+        f.store.db.execute(INSERT_ATTEMPT, [next.id]).unwrap();
+        assert_eq!(
+            f.store.db.last_insert_rowid(),
+            2,
+            "A new call does not take the id of a kept one"
+        );
         let kept: String = f
             .store
             .db

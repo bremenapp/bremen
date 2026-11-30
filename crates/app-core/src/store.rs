@@ -1573,10 +1573,7 @@ impl Store {
         }
         // A large workspace scan may outlive a previously fresh quota observation.
         policy::authorize(policy, &assignment, observations, now()?)?;
-        tx.execute(
-            "INSERT INTO attempts(task_id,data) VALUES(?1,'{}')",
-            [task_id],
-        )?;
+        tx.execute(crate::record_book::INSERT_ATTEMPT, [task_id])?;
         let value = Attempt {
             question_for: question.as_ref().map(|q| q.call),
             question_id: question.map(|q| q.id),
