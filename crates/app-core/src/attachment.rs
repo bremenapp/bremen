@@ -204,28 +204,18 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        store::task(&tx, task)?;
-        for id in ids {
-            let mut attachment = read(&tx, id)?;
-            ensure!(
-                attachment.task_id.is_none() || attachment.task_id == Some(task),
-                "The attachment belongs to another task"
-            );
-            attachment.task_id = Some(task);
-            attachment.draft_id = None;
-            tx.execute(
-                "UPDATE attachments SET task_id=?2,draft_id=NULL,data=?3 WHERE id=?1",
-                params![id, task, store::encode(&attachment)?],
-            )?;
-        }
+        claim(&tx, task, ids)?;
         tx.commit()?;
         Ok(())
     }
     pub fn claim_initial_attachments(&mut self, task: i64, ids: &[String]) -> Result<()> {
-        self.claim_attachments(task, ids)?;
+        if ids.is_empty() {
+            return Ok(());
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        claim(&tx, task, ids)?;
         for id in ids {
             tx.execute(
                 "INSERT OR IGNORE INTO initial_attachments(task_id,attachment_id) VALUES(?1,?2)",
@@ -332,6 +322,25 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// Move draft attachments to `task`; one already on it stays.
+fn claim(tx: &Connection, task: i64, ids: &[String]) -> Result<()> {
+    store::task(tx, task)?;
+    for id in ids {
+        let mut attachment = read(tx, id)?;
+        ensure!(
+            attachment.task_id.is_none() || attachment.task_id == Some(task),
+            "The attachment belongs to another task"
+        );
+        attachment.task_id = Some(task);
+        attachment.draft_id = None;
+        tx.execute(
+            "UPDATE attachments SET task_id=?2,draft_id=NULL,data=?3 WHERE id=?1",
+            params![id, task, store::encode(&attachment)?],
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1599,19 +1599,24 @@ impl AppHost {
             .or(snapshot.task_id);
         let result = (|| -> Result<Value> {
             if creation.cancelled {
-                let task_id = outcome
-                    .as_ref()
-                    .ok()
-                    .map(|(t, _)| t.id)
-                    .or(snapshot.task_id);
-                if let Some(task_id) = task_id.filter(|_| !creation.retains_task) {
+                if let Some(task_id) = retained_task_id.filter(|_| !creation.retains_task) {
                     self.store.trash_task(task_id)?;
                 }
-                Ok(json!({"operation_id": id, "state": "cancelled", "retained_task_id": task_id}))
+                Ok(
+                    json!({"operation_id": id, "state": "cancelled", "retained_task_id": retained_task_id}),
+                )
             } else {
+                // A task kept after a failed checkout gets its attachments now:
+                // Try Again knows only the task, and its first turn reads them.
+                // The checkout's error, if any, is the one to report.
+                let claimed = retained_task_id
+                    .map(|task| {
+                        self.store
+                            .claim_initial_attachments(task, &creation.attachments)
+                    })
+                    .transpose();
                 let (task, start) = outcome?;
-                self.store
-                    .claim_initial_attachments(task.id, &creation.attachments)?;
+                claimed?;
                 Ok(
                     json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start, creation.project.as_deref())?}),
                 )

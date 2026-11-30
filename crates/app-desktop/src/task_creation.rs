@@ -1,7 +1,8 @@
 //! One short-lived worker prepares files; the host alone starts model execution.
 //! The worker creates a new task or retries an existing task's interrupted
-//! checkout. While it holds a task, the host does not run it. On success the
-//! host links the chosen attachments and starts the run; cancelling or quitting
+//! checkout. While it holds a task, the host does not run it. The host links
+//! the chosen attachments to any task it keeps, so Try Again after a failed
+//! checkout still has them, and on success starts the run; cancelling or quitting
 //! moves a new task to Trash but never the task being retried.
 use anyhow::{Context, Result};
 use app_core::{CrewSelection, GitCreationControl, GitStart, Store, Task, TaskSettings};
