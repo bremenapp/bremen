@@ -2946,6 +2946,48 @@ fn provider_resolution_retires_only_the_matching_form_receipt() -> Result<()> {
 }
 
 #[test]
+fn a_question_answered_after_stop_is_skipped_without_its_answers() -> Result<()> {
+    let mut p = Project::new("workflow");
+    fs::write(p.root.path().join("workflow.json"),json!({"text":"done","native_commands":[["/usr/bin/true"]],
+        "approval":{"method":"item/tool/requestUserInput","params":{"isBlocking":true,
+            "questions":[{"id":"placement","header":"Placement","question":"Where?","isOther":true,
+                "options":[{"label":"Top","description":"First screen"}]}]}}
+    }).to_string())?;
+    let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    s.start_turn(&mut p.store, "Ask where to place the video")?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.pending_approval().is_none() {
+        assert!(Instant::now() < deadline);
+        s.next_event(&mut p.store, Duration::from_millis(10))?;
+    }
+    let request = s.pending_approval().unwrap().clone();
+    // The user pressed Stop while typing; the answer arrives afterwards.
+    p.store.request_stop(p.attempt.id, Outcome::Cancelled)?;
+    let content = json!({"answers":{"placement":{"answers":["Below the schedule"]}}});
+    loop {
+        match s.answer_approval_content(
+            &mut p.store,
+            &request,
+            ApprovalDecision::Approve,
+            Some(&content),
+        ) {
+            Ok(()) => break,
+            Err(e) if e.is::<crate::providers::ApprovalPendingInput>() => {
+                assert!(Instant::now() < deadline);
+                s.next_event(&mut p.store, Duration::from_millis(10))?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    // Codex sees the stop; the question goes with the interrupted turn.
+    while !p.root.path().join("cancel-observed").exists() {
+        assert!(Instant::now() < deadline);
+        s.next_event(&mut p.store, Duration::from_millis(10))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn user_input_questions_use_native_receipts_and_question_ids() -> Result<()> {
     for accept in [true, false] {
         let mut p = Project::new("workflow");

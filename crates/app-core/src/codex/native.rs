@@ -683,10 +683,10 @@ impl CodexAttempt {
         // The platform's own option, unless the app sent another decision.
         let chosen = content.filter(|_| decision == requested);
         let result = if request.method == super::user_input::METHOD {
-            super::user_input::response(&request.params, decision, content)?
+            super::user_input::response(&request.params, decision, chosen)?
         } else if request.method == "mcpServer/elicitation/request" {
             json!({"action":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" },
-                "content":if decision == ApprovalDecision::Approve && request.params["mode"] != "url" { content.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
+                "content":if decision == ApprovalDecision::Approve && request.params["mode"] != "url" { chosen.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
         } else if let Some(content) = chosen {
             content.clone()
         } else if request.method == "item/permissions/requestApproval" {
