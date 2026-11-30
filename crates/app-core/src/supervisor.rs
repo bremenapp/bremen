@@ -109,9 +109,42 @@ impl Drop for ClaimFile {
         }
     }
 }
+fn try_lock(file: &File) -> bool {
+    // SAFETY: the File owns a live descriptor for this call. flock has no
+    // pointer arguments; std does not expose the required nonblocking advisory lock.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
 impl Claim {
+    fn directory(store: &Store) -> PathBuf {
+        store.path.with_extension("process-locks")
+    }
+
+    /// Remove the lock files of calls whose records were purged. A call needs
+    /// its record to take a claim, so no supervisor can open these files
+    /// again; a file someone still locks is left in place.
+    pub(crate) fn forget(store: &Store, attempt_ids: &[i64]) {
+        let dir = Self::directory(store);
+        for id in attempt_ids {
+            let path = dir.join(format!("{id}.lock"));
+            let Ok(file) = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&path)
+            else {
+                continue;
+            };
+            if !try_lock(&file) {
+                continue;
+            }
+            if let Err(error) = fs::remove_file(&path) {
+                crate::diagnostic!("trash", "process lock {id} stays: {error}");
+            }
+        }
+    }
+
     fn acquire(store: &Store, attempt_id: i64) -> Result<Self> {
-        let dir = store.path.with_extension("process-locks");
+        let dir = Self::directory(store);
         let task_id = store.attempt(attempt_id)?.task_id;
         let name = format!("{attempt_id}.lock");
         let workspace = store.task(task_id)?.workspace;
@@ -128,10 +161,9 @@ impl Claim {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(dir.join(name))?;
-        // Never unlink lock files: replacing the inode would allow two owners.
-        // SAFETY: the File owns a live descriptor for this call. flock has no
-        // pointer arguments; std does not expose the required nonblocking advisory lock.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        // Never unlink a live call's lock file: replacing the inode would
+        // allow two owners. Only a purge removes it, with the call's record.
+        if !try_lock(&file) {
             bail!("process is owned by another active supervisor");
         }
         Ok(Self {
