@@ -2,7 +2,7 @@
 //! thread; `WebKit` runs on the main thread, so each step hops there and the
 //! worker waits for the answer, checking Stop, Pause Roles and quitting.
 use super::{chrome, tab};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use app_desktop::browser::{Action, Driver, Image, Reply, Request};
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -93,7 +93,7 @@ impl Step<'_> {
             bail!(app_desktop::browser::STOPPED);
         }
         if self.tab.paused() {
-            bail!("The user paused roles in the browser. Don't retry; say what you were doing and wait for the user.");
+            bail!(tab::PAUSED_ERROR);
         }
         if self.closed.load(Ordering::SeqCst) {
             bail!("Bremen is quitting");
@@ -279,7 +279,10 @@ impl Driver for ShellDriver {
             bail!("Bremen is quitting");
         }
         let tab = match &request.action {
-            Action::Open { .. } => tab::open(&self.app, &request.project, &self.data)?,
+            Action::Open { .. } => {
+                ensure!(!tab::paused(&request.project), tab::PAUSED_ERROR);
+                tab::open(&self.app, &request.project, &self.data)?
+            }
             _ => tab::existing(&request.project)
                 .context("No browser page is open for this project; open one first")?,
         };
