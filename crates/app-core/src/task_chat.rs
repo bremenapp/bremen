@@ -9,6 +9,8 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, TransactionBehavior};
 use serde::Serialize;
 
+const LIMIT_FIRST: &str = "Answer the usage limit question first; it can switch the model";
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ChatSettings {
     pub task_id: i64,
@@ -77,6 +79,9 @@ impl Store {
             flow.revision == expected && flow.active.is_none(),
             "Finish or stop the chat turn before changing its model"
         );
+        // The question answers the request it stopped; a new model would
+        // leave no answer, not even stop, that matches it.
+        ensure!(crate::limits::read(&tx, id)?.is_none(), LIMIT_FIRST);
         let role = flow.source.role.clone();
         let change = TaskModelChange {
             function: None,
@@ -138,6 +143,7 @@ impl Store {
             flow.revision == expected && flow.active.is_none(),
             "Finish or stop the turn before handing the task to a team"
         );
+        ensure!(crate::limits::read(&tx, id)?.is_none(), LIMIT_FIRST);
         let reference = crate::crews::select(&tx, crew)?;
         crate::crews::attach(&tx, id, reference)?;
         let config = crate::crews::revision(&tx, reference)?;
