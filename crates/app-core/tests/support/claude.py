@@ -158,7 +158,7 @@ def native_result(allowed):
  send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
  if mode()=='crew-tools' and crew_pending:next_crew_call()
  else:complete()
-BACKGROUND_MODES=('native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool','native-child-background-late-ask')
+BACKGROUND_MODES=('native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool','native-child-background-late-ask','native-child-background-stop-race','native-child-background-done-race')
 late_write={'file_path':str(Path('late.txt').absolute()),'content':'not authorized'}
 def child_start():
  (state/'child-started').touch()
@@ -248,7 +248,8 @@ for line in sys.stdin:
    child_done(False)
    continue
   if m['response']['request_id'].startswith('child-request-'):
-   if mode() in BACKGROUND_MODES[2:]:complete()
+   if mode()=='native-child-background-done-race':complete();child_done(True)
+   elif mode() in BACKGROUND_MODES[2:]:complete()
    else:child_done(m['response'].get('response',{}).get('behavior')=='allow')
   if m['response']['request_id'].startswith('tool-request-'):
    (state/'tool-reply').write_text(json.dumps(m))
@@ -396,6 +397,14 @@ for line in sys.stdin:
    forced.append({'behavior':'allow' if mode()=='allowed-lead-tool-rule' else 'deny','source':'userSettings' if mode()=='wrong-lead-tool-rule-source' else 'cliArg','rule':t,'notInEffect':mode()=='inactive-lead-tool-rule'})
   reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'app_team','source':'sdk','config':{'type':'sdk','name':'app_team'},'status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'app_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'app','source':'sdk','status':'connected','tools':[{'name':'app_read_file'},{'name':'app_write_file'}]}])})
+ elif name=='stop_task' and mode()=='native-child-background-done-race':
+  (state/'child-stop-request').write_text(json.dumps(r))
+  send({'type':'control_response','response':{'subtype':'error','request_id':i,'error':'Task '+r['task_id']+' is not running (status: completed)'}})
+ elif name=='stop_task' and mode()=='native-child-background-stop-race':
+  # Claude Code answers stop_task for a task that is no longer running with an error.
+  marker=state/('stopped-'+r['task_id'])
+  if marker.exists():send({'type':'control_response','response':{'subtype':'error','request_id':i,'error':'Task '+r['task_id']+' is not running (status: killed)'}})
+  else:marker.touch();(state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
   if mode()=='native-child-background-late-ask':
@@ -416,5 +425,7 @@ for line in sys.stdin:
   if active:
    if mode()=='cancel-file':
     if not cancel_file_sent:cancel_file_sent=True;tool()
-   else:complete(True)
+   else:
+    complete(True)
+    if mode()=='native-child-background-stop-race':child_done(False)
  else:reply(i,{})
