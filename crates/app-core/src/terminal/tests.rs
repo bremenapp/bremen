@@ -427,3 +427,17 @@ fn pty_descriptors_close_on_exec_from_creation() -> Result<()> {
     assert_eq!((size.ws_col, size.ws_row), (100, 30));
     Ok(())
 }
+
+#[test]
+fn a_refresh_error_clears_once_the_terminal_reads_again() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    // Stand in for one failed read while the shell keeps running.
+    terminal.call(|s| {
+        s.state.error = Some("Could not read terminal output".into());
+        Ok(())
+    })?;
+    until(|| Ok(terminal.state()?.error.is_none()))?;
+    assert!(terminal.state()?.running);
+    terminal.close()
+}
