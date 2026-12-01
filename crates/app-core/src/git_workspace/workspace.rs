@@ -24,7 +24,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 
@@ -830,7 +830,44 @@ pub(super) fn validate(value: &GitWorkspace) -> Result<()> {
     );
     Ok(())
 }
+/// Checkouts that passed their removal checks and that Git may delete next.
+/// Removal commits its database transaction before the slow scan, so a task
+/// restored from Archive meanwhile is kept out through `validate_managed`,
+/// which opening a terminal and every run check under the database writer.
+static RETIRING: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+/// Holds a checkout in `RETIRING` until removal ends, however it ends. Removal
+/// itself must not call `validate_managed`, which would refuse its own checkout.
+struct Retiring(PathBuf);
+impl Retiring {
+    fn hold(directory: &Path) -> Self {
+        RETIRING
+            .lock()
+            .expect("Checkout removal holds must not be poisoned")
+            .insert(directory.to_owned());
+        Self(directory.to_owned())
+    }
+}
+impl Drop for Retiring {
+    fn drop(&mut self) {
+        RETIRING
+            .lock()
+            .expect("Checkout removal holds must not be poisoned")
+            .remove(&self.0);
+    }
+}
+
 pub(crate) fn validate_managed(db: &Connection, workspace: &Path) -> Result<()> {
+    let retiring = RETIRING
+        .lock()
+        .expect("Checkout removal holds must not be poisoned")
+        .iter()
+        .any(|path| path.starts_with(workspace) || workspace.starts_with(path));
+    ensure!(
+        !retiring,
+        anyhow::Error::new(store::WorkspaceBusy)
+            .context("The task's checkout is being cleaned up; try again shortly")
+    );
     let mut query = db.prepare(
         "SELECT g.data FROM git_workspaces g JOIN tasks t ON t.id=g.task_id WHERE t.workspace=?1 OR substr(t.workspace,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(t.workspace)+1)=t.workspace||'/'",
     )?;
@@ -2032,7 +2069,7 @@ impl Store {
         }
         let observed = WorkspaceRead::observe(&tx, task_id)?;
         #[cfg(test)]
-        tests::during_diff();
+        tests::after_check();
         let revision =
             crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?;
         let baseline = &value.source_head;
@@ -2357,6 +2394,15 @@ enum CheckoutRecord {
     Previous(i64),
 }
 
+/// Whether the task is archived and outside Trash, as Archive's retry needs.
+fn archived_outside_trash(db: &Connection, id: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_details WHERE task_id=?1 AND archived=1) AND NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=?1)",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
 /// Delete a branch that a preparation made, while it still holds the task's
 /// starting commit and no checkout has it. A branch at any other commit, such
 /// as one a retry of a restore made at the task's last work, stays. A failure
@@ -2468,12 +2514,7 @@ impl Store {
                 ensure!(marked, "The task is not marked for permanent deletion");
             }
             Removal::RetireArchived => {
-                let archived: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM task_details WHERE task_id=?1 AND archived=1) AND NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=?1)",
-                    [id],
-                    |r| r.get(0),
-                )?;
-                if !archived {
+                if !archived_outside_trash(&tx, id)? {
                     return Ok(false);
                 }
             }
@@ -2495,9 +2536,14 @@ impl Store {
             "The workspace contains another task's Git repository and cannot be cleaned up automatically"
         );
         // The durable purging marker blocks restore and direct workspace reuse;
-        // the Git lock also excludes creating another managed reference. Release
-        // the database writer before scanning or removing a large checkout.
+        // the Git lock also excludes creating another managed reference. The
+        // hold keeps terminals and runs out of a checkout that Archive or a
+        // merge retires. Release the database writer before scanning or
+        // removing a large checkout.
+        let _retiring = Retiring::hold(&value.directory);
         tx.commit()?;
+        #[cfg(test)]
+        tests::after_check();
         // A checkout that never finished preparing ran no attempt, so it holds
         // no user work: only what checkout and the local file copy wrote. A
         // purge removes it whatever its status, after the checks of identity
@@ -2599,6 +2645,10 @@ impl Store {
                 validate_removal_registration(&value)?;
             }
             Err(e) => return Err(e.into()),
+        }
+        // A task restored from Archive during the scan keeps its checkout.
+        if removal == Removal::RetireArchived && !archived_outside_trash(&self.db, id)? {
+            return keep();
         }
         // Git removes the linked checkout and its own registration. Keep the
         // branch/objects in the user's shared repository; never prune globally.
