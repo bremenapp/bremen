@@ -691,7 +691,7 @@ function UsageLine({ model, reading, open, toggle }: { model: AppModel; reading:
 }
 
 // Red once a window reaches its cap, amber past 70%, else the ink.
-function usageTone(model: AppModel, reading: ProviderUsage, windows: readonly Window[]): "over" | "warn" | "" {
+export function usageTone(model: AppModel, reading: ProviderUsage, windows: readonly Window[]): "over" | "warn" | "" {
   if (windows.some((w) => over(model, reading, w))) return "over";
   return windows.some((w) => (w.used_percent ?? 0) > WARN_FROM) ? "warn" : "";
 }
@@ -714,7 +714,7 @@ function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
 }
 
 // Rows of dots, shortest window first. The tone colors every lit dot.
-function Domino({ windows, tone }: { windows: readonly Window[]; tone: string }) {
+export function Domino({ windows, tone }: { windows: readonly Window[]; tone: string }) {
   return (
     <span class={`domino${tone ? ` ${tone}` : ""}`} aria-hidden="true">
       {windows.map((window, index) => {

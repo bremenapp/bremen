@@ -25,6 +25,9 @@ import { TaskView } from "./taskView";
 import { terminalChanged } from "./terminal";
 
 export type Screen = "work" | "newTask" | "settings" | "teams";
+// Settings' sections, in the order its list shows them.
+export const SETTINGS_SECTIONS = ["general", "subscriptions", "notifications", "archive", "advanced"] as const;
+export type SettingsSection = typeof SETTINGS_SECTIONS[number];
 
 export interface QueuedMessage {
   readonly id: number;
@@ -89,6 +92,8 @@ export interface AppState {
   // The error is about folder access, which System Settings grants.
   readonly errorOpensSettings: boolean;
   readonly screen: Screen;
+  // The section Settings shows; it stays when Settings closes.
+  readonly settingsSection: SettingsSection;
   // The tasks shown side by side, one or two, and the pane the sidebar,
   // shortcuts and links act on.
   readonly panes: readonly TaskView[];
@@ -239,7 +244,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", settingsSection: "general", floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -704,6 +709,9 @@ export class AppModel {
 
   setScreen(screen: Screen): void {
     this.set({ screen, floatNew: false });
+  }
+  openSettings(section: SettingsSection = this.s.settingsSection): void {
+    this.set({ screen: "settings", settingsSection: section, floatNew: false });
   }
   // New task from anywhere, by button or ⌘N: no request and the default branch,
   // with the last team, in the given folder ("" for none) or else the last one.

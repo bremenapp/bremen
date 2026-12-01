@@ -14,7 +14,7 @@ test("the first look never notifies; a change to waiting, done or an error does"
   const asked = alerts.update([row(1, { kind: "response_needed", reason: "approval" })], prefs, [], true);
   assert.deepEqual(asked, [{ task: 1, title: "Ship 1", body: "Waiting for your approval", sound: "turn" }]);
   const done = alerts.update([row(1, { kind: "done", reason: "completed" })], prefs, [], true);
-  assert.deepEqual(done.map((a) => [a.body, a.sound]), [["Finished", null]]);
+  assert.deepEqual(done.map((a) => [a.body, a.sound]), [["Done", null]]);
 });
 
 test("a task shown to an active app is heard, not notified, and a muted category stays quiet", () => {
@@ -24,7 +24,7 @@ test("a task shown to an active app is heard, not notified, and a muted category
   assert.deepEqual(alerts.update([row(1, { kind: "response_needed", reason: "question" })], prefs, [1], true), []);
   alerts.update([row(1, { kind: "running" })], prefs, [1], true);
   assert.deepEqual(alerts.update([row(1, { kind: "done" })], { ...prefs, completed: "off" }, [1], true),
-    [{ task: 1, title: "Ship 1", body: "Finished", sound: null, shown: true }]);
+    [{ task: 1, title: "Ship 1", body: "Done", sound: null, shown: true }]);
   const muted = { ...prefs, failed: "off" as const };
   alerts.update([row(2, { kind: "running" })], muted, [], true);
   assert.deepEqual(alerts.update([row(2, { kind: "stopped", reason: "error" })], muted, [], true), []);
@@ -64,12 +64,12 @@ test("the oldest task still alerts once beside 54 newer rows, and only once", ()
   const newer = Array.from({ length: 54 }, (_, i) => named(i + 2, running));
   assert.deepEqual(alerts.update([named(1, running), ...newer], prefs, [], false), []);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false),
-    [{ task: 1, title: "Task 1", body: "Question: Keep the label?", sound: "turn" }]);
+    [{ task: 1, title: "Task 1", body: "Lead asks: Keep the label?", sound: "turn" }]);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false), []);
   // The task shown to an active app is heard; another finished task notifies.
   assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [1], true), [
-    { task: 1, title: "Task 1", body: "Finished", sound: null, shown: true },
-    { task: 2, title: "Task 2", body: "Finished", sound: null },
+    { task: 1, title: "Task 1", body: "Done", sound: null, shown: true },
+    { task: 2, title: "Task 2", body: "Done", sound: null },
   ]);
   assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [], false), []);
 });
@@ -109,7 +109,7 @@ test("waiting for a usage reset notifies, and so does continuing after it", () =
   const alerts = new TaskAlerts();
   alerts.update([named(4, running)], prefs, [], false);
   const waiting = alerts.update([named(4, { kind: "waiting", reason: "reset", detail: null, resets_ms: 1893456000000 })], prefs, [], false);
-  assert.ok(waiting[0]?.body.startsWith("Usage limit reached. Resumes"));
+  assert.ok(waiting[0]?.body.startsWith("Hit a usage limit · Resumes at "));
   const resumed = alerts.update([named(4, { kind: "running", reason: null, detail: null, resets_ms: null })], prefs, [], false);
   assert.equal(resumed[0]?.body, "Continued after the usage reset");
   assert.deepEqual(alerts.update([named(4, running)], prefs, [], false), []);

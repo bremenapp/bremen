@@ -497,15 +497,93 @@ pub fn defaults_set(key: String, value: String) {
     }
 }
 
-/// Privacy & Security › Files & Folders, where macOS grants folder access.
+/// A System Settings pane: Privacy & Security › Files & Folders, where macOS
+/// grants folder access, or Notifications › Bremen.
 #[tauri::command]
-pub fn open_privacy_settings(app: AppHandle) -> Result<(), String> {
-    app.opener()
-        .open_url(
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders",
-            None::<&str>,
-        )
-        .map_err(text)
+pub fn open_privacy_settings(app: AppHandle, pane: Option<String>) -> Result<(), String> {
+    let url = match pane.as_deref() {
+        Some("notifications") => format!(
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={}",
+            app.config().identifier
+        ),
+        _ => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders".into()
+        }
+    };
+    app.opener().open_url(url, None::<&str>).map_err(text)
+}
+
+/// Settings › Appearance: "light", "dark" or "system".
+#[tauri::command]
+pub fn appearance() -> &'static str {
+    native::appearance::saved()
+}
+#[tauri::command]
+pub fn set_appearance(app: AppHandle, value: String) -> Result<(), String> {
+    if !matches!(value.as_str(), "light" | "dark" | "system") {
+        return Err("Unknown appearance".into());
+    }
+    native::appearance::save(&value);
+    // A launch pinned to one appearance keeps it; the choice applies next launch.
+    if !native::appearance::pinned() {
+        let theme = native::appearance::theme(&value);
+        app.set_theme(theme);
+        // The window's theme event redraws the Dock icon for the Mac's own.
+        if let Some(theme) = theme {
+            native::dock_icon(theme);
+        }
+    }
+    Ok(())
+}
+
+/// Settings › Open at login.
+#[tauri::command]
+pub fn open_at_login() -> bool {
+    native::login_item::on()
+}
+#[tauri::command]
+pub fn set_open_at_login(on: bool) -> Result<bool, String> {
+    native::login_item::set(on)?;
+    Ok(native::login_item::on())
+}
+
+/// Settings › Notifications: "allowed", "denied" or "`not_asked`"; null without
+/// a notification center. `ask` asks macOS first.
+#[tauri::command]
+pub async fn notification_permission(
+    ask: bool,
+) -> Result<Option<native::notifications::Permission>, String> {
+    let (reply, mut answer) = channel(1);
+    let done = move |state| {
+        let _ = reply.try_send(state);
+    };
+    if ask {
+        native::notifications::ask(done);
+    } else {
+        native::notifications::permission(done);
+    }
+    Ok(answer.recv().await.flatten())
+}
+
+/// Settings › Advanced: the diagnostics log, shown in Finder, or the folder
+/// of task copies (`tasks.workspaces` beside the database), opened in Finder.
+#[tauri::command]
+pub fn show_app_data(app: AppHandle, what: String) -> Result<(), String> {
+    let data = data_directory(&app).map_err(text)?;
+    let opener = app.opener();
+    match what.as_str() {
+        "logs" => opener
+            .reveal_item_in_dir(data.join(app_desktop::diagnostics::FILE_NAME))
+            .map_err(text),
+        "task_copies" => {
+            let copies = data.join("tasks.workspaces");
+            let folder = if copies.is_dir() { copies } else { data };
+            opener
+                .open_path(folder.display().to_string(), None::<&str>)
+                .map_err(text)
+        }
+        _ => Err("Unknown folder".into()),
+    }
 }
 
 #[tauri::command]

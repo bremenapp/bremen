@@ -37,6 +37,12 @@ macro_rules! app_commands {
             defaults_get,
             defaults_set,
             open_privacy_settings,
+            appearance,
+            set_appearance,
+            open_at_login,
+            set_open_at_login,
+            notification_permission,
+            show_app_data,
             log
         ]
     };
