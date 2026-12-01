@@ -81,13 +81,19 @@ fn path_from_output(mut stdout: impl Read + Send + 'static, limit: Duration) -> 
 }
 
 /// The line after the marker, when every entry in it is an absolute path.
+/// Read as bytes: a startup banner that is not UTF-8 must not hide the line.
 fn parsed(out: &[u8]) -> Option<OsString> {
-    let text = std::str::from_utf8(out).ok()?;
-    let start = text.find(MARKER)? + MARKER.len();
-    let rest = text[start..].strip_prefix('\n')?;
+    use std::os::unix::ffi::OsStrExt;
+    let marker = MARKER.as_bytes();
+    let start = out.windows(marker.len()).position(|w| w == marker)? + marker.len();
+    let rest = out[start..].strip_prefix(b"\n")?;
     // Only a whole line: more of the PATH may still be on its way.
-    let path = rest.split_once('\n')?.0.trim();
-    (!path.is_empty() && path.split(':').all(|entry| entry.starts_with('/'))).then(|| path.into())
+    let path = rest[..rest.iter().position(|&b| b == b'\n')?].trim_ascii();
+    (!path.is_empty()
+        && path
+            .split(|&b| b == b':')
+            .all(|entry| entry.starts_with(b"/")))
+    .then(|| OsStr::from_bytes(path).to_owned())
 }
 
 /// The shell's PATH first, then inherited entries it does not already hold.
@@ -214,6 +220,14 @@ mod path_tests {
         );
         assert_eq!(super::parsed(b"__APP_SHELL_PATH__\nnot a path\n"), None);
         assert_eq!(super::parsed(b"no marker\n"), None);
+    }
+
+    #[test]
+    fn a_banner_that_is_not_utf8_does_not_hide_the_shell_path() {
+        assert_eq!(
+            super::parsed(b"caf\xe9\n__APP_SHELL_PATH__\n/opt/tools/bin:/usr/bin\n"),
+            Some("/opt/tools/bin:/usr/bin".into())
+        );
     }
 
     #[test]
