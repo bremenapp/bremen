@@ -81,6 +81,8 @@ export interface Bootstrap {
   readonly dataDirectory: string;
 }
 // Screen choices kept in user defaults under the native app's keys.
+export type Appearance = "light" | "dark" | "system";
+export type NotificationPermission = "allowed" | "denied" | "not_asked";
 export type DefaultsKey = "seenActivity" | "foldedGroups" | "tidiedGroups";
 export interface MenuItem {
   readonly id: string;
@@ -169,7 +171,20 @@ export const native = {
   browserPicture: (label: string) => command<ArrayBuffer>("browser_picture", { label }),
   defaultsGet: async (key: DefaultsKey) => (await command<string | null>("defaults_get", { key })) ?? null,
   defaultsSet: (key: DefaultsKey, value: string) => command<void>("defaults_set", { key, value }),
-  openPrivacySettings: () => command<void>("open_privacy_settings"),
+  // Privacy & Security › Files & Folders, or Notifications › Bremen.
+  openPrivacySettings: (pane?: "notifications") => command<void>("open_privacy_settings", { pane: pane ?? null }),
+  // Settings › Appearance: one for the whole app, or the Mac's own.
+  appearance: async () => (await command<Appearance>("appearance")) ?? "system",
+  setAppearance: (value: Appearance) => command<void>("set_appearance", { value }),
+  // Settings › Open at login: the app's login item.
+  openAtLogin: async () => (await command<boolean>("open_at_login")) ?? false,
+  setOpenAtLogin: async (on: boolean) => (await command<boolean>("set_open_at_login", { on })) ?? on,
+  // Whether macOS lets Bremen post notifications; ask asks macOS first. null
+  // when the shell has no notification center.
+  notificationPermission: async (ask = false) =>
+    (await command<NotificationPermission | null>("notification_permission", { ask })) ?? null,
+  // Settings › Advanced: the diagnostics log in Finder, or the folder of task copies.
+  showAppData: (what: "logs" | "task_copies") => command<void>("show_app_data", { what }),
   log: (text: string) => command<void>("log", { text }),
 };
 

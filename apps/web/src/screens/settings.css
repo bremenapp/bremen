@@ -1,30 +1,106 @@
-/* Product decision: Settings is one column up to 720pt wide with 28pt sides. */
-.settings-page { max-width: 720px; margin: 0 auto; padding: 41px 28px 40px; }
-.settings-page .page-title { margin-bottom: 29px; }
-/* Product decision: rules, not boxes, part Settings. Each section is a
-   heading over rows, a rule above each row and one closing the section; rows
-   start at the heading's left edge. */
-.settings-section + .settings-section { margin-top: 32px; }
-.settings-heading { margin: 0 0 8px; font-size: 14px; font-weight: 500; }
-.settings-group { border-bottom: 1px solid var(--rule); }
-.settings-group > * { border-top: 1px solid var(--rule); }
-.account-row { height: 42px; display: flex; align-items: center; gap: 10px; }
-/* Product decision: a problem's Mark Line sits under the name, 24pt in. */
-.account-failure { margin: -6px 0 0 24px; padding-bottom: 12px; }
-/* Product decision: the account's own switch is its last line, under a rule
-   that starts at the account's name, 24pt in. */
-.account .settings-switch { height: 40px; margin-left: 24px; border-top: 1px solid var(--rule); }
-.account-row .provider-mark { margin-right: 7px; }
-.account-name { font-size: 14px; }
-.account-email { font-size: 12px; color: var(--quiet); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.account-plan { font-size: 12px; color: var(--fog); }
-.account-check { display: inline-flex; color: var(--quiet); }
-.account-disconnect { margin-left: 6px; }
+/* ---- Settings: the section list on the left, the section beside it. ---- */
+.settings-body { flex: 1; min-height: 0; display: flex; }
+/* Product decision: the list is 200pt with 10pt sides; a row is 32pt, its
+   icon 13pt, and the chosen one is the screen's quiet selection. */
+.settings-nav {
+  width: 200px;
+  flex: none;
+  padding: 20px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border-right: 1px solid var(--rule);
+}
+.settings-nav-row { height: 32px; padding: 0 12px; display: flex; align-items: center; gap: 10px; border-radius: var(--radius-s); font-size: 14px; color: var(--quiet); }
+.settings-nav-row.on { background-color: var(--sheet-selection); color: var(--ink); font-weight: 500; }
+/* Product decision: a section is 680pt wide, Subscriptions 820pt for its
+   usage, 40pt in from the list, with its title 36pt under the header. */
+.settings-page { box-sizing: content-box; max-width: 680px; padding: 36px 40px 40px; }
+.settings-page.wide { max-width: 820px; }
+.settings-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
+.settings-lead { margin: 8px 0 0; font-size: 14px; line-height: 1.45; color: var(--quiet); }
+.settings-title + .settings-box, .settings-lead + .settings-box, .settings-title + .settings-lists,
+.settings-title + .settings-heading, .settings-lead + .settings-notice { margin-top: 24px; }
+.settings-heading { margin: 32px 0 12px; font-size: 14px; font-weight: 500; }
+.settings-title + .settings-heading { margin-top: 28px; }
+/* Product decision: Settings groups its lines in boxes: the card on the sheet,
+   a rule around it and between its lines, 10pt corners, 15pt sides. */
+.settings-box { border: 1px solid var(--rule); border-radius: var(--radius-l); background: var(--card); overflow: hidden; }
+.settings-box + .settings-box { margin-top: 24px; }
+.settings-line { min-height: 54px; padding: 10px 15px; display: flex; align-items: center; gap: 12px; }
+.settings-line + .settings-line, .settings-box > * + .settings-line { border-top: 1px solid var(--rule); }
+.settings-line-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.settings-line-title { font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-line-note { font-size: 12px; color: var(--quiet); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.settings-box-head { min-height: 52px; }
+.settings-mark { margin-right: 2px; }
+/* Product decision: a 30x18pt switch drawn here rather than by WebKit, so it
+   stays ink when on whether or not the window is in front, as E63 draws it. */
+.settings-toggle {
+  appearance: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+  transition: background-color 120ms ease;
+  cursor: default;
+}
+.settings-toggle::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  transition: transform 120ms ease;
+}
+.settings-toggle:checked { background: var(--brand); }
+.settings-toggle:checked::before { transform: translateX(12px); }
+.settings-toggle:disabled { opacity: 0.4; }
+.settings-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+/* A bordered text button, as the boxes' actions are. */
+.settings-button {
+  height: 26px;
+  padding: 0 10px;
+  flex: none;
+  border-radius: var(--radius-s);
+  box-shadow: inset 0 0 0 1px var(--field-edge);
+  background: var(--card);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+/* An account: the reading, then its actions. */
+.account-usage { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--quiet); white-space: nowrap; }
+.account-percent { width: 32px; text-align: right; font-variant-numeric: tabular-nums; }
+.account-reset { display: inline-flex; align-items: center; gap: 4px; color: var(--fog); font-variant-numeric: tabular-nums; }
+/* Product decision: a problem's Mark Line sits under the account, 15pt in. */
+.account-failure { padding: 0 15px 12px; }
+/* macOS's answer about notifications: a quiet line, amber while they are off. */
+.settings-notice {
+  min-height: 42px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--radius-l);
+  background: var(--soft);
+  font-size: 14px;
+}
+.settings-notice.off {
+  background: color-mix(in srgb, var(--turn) 10%, var(--card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--turn) 40%, transparent);
+}
+.settings-notice-text { flex: 1; min-width: 0; line-height: 1.45; color: var(--quiet); }
+.settings-notice-text b { font-weight: 500; color: var(--ink); }
 .settings-action { font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; }
 .settings-quiet-action { font-size: 14px; color: var(--fog); white-space: nowrap; }
-.settings-switch { display: flex; align-items: center; gap: 12px; justify-content: space-between; font-size: 14px; }
-.settings-switch input { margin: 0; flex: none; }
-.settings-general { height: 42px; }
 .settings-lists { margin-bottom: 8px; display: flex; align-items: center; }
 /* A list: a rule under the column names, or above its first row, and one under each row. */
 .settings-columns { height: 28px; display: flex; align-items: center; font-size: 12px; color: var(--fog); border-bottom: 1px solid var(--rule); }
@@ -42,4 +118,3 @@
 .trash-deleted { font-size: 12px; color: var(--quiet); }
 .trash-remaining { font-size: 12px; }
 .trash-actions { display: flex; justify-content: flex-end; gap: 16px; }
-

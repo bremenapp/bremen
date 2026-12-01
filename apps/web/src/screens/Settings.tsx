@@ -1,163 +1,352 @@
-// Accounts with Claude's own switch, the menu bar switch, and the tasks taken
-// out of the sidebar: Archive and Trash.
+// Settings: a list of five sections beside the one shown. General holds the
+// app's appearance, the menu bar item and opening at login; Subscriptions the
+// connected CLIs and their accounts; Notifications whether macOS lets Bremen
+// post; Archive the tasks taken out of the sidebar; Advanced the folders a
+// support question needs.
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { capitalized, day } from "../app/format";
-import { type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers } from "../app/model";
+import { capitalized, countdown, day, stamp, usageWindowLabel } from "../app/format";
+import {
+  type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers,
+} from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { connectionProblemTitle, rowTitle } from "../app/text";
-import { native } from "../native/host";
-import type { CLIConnectionProgress, ClientConfiguration, TrashReply } from "../native/types";
-import { Button, CopyButton, Icon, ProviderMark, Spinner } from "../ui/common";
+import { type Appearance, native, type NotificationPermission } from "../native/host";
+import type { CLIConnectionProgress, ClientConfiguration, ProviderConnectionInfo, TrashReply } from "../native/types";
+import { Button, CopyButton, Icon, type IconName, Spinner, providerLetter } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
 import { MarkLine } from "../ui/MarkLine";
+import { showMenu } from "../ui/menu";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
+import { Domino, usageTone } from "./Sidebar";
 
 const REMOVED = "Bremen's history, worktrees and linked Codex conversations are permanently removed. Claude Code transcripts remain.";
 const KEPT = "Your project folders and branches stay. This can't be undone.";
 
+const SECTIONS: Record<SettingsSection, { title: string; icon: IconName }> = {
+  general: { title: "General", icon: "gear" },
+  subscriptions: { title: "Subscriptions", icon: "cube" },
+  notifications: { title: "Notifications", icon: "bell" },
+  archive: { title: "Archive", icon: "archive" },
+  advanced: { title: "Advanced", icon: "console" },
+};
+
 export function SettingsScreen({ model }: { model: AppModel }) {
-  const [list, setList] = useState<"archive" | "trash">("archive");
-  const inherit = useStore(model.store, (s) => s.home?.task_execution.inherit_cli_extensions ?? true);
-  const switchOff = useStore(model.store, (s) => s.busy || s.home === null);
-  const trashFull = useStore(model.store, (s) => (s.trash?.tasks.length ?? 0) > 0);
-  // The shell keeps this choice; the page only shows and changes it.
-  const [menuBar, setMenuBar] = useState(true);
-  useEffect(() => {
-    model.refreshArchive();
-    model.refreshTrash();
-    void native.menuBarShown().then(setMenuBar);
-  }, []);
+  const section = useStore(model.store, (s) => s.settingsSection);
+  let page;
+  switch (section) {
+    case "general": page = <General />; break;
+    case "subscriptions": page = <Subscriptions model={model} />; break;
+    case "notifications": page = <Notifications model={model} />; break;
+    case "archive": page = <ArchiveSection model={model} />; break;
+    case "advanced": page = <Advanced />; break;
+  }
   return (
     <div class="sheet-screen">
-      <div class="page-scroll">
-        <div class="page settings-page">
-          <h1 class="page-title">Settings</h1>
-          <section class="settings-section">
-            <h2 class="settings-heading">Accounts</h2>
-            <div class="settings-group">
-              {/* Product decision: switches have no descriptions. Only Claude
-                  inherits CLI extensions, so its switch sits under Claude's row. */}
-              <AccountRow model={model} provider="claude">
-                <label class="settings-switch">
-                  <span>Use my Claude Code plugins, skills and MCP</span>
-                  <input type="checkbox" {...{ switch: true }} checked={inherit} disabled={switchOff}
-                    onChange={(event) => model.setTaskExtensions(event.currentTarget.checked)} />
-                </label>
-              </AccountRow>
-              <AccountRow model={model} provider="codex" />
-            </div>
-          </section>
-          <section class="settings-section">
-            <h2 class="settings-heading">General</h2>
-            <div class="settings-group">
-              <label class="settings-switch settings-general">
-                <span>Show in Menu Bar</span>
-                <input type="checkbox" {...{ switch: true }} checked={menuBar}
-                  onChange={(event) => {
-                    const shown = event.currentTarget.checked;
-                    setMenuBar(shown);
-                    void native.setMenuBarShown(shown);
-                  }} />
-              </label>
-            </div>
-          </section>
-          <section class="settings-section">
-            <div class="settings-lists">
-              <Segments width={126} value={list} choose={setList} options={[["archive", "Archive"], ["trash", "Trash"]]} />
-              <span class="spacer" />
-              {list === "trash" && trashFull ? (
-                <Button tactile="ghost" class="settings-action" onClick={() => confirm("Empty Trash?", `${REMOVED} ${KEPT}`, "Empty Trash", () => model.deleteTrashed())}>
-                  Empty Trash
-                </Button>
-              ) : null}
-            </div>
-            <div class="settings-list">{list === "trash" ? <Trash model={model} /> : <Archive model={model} />}</div>
-          </section>
-          <div class="settings-error"><ErrorLine model={model} /></div>
+      <header class="screen-bar"><span class="task-title">Settings</span></header>
+      <div class="settings-body">
+        {/* Product decision: a 200pt list of the sections, as Teams lists its teams. */}
+        <nav class="settings-nav" aria-label="Settings">
+          {SETTINGS_SECTIONS.map((id) => (
+            <Button key={id} class={`settings-nav-row${id === section ? " on" : ""}`} aria-current={id === section ? "page" : undefined}
+              onClick={() => model.openSettings(id)}>
+              <Icon name={SECTIONS[id].icon} size={13} />
+              <span>{SECTIONS[id].title}</span>
+            </Button>
+          ))}
+        </nav>
+        <div class="page-scroll">
+          <div class={`settings-page${section === "subscriptions" ? " wide" : ""}`} key={section}>
+            {page}
+            <div class="settings-error"><ErrorLine model={model} /></div>
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-// A provider's saved accounts, one line each, or one line to connect it.
-// `children` are the provider's own settings, shown while an account is saved.
-//
-// Product decision: each line is a dot, the account and one thing to do. A
-// working account shows only a quiet check; a problem puts a Mark Line under
-// it named by the kind, with the fix as a command to
-// copy when the CLI has one, and the check run again from the refresh icon.
-function AccountRow({ model, provider, children }: { model: AppModel; provider: string; children?: ComponentChildren }) {
-  const home = useStore(model.store, (s) => s.home);
-  const clients = home?.clients.filter((c) => c.provider === provider) ?? [];
-  const check = connectionCheck(home, provider);
-  const running = connectionRunning(check) ? check : null;
-  const lines = clients.length > 0 ? clients : [null];
+function Heading({ title, children }: { title: string; children?: ComponentChildren }) {
   return (
-    <div class="account">
-      {lines.map((client) => (
-        <AccountLine key={client?.account ?? client?.profile ?? "none"} model={model} provider={provider} client={client}
-          many={clients.length > 1}
-          running={checkForAccount(running, client)} />
-      ))}
-      {clients.some((c) => c.account != null) ? children : null}
+    <>
+      <h1 class="settings-title">{title}</h1>
+      {children ? <p class="settings-lead">{children}</p> : null}
+    </>
+  );
+}
+
+// One line of a settings box: a name with one quiet line under it, and the
+// control at the end.
+function Row({ title, note, children }: { title: ComponentChildren; note?: ComponentChildren; children?: ComponentChildren }) {
+  return (
+    <div class="settings-line">
+      <div class="settings-line-text">
+        <div class="settings-line-title">{title}</div>
+        {note ? <div class="settings-line-note">{note}</div> : null}
+      </div>
+      {children}
     </div>
   );
 }
 
-function AccountLine({ model, provider, client, many, running }: {
-  model: AppModel; provider: string; client: ClientConfiguration | null; many: boolean; running: CLIConnectionProgress | null;
+function Switch({ label, on, disabled, change }: { label: string; on: boolean; disabled?: boolean; change: (on: boolean) => void }) {
+  return (
+    <input type="checkbox" class="settings-toggle" {...{ switch: true }} aria-label={label} checked={on} disabled={disabled}
+      onChange={(event) => change(event.currentTarget.checked)} />
+  );
+}
+
+// ---- General -----------------------------------------------------------------
+
+// The shell keeps these three choices; the page only shows and changes them.
+function General() {
+  const [appearance, setAppearance] = useState<Appearance>("system");
+  const [menuBar, setMenuBar] = useState(true);
+  const [login, setLogin] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  useEffect(() => {
+    void native.appearance().then(setAppearance);
+    void native.menuBarShown().then(setMenuBar);
+    void native.openAtLogin().then(setLogin);
+  }, []);
+  return (
+    <>
+      <Heading title="General" />
+      <div class="settings-box">
+        <Row title="Appearance">
+          <Segments value={appearance} width={102} choose={(value) => { setAppearance(value); void native.setAppearance(value); }}
+            options={[["light", <Icon name="sun" size={12} />, "Light"], ["dark", <Icon name="moon" size={12} />, "Dark"],
+              ["system", <Icon name="display" size={12} />, "Same as the Mac"]]} />
+        </Row>
+        <Row title="Show in menu bar" note="Tasks waiting on you and running tasks, one click away">
+          <Switch label="Show in menu bar" on={menuBar} change={(shown) => { setMenuBar(shown); void native.setMenuBarShown(shown); }} />
+        </Row>
+        <Row title="Open at login" note={loginError ?? "So notifications keep coming after a restart"}>
+          <Switch label="Open at login" on={login} change={(on) => {
+            setLogin(on);
+            setLoginError(null);
+            // macOS may refuse, as for a copy outside Applications; the switch shows what it kept.
+            native.setOpenAtLogin(on).then(setLogin, (error: unknown) => {
+              setLoginError(String(error));
+              void native.openAtLogin().then(setLogin);
+            });
+          }} />
+        </Row>
+      </div>
+    </>
+  );
+}
+
+// ---- Subscriptions -------------------------------------------------------------
+
+// Product decision: a box per connected CLI, its accounts one line each with
+// the plan under the name and the shortest window's domino, figure and reset
+// at the end. A CLI not connected yet is one line under Add a subscription.
+function Subscriptions({ model }: { model: AppModel }) {
+  const home = useStore(model.store, (s) => s.home);
+  const connections = home?.connections ?? [];
+  const connected = connections.filter((c) => home?.clients.some((client) => client.provider === c.provider));
+  const open = connections.filter((c) => !connected.includes(c));
+  return (
+    <>
+      <Heading title="Subscriptions">The plans Bremen runs on and the accounts on each.</Heading>
+      {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
+      {open.length > 0 ? (
+        <>
+          <h2 class="settings-heading">Add a subscription</h2>
+          <div class="settings-box">
+            {open.map((info) => <AddLine key={info.provider} model={model} info={info} />)}
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function PlatformMark({ provider }: { provider: string }) {
+  return <span class="usage-tile settings-mark">{providerLetter(provider)}</span>;
+}
+
+function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectionInfo }) {
+  const s = useStoreKeys(model.store, ["home", "busy"]);
+  const clients = s.home?.clients.filter((c) => c.provider === info.provider) ?? [];
+  const check = connectionCheck(s.home, info.provider);
+  const running = connectionRunning(check) ? check : null;
+  const inherit = s.home?.task_execution.inherit_cli_extensions ?? true;
+  // Only Claude inherits CLI extensions; its switch is the box's last line.
+  const extensions = info.provider === "claude" && clients.some((c) => c.account != null);
+  return (
+    <div class="settings-box">
+      <div class="settings-line settings-box-head">
+        <PlatformMark provider={info.provider} />
+        <span class="settings-line-title">{info.cli_name}</span>
+      </div>
+      {clients.map((client) => (
+        <AccountLine key={client.account ?? client.profile ?? "default"} model={model} info={info} client={client}
+          many={clients.length > 1} running={checkForAccount(running, client)} />
+      ))}
+      {extensions ? (
+        <Row title="Use my Claude Code plugins, skills and MCP" note="Applies to new tasks">
+          <Switch label="Use my Claude Code plugins, skills and MCP" on={inherit} disabled={s.busy || s.home === null}
+            change={(on) => model.setTaskExtensions(on)} />
+        </Row>
+      ) : null}
+    </div>
+  );
+}
+
+function AddLine({ model, info }: { model: AppModel; info: ProviderConnectionInfo }) {
+  const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
+  const check = connectionCheck(s.home, info.provider);
+  const problem = connectionProblem(s, info.provider, null);
+  const check_ = () => model.beginConnection(info.provider);
+  return (
+    <>
+      <div class="settings-line">
+        <PlatformMark provider={info.provider} />
+        <span class="settings-line-title">{info.cli_name}</span>
+        <span class="spacer" />
+        {connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
+          : <Button class="settings-button" disabled={s.busy} onClick={check_}>Connect</Button>}
+      </div>
+      {problem ? (
+        <div class="account-failure">
+          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={check_} disabled={s.busy} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// An account: its name and plan, its shortest window's reading, and ⋯ for
+// checking it again or disconnecting it. A problem puts a Mark Line under it
+// named by the kind, with the fix as a command to copy when the CLI has one.
+function AccountLine({ model, info, client, many, running }: {
+  model: AppModel; info: ProviderConnectionInfo; client: ClientConfiguration; many: boolean; running: CLIConnectionProgress | null;
 }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
-  const usageID = providers.usage(provider);
-  const info = providers.info(provider);
-  // The CLI's own name, as the failure under it and the task rows say it.
-  const name = info?.cli_name ?? providers.name(usageID);
-  const usage = client?.account != null ? model.activeUsage(s).find((u) => u.provider === usageID && u.account === client.account) : undefined;
-  const problem = connectionProblem(s, provider, client);
+  const name = info.cli_name;
+  const usage = client.account != null
+    ? model.activeUsage(s).find((u) => u.provider === info.usage_provider && u.account === client.account) : undefined;
+  const window = usage ? model.sharedWindows(usage)[0] : undefined;
+  const problem = connectionProblem(s, info.provider, client);
+  const check = () => model.beginConnection(info.provider, client.account ?? undefined);
   // The core first lists the roles that would lose their model; removal echoes
   // that list. The CLI itself stays signed in.
-  const disconnect = (client: ClientConfiguration) => model.removeAccount(client, null, (uses) => {
+  const disconnect = () => model.removeAccount(client, null, (uses) => {
     const roles = uses.map((use) => use.name);
     confirm(`Disconnect ${name}?`, roles.length === 0
       ? `Bremen forgets this account. You stay signed in to the ${name} CLI.`
       : `Roles that use it lose their model: ${roles.join(", ")}. You stay signed in to the ${name} CLI.`,
     "Disconnect", () => model.removeAccount(client, uses));
   });
-  const check = () => model.beginConnection(provider, client?.account ?? undefined);
-  let end;
-  if (running) {
-    end = <ConnectionRunning model={model} check={running} />;
-  } else if (client === null) {
-    end = <Button tactile="ghost" class="settings-action" disabled={s.busy} onClick={check}>Connect</Button>;
-  } else {
-    end = (
-      <>
-        {problem ? null : <span class="account-check" aria-label="Connected"><Icon name="checkmark" size={10} /></span>}
-        <Button tactile="ghost" class="settings-quiet-action account-disconnect" disabled={s.busy} onClick={() => disconnect(client)}>Disconnect</Button>
-      </>
-    );
-  }
-  const title = many ? client?.label ?? client?.account_email ?? name : name;
+  const title = (many ? client.label : null) ?? client.account_email ?? client.label ?? name;
   return (
     <>
-      <div class="account-row">
-        <ProviderMark provider={usageID} size={7} />
-        <span class="account-name">{title}</span>
-        {client?.account_email && title !== client.account_email ? <span class="account-email">{client.account_email}</span> : null}
-        {usage?.plan ? <span class="account-plan">{capitalized(usage.plan)}</span> : null}
-        <span class="spacer" />
-        {end}
+      <div class="settings-line account-line">
+        <div class="settings-line-text">
+          <div class="settings-line-title">{title}</div>
+          {usage?.plan ? <div class="settings-line-note">{capitalized(usage.plan)}</div> : null}
+        </div>
+        {running ? <ConnectionRunning model={model} check={running} /> : (
+          <>
+            {usage && window ? (
+              <span class="account-usage" {...tipped(window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : null)}>
+                <Domino windows={[window]} tone={usageTone(model, usage, [window])} />
+                <span class="account-percent">{Math.round(window.used_percent ?? 0)}%</span>
+                {window.resets_ms != null ? (
+                  <span class="account-reset"><Icon name="refresh" size={10} />{usageWindowLabel(window)} · {stamp(window.resets_ms)}</span>
+                ) : null}
+              </span>
+            ) : null}
+            <Button tactile="ghost" class="icon-action" tip="More" aria-label={`${title} actions`} disabled={s.busy}
+              onClick={(event) => showMenu(event, [{ title: "Check Again", run: check }, "separator", { title: "Disconnect…", run: disconnect }])}>
+              <Icon name="ellipsis" size={12} />
+            </Button>
+          </>
+        )}
       </div>
       {problem ? (
         <div class="account-failure">
           <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, name)} check={check} disabled={s.busy} />
         </div>
       ) : null}
+    </>
+  );
+}
+
+// ---- Notifications -------------------------------------------------------------
+
+// macOS decides whether Bremen may post; the line says which and how to change
+// it, and reads again when the window comes back, as from System Settings.
+function Notifications({ model }: { model: AppModel }) {
+  const active = useStore(model.store, (s) => s.active);
+  const [permission, setPermission] = useState<NotificationPermission | null | undefined>(undefined);
+  useEffect(() => {
+    if (active) void native.notificationPermission().then(setPermission);
+  }, [active]);
+  let line = null;
+  if (permission === "allowed") {
+    line = (
+      <div class="settings-notice">
+        <Icon name="bell" size={13} />
+        <span class="settings-line-title">macOS notifications are on</span>
+      </div>
+    );
+  } else if (permission === "denied") {
+    line = (
+      <div class="settings-notice off">
+        <Icon name="bell" size={13} />
+        <span class="settings-notice-text">
+          <b>macOS notifications are off for Bremen.</b> Until they're on, your turn shows only in the sidebar and the Dock badge.
+        </span>
+        <Button class="settings-button" onClick={() => void native.openPrivacySettings("notifications")}>Open System Settings</Button>
+      </div>
+    );
+  } else if (permission === "not_asked") {
+    line = (
+      <div class="settings-notice">
+        <Icon name="bell" size={13} />
+        <span class="settings-notice-text">macOS will ask when a task first needs you</span>
+        <Button class="settings-button" onClick={() => void native.notificationPermission(true).then(setPermission)}>Ask now</Button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <Heading title="Notifications">
+        Bremen tells you when it's your turn, a task finishes or something fails. It stays quiet about the task you're looking at.
+      </Heading>
+      {line}
+    </>
+  );
+}
+
+// ---- Archive -------------------------------------------------------------------
+
+function ArchiveSection({ model }: { model: AppModel }) {
+  const [list, setList] = useState<"archive" | "trash">("archive");
+  const trashFull = useStore(model.store, (s) => (s.trash?.tasks.length ?? 0) > 0);
+  useEffect(() => {
+    model.refreshArchive();
+    model.refreshTrash();
+  }, []);
+  return (
+    <>
+      <Heading title="Archive" />
+      <div class="settings-lists">
+        <Segments width={126} value={list} choose={setList} options={[["archive", "Archive"], ["trash", "Trash"]]} />
+        <span class="spacer" />
+        {list === "trash" && trashFull ? (
+          <Button tactile="ghost" class="settings-action" onClick={() => confirm("Empty Trash?", `${REMOVED} ${KEPT}`, "Empty Trash", () => model.deleteTrashed())}>
+            Empty Trash
+          </Button>
+        ) : null}
+      </div>
+      <div class="settings-list">{list === "trash" ? <Trash model={model} /> : <Archive model={model} />}</div>
     </>
   );
 }
@@ -238,5 +427,36 @@ function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks
           onClick={() => confirm("Delete the task permanently?", `${REMOVED} ${KEPT}`, "Delete", () => model.deleteTrashed(row.task.id))}>Delete</Button>
       </span>
     </div>
+  );
+}
+
+// ---- Advanced ------------------------------------------------------------------
+
+// The home folder reads as ~, as Finder's path bar shows it.
+function homeRelative(path: string): string {
+  return path.replace(/^\/Users\/[^/]+/, "~");
+}
+
+function Advanced() {
+  const [data, setData] = useState<string | null>(null);
+  useEffect(() => {
+    void native.bootstrap().then((boot) => setData(boot?.dataDirectory ?? null));
+  }, []);
+  return (
+    <>
+      <Heading title="Advanced" />
+      <h2 class="settings-heading">Task copies</h2>
+      <div class="settings-box">
+        <Row title="Location" note={data ? <span class="selectable">{homeRelative(`${data}/tasks.workspaces`)}</span> : null}>
+          <Button class="settings-button" onClick={() => void native.showAppData("task_copies")}>Show in Finder</Button>
+        </Row>
+      </div>
+      <h2 class="settings-heading">Help</h2>
+      <div class="settings-box">
+        <Row title="Diagnostics log" note="What Bremen did, without your code or keys">
+          <Button class="settings-button" onClick={() => void native.showAppData("logs")}>Show in Finder</Button>
+        </Row>
+      </div>
+    </>
   );
 }

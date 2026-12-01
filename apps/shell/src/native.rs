@@ -1,6 +1,7 @@
 //! macOS services the shell calls through objc2: the sleep assertion, user
 //! defaults, the pasteboard, the source editor, app icons for the Open menu,
-//! the Dock icon, notifications, and the confirmation every quit goes through.
+//! the Dock icon, the saved appearance, notifications and their permission,
+//! the login item, and the confirmation every quit goes through.
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString};
@@ -236,10 +237,12 @@ pub mod notifications {
     use objc2::{define_class, msg_send, MainThreadOnly};
     use objc2_foundation::{MainThreadMarker, NSArray, NSError, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
-        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-        UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+        UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
+        UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
+        UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
+        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static ASKED: AtomicBool = AtomicBool::new(false);
@@ -327,6 +330,56 @@ pub mod notifications {
         }
     }
 
+    /// Settings › Notifications: whether macOS lets Bremen post. None when
+    /// there is no notification center (a bare executable has no bundle).
+    #[derive(Clone, Copy, serde::Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Permission {
+        Allowed,
+        Denied,
+        NotAsked,
+    }
+
+    /// Calls `done` once, on a thread of the center's choosing.
+    pub fn permission(done: impl FnOnce(Option<Permission>) + Send + 'static) {
+        let Some(center) = center() else {
+            return done(None);
+        };
+        let once = std::sync::Mutex::new(Some(done));
+        let block = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: the center passes a settings object that lives for the call.
+            let status = unsafe { settings.as_ref() }.authorizationStatus();
+            let state = match status {
+                UNAuthorizationStatus::NotDetermined => Permission::NotAsked,
+                UNAuthorizationStatus::Denied => Permission::Denied,
+                _ => Permission::Allowed,
+            };
+            if let Some(done) = once.lock().ok().and_then(|mut done| done.take()) {
+                done(Some(state));
+            }
+        });
+        center.getNotificationSettingsWithCompletionHandler(&block);
+    }
+
+    /// Asks macOS now, as the first task that needs the user would, then
+    /// reports the answer.
+    pub fn ask(done: impl FnOnce(Option<Permission>) + Send + 'static) {
+        let Some(center) = center() else {
+            return done(None);
+        };
+        ASKED.store(true, Ordering::Relaxed);
+        let once = std::sync::Mutex::new(Some(done));
+        let block = RcBlock::new(move |_: Bool, _: *mut NSError| {
+            if let Some(done) = once.lock().ok().and_then(|mut done| done.take()) {
+                permission(done);
+            }
+        });
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            &block,
+        );
+    }
+
     pub fn post(task: i64, title: &str, body: &str, sound: Option<Sound>) {
         let Some(center) = center() else { return };
         let content = UNMutableNotificationContent::new();
@@ -363,6 +416,89 @@ pub mod notifications {
                 &identifiers,
             ));
         }
+    }
+}
+
+/// Settings › Appearance: light, dark, or the Mac's own. Kept in user
+/// defaults and set for the whole app, so the window, the browser and the menus
+/// follow it. `BREMEN_APPEARANCE=light` or `dark` pins one for a launch, to check
+/// both without changing the setting.
+pub mod appearance {
+    use super::defaults;
+    use tauri::Theme;
+
+    const KEY: &str = "appearance";
+
+    /// "light", "dark" or "system".
+    pub fn saved() -> &'static str {
+        match defaults::data(KEY).as_deref() {
+            Some("light") => "light",
+            Some("dark") => "dark",
+            _ => "system",
+        }
+    }
+
+    pub fn save(value: &str) {
+        defaults::set_data(KEY, value);
+    }
+
+    pub fn theme(value: &str) -> Option<Theme> {
+        match value {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
+        }
+    }
+
+    pub fn pinned() -> bool {
+        theme(std::env::var("BREMEN_APPEARANCE").as_deref().unwrap_or("")).is_some()
+    }
+
+    /// What the app shows at launch: the pinned one, else the saved one.
+    pub fn current() -> Option<Theme> {
+        theme(&std::env::var("BREMEN_APPEARANCE").unwrap_or_default()).or_else(|| theme(saved()))
+    }
+}
+
+/// Settings › Open at login: the app's own login item through `ServiceManagement`
+/// (`SMAppService.mainAppService`, macOS 13), which macOS lists under Login
+/// Items. Called by name, as objc2 has no `ServiceManagement` crate in the tree.
+pub mod login_item {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSError;
+
+    #[link(name = "ServiceManagement", kind = "framework")]
+    unsafe extern "C" {}
+
+    fn service() -> Option<Retained<AnyObject>> {
+        let class = AnyClass::get(c"SMAppService")?;
+        // SAFETY: +mainAppService takes no arguments and returns the app's service.
+        Some(unsafe { msg_send![class, mainAppService] })
+    }
+
+    /// `SMAppServiceStatus`: enabled (1), or waiting for the user's approval in
+    /// System Settings (2), which macOS asks for itself.
+    pub fn on() -> bool {
+        service().is_some_and(|service| {
+            // SAFETY: -status takes no arguments and returns an NSInteger.
+            let status: isize = unsafe { msg_send![&*service, status] };
+            matches!(status, 1 | 2)
+        })
+    }
+
+    pub fn set(on: bool) -> Result<(), String> {
+        let service = service().ok_or("Open at login needs macOS 13 or later")?;
+        // SAFETY: both methods take an NSError out-parameter and return BOOL.
+        let done: Result<(), Retained<NSError>> = unsafe {
+            if on {
+                msg_send![&*service, registerAndReturnError: _]
+            } else {
+                msg_send![&*service, unregisterAndReturnError: _]
+            }
+        };
+        done.map_err(|error| error.localizedDescription().to_string())
     }
 }
 

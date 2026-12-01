@@ -1,5 +1,6 @@
 // Which task changes deserve a macOS notification: the task now waits for the
-// user, has finished, or stopped on an error. A task the window is showing to
+// user, has finished, or stopped on an error. The title is the task's name and
+// the body says what its card says first. A task the window is showing to
 // an active app posts none; its finish or error is `shown`, for VoiceOver to
 // hear, and its questions are left to the sheet that asks them. The first look
 // at a task never notifies.
@@ -68,22 +69,22 @@ export class TaskAlerts {
     const { kind, reason } = status;
     if (kind === "response_needed") {
       switch (reason) {
-        case "question": return status.detail ? "Question: " + status.detail.replaceAll("\n", " ") : "The Lead has a question";
+        case "question": return status.detail ? "Lead asks: " + status.detail.replaceAll("\n", " ") : "Lead has a question";
         case "role_paused": return "Paused while you talk with a role";
         case "approval": return "Waiting for your approval";
-        case "limit": return "Usage cap reached";
+        case "limit": return "Hit a usage limit";
         case "workspace_changed": return "Files changed outside this task";
         case "queued": return "Queued messages are waiting";
         default: return "Confirm the previous run stopped";
       }
     }
-    if (kind === "done") return reason === "pull_request_open" ? "Finished with a pull request" : "Finished";
+    if (kind === "done") return reason === "pull_request_open" ? "Done · Pull request open" : "Done";
     if (kind === "stopped" && reason === "error") return status.label ? STATUS_LABEL[status.label].title : "Stopped on an error";
     if (kind === "waiting") {
-      if (status.resets_ms == null) return "Usage limit reached. Resumes after the reset";
+      if (status.resets_ms == null) return "Hit a usage limit · Resumes after the reset";
       const date = new Date(status.resets_ms);
       const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-      return `Usage limit reached. Resumes at ${time}`;
+      return `Hit a usage limit · Resumes at ${time}`;
     }
     return null;
   }

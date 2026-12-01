@@ -43,6 +43,8 @@ pub fn run() {
         .on_web_content_process_terminate(web_content_ended)
         .setup(|app| {
             let _ = APP.set(app.handle().clone());
+            // Settings › Appearance, for every window and menu; none follows the Mac.
+            app.handle().set_theme(native::appearance::current());
             create(app.handle())?;
             let handle = app.handle().clone();
             // Rust may call from any writer thread. The callback only schedules
@@ -119,13 +121,6 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         // A hidden window still reads Home for the Dock badge, notifications
         // and the sleep assertion.
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
-        // BREMEN_APPEARANCE=light or dark pins one appearance, to check both
-        // without changing the Mac's setting; otherwise the window follows it.
-        .theme(match std::env::var("BREMEN_APPEARANCE").as_deref() {
-            Ok("dark") => Some(tauri::Theme::Dark),
-            Ok("light") => Some(tauri::Theme::Light),
-            _ => None,
-        })
         .center()
         // The click that brings the window forward also reaches the page, so
         // its title bar moves the window at once instead of after a second

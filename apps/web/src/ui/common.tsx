@@ -74,6 +74,13 @@ const ICONS = {
   gauge: "M2.6 11.5a5.6 5.6 0 1 1 10.8 0M8 8.6l2.6-2.4",
   archive: "M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3",
   trash: "M2.8 4.5h10.4M6.2 4.5V2.8h3.6v1.7M4.3 4.5l.7 8.7h6l.7-8.7",
+  // Settings' sections and Appearance's choices.
+  bell: "M4 11.5V7.4a4 4 0 0 1 8 0v4.1l1.2 1.3H2.8zM6.6 14a1.5 1.5 0 0 0 2.8 0",
+  cube: "M8 1.8l5.5 3v6.4L8 14.2l-5.5-3V4.8zM2.5 4.8 8 7.8l5.5-3M8 7.8v6.4",
+  console: "M2.5 3.5h11v9h-11zM5 6.4l2 1.6-2 1.6M8.6 10h2.6",
+  sun: "M8 5.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2zM8 1.6V3M8 13v1.4M1.6 8H3M13 8h1.4M3.5 3.5l1 1M11.5 11.5l1 1M3.5 12.5l1-1M11.5 4.5l1-1",
+  moon: "M12.9 10A5.3 5.3 0 0 1 6 3.1a5.3 5.3 0 1 0 6.9 6.9z",
+  display: "M2.5 3.5h11v7.5h-11zM6 13.5h4M8 11v2.5",
   // A pull request: open, merged into its base, or closed without a merge.
 } as const;
 export type IconName = keyof typeof ICONS;

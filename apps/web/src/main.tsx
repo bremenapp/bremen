@@ -46,7 +46,7 @@ on("command", (name) => {
   switch (name) {
     case "quit": void quit(); break;
     case "newTask": model.startNewTask(); break;
-    case "openSettings": model.setScreen("settings"); break;
+    case "openSettings": model.openSettings(); break;
     case "openBrowser": model.focused()?.openBrowser(); break;
     case "togglePane": { const pane = model.focused(); if (pane) togglePane(pane.panel); break; }
     case "toggleTerminal": { const pane = model.focused(); if (pane && model.store.state.screen === "work") toggleTerminal(pane.panel); break; }
