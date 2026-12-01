@@ -6,7 +6,7 @@
 // at a task never notifies.
 import type { HomeReply, NotificationPreferences, TaskNotificationState, TaskStatus } from "../native/types";
 import type { MenuBarTask, MenuBarTasks, Sound } from "../native/host";
-import { rowTitle, STATUS_LABEL } from "./text";
+import { rowTitle, STATUS_LABEL, statusLabel } from "./text";
 
 export interface Alert {
   readonly task: number;
@@ -99,10 +99,21 @@ export class TaskAlerts {
 }
 
 // The menu bar item's lists across every task, newest first. Waiting tasks are
-// the ones the Dock badge counts.
-export function menuBarTasks(home: HomeReply): MenuBarTasks {
-  const rows = (...kinds: TaskStatus["kind"][]): MenuBarTask[] => home.notification_tasks
-    .filter((row) => row.status !== null && kinds.includes(row.status.kind))
-    .map((row) => ({ id: row.id, title: rowTitle(row) }));
-  return { waiting: rows("response_needed", "stopped"), running: rows("running", "stopping") };
+// the ones the Dock badge counts; their detail is why they wait. A running
+// task's detail is the newest role at work and for how long, when this page of
+// Home has it.
+export function menuBarTasks(home: HomeReply, now: number): MenuBarTasks {
+  const rows = (...kinds: TaskStatus["kind"][]) => home.notification_tasks
+    .filter((row) => row.status !== null && kinds.includes(row.status.kind));
+  const waiting = rows("response_needed", "stopped").map((row): MenuBarTask => ({
+    id: row.id, title: rowTitle(row), detail: statusLabel(row.status),
+    mark: row.status?.kind === "response_needed" ? "turn" : row.status?.reason === "error" ? "error" : "pause",
+  }));
+  const running = rows("running", "stopping").map((row): MenuBarTask => {
+    const role = home.working_roles?.[String(row.id)]?.at(-1);
+    const minutes = role ? Math.max(1, Math.round((now - role.started_ms) / 60_000)) : 0;
+    const detail = role?.role ? `${role.role.name} · ${minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`}` : statusLabel(row.status);
+    return { id: row.id, title: rowTitle(row), mark: "arc", detail };
+  });
+  return { waiting, running };
 }

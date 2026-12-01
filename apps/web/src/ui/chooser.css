@@ -45,8 +45,25 @@
 .chooser-check { width: 12px; display: inline-flex; color: var(--ink); }
 .chooser-empty { font-size: 12px; color: var(--fog); padding: 10px; }
 
+/* Product decision: ⌘K's palette is 600pt wide on 12pt corners: a 52pt field
+   over a rule, 36pt rows of 14pt text with the menu shortcut at the end, and
+   a 36pt line of keys under a rule. */
+.popover-layer:has(> .palette) { background: color-mix(in srgb, #000 14%, transparent); }
+.chooser.palette { padding: 0; border-radius: var(--radius-xl); overflow: hidden; }
+.palette .chooser-filter { height: 52px; margin: 0; padding: 0 16px; gap: 10px; border-radius: 0; background: none; border-bottom: 1px solid var(--rule); }
+.palette .chooser-filter input { font-size: 15px; }
+.palette .chooser-rows { padding: 6px; }
+.palette .chooser-section { padding: 10px 12px 4px; }
+.palette .chooser-row { height: 36px; padding: 0 12px; gap: 10px; }
+.palette .chooser-title { font-size: 14px; }
+.palette .chooser-detail { font-size: 12px; }
+.palette-key { font-size: 12px; color: var(--fog); white-space: nowrap; }
+.palette-foot { height: 36px; padding: 0 16px; display: flex; align-items: center; gap: 16px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--fog); }
+
 /* The @ list opens above the message box it belongs to. */
 .mention-list { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 20; max-height: 340px;
   overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
 .mention-list .chooser-detail { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mention-list.below { bottom: auto; top: calc(100% + 8px); }
+.palette-mark { width: 16px; flex: none; display: inline-flex; justify-content: center; color: var(--quiet); }
+.palette-folder { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fog); white-space: nowrap; }

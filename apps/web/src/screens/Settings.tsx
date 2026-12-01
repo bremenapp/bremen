@@ -5,7 +5,7 @@
 // support question needs.
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { capitalized, countdown, day, stamp, usageWindowLabel } from "../app/format";
+import { capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
   type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers,
 } from "../app/model";
@@ -13,7 +13,7 @@ import { useStore, useStoreKeys } from "../app/store";
 import { connectionProblemTitle, rowTitle } from "../app/text";
 import { type Appearance, native, type NotificationPermission } from "../native/host";
 import type { CLIConnectionProgress, ClientConfiguration, ProviderConnectionInfo, TrashReply } from "../native/types";
-import { Button, CopyButton, Icon, type IconName, Spinner, providerLetter } from "../ui/common";
+import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
@@ -21,18 +21,13 @@ import { MarkLine } from "../ui/MarkLine";
 import { showMenu } from "../ui/menu";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
-import { Domino, usageTone } from "./Sidebar";
+import { SETTINGS_SECTION_INFO } from "./settingsSections";
+import { Domino } from "./Sidebar";
 
 const REMOVED = "Bremen's history, worktrees and linked Codex conversations are permanently removed. Claude Code transcripts remain.";
 const KEPT = "Your project folders and branches stay. This can't be undone.";
 
-const SECTIONS: Record<SettingsSection, { title: string; icon: IconName }> = {
-  general: { title: "General", icon: "gear" },
-  subscriptions: { title: "Subscriptions", icon: "cube" },
-  notifications: { title: "Notifications", icon: "bell" },
-  archive: { title: "Archive", icon: "archive" },
-  advanced: { title: "Advanced", icon: "console" },
-};
+const SECTIONS = SETTINGS_SECTION_INFO;
 
 export function SettingsScreen({ model }: { model: AppModel }) {
   const section = useStore(model.store, (s) => s.settingsSection);
@@ -255,7 +250,7 @@ function AccountLine({ model, info, client, many, running }: {
           <>
             {usage && window ? (
               <span class="account-usage" {...tipped(window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : null)}>
-                <Domino windows={[window]} tone={usageTone(model, usage, [window])} />
+                <Domino windows={[window]} tone={model.usageTone(usage, [window])} />
                 <span class="account-percent">{Math.round(window.used_percent ?? 0)}%</span>
                 {window.resets_ms != null ? (
                   <span class="account-reset"><Icon name="refresh" size={10} />{usageWindowLabel(window)} · {stamp(window.resets_ms)}</span>
@@ -327,67 +322,84 @@ function Notifications({ model }: { model: AppModel }) {
 
 // ---- Archive -------------------------------------------------------------------
 
+// Archived and Trash share one page: Archived shows both lists, Trash only
+// Trash, and the search field narrows the rows already loaded by title.
 function ArchiveSection({ model }: { model: AppModel }) {
   const [list, setList] = useState<"archive" | "trash">("archive");
-  const trashFull = useStore(model.store, (s) => (s.trash?.tasks.length ?? 0) > 0);
+  const [query, setQuery] = useState("");
+  const archived = useStore(model.store, (s) => s.archive?.tasks.length ?? 0);
+  const trashed = useStore(model.store, (s) => s.trash?.tasks.length ?? 0);
   useEffect(() => {
     model.refreshArchive();
     model.refreshTrash();
   }, []);
+  const needle = query.trim().toLocaleLowerCase();
+  const matches = (row: { title?: string | null; request: string }) => needle === "" || (row.title ?? row.request).toLocaleLowerCase().includes(needle);
   return (
     <>
-      <Heading title="Archive" />
+      <Heading title="Archive">
+        Archived tasks leave the sidebar and keep their history and branch. A clean task copy is removed, and continuing the task makes it again.
+      </Heading>
       <div class="settings-lists">
-        <Segments width={126} value={list} choose={setList} options={[["archive", "Archive"], ["trash", "Trash"]]} />
+        <Segments value={list} choose={setList}
+          options={[["archive", `Archived ${archived}`], ["trash", `Trash ${trashed === 50 ? "50+" : trashed}`]]} />
         <span class="spacer" />
-        {list === "trash" && trashFull ? (
-          <Button tactile="ghost" class="settings-action" onClick={() => confirm("Empty Trash?", `${REMOVED} ${KEPT}`, "Empty Trash", () => model.deleteTrashed())}>
-            Empty Trash
-          </Button>
-        ) : null}
+        <label class="settings-search">
+          <Icon name="magnifier" size={11} />
+          <input type="search" placeholder={list === "trash" ? "Search Trash" : "Search archived tasks"} aria-label="Search"
+            value={query} onInput={(event) => setQuery(event.currentTarget.value)} />
+        </label>
       </div>
-      <div class="settings-list">{list === "trash" ? <Trash model={model} /> : <Archive model={model} />}</div>
+      {list === "archive" ? <Archive model={model} matches={matches} /> : null}
+      <Trash model={model} matches={matches} />
     </>
   );
 }
 
-function Archive({ model }: { model: AppModel }) {
+type Matches = (row: { title?: string | null; request: string }) => boolean;
+
+// Archive rows carry only the title, so the line under it is left out.
+function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
   const tasks = useStore(model.store, (s) => s.archive)?.tasks ?? [];
-  if (tasks.length === 0) return <div class="settings-empty">Archive is empty</div>;
+  const blocked = useStore(model.store, (s) => s.busy || s.closing);
+  const rows = tasks.filter(matches);
+  if (tasks.length === 0) return <div class="settings-box"><div class="settings-line archive-empty">Archive is empty</div></div>;
+  if (rows.length === 0) return <div class="settings-box"><div class="settings-line archive-empty">No archived task matches</div></div>;
   return (
-    <>
-      {tasks.map((task) => (
-        <div key={task.id} class="settings-row">
-          <span class="settings-row-title">{rowTitle(task)}</span>
-          <span class="spacer" />
-          <Button tactile="ghost" class="settings-action" onClick={() => model.archiveTasks([task.id], false)}>Restore</Button>
-          <Button tactile="ghost" class="settings-quiet-action" onClick={() => model.trashTask(task.id)}>Move to Trash</Button>
+    <div class="settings-box">
+      {rows.map((task) => (
+        <div key={task.id} class="settings-line archive-row">
+          <span class="archive-mark"><Icon name="archive" size={12} /></span>
+          <span class="settings-line-text"><span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span></span>
+          <IconAction icon="refresh" title="Restore" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
+          <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />
         </div>
       ))}
-    </>
+    </div>
   );
 }
 
-// Rows carry only what the host reports: the saved title or request, when it
-// was deleted, when it expires and whether cleanup is running.
-function Trash({ model }: { model: AppModel }) {
+// Trash rows carry the title or request, when the task was moved, when it
+// expires and whether cleanup is running.
+function Trash({ model, matches }: { model: AppModel; matches: Matches }) {
   const trash = useStore(model.store, (s) => s.trash);
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
+  const blocked = useStore(model.store, (s) => s.busy || s.closing);
   const rows = trash?.tasks ?? [];
+  const shown = rows.filter((row) => matches({ title: row.title, request: row.task.request }));
   const now = Date.now();
   let body;
   if (trash === null) {
     body = <div class="settings-loading"><Spinner size={12} /></div>;
   } else if (rows.length === 0) {
-    body = <div class="settings-empty">Trash is empty</div>;
+    body = <div class="settings-box"><div class="settings-line archive-empty">Trash is empty</div></div>;
+  } else if (shown.length === 0) {
+    body = <div class="settings-box"><div class="settings-line archive-empty">No task in Trash matches</div></div>;
   } else {
     const last = rows[rows.length - 1]!;
     body = (
       <>
-        <div class="settings-columns trash-grid">
-          <span>Task</span><span>Deleted</span><span class="end">Remaining</span><span />
-        </div>
-        {rows.map((row) => <TrashRow key={row.task.id} model={model} row={row} now={now} />)}
+        <div class="settings-box">{shown.map((row) => <TrashRow key={row.task.id} model={model} row={row} now={now} />)}</div>
         {/* The host returns the newest 50; an older page follows the last row. */}
         {rows.length === 50 ? (
           <Button tactile="ghost" class="settings-more" onClick={() => model.refreshTrash(last.task.id)}>Show older tasks</Button>
@@ -397,6 +409,14 @@ function Trash({ model }: { model: AppModel }) {
   }
   return (
     <>
+      <div class="archive-head">
+        <span>Trash · deleted for good after 30 days</span>
+        <span class="spacer" />
+        {rows.length > 0 ? (
+          <Button tactile="ghost" class="archive-empty-trash" disabled={blocked}
+            onClick={() => confirm("Empty Trash?", `${REMOVED} ${KEPT}`, "Empty Trash", () => model.deleteTrashed())}>Empty Trash…</Button>
+        ) : null}
+      </div>
       {body}
       {storageError ? <div class="settings-storage-error"><MarkLine title="Couldn't clear all of Trash" text={storageError}>
         <CopyButton text={() => storageError} tip="Copy error" reveal />
@@ -410,22 +430,20 @@ function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks
   const expired = row.expires_ms <= now;
   const removing = row.purging || expired;
   const daysLeft = Math.max(0, Math.ceil((row.expires_ms - now) / 86_400_000));
-  let remaining;
-  if (row.purging) remaining = <span class="fog">Removing</span>;
-  else if (expired) remaining = <span class="red">Removing soon</span>;
-  else remaining = <span class={daysLeft <= 7 ? "red" : "quiet"}>{daysLeft}d</span>;
-  const title = row.title ?? row.task.request;
+  let left;
+  if (row.purging) left = "removing now";
+  else if (expired) left = <span class="red">removing soon</span>;
+  else left = <span class={daysLeft <= 7 ? "red" : undefined}>deleted in {counted(daysLeft, "day")}</span>;
   return (
-    <div class="settings-row trash-grid">
-      <span class="settings-row-title" {...tipped(title)}>{rowTitle({ title: row.title, request: row.task.request })}</span>
-      <span class="trash-deleted">{day(row.deleted_ms)}</span>
-      <span class="trash-remaining">{remaining}</span>
-      <span class="trash-actions">
-        <Button tactile="ghost" class="settings-action" disabled={blocked || removing}
-          onClick={() => model.restoreTask(row.task.id)}>Restore</Button>
-        <Button tactile="ghost" class="settings-quiet-action" disabled={blocked || removing}
-          onClick={() => confirm("Delete the task permanently?", `${REMOVED} ${KEPT}`, "Delete", () => model.deleteTrashed(row.task.id))}>Delete</Button>
+    <div class="settings-line archive-row">
+      <span class="archive-mark"><Icon name="trash" size={12} /></span>
+      <span class="settings-line-text">
+        <span class="settings-line-title" {...tipped(row.title ?? row.task.request)}>{rowTitle({ title: row.title, request: row.task.request })}</span>
+        <span class="settings-line-note">Moved to Trash {day(row.deleted_ms)} · {left}</span>
       </span>
+      <IconAction icon="refresh" title="Restore" disabled={blocked || removing} onClick={() => model.restoreTask(row.task.id)} />
+      <Button tactile="ghost" class="settings-quiet-action" disabled={blocked || removing}
+        onClick={() => confirm("Delete the task permanently?", `${REMOVED} ${KEPT}`, "Delete", () => model.deleteTrashed(row.task.id))}>Delete…</Button>
     </div>
   );
 }

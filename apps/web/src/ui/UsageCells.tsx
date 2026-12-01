@@ -3,10 +3,7 @@
 // lit in the provider's colour at full strength, a partly reached cell dimmer;
 // at or past the saved cap (or a used-up window) the lit cells touching the cap
 // are red.
-// At or past the saved cap, or used up.
-export function usageOver(used: number | null, cap: number | null): boolean {
-  return used !== null && used >= Math.min(100, cap ?? 100);
-}
+import { usageOver } from "../app/format";
 
 export function UsageCells({ used, cap, tint, cells = 10, height = 5 }: {
   used: number | null; cap: number | null; tint: string; cells?: number; height?: number;

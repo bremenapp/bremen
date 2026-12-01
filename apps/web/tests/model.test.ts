@@ -27,7 +27,7 @@ test("opening reads Home, sets the Dock badge, and a sent message clears the dra
   await model.open();
   await settle();
   assert.equal(model.store.state.opened, true);
-  assert.deepEqual(shell.calls.find((c) => c.cmd === "set_status")?.args, { badge: 2, active: false, tasks: { waiting: [], running: [] } });
+  assert.deepEqual(shell.calls.find((c) => c.cmd === "set_status")?.args, { badge: 2, active: false, tasks: { waiting: [], running: [] }, usage: [] });
 
   model.openTask(7);
   await settle();

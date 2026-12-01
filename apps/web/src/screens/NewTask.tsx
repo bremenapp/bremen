@@ -14,8 +14,8 @@ import { Button, CopyButton, Glyph, Icon, IconAction, ProblemMark, ProviderMark,
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
 import { stamp } from "../app/format";
-import { rowTitle } from "../app/text";
-import { statusLabel, useSeenActivity } from "./Sidebar";
+import { rowTitle, statusLabel } from "../app/text";
+import { useSeenActivity } from "./Sidebar";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";

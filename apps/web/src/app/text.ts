@@ -1,4 +1,4 @@
-import type { CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskStatusLabel } from "../native/types";
+import type { CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskStatus, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -95,4 +95,27 @@ export function creationNews(before: TaskCreation | null, after: TaskCreation):
   const stage = creationStage(after);
   if (was && was.state !== "stopping" && creationStage(was) === stage) return null;
   return { text: CREATION_STAGES[stage][0], urgent: false };
+}
+
+// A task status in a few words: the sidebar mark's tip and the menu bar's detail.
+export function statusLabel(status: TaskStatus | null): string {
+  switch (status?.kind) {
+    case "running": return "Running";
+    case "stopping": return "Stopping";
+    case "response_needed":
+      switch (status.reason) {
+        case "approval": return "Approval";
+        case "question": return "Question";
+        case "role_paused": return "Paused for you";
+        case "limit": return "Limit choice";
+        case "workspace_changed": return "Files changed";
+        case "queued": return "Ready to run";
+        case "stop_confirmation": case "recovery": return "Stop check";
+        default: return "Needs response";
+      }
+    case "waiting": return "Waiting for reset";
+    case "stopped": return status.reason === "error" ? "Stopped on an error" : "Stopped";
+    case "done": return status.reason === "pull_request_open" ? "Done, PR open" : "Done";
+    default: return "Unknown status";
+  }
 }

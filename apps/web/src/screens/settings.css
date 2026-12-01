@@ -19,7 +19,7 @@
 .settings-page.wide { max-width: 820px; }
 .settings-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
 .settings-lead { margin: 8px 0 0; font-size: 14px; line-height: 1.45; color: var(--quiet); }
-.settings-title + .settings-box, .settings-lead + .settings-box, .settings-title + .settings-lists,
+.settings-title + .settings-box, .settings-lead + .settings-box,
 .settings-title + .settings-heading, .settings-lead + .settings-notice { margin-top: 24px; }
 .settings-heading { margin: 32px 0 12px; font-size: 14px; font-weight: 500; }
 .settings-title + .settings-heading { margin-top: 28px; }
@@ -101,20 +101,24 @@
 .settings-notice-text b { font-weight: 500; color: var(--ink); }
 .settings-action { font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; }
 .settings-quiet-action { font-size: 14px; color: var(--fog); white-space: nowrap; }
-.settings-lists { margin-bottom: 8px; display: flex; align-items: center; }
-/* A list: a rule under the column names, or above its first row, and one under each row. */
-.settings-columns { height: 28px; display: flex; align-items: center; font-size: 12px; color: var(--fog); border-bottom: 1px solid var(--rule); }
-.settings-list > :first-child:not(.settings-columns) { border-top: 1px solid var(--rule); }
-.settings-row { height: 40px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--rule); }
-.settings-row-title { font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.settings-empty { height: 44px; display: flex; align-items: center; font-size: 14px; color: var(--fog); border-bottom: 1px solid var(--rule); }
-.settings-loading { padding: 16px 0; display: flex; justify-content: center; border-bottom: 1px solid var(--rule); }
+.settings-loading { padding: 16px 0; display: flex; justify-content: center; }
 .settings-more { margin-top: 12px; font-size: 12px; color: var(--fog); align-self: flex-start; }
 .settings-storage-error { margin-top: 8px; }
 .settings-error:not(:empty) { margin-top: 12px; }
-/* Trash: the task, when it was deleted, the days left and its two actions. */
-.trash-grid { display: grid; grid-template-columns: minmax(0, 1fr) 96px 72px 104px; gap: 12px; }
-.trash-grid .end, .trash-remaining { text-align: right; }
-.trash-deleted { font-size: 12px; color: var(--quiet); }
-.trash-remaining { font-size: 12px; }
-.trash-actions { display: flex; justify-content: flex-end; gap: 16px; }
+/* Product decision: Archive puts the two lists' segment on the left and a
+   220pt search field on the right, 24pt over the box; a row is two lines
+   beside its list's mark, with Restore and the second action at the end. */
+.settings-lists { margin: 24px 0 20px; display: flex; align-items: center; }
+.settings-search { width: 220px; height: 28px; padding: 0 10px; box-sizing: border-box; display: flex; align-items: center; gap: 7px;
+  border: 1px solid var(--field-edge); border-radius: var(--radius-s); background: var(--card); color: var(--fog); }
+.settings-search input { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--ink); font: 12px var(--text); }
+.settings-search input::-webkit-search-cancel-button { display: none; }
+.settings-search:focus-within { box-shadow: 0 0 0 2px var(--focus-ring); }
+.archive-row { min-height: 60px; gap: 10px; }
+.archive-mark { width: 24px; flex: none; display: grid; place-items: center; color: var(--quiet); }
+.archive-empty { font-size: 14px; color: var(--fog); }
+.archive-head { margin: 0 0 12px;
+  min-height: 22px; display: flex; align-items: center; font-size: 14px; font-weight: 500; }
+.archive-empty-trash { font-size: 12px; font-weight: 500; color: var(--red); }
+
+.settings-box + .archive-head { margin-top: 36px; }
