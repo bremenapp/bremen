@@ -42,26 +42,28 @@ mod objects;
 pub(super) mod snapshots;
 
 thread_local! {
-    static DIFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static AFTER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
-pub(super) fn during_diff() {
-    if let Some(hook) = DIFF.with_borrow_mut(Option::take) {
+/// Runs once where a read or a removal has checked the task and released the
+/// database writer, so a test can change the task in between.
+pub(super) fn after_check() {
+    if let Some(hook) = AFTER_CHECK.with_borrow_mut(Option::take) {
         hook();
     }
 }
-struct DiffHook;
-impl DiffHook {
+struct CheckHook;
+impl CheckHook {
     fn install(hook: impl FnOnce() + 'static) -> Self {
-        DIFF.with_borrow_mut(|slot| {
+        AFTER_CHECK.with_borrow_mut(|slot| {
             assert!(slot.is_none());
             *slot = Some(Box::new(hook));
         });
         Self
     }
 }
-impl Drop for DiffHook {
+impl Drop for CheckHook {
     fn drop(&mut self) {
-        DIFF.with_borrow_mut(|slot| *slot = None);
+        AFTER_CHECK.with_borrow_mut(|slot| *slot = None);
     }
 }
 
@@ -750,7 +752,7 @@ fn diff_scan_allows_other_workspace_cancellation() {
     let attempt = try_admit(&mut p.store, other_task.id).unwrap();
     let mut other = Store::open(&p.store.path).unwrap();
     other.db.busy_timeout(Duration::ZERO).unwrap();
-    let _hook = DiffHook::install(move || {
+    let _hook = CheckHook::install(move || {
         other.request_stop(attempt.id, Outcome::Cancelled).unwrap();
     });
     assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
@@ -768,7 +770,7 @@ fn diff_scan_rejects_overlapping_execution_even_after_it_finishes() {
         let borrower = p.store.create_task("borrower", &task.workspace).unwrap();
         let mut other = Store::open(&p.store.path).unwrap();
         other.db.busy_timeout(Duration::ZERO).unwrap();
-        let _hook = DiffHook::install(move || {
+        let _hook = CheckHook::install(move || {
             let attempt = try_admit(&mut other, borrower.id).unwrap();
             if finish {
                 finish_confirmed(&mut other, attempt.id).unwrap();
@@ -2598,4 +2600,35 @@ fn a_worktree_git_link_replaced_by_a_fifo_never_blocks_git() {
     let lock = Lock::acquire(&p.store).unwrap();
     // Reading the link used to wait for a writer that never comes.
     assert!(super::metadata(&lock, &task.workspace, true, &["rev-parse", "HEAD"]).is_err());
+}
+
+#[test]
+fn a_task_restored_from_archive_during_cleanup_keeps_its_checkout() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    p.store.set_task_archived(task.id, true)?;
+    let (path, id) = (p.store.path.clone(), task.id);
+    let refused = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = refused.clone();
+    let _hook = CheckHook::install(move || {
+        // The user restores the task from Archive and opens its terminal
+        // while the archived checkout is being scanned for removal.
+        let mut user = Store::open(&path).unwrap();
+        user.set_task_archived(id, false).unwrap();
+        let opened = crate::terminal::Terminal::spawn_shell(
+            &mut user,
+            id,
+            80,
+            24,
+            Path::new("/bin/zsh"),
+            &["-f", "-i"],
+        );
+        seen.set(opened.is_err_and(|e| e.is::<crate::store::WorkspaceBusy>()));
+    });
+    assert!(!p.store.retire_archived_git_workspace(task.id)?);
+    assert!(refused.get(), "the terminal waits for the cleanup");
+    assert!(task.workspace.is_dir());
+    assert!(!p.store.git_workspace(task.id)?.unwrap().retired);
+    crate::git_workspace::validate_managed(&p.store.db, &task.workspace)?;
+    Ok(())
 }
