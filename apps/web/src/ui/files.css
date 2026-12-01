@@ -1,7 +1,10 @@
 /* Diffs and file previews. */
 /* The number, the sign and the gaps before the text: 32 + 8 + 8 + 8. */
 .diff { --diff-gutter: 56px; font: 12px/1.45 var(--mono); padding-bottom: 16px; color: var(--ink); }
-.diff-hunk { height: 22px; line-height: 22px; padding-left: var(--diff-gutter); color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A hunk's head on the soft tint; a role call's diff names the role at its right. */
+.diff-hunk { height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 16px 0 var(--diff-gutter); background: var(--soft); color: var(--fog); white-space: nowrap; }
+.diff-hunk-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.diff-hunk-by { flex: none; display: inline-flex; align-items: center; gap: 5px; font-family: var(--text); }
 /* Product decision: a changed line has a 2pt edge in its color and a + or −
    between its number and text, so the change shows without telling tints
    apart. The sign is drawn by CSS, so copied text stays the file's own. */
@@ -86,6 +89,13 @@
 .file-names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .file-name { font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 17.5px; }
 .file-folder { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 17.5px; }
+/* Product decision: the panel's Changes list (E74) is one 31px mono line a
+   file, folder quiet and cut first, name in ink, no rule between rows. */
+.file-row.path { height: 31px; padding: 0 10px; border: 0; border-radius: var(--radius-s); font-family: var(--mono); }
+.file-row.path .file-letter, .file-row.path .file-counts { font-family: var(--mono); }
+.file-names.path { flex-direction: row; align-items: baseline; font-size: 12px; }
+.file-names.path .file-folder { flex: 0 1 auto; min-width: 0; font-size: 12px; }
+.file-names.path .file-name { flex: none; max-width: 100%; font-size: 12px; font-weight: 400; }
 .file-counts { flex: none; display: inline-flex; gap: 6px; font-size: 12px; }
 .line-added { color: var(--added-text); }
 .line-removed { color: var(--removed-text); }
@@ -107,7 +117,19 @@
 .comment-card-action { all: unset; height: 24px; padding: 0 6px; margin: -4px 0; display: inline-flex; align-items: center; border-radius: var(--radius-s); font-size: 12px; color: var(--quiet); }
 .comment-card-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .comment-card-action:hover { color: var(--ink); }
-.comment-card-field { height: auto; min-height: 44px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
-.comment-card .dialog-buttons { padding-top: 0; }
+/* The box that writes a comment. Product decision: ringed in 1.5pt ink, the
+   field without its own border, a foot with the quiet fact, Cancel and the
+   24pt button that names Return. */
+.comment-card.editing { border: 1.5px solid var(--ink); gap: 8px; }
+.comment-card-field { all: unset; display: block; min-height: 20px; max-height: 160px; overflow-y: auto; font: 14px/1.45 var(--text); color: var(--ink);
+  white-space: pre-wrap; field-sizing: content; }
+.comment-card-field::placeholder { color: var(--fog); }
+.comment-card-foot { display: flex; align-items: center; gap: 6px; }
+.comment-card-info { min-width: 0; font-size: 12px; color: var(--fog); }
+.comment-card-add { height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-s);
+  background: var(--card); color: var(--ink); font-size: 12px; font-weight: 500; }
+.comment-card-add:disabled { color: var(--fog); }
+.comment-card-add:focus-visible, .comment-card-field:focus-visible { outline: none; }
+.comment-card-add:focus-visible { box-shadow: 0 0 0 2px var(--focus-ring); }
 .file-row.viewed .file-name { color: var(--fog); font-weight: 400; }
 .file-row.viewed .file-letter { color: var(--quiet); display: flex; }

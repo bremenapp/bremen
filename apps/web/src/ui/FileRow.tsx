@@ -10,22 +10,31 @@ import { showMenu } from "./menu";
 // deleted one, whose name is struck through; a file marked viewed shows a
 // check there instead, and its name steps back. The file open in the panel is
 // selected. Right-click offers Open and Copy Path, as the file's header does.
-export function FileRow({ file, open, viewed = false, selected = false }: {
-  file: FileChange; open: () => void; viewed?: boolean; selected?: boolean;
+// `path`: the whole path on one mono line, the folder quiet and the name in
+// ink, as the panel's Changes list draws it.
+export function FileRow({ file, open, viewed = false, selected = false, path = false }: {
+  file: FileChange; open: () => void; viewed?: boolean; selected?: boolean; path?: boolean;
 }) {
   const folder = dirname(file.display_path);
   return (
-    <button type="button" class={`file-row ${file.status}${viewed ? " viewed" : ""}${selected ? " selected" : ""}`} onClick={open}
+    <button type="button" class={`file-row ${file.status}${path ? " path" : ""}${viewed ? " viewed" : ""}${selected ? " selected" : ""}`} onClick={open}
       onContextMenu={(event) => showMenu(event, [
         { title: "Open", run: open },
         { title: "Copy Path", run: () => void native.copy(file.display_path) },
       ])}
       data-tip={file.display_path} aria-current={selected ? "true" : undefined} aria-description={viewed ? "Viewed" : undefined}>
       <span class="file-letter">{viewed ? <Icon name="checkmark" size={10} /> : statusLetter(file.status)}</span>
-      <span class="file-names">
-        <span class="file-name">{basename(file.display_path)}</span>
-        {folder ? <span class="file-folder">{folder}</span> : null}
-      </span>
+      {path ? (
+        <span class="file-names path">
+          {folder ? <span class="file-folder">{folder}/</span> : null}
+          <span class="file-name">{basename(file.display_path)}</span>
+        </span>
+      ) : (
+        <span class="file-names">
+          <span class="file-name">{basename(file.display_path)}</span>
+          {folder ? <span class="file-folder">{folder}</span> : null}
+        </span>
+      )}
       <FileCounts file={file} />
     </button>
   );

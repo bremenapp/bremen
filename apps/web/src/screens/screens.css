@@ -519,6 +519,30 @@
 .send { border-radius: var(--radius-s); flex: none; }
 /* Stop beside Send while work can be stopped: a soft square with an ink stop. */
 .stop { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--ink); }
+/* The Lead's context, E42: a pie button and its popover above it. */
+.context-meter { position: relative; flex: none; }
+.context-button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--ink); }
+.context-button.open { background: var(--soft); }
+.context-pie circle { fill: none; stroke: var(--faint); stroke-width: 1; }
+.context-pie .used { fill: currentColor; stroke: currentColor; }
+.context-popover {
+  position: absolute; right: -150px; bottom: calc(100% + 14px); z-index: 30; width: 340px; padding: 14px 14px 12px;
+  background: var(--sheet); border-radius: var(--radius-m); box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
+  font-size: 12px; color: var(--ink); cursor: default;
+}
+.context-title { display: flex; align-items: baseline; gap: 8px; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.context-title .fog { font-size: 12px; font-weight: 400; color: var(--fog); }
+.context-group + .context-group { margin-top: 10px; }
+.context-platform { display: flex; align-items: center; gap: 6px; height: 22px; font-size: 12px; font-weight: 500; letter-spacing: 0.08em; color: var(--fog); }
+.context-row { display: grid; grid-template-columns: 16px 1fr 84px auto 14px; align-items: center; column-gap: 6px; height: 32px; }
+.context-name { font-size: 14px; }
+.context-model { color: var(--fog); }
+.context-count { font-family: var(--mono); color: var(--ink); text-align: right; white-space: nowrap; }
+.context-row .context-pie { color: var(--ink); }
+.context-row.idle .context-name, .context-row.idle .context-count, .context-row.idle .context-model { color: var(--fog); }
+.context-row.idle .context-count { font-family: inherit; }
+.context-row.idle .role-tile { opacity: 0.5; }
+.context-foot { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); color: var(--fog); line-height: 18px; }
 /* The role call the box writes to, inside the card. Product decision: it
    slides in once as the role conversation opens; reduced motion skips it. */
 .recipient { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px;

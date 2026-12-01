@@ -1,10 +1,11 @@
-// The Record tab's facts: the tokens each role of the task used, call by call,
+// The task's roles as the Team tab and the context popover show them: the
+// tokens each used, call by call, and how full its latest call's context is,
 // read from the task's usage report. A call is one attempt; the calls working
 // are the running role calls and the Lead's open call beside them.
-import type { AttemptDiffReply, ControlSnapshot, FileChange, ModelIdentity, RoleSymbol, TaskUsageReport } from "../native/types";
+import type { AttemptDiffReply, ControlSnapshot, Effort, FileChange, ModelIdentity, RoleSymbol, TaskUsageReport } from "../native/types";
 import type { TaskCrew } from "./model";
 
-export interface RecordCall {
+export interface TeamCall {
   readonly attempt: number;
   readonly started: number;
   readonly ended: number | null;
@@ -13,14 +14,19 @@ export interface RecordCall {
   readonly writes: boolean;
 }
 
-export interface RecordRole {
+export interface TeamRole {
   readonly id: string;
   readonly name: string;
   readonly symbol: RoleSymbol | null;
   readonly model: ModelIdentity | null;
+  readonly effort: Effort | null;
+  readonly lead: boolean;
   readonly tokens: number;
   readonly working: boolean;
-  readonly calls: readonly RecordCall[];
+  readonly calls: readonly TeamCall[];
+  // The latest call's last reported prompt and the model's window; null until
+  // a call reports them.
+  readonly context: { readonly tokens: number; readonly window: number | null } | null;
 }
 
 type Attempt = TaskUsageReport["attempts"][number];
@@ -44,10 +50,10 @@ export function sameAttempts(a: readonly number[], b: readonly number[]): boolea
 
 // One role per crew member in the team's order, then any role that ran
 // without being in the crew, in the order it first ran.
-export function recordRoles(
+export function teamRoles(
   report: TaskUsageReport | null, crew: TaskCrew | null, working: readonly number[],
   label: (id: string) => { name: string; symbol: RoleSymbol | null },
-): RecordRole[] {
+): TeamRole[] {
   const attempts = report?.attempts ?? [];
   const byRole = new Map<string, Attempt[]>();
   const members = new Map((crew?.members ?? []).map((member) => [member.id, member]));
@@ -60,7 +66,7 @@ export function recordRoles(
   return [...byRole].map(([id, items]) => {
     const member = members.get(id);
     const named = member ?? label(id);
-    const calls = items.map((item): RecordCall => ({
+    const calls = items.map((item): TeamCall => ({
       attempt: item.attempt.id,
       started: item.attempt.started_ms,
       ended: item.attempt.ended_ms,
@@ -73,6 +79,9 @@ export function recordRoles(
       name: named.name,
       symbol: named.symbol,
       model: member?.model ?? items.at(-1)?.attempt.assignment.model ?? null,
+      effort: member?.effort ?? items.at(-1)?.attempt.assignment.selection?.effort ?? null,
+      lead: member?.lead ?? items.some((item) => item.attempt.parent_attempt == null),
+      context: latestContext(items),
       tokens: calls.reduce((sum, call) => sum + call.tokens, 0),
       working: calls.some((call) => call.working),
       calls,
@@ -80,11 +89,13 @@ export function recordRoles(
   });
 }
 
-// Product decision: the columns scale to the tallest role, but never below
-// 100K tokens, so a task's first columns start short and grow.
-export const RECORD_FLOOR = 100_000;
-export function recordScale(roles: readonly RecordRole[]): number {
-  return Math.max(RECORD_FLOOR, ...roles.map((role) => role.tokens));
+// The last meter of the latest call that reported its prompt size.
+function latestContext(items: readonly Attempt[]): TeamRole["context"] {
+  for (const item of [...items].reverse()) {
+    const meter = item.usage.findLast((m) => m.context_tokens != null);
+    if (meter) return { tokens: meter.context_tokens!, window: meter.context_window ?? null };
+  }
+  return null;
 }
 
 export interface RoleFile {
