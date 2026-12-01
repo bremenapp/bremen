@@ -19,6 +19,7 @@ import { Button, Glyph, IconAction } from "../../ui/common";
 import { Composer } from "../Composer";
 import { RoleConversation } from "../thread/RoleConversation";
 import { TerminalView } from "./Terminal";
+import { BrowserColumn } from "./Browser";
 import { ChangedBy, ChangesList, FileDiff, FileView, NO_FILES, useRoleChanges, WorkspaceOpenMenu } from "./Changes";
 import { PlanPanel } from "./Plan";
 import { TeamPanel } from "./Team";
@@ -45,9 +46,10 @@ export function ColumnButtons({ column, panel, terminal, bare }: { column: Panel
   );
 }
 
-// The right column: the panel above, the terminal below, or either alone.
-export function TaskPanel({ view, file, select, panel, terminal }: {
-  view: TaskView; file: PanelFile; select: (file: PanelFile) => void; panel: boolean; terminal: boolean;
+// The right column: the panel or the project's browser above, the terminal
+// below, or either alone.
+export function TaskPanel({ view, file, select, panel, terminal, browser }: {
+  view: TaskView; file: PanelFile; select: (file: PanelFile) => void; panel: boolean; terminal: boolean; browser: boolean;
 }) {
   const files = useStore(view.store, (s) => s.changes?.files) ?? NO_FILES;
   const root = useStore(view.store, (s) => view.openWorkspacePath(s));
@@ -125,7 +127,8 @@ export function TaskPanel({ view, file, select, panel, terminal }: {
     </button>
   );
   return (
-    <aside class={`panel sheet-screen${file || terminal || tab === "role" ? " reading" : ""}`} aria-label="Panel" onKeyDown={escape}>
+    <aside class={`panel sheet-screen${browser ? " browsing" : file || terminal || tab === "role" ? " reading" : ""}`} aria-label="Panel" onKeyDown={escape}>
+      {browser ? <Caught title="Couldn't show the browser"><BrowserColumn view={view} /></Caught> : null}
       {panel ? (
         <header class="panel-bar">
           <span class="panel-tabs" role="tablist">
@@ -151,7 +154,7 @@ export function TaskPanel({ view, file, select, panel, terminal }: {
           {tab === "plan" || tab === "changes" ? <ReviewBar view={view} /> : null}
         </div>
       ) : null}
-      {terminal ? <Caught title="Couldn't show the terminal"><TerminalView view={view} below={panel} /></Caught> : null}
+      {terminal ? <Caught title="Couldn't show the terminal"><TerminalView view={view} below={panel || browser} /></Caught> : null}
     </aside>
   );
 }

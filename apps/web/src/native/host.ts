@@ -5,6 +5,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ContractError, validate } from "./schema";
 import type { NativeRequest } from "./requests";
+import type { BrowserState } from "../app/browser";
 import { StartupFailure, type CoreChange } from "./types";
 
 declare const __VALIDATE__: boolean;
@@ -150,9 +151,22 @@ export const native = {
   pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
   pasteText: (text: string) => command<string>("paste_text", { text }),
   discardPasted: (path: string) => command<void>("discard_pasted", { path }),
-  // The task's browser window; without an address it shows the task's server
-  // as its suggested address.
-  openBrowser: (task: number, project: string, url?: string) => command<void>("open_browser", { task, project, url }),
+  // The project's browser, made if needed; without an address it suggests the
+  // task's server. Answers the browser's label, which the commands below take.
+  openBrowser: (task: number, project: string, url?: string) => command<string>("open_browser", { task, project, url }),
+  // Where the browser lies over the page, in window points [x, y, width,
+  // height], or null to put it out of sight; covered hides it under the
+  // page's own layers.
+  browserPlace: (label: string, rect: readonly [number, number, number, number] | null, covered: boolean) =>
+    command<void>("browser_place", { label, rect, covered }),
+  browserGo: (label: string, action: "back" | "forward" | "reload" | "address", address?: string) =>
+    command<void>("browser_go", { label, action, address }),
+  browserPoint: (label: string, on: boolean) => command<void>("browser_point", { label, on }),
+  browserPause: (label: string, paused: boolean) => command<void>("browser_pause", { label, paused }),
+  // Into a window of its own; closing that window brings it back.
+  browserDetach: (label: string) => command<void>("browser_detach", { label }),
+  // What the browser shows now, as JPEG bytes.
+  browserPicture: (label: string) => command<ArrayBuffer>("browser_picture", { label }),
   defaultsGet: async (key: DefaultsKey) => (await command<string | null>("defaults_get", { key })) ?? null,
   defaultsSet: (key: DefaultsKey, value: string) => command<void>("defaults_set", { key, value }),
   openPrivacySettings: () => command<void>("open_privacy_settings"),
@@ -183,9 +197,11 @@ export interface ShellEvents {
   attach: { paths: string[]; temporary: boolean; x: number; y: number };
   // Files dragged over the window, at a point in the page; null once they leave.
   drag: { x: number; y: number } | null;
-  // A note the user wrote in the browser window, for the task's composer.
+  // A note the user wrote in the browser, for the task's composer.
   // Its pictures are temporary files, removed once imported.
   "browser-note": { task_id: number; text: string; paths: string[] };
+  // What a project's browser shows, or that it closed.
+  browser: BrowserState | { label: string; closed: true };
   // A context menu item was picked.
   "context-menu": string;
 }

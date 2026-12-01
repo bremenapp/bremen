@@ -1,4 +1,4 @@
-//! Role steps in the browser window. The core calls from a task's worker
+//! Role steps in the browser. The core calls from a task's worker
 //! thread; `WebKit` runs on the main thread, so each step hops there and the
 //! worker waits for the answer, checking Stop, Pause Roles and quitting.
 use super::{chrome, tab};
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, Webview};
 
 pub struct ShellDriver {
     app: AppHandle,
@@ -45,7 +45,7 @@ const STEP: Duration = Duration::from_secs(10);
 const SHOT_WIDTH: f64 = 1280.0;
 
 struct Step<'a> {
-    window: WebviewWindow,
+    window: Webview,
     tab: &'a tab::Tab,
     closed: &'a AtomicBool,
     stopped: &'a mut dyn FnMut() -> bool,
@@ -73,13 +73,13 @@ impl Step<'_> {
                 let view = unsafe { &*webview.inner().cast::<WKWebView>() };
                 f(view, main, reply);
             })
-            .context("The browser window closed")?;
+            .context("The browser closed")?;
         let deadline = Instant::now() + limit;
         loop {
             self.check()?;
             match answer.recv_timeout(Duration::from_millis(50)) {
                 Ok(result) => return result,
-                Err(RecvTimeoutError::Disconnected) => bail!("The browser window closed"),
+                Err(RecvTimeoutError::Disconnected) => bail!("The browser closed"),
                 Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
                     bail!("The page did not answer within {} seconds", limit.as_secs())
                 }
@@ -165,6 +165,25 @@ impl Step<'_> {
             });
         })
     }
+}
+
+/// What the browser shows now, as JPEG, for the main window's page to lay in
+/// its place while something of the page covers it. Waits on a thread other
+/// than the main one, where `WebKit` draws it.
+pub fn picture(label: &str) -> Result<Vec<u8>> {
+    let (reply, answer) = mpsc::channel();
+    chrome::web(label, move |view| {
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        snapshot(view, main, None, move |image| {
+            let _ = reply.send(image);
+        });
+    });
+    let image = answer
+        .recv_timeout(STEP)
+        .context("The browser didn't draw a picture")??;
+    Ok(image.data)
 }
 
 /// The page script with one step to run, as a function body.
@@ -288,8 +307,8 @@ impl Driver for ShellDriver {
         };
         let window = self
             .app
-            .get_webview_window(&tab.label)
-            .context("The browser window closed")?;
+            .get_webview(&tab.label)
+            .context("The browser closed")?;
         let _turn = tab
             .busy
             .lock()
@@ -301,13 +320,17 @@ impl Driver for ShellDriver {
             stopped,
         };
         step.check()?;
-        chrome::home(&window, request.home.clone(), request.task_id);
-        chrome::status(
-            &window,
-            format!("{} is {}", request.actor, verb(&request.action)),
+        chrome::home(&tab.label, request.home.clone(), request.task_id);
+        chrome::acting(
+            &tab.label,
+            Some(chrome::Acting {
+                role: request.actor.clone(),
+                task: request.task_id,
+                doing: verb(&request.action).into(),
+            }),
         );
         let result = act(&mut step, request);
-        chrome::status(&window, chrome::idle(tab.paused()).into());
+        chrome::acting(&tab.label, None);
         let (text, image) = result?;
         Ok(Reply {
             url: window.url().map(|u| u.to_string()).unwrap_or_default(),

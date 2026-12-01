@@ -1,14 +1,28 @@
-//! A project's browser window and its state. It applies the core's rules to
+//! A project's browser and its state. It applies the core's rules to
 //! `WebKit`: a profile per project, frames that load only web pages, new
 //! windows opened in place, and downloads in Bremen's folder for the project.
+//!
+//! Product decision: the browser is a child web view of the main window, so it
+//! opens in a task's column (E49). This needs Tauri's `unstable` feature, pinned
+//! in Cargo.toml: `Window::add_child` makes it, `Webview::set_bounds`,
+//! `set_zoom`, `hide` and `show` place it, and `Webview::reparent` with
+//! `Window::builder` moves it into a window of its own and back. With the
+//! child, Tauri no longer counts "main" as a web view window, so the shell
+//! finds it with `get_window`. Bremen's capability names the main web view,
+//! not the window, so the browser's pages reach no command; the tests below
+//! check that.
 use super::chrome;
 use anyhow::{Context, Result};
 use app_desktop::browser;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, Webview, WebviewBuilder, WebviewUrl, Window,
+    WindowEvent,
+};
 
 pub struct Tab {
     pub label: String,
@@ -18,18 +32,27 @@ pub struct Tab {
 
 static TABS: LazyLock<Mutex<HashMap<String, Arc<Tab>>>> = LazyLock::new(Mutex::default);
 /// Projects whose roles the user paused in the browser. The pause belongs to
-/// the project, not the window: closing the window keeps it until the user
-/// resumes, so roles cannot open the window again on their own.
+/// the project, not the browser: closing the browser keeps it until the user
+/// resumes, so roles cannot open the browser again on their own.
 static PAUSED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 /// Why a role's step stops while the user has paused roles.
 pub const PAUSED_ERROR: &str =
     "The user paused roles in the browser. Don't retry; say what you were doing and wait for the user.";
 
+// Product decision: roles see pages 1200 × 820 points, a laptop-sized page.
+// In a task's column the page keeps that width and is drawn smaller.
+pub const DESKTOP_WIDTH: f64 = 1200.0;
+const DESKTOP_HEIGHT: f64 = 820.0;
+
 fn label(project: &Path) -> String {
     let id = browser::profile(project);
     let hex = u64::from_be_bytes(id[..8].try_into().expect("a profile ID has 16 bytes"));
     format!("browser-{hex:016x}")
+}
+
+fn own_window(label: &str) -> String {
+    format!("{label}-window")
 }
 
 pub fn find(label: &str) -> Option<Arc<Tab>> {
@@ -45,19 +68,22 @@ pub fn paused(project: &Path) -> bool {
     is_paused(&label(project))
 }
 
-fn is_paused(label: &str) -> bool {
+pub fn is_paused(label: &str) -> bool {
     PAUSED.lock().is_ok_and(|paused| paused.contains(label))
 }
 
-/// Pauses or resumes roles in the window and says which it is now.
-pub fn toggle_pause(label: &str) -> bool {
-    let Ok(mut paused) = PAUSED.lock() else {
-        return false;
-    };
-    !paused.remove(label) && paused.insert(label.to_owned())
+/// Stops roles in the project's browser, or lets them back in.
+pub fn set_paused(label: &str, paused: bool) {
+    if let Ok(mut set) = PAUSED.lock() {
+        if paused {
+            set.insert(label.to_owned());
+        } else {
+            set.remove(label);
+        }
+    }
 }
 
-/// The project's window, opened without taking focus if it is not.
+/// The project's browser, made out of sight if it is not there.
 pub fn open(app: &AppHandle, project: &Path, data: &Path) -> Result<Arc<Tab>> {
     if objc2_foundation::MainThreadMarker::new().is_some() {
         return open_here(app, project, data);
@@ -75,42 +101,43 @@ pub fn open(app: &AppHandle, project: &Path, data: &Path) -> Result<Arc<Tab>> {
 
 fn open_here(app: &AppHandle, project: &Path, data: &Path) -> Result<Arc<Tab>> {
     let label = label(project);
-    if let (Some(tab), Some(_)) = (find(&label), app.get_webview_window(&label)) {
+    if let (Some(tab), Some(_)) = (find(&label), app.get_webview(&label)) {
         return Ok(tab);
     }
     let downloads = data
         .join("Browser Downloads")
         .join(&label["browser-".len()..]);
-    let window = build(app, &label, project, downloads)?;
+    let main = app
+        .get_window(crate::window::MAIN)
+        .context("The main window is closed")?;
+    let webview = main
+        .add_child(
+            builder(app, &label, project, downloads)?,
+            parked(&main),
+            LogicalSize::new(DESKTOP_WIDTH, DESKTOP_HEIGHT),
+        )
+        .context("Couldn't open the browser")?;
     let tab = Arc::new(Tab {
         label: label.clone(),
         busy: Mutex::new(()),
     });
     TABS.lock()
         .map_err(|_| anyhow::anyhow!("The browser state is unavailable"))?
-        .insert(label.clone(), tab.clone());
-    let closing = label;
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            chrome::forget(&closing);
-            if let Ok(mut tabs) = TABS.lock() {
-                tabs.remove(&closing);
-            }
-        }
-    });
-    chrome::install(&window, project);
+        .insert(label, tab.clone());
+    chrome::attach(&webview, project);
     Ok(tab)
 }
 
-/// The user opens the task's window: it comes forward and offers the task's
-/// server. An address opens only if it is a web page.
+/// The user opens the task's browser: it offers the task's server, and opens
+/// an address only if it is a web page. The page places it in the task's
+/// column; a browser in its own window comes forward instead.
 pub fn show(
     app: &AppHandle,
     project: &Path,
     data: &Path,
     task: i64,
     url: Option<&str>,
-) -> Result<()> {
+) -> Result<String> {
     let url = url
         .map(|url| {
             browser::allowed_url(url)?;
@@ -119,40 +146,159 @@ pub fn show(
         })
         .transpose()?;
     let tab = open(app, project, data)?;
-    let window = app
-        .get_webview_window(&tab.label)
-        .context("The browser window closed")?;
-    chrome::home(&window, app_desktop::task_port::home(task), task);
+    let webview = app.get_webview(&tab.label).context("The browser closed")?;
+    chrome::home(&tab.label, app_desktop::task_port::home(task), task);
     if let Some(url) = url {
-        window.navigate(url)?;
+        webview.navigate(url)?;
     }
-    window.show()?;
-    window.set_focus()?;
+    if let Some(window) = app.get_window(&own_window(&tab.label)) {
+        window.show()?;
+        window.set_focus()?;
+    }
+    Ok(tab.label.clone())
+}
+
+/// Out of sight in the main window: past its right edge, at the size roles
+/// see, still drawn so a role's screenshot and timers work.
+fn parked(main: &Window) -> LogicalPosition<f64> {
+    let width = main
+        .inner_size()
+        .ok()
+        .zip(main.scale_factor().ok())
+        .map_or(4000.0, |(size, scale)| size.to_logical::<f64>(scale).width);
+    LogicalPosition::new(width + 100.0, 0.0)
+}
+
+/// Where the page wants the browser: a box in the main window's points, or
+/// none to put it out of sight. `covered` hides it while something of the page
+/// lies over the box. A browser in its own window stays there.
+pub fn place(app: &AppHandle, label: &str, rect: Option<[f64; 4]>, covered: bool) -> Result<()> {
+    let webview = app.get_webview(label).context("The browser closed")?;
+    if webview.window().label() != crate::window::MAIN {
+        return Ok(());
+    }
+    match rect {
+        Some(_) if covered => webview.hide()?,
+        Some([x, y, width, height]) => {
+            webview.set_bounds(bounds(
+                LogicalPosition::new(x, y),
+                LogicalSize::new(width, height),
+            ))?;
+            webview.set_zoom((width / DESKTOP_WIDTH).min(1.0))?;
+            webview.show()?;
+        }
+        None => park(&webview)?,
+    }
     Ok(())
 }
 
-fn build(
+fn bounds(position: LogicalPosition<f64>, size: LogicalSize<f64>) -> tauri::Rect {
+    tauri::Rect {
+        position: position.into(),
+        size: size.into(),
+    }
+}
+
+fn park(webview: &Webview) -> Result<()> {
+    let main = webview.window();
+    webview.set_zoom(1.0)?;
+    webview.set_bounds(bounds(
+        parked(&main),
+        LogicalSize::new(DESKTOP_WIDTH, DESKTOP_HEIGHT),
+    ))?;
+    webview.show()?;
+    Ok(())
+}
+
+/// Moves the browser into a window of its own, page and all, with `AppKit`
+/// controls. Closing that window brings it back to the main window.
+pub fn detach(app: &AppHandle, label: &str) -> Result<()> {
+    let webview = app.get_webview(label).context("The browser closed")?;
+    let name = own_window(label);
+    if let Some(window) = app.get_window(&name) {
+        window.set_focus()?;
+        return Ok(());
+    }
+    let title = chrome::project(label)
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "Browser".into());
+    let window = Window::builder(app, &name)
+        .title(&title)
+        .inner_size(DESKTOP_WIDTH, DESKTOP_HEIGHT)
+        .min_inner_size(480.0, 360.0)
+        .build()
+        .context("Couldn't open the browser's window")?;
+    webview.reparent(&window)?;
+    webview.set_zoom(1.0)?;
+    // Right after the move the window reports the web view's old size, so
+    // the bounds come from the size the window was built with.
+    let size = LogicalSize::new(DESKTOP_WIDTH, DESKTOP_HEIGHT);
+    webview.set_bounds(bounds(LogicalPosition::new(0.0, 0.0), size))?;
+    webview.set_auto_resize(true)?;
+    webview.show()?;
+    chrome::install(&window, label);
+    let owner = app.clone();
+    let docked = label.to_owned();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if let Err(error) = dock(&owner, &docked) {
+                app_desktop::diagnostic!("shell", "could not bring the browser back: {error}");
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Brings the browser back from its own window, out of sight until a column
+/// shows it.
+fn dock(app: &AppHandle, label: &str) -> Result<()> {
+    let main = app
+        .get_window(crate::window::MAIN)
+        .context("The main window is closed")?;
+    if let Some(webview) = app.get_webview(label) {
+        webview.set_auto_resize(false)?;
+        webview.reparent(&main)?;
+        park(&webview)?;
+    }
+    chrome::uninstall(label);
+    if let Some(window) = app.get_window(&own_window(label)) {
+        window.destroy()?;
+    }
+    Ok(())
+}
+
+/// Closes the browser, for Clear Browsing Data.
+pub fn close(app: &AppHandle, label: &str) -> Result<()> {
+    if let Some(window) = app.get_window(&own_window(label)) {
+        window.destroy()?;
+    }
+    if let Some(webview) = app.get_webview(label) {
+        webview.close()?;
+    }
+    chrome::forget(label);
+    if let Ok(mut tabs) = TABS.lock() {
+        tabs.remove(label);
+    }
+    chrome::closed(label);
+    Ok(())
+}
+
+fn builder(
     app: &AppHandle,
     label: &str,
     project: &Path,
     downloads: PathBuf,
-) -> Result<WebviewWindow> {
+) -> Result<WebviewBuilder<tauri::Wry>> {
     let opener = app.clone();
     let opened = label.to_owned();
     let started = Mutex::new(browser::Downloads::default());
-    let name = project
-        .file_name()
-        .map_or_else(|| "Browser".into(), |n| n.to_string_lossy().into_owned());
-    WebviewWindowBuilder::new(
-        app,
+    Ok(WebviewBuilder::new(
         label,
         WebviewUrl::External("about:blank".parse().context("about:blank")?),
     )
-    .title(&name)
-    // Product decision: a new browser window opens at 1200 × 820 points, a laptop-sized page.
-    .inner_size(1200.0, 820.0)
-    .min_inner_size(480.0, 360.0)
-    .focused(false)
+    // A browser out of sight still draws, so roles' screenshots and timers work.
+    .background_throttling(BackgroundThrottlingPolicy::Disabled)
     // Each project keeps its own logins and cookies, apart from the user's
     // own browser and from other projects.
     .data_store_identifier(browser::profile(project))
@@ -162,15 +308,15 @@ fn build(
     // A page's new windows open in this one.
     .on_new_window(move |url, _| {
         if browser::loads(url.as_str()) {
-            if let Some(window) = opener.get_webview_window(&opened) {
-                let _ = window.navigate(url);
+            if let Some(webview) = opener.get_webview(&opened) {
+                let _ = webview.navigate(url);
             }
         }
         NewWindowResponse::Deny
     })
-    .on_page_load(move |window, payload| {
+    .on_page_load(move |webview, payload| {
         if payload.event() == PageLoadEvent::Finished {
-            chrome::loaded(&window);
+            chrome::loaded(&webview);
         }
     })
     // Downloads land in Bremen's folder for this project, never in a worktree
@@ -209,9 +355,7 @@ fn build(
             true
         }
         _ => true,
-    })
-    .build()
-    .context("Couldn't open the browser window")
+    }))
 }
 
 impl Tab {
@@ -222,34 +366,97 @@ impl Tab {
 
 #[cfg(test)]
 mod tests {
-    /// The pause belongs to the project, so a closed window keeps it.
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
+    use tauri::webview::InvokeRequest;
+    use tauri::{LogicalPosition, LogicalSize, WebviewBuilder, WebviewUrl, WebviewWindowBuilder};
+
+    /// The pause belongs to the project, so a closed browser keeps it.
     #[test]
     fn a_pause_lasts_until_the_user_resumes() {
         let project = std::path::Path::new("/tmp/paused-project");
         let label = super::label(project);
         assert!(!super::paused(project));
-        assert!(super::toggle_pause(&label));
+        super::set_paused(&label, true);
         assert!(super::paused(project));
-        assert!(!super::toggle_pause(&label));
+        super::set_paused(&label, false);
         assert!(!super::paused(project));
     }
 
-    /// Browser pages never reach Bremen's commands: every capability names
-    /// the main window alone and no remote page.
+    /// Every capability names the main web view alone, never a window (which
+    /// would reach the browser web view inside it) and never a remote page.
     #[test]
-    fn no_capability_reaches_a_browser_window() {
+    fn capabilities_name_the_main_web_view_only() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             let text = std::fs::read_to_string(&path).unwrap();
             let capability: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(
-                capability["windows"],
+                capability["webviews"],
                 serde_json::json!(["main"]),
                 "{path:?}"
             );
-            assert!(capability.get("webviews").is_none(), "{path:?}");
+            assert!(capability.get("windows").is_none(), "{path:?}");
             assert!(capability.get("remote").is_none(), "{path:?}");
         }
+    }
+
+    // Stands in for Bremen's `log` command: the app's capabilities allow it
+    // by name, so only the calling web view decides the answer.
+    #[tauri::command]
+    fn log() {}
+
+    fn call(url: &str) -> InvokeRequest {
+        InvokeRequest {
+            cmd: "log".into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: url.parse().unwrap(),
+            body: InvokeBody::default(),
+            headers: tauri::http::HeaderMap::default(),
+            invoke_key: INVOKE_KEY.to_owned(),
+        }
+    }
+
+    // `get_ipc_response` takes anything that holds a web view; a bare
+    // `Webview` does not say it holds itself.
+    struct Held(tauri::Webview<tauri::test::MockRuntime>);
+    impl AsRef<tauri::Webview<tauri::test::MockRuntime>> for Held {
+        fn as_ref(&self) -> &tauri::Webview<tauri::test::MockRuntime> {
+            &self.0
+        }
+    }
+
+    /// The browser web view sits in the main window, yet Bremen's commands
+    /// refuse it, whether its page is a web page or claims the app's origin.
+    #[test]
+    fn bremen_commands_refuse_the_browser_web_view() {
+        let app = mock_builder()
+            .invoke_handler(tauri::generate_handler![log])
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+        let page = "http://localhost:5173/";
+        let browser = Held(
+            main.as_ref()
+                .window()
+                .add_child(
+                    WebviewBuilder::new(
+                        "browser-0000000000000000",
+                        WebviewUrl::External(page.parse().unwrap()),
+                    ),
+                    LogicalPosition::new(0.0, 0.0),
+                    LogicalSize::new(400.0, 300.0),
+                )
+                .unwrap(),
+        );
+        let app_page = "tauri://localhost/";
+        assert!(get_ipc_response(&main, call(app_page)).is_ok());
+        assert!(get_ipc_response(&browser, call(app_page)).is_err());
+        assert!(get_ipc_response(&browser, call(page)).is_err());
+        assert!(get_ipc_response(&main, call(page)).is_err());
     }
 }

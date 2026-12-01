@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, Manager, RunEvent, TitleBarStyle, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
 
 pub const MAIN: &str = "main";
@@ -76,7 +76,7 @@ pub fn run() {
         .expect("the Tauri app must build from its checked-in configuration");
     app.run(|app, event| match event {
         RunEvent::Ready => {
-            if let Some(theme) = app.get_webview_window(MAIN).and_then(|w| w.theme().ok()) {
+            if let Some(theme) = app.get_window(MAIN).and_then(|w| w.theme().ok()) {
                 native::dock_icon(theme);
             }
         }
@@ -132,7 +132,9 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         // click, as the native title bar does.
         .accept_first_mouse(true)
         .build()?;
-    let events = window.clone();
+    // The window holds the browser's web view beside the page's, so it is no
+    // longer a "web view window" to Tauri: look it up as a window.
+    let events = window.as_ref().window();
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             // The window only hides: closing would drop the page and its state.
@@ -180,12 +182,12 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 
 /// macOS ended a window's web content process, under memory pressure or in a
 /// crash, and the window went blank. A reload draws it again: the main page
-/// opens the host it already has, and a browser window loads its page again.
+/// opens the host it already has, and the browser loads its page again.
 fn web_content_ended(webview: &tauri::Webview) {
     let main = webview.label() == MAIN;
     let window = if main { "main" } else { "browser" };
     app_desktop::diagnostic!("shell", "{window} window web content ended; reloading");
-    if let (true, Some(window)) = (main, webview.app_handle().get_webview_window(MAIN)) {
+    if let (true, Some(window)) = (main, webview.app_handle().get_window(MAIN)) {
         // The new page starts with one pane and listens again from `ready`.
         let _ = commands::set_split(window, false);
         if let Ok(mut page) = PAGE.lock() {
@@ -200,7 +202,7 @@ static LAST_VISIBILITY: Mutex<Option<(bool, bool)>> = Mutex::new(None);
 // Tells the page only when whether the window is open, or whether the app is
 // active in it, changed; a live resize sends many window events. A minimized
 // window stays open, so its task stays attached, but is not active.
-fn visibility(window: &WebviewWindow, focused: bool) {
+fn visibility(window: &Window, focused: bool) {
     // AppKit counts a minimized window as not visible.
     let minimized = window.is_minimized().unwrap_or(false);
     let visible = minimized || window.is_visible().unwrap_or(false);
@@ -262,7 +264,7 @@ pub fn page_ready(app: &AppHandle) -> Option<i64> {
         if let Ok(mut last) = LAST_VISIBILITY.lock() {
             *last = None;
         }
-        if let Some(window) = app.get_webview_window(MAIN) {
+        if let Some(window) = app.get_window(MAIN) {
             visibility(&window, window.is_focused().unwrap_or(false));
         }
     }
@@ -277,7 +279,7 @@ pub fn send_command(app: &AppHandle, name: &str) {
 }
 
 pub fn show(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN) {
+    if let Some(window) = app.get_window(MAIN) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -285,7 +287,7 @@ pub fn show(app: &AppHandle) {
     }
 }
 
-pub fn hide(window: &WebviewWindow) {
+pub fn hide(window: &Window) {
     let _ = window.hide();
     visibility(window, false);
 }

@@ -25,6 +25,7 @@ import "./screens/settings.css";
 import "./screens/teams.css";
 import "./screens/limit.css";
 import "./ui/files.css";
+import { browserEvent } from "./app/browser";
 import "./screens/panel/panel.css";
 import "./screens/thread/role.css";
 import "./screens/thread/result.css";
@@ -68,6 +69,7 @@ on("command", (name) => {
 });
 on("open-shown-task", (n) => openShownTask(model, n - 1));
 on("browser-note", (note) => model.browserNote(note));
+on("browser", browserEvent);
 // Files dropped on a screen's center panel attach to its message box. While
 // files are dragged over the panel, the panel and that box are marked.
 on("attach", ({ paths, temporary, x, y }) => {

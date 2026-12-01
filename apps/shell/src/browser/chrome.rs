@@ -1,7 +1,10 @@
-//! The window's own controls, drawn by `AppKit` under the title bar: back,
-//! forward, reload, the address, open in the default browser, stop roles and a
-//! menu with Clear Browsing Data. Pages cannot reach them; the window's
-//! subtitle says which role acts.
+//! The browser's controls and what the main window's page shows of it. Docked
+//! in a task's column, the page draws back, forward, reload, the address,
+//! Point and Stop roles and calls the commands that end here; the shell tells
+//! the page the address, title and which role acts through the `browser`
+//! event. Moved into its own window, the browser gets `AppKit` controls under
+//! that window's title bar, with Open in Default Browser and Clear Browsing
+//! Data in its menu. Pages reach neither.
 use super::{note, tab};
 use app_desktop::browser;
 use objc2::rc::Retained;
@@ -15,26 +18,48 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSString};
 use objc2_web_kit::WKWebView;
+use serde::Serialize;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tauri::{Manager, WebviewWindow};
+use tauri::{Emitter, Manager, Webview, Window};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
-struct Views {
+/// The `AppKit` controls of a browser in its own window.
+struct Controls {
     address: Retained<NSTextField>,
     pick: Retained<NSButton>,
     pause: Retained<NSButton>,
     more: Retained<NSButton>,
-    target: Retained<Target>,
+    _target: Retained<Target>,
+    window: Retained<NSWindow>,
+}
+
+struct Views {
     project: PathBuf,
-    /// The window's web view, kept once Tauri hands it over.
+    /// The web view, kept once Tauri hands it over.
     view: Option<Retained<WKWebView>>,
-    /// The development server of the task that last used the window.
+    /// The development server of the task that last used the browser.
     home: String,
-    /// The task that last used the window: the user's notes go to its Lead.
+    /// The task that last used the browser: the user's notes go to its Lead.
     task: Option<i64>,
+    url: String,
+    title: String,
+    /// The role acting now.
+    acting: Option<Acting>,
+    /// A passing line, such as a finished download.
+    notice: String,
+    picking: bool,
+    controls: Option<Controls>,
+}
+
+/// Which role acts in the browser, for which task, doing what.
+#[derive(Clone, Serialize)]
+pub struct Acting {
+    pub role: String,
+    pub task: i64,
+    pub doing: String,
 }
 
 thread_local! {
@@ -54,103 +79,56 @@ define_class!(
     struct Target;
 
     impl Target {
-        /// Return in the address field. An empty field opens the task's own
-        /// development server.
+        /// Return in the address field.
         #[unsafe(method(navigate:))]
         fn navigate(&self, _sender: &AnyObject) {
             let label = &self.ivars().label;
             let typed = VIEWS.with_borrow(|views| {
-                let views = views.get(label)?;
-                let typed = views.address.stringValue().to_string();
-                Some(if typed.trim().is_empty() {
-                    views.home.clone()
-                } else {
-                    address(&typed)
-                })
+                Some(views.get(label)?.controls.as_ref()?.address.stringValue().to_string())
             });
-            let (Some(typed), Some(window)) = (typed, window(label)) else {
-                return;
-            };
-            match typed.parse() {
-                Ok(url) if browser::allowed_url(&typed).is_ok() => {
-                    let _ = window.navigate(url);
-                }
-                _ => subtitle(&window, "Only http and https pages open"),
+            if let Some(typed) = typed {
+                go(label, Go::Address(typed));
             }
         }
 
         #[unsafe(method(togglePick:))]
         fn toggle_pick(&self, _sender: &AnyObject) {
             let label = &self.ivars().label;
-            // The on-off button has already flipped its own state.
-            let on = VIEWS.with_borrow(|views| views.get(label).is_some_and(|v| v.pick.state() != 0));
-            if let Some(main) = MainThreadMarker::new() {
-                with_view(label, |view| {
-                    // The page takes the keys and the first click; otherwise
-                    // the click only moves focus off the address field.
-                    if let Some(window) = view.window() {
-                        window.makeFirstResponder(Some(view));
-                    }
-                    note::pick(view, main, on);
-                });
-            }
+            let on = !VIEWS.with_borrow(|views| views.get(label).is_some_and(|v| v.picking));
+            point(label, on);
         }
 
         #[unsafe(method(goBack:))]
         fn go_back(&self, _sender: &AnyObject) {
-            // SAFETY: plain WebKit navigation on the main thread.
-            web(&self.ivars().label, |view| unsafe {
-                view.goBack();
-            });
+            go(&self.ivars().label, Go::Back);
         }
 
         #[unsafe(method(goForward:))]
         fn go_forward(&self, _sender: &AnyObject) {
-            // SAFETY: as above.
-            web(&self.ivars().label, |view| unsafe {
-                view.goForward();
-            });
+            go(&self.ivars().label, Go::Forward);
         }
 
         #[unsafe(method(reload:))]
         fn reload(&self, _sender: &AnyObject) {
-            // SAFETY: as above.
-            web(&self.ivars().label, |view| unsafe {
-                view.reload();
-            });
+            go(&self.ivars().label, Go::Reload);
         }
 
         #[unsafe(method(openOutside:))]
         fn open_outside(&self, _sender: &AnyObject) {
-            let Some(window) = window(&self.ivars().label) else {
-                return;
-            };
-            if let Ok(url) = window.url() {
-                if matches!(url.scheme(), "http" | "https") {
-                    let _ = window.opener().open_url(url.as_str(), None::<&str>);
-                }
-            }
+            open_outside(&self.ivars().label);
         }
 
         #[unsafe(method(togglePause:))]
         fn toggle_pause(&self, _sender: &AnyObject) {
             let label = &self.ivars().label;
-            let paused = tab::toggle_pause(label);
-            VIEWS.with_borrow(|views| {
-                if let Some(views) = views.get(label) {
-                    pause_look(&views.pause, paused);
-                }
-            });
-            if let Some(window) = window(label) {
-                subtitle(&window, idle(paused));
-            }
+            pause(label, !tab::is_paused(label));
         }
 
         #[unsafe(method(showMore:))]
         fn show_more(&self, _sender: &AnyObject) {
             let Some(main) = MainThreadMarker::new() else { return };
             VIEWS.with_borrow(|views| {
-                let Some(views) = views.get(&self.ivars().label) else {
+                let Some(controls) = views.get(&self.ivars().label).and_then(|v| v.controls.as_ref()) else {
                     return;
                 };
                 let menu = NSMenu::new(main);
@@ -161,10 +139,10 @@ define_class!(
                         Some(sel!(clearData:)),
                         &NSString::new(),
                     );
-                    item.setTarget(Some(&views.target));
+                    item.setTarget(Some(self));
                 }
-                let below = NSPoint::new(0.0, views.more.bounds().size.height + 4.0);
-                menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(&views.more));
+                let below = NSPoint::new(0.0, controls.more.bounds().size.height + 4.0);
+                menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(&controls.more));
             });
         }
 
@@ -175,17 +153,26 @@ define_class!(
     }
 );
 
-fn window(label: &str) -> Option<WebviewWindow> {
-    crate::window::APP.get()?.get_webview_window(label)
+pub fn webview(label: &str) -> Option<Webview> {
+    crate::window::APP.get()?.get_webview(label)
 }
 
+/// Runs `act` with the web view on the main thread.
 pub fn web(label: &str, act: impl FnOnce(&WKWebView) + Send + 'static) {
-    if let Some(window) = window(label) {
-        let _ = window.with_webview(move |webview| {
+    if let Some(webview) = webview(label) {
+        let _ = webview.with_webview(move |webview| {
             // SAFETY: on macOS the platform web view is Tauri's WKWebView,
             // used here on the main thread where with_webview runs.
             act(unsafe { &*webview.inner().cast::<WKWebView>() });
         });
+    }
+}
+
+fn on_main(act: impl FnOnce() + Send + 'static) {
+    if MainThreadMarker::new().is_some() {
+        act();
+    } else if let Some(app) = crate::window::APP.get() {
+        let _ = app.run_on_main_thread(act);
     }
 }
 
@@ -201,18 +188,98 @@ fn address(typed: &str) -> String {
     format!("{}://{typed}", if local { "http" } else { "https" })
 }
 
-fn ns_window(window: &WebviewWindow) -> Option<&NSWindow> {
-    // SAFETY: Tauri's window handle on macOS is its NSWindow, alive while the
-    // Tauri window is; callers run on the main thread.
-    window
-        .ns_window()
-        .ok()
-        .map(|pointer| unsafe { &*pointer.cast::<NSWindow>() })
+pub enum Go {
+    Back,
+    Forward,
+    Reload,
+    /// What the user typed; empty opens the last task's development server.
+    Address(String),
 }
 
-fn subtitle(window: &WebviewWindow, text: &str) {
-    if let Some(ns) = ns_window(window) {
-        ns.setSubtitle(&NSString::from_str(text));
+pub fn go(label: &str, go: Go) {
+    match go {
+        // SAFETY: plain WebKit navigation on the main thread.
+        Go::Back => web(label, |view| unsafe {
+            view.goBack();
+        }),
+        // SAFETY: as above.
+        Go::Forward => web(label, |view| unsafe {
+            view.goForward();
+        }),
+        // SAFETY: as above.
+        Go::Reload => web(label, |view| unsafe {
+            view.reload();
+        }),
+        Go::Address(typed) => {
+            let label = label.to_owned();
+            on_main(move || {
+                let home = VIEWS.with_borrow(|views| views.get(&label).map(|v| v.home.clone()));
+                let Some(home) = home else { return };
+                let typed = if typed.trim().is_empty() {
+                    home
+                } else {
+                    address(&typed)
+                };
+                match (typed.parse(), webview(&label)) {
+                    (Ok(url), Some(webview)) if browser::allowed_url(&typed).is_ok() => {
+                        let _ = webview.navigate(url);
+                    }
+                    _ => say(&label, "Only http and https pages open"),
+                }
+            });
+        }
+    }
+}
+
+/// Starts or ends pointing at something to note.
+pub fn point(label: &str, on: bool) {
+    let label = label.to_owned();
+    on_main(move || {
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        with_view(&label, |view| {
+            // The page takes the keys and the first click; otherwise the click
+            // only moves focus off the address field.
+            if let Some(window) = view.window() {
+                window.makeFirstResponder(Some(view));
+            }
+            note::pick(view, main, on);
+        });
+        VIEWS.with_borrow_mut(|views| {
+            if let Some(views) = views.get_mut(&label) {
+                views.picking = on;
+                if let Some(controls) = &views.controls {
+                    controls.pick.setState(isize::from(on));
+                }
+            }
+        });
+        tell(&label);
+    });
+}
+
+/// Stops roles in the browser, or lets them back in.
+pub fn pause(label: &str, paused: bool) {
+    tab::set_paused(label, paused);
+    let label = label.to_owned();
+    on_main(move || {
+        VIEWS.with_borrow(|views| {
+            if let Some(controls) = views.get(&label).and_then(|v| v.controls.as_ref()) {
+                pause_look(&controls.pause, paused);
+            }
+        });
+        tell(&label);
+    });
+}
+
+fn open_outside(label: &str) {
+    let Some(webview) = webview(label) else {
+        return;
+    };
+    if let Ok(url) = webview.url() {
+        if matches!(url.scheme(), "http" | "https") {
+            let _ = webview.opener().open_url(url.as_str(), None::<&str>);
+        }
     }
 }
 
@@ -257,15 +324,67 @@ fn pause_look(button: &NSButton, paused: bool) {
     }
 }
 
-/// Adds the controls to a new window.
-pub fn install(window: &WebviewWindow, project: &Path) {
-    let window = window.clone();
+/// Keeps the new web view's state and lets its page report what the user
+/// points at.
+pub fn attach(webview: &Webview, project: &Path) {
+    let label = webview.label().to_owned();
     let project = project.to_owned();
-    let _ = window.clone().run_on_main_thread(move || {
+    let kept = webview.clone();
+    on_main(move || {
+        VIEWS.with_borrow_mut(|views| {
+            views.insert(
+                label.clone(),
+                Views {
+                    project,
+                    view: None,
+                    home: String::new(),
+                    task: None,
+                    url: String::new(),
+                    title: String::new(),
+                    acting: None,
+                    notice: String::new(),
+                    picking: false,
+                    controls: None,
+                },
+            );
+        });
+        let _ = kept.with_webview(move |webview| {
+            let Some(main) = MainThreadMarker::new() else {
+                return;
+            };
+            // SAFETY: on macOS the platform web view is Tauri's WKWebView,
+            // alive while the web view is; this runs on the main thread.
+            let Some(view) = (unsafe { Retained::retain(webview.inner().cast::<WKWebView>()) })
+            else {
+                return;
+            };
+            note::install(&view, &label, main);
+            VIEWS.with_borrow_mut(|views| {
+                if let Some(views) = views.get_mut(&label) {
+                    views.view = Some(view);
+                }
+            });
+        });
+    });
+}
+
+fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
+    // SAFETY: Tauri's window handle on macOS is its NSWindow, alive while the
+    // Tauri window is; callers run on the main thread.
+    window
+        .ns_window()
+        .ok()
+        .and_then(|pointer| unsafe { Retained::retain(pointer.cast::<NSWindow>()) })
+}
+
+/// Adds the controls to the browser's own window.
+pub fn install(window: &Window, label: &str) {
+    let window = window.clone();
+    let label = label.to_owned();
+    on_main(move || {
         let (Some(main), Some(ns)) = (MainThreadMarker::new(), ns_window(&window)) else {
             return;
         };
-        let label = window.label().to_owned();
         let target = Target::alloc(main).set_ivars(Ivars {
             label: label.clone(),
         });
@@ -288,18 +407,9 @@ pub fn install(window: &WebviewWindow, project: &Path) {
             "Open in Default Browser",
             sel!(openOutside:),
         );
-        let pause = icon(
-            main,
-            &target,
-            "stop.circle",
-            "Stop Roles in the Browser",
-            sel!(togglePause:),
-        );
-        // A window the user closed with roles paused opens still paused.
-        if tab::paused(&project) {
-            pause_look(&pause, true);
-            subtitle(&window, idle(true));
-        }
+        let paused = tab::is_paused(&label);
+        let pause = icon(main, &target, "stop.circle", "", sel!(togglePause:));
+        pause_look(&pause, paused);
         let more = icon(main, &target, "ellipsis.circle", "More", sel!(showMore:));
         let pick = icon(
             main,
@@ -335,62 +445,60 @@ pub fn install(window: &WebviewWindow, project: &Path) {
         accessory.setLayoutAttribute(NSLayoutAttribute::Bottom);
         ns.addTitlebarAccessoryViewController(&accessory);
         VIEWS.with_borrow_mut(|views| {
-            views.insert(
-                label.clone(),
-                Views {
+            if let Some(views) = views.get_mut(&label) {
+                address.setStringValue(&NSString::from_str(&views.url));
+                address.setPlaceholderString(Some(&NSString::from_str(&views.home)));
+                pick.setState(isize::from(views.picking));
+                ns.setTitle(&NSString::from_str(&views.title));
+                views.controls = Some(Controls {
                     address,
                     pick,
                     pause,
                     more,
-                    target,
-                    project,
-                    view: None,
-                    home: String::new(),
-                    task: None,
-                },
-            );
+                    _target: target,
+                    window: ns,
+                });
+            }
         });
-        // After the views are in place: on the main thread this runs at once.
-        let kept = label;
-        let _ = window.with_webview(move |webview| {
-            let Some(main) = MainThreadMarker::new() else {
-                return;
-            };
-            // SAFETY: on macOS the platform web view is Tauri's WKWebView,
-            // alive while the window is; this runs on the main thread.
-            let Some(view) = (unsafe { Retained::retain(webview.inner().cast::<WKWebView>()) })
-            else {
-                return;
-            };
-            note::install(&view, &kept, main);
-            VIEWS.with_borrow_mut(|views| {
-                if let Some(views) = views.get_mut(&kept) {
-                    views.view = Some(view);
-                }
-            });
-        });
+        tell(&label);
     });
 }
 
-/// The task that last used the window: an empty address opens its server.
-pub fn home(window: &WebviewWindow, home: String, task: i64) {
-    let label = window.label().to_owned();
-    let _ = window.run_on_main_thread(move || {
+/// The browser's own window closed; the page draws its controls again.
+pub fn uninstall(label: &str) {
+    let label = label.to_owned();
+    on_main(move || {
+        VIEWS.with_borrow_mut(|views| {
+            if let Some(views) = views.get_mut(&label) {
+                views.controls = None;
+            }
+        });
+        tell(&label);
+    });
+}
+
+/// The task that last used the browser: an empty address opens its server.
+pub fn home(label: &str, home: String, task: i64) {
+    let label = label.to_owned();
+    on_main(move || {
         VIEWS.with_borrow_mut(|views| {
             if let Some(views) = views.get_mut(&label) {
                 views.task = Some(task);
                 if views.home != home {
-                    views
-                        .address
-                        .setPlaceholderString(Some(&NSString::from_str(&home)));
+                    if let Some(controls) = &views.controls {
+                        controls
+                            .address
+                            .setPlaceholderString(Some(&NSString::from_str(&home)));
+                    }
                     views.home = home;
                 }
             }
         });
+        tell(&label);
     });
 }
 
-/// The window closed; its controls go with it.
+/// The web view closed; its state goes with it.
 pub fn forget(label: &str) {
     if MainThreadMarker::new().is_some() {
         VIEWS.with_borrow_mut(|views| views.remove(label));
@@ -398,84 +506,164 @@ pub fn forget(label: &str) {
     }
 }
 
-/// The task whose Lead gets the user's notes, if a task has used the window.
+/// The project folder the browser belongs to.
+pub fn project(label: &str) -> Option<PathBuf> {
+    VIEWS.with_borrow(|views| Some(views.get(label)?.project.clone()))
+}
+
+/// The browser closed for good: the page forgets it.
+pub fn closed(label: &str) {
+    if let Some(app) = crate::window::APP.get() {
+        let _ = app.emit_to(
+            crate::window::MAIN,
+            "browser",
+            serde_json::json!({ "label": label, "closed": true }),
+        );
+    }
+}
+
+/// The task whose Lead gets the user's notes, if a task has used the browser.
 pub fn task(label: &str) -> Option<i64> {
     VIEWS.with_borrow(|views| views.get(label)?.task)
 }
 
-/// Runs `act` with the window's web view on the main thread, if it is there.
+/// Runs `act` with the web view on the main thread, if it is there.
 pub fn with_view<T>(label: &str, act: impl FnOnce(&WKWebView) -> T) -> Option<T> {
     VIEWS.with_borrow(|views| views.get(label)?.view.as_deref().map(act))
 }
 
-/// The page ended pointing: the button shows it is off.
+/// The page ended pointing.
 pub fn picked(label: &str) {
-    VIEWS.with_borrow(|views| {
-        if let Some(views) = views.get(label) {
-            views.pick.setState(0);
+    VIEWS.with_borrow_mut(|views| {
+        if let Some(views) = views.get_mut(label) {
+            views.picking = false;
+            if let Some(controls) = &views.controls {
+                controls.pick.setState(0);
+            }
         }
     });
+    tell(label);
 }
 
+/// A passing line under the controls, until a role acts or the page changes.
 pub fn say(label: &str, text: &str) {
-    if let Some(window) = window(label) {
-        subtitle(&window, text);
-    }
+    let label = label.to_owned();
+    let text = text.to_owned();
+    on_main(move || {
+        VIEWS.with_borrow_mut(|views| {
+            if let Some(views) = views.get_mut(&label) {
+                views.notice = text;
+            }
+        });
+        tell(&label);
+    });
 }
 
 /// A page finished loading: show its address and title. `WebKit` may name the
 /// page a moment after it finishes, so an untitled page is read again.
-pub fn loaded(window: &WebviewWindow) {
-    shown(window, window.label().to_owned(), 5);
+pub fn loaded(webview: &Webview) {
+    shown(webview.clone(), 5);
 }
 
-fn shown(window: &WebviewWindow, label: String, tries: u8) {
-    let url = window.url().map(|u| u.to_string()).unwrap_or_default();
-    let again = window.clone();
-    web(window.label(), move |view| {
+fn shown(webview: Webview, tries: u8) {
+    let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
+    let label = webview.label().to_owned();
+    web(&label.clone(), move |view| {
         // SAFETY: a plain property read on the main thread.
         let title = unsafe { view.title() };
-        match title.map(|t| t.to_string()).filter(|t| !t.is_empty()) {
-            Some(title) => {
-                if let Some(ns) = ns_window(&again) {
-                    ns.setTitle(&NSString::from_str(&title));
+        let title = title.map(|t| t.to_string()).filter(|t| !t.is_empty());
+        if title.is_none() && tries > 0 {
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                shown(webview, tries - 1);
+            });
+        }
+        VIEWS.with_borrow_mut(|views| {
+            if let Some(views) = views.get_mut(&label) {
+                views.url = if url == "about:blank" {
+                    String::new()
+                } else {
+                    url
+                };
+                views.title = title.unwrap_or_default();
+                views.notice.clear();
+                if let Some(controls) = &views.controls {
+                    controls
+                        .address
+                        .setStringValue(&NSString::from_str(&views.url));
+                    controls.window.setTitle(&NSString::from_str(&views.title));
                 }
             }
-            None if tries > 0 => {
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    shown(&again, label, tries - 1);
-                });
-                return;
-            }
-            None => {}
-        }
-        VIEWS.with_borrow(|views| {
-            if let Some(views) = views.get(&label) {
-                let shown = if url == "about:blank" {
-                    ""
-                } else {
-                    url.as_str()
-                };
-                views.address.setStringValue(&NSString::from_str(shown));
-            }
         });
+        tell(&label);
     });
 }
 
-/// The subtitle while no role acts.
-pub fn idle(paused: bool) -> &'static str {
-    if paused {
-        "Roles paused"
-    } else {
-        ""
-    }
+/// Says which role acts, or clears it.
+pub fn acting(label: &str, acting: Option<Acting>) {
+    let label = label.to_owned();
+    on_main(move || {
+        VIEWS.with_borrow_mut(|views| {
+            if let Some(views) = views.get_mut(&label) {
+                views.acting = acting;
+                if views.acting.is_some() {
+                    views.notice.clear();
+                }
+            }
+        });
+        tell(&label);
+    });
 }
 
-/// Says which role acts, or clears it.
-pub fn status(window: &WebviewWindow, text: String) {
-    let shown = window.clone();
-    let _ = window.run_on_main_thread(move || subtitle(&shown, &text));
+/// What the main window's page shows of one browser.
+#[derive(Serialize)]
+struct Shown<'a> {
+    label: &'a str,
+    project: String,
+    url: &'a str,
+    title: &'a str,
+    acting: Option<&'a Acting>,
+    notice: &'a str,
+    paused: bool,
+    picking: bool,
+    /// In its own window rather than a task's column.
+    detached: bool,
+    task: Option<i64>,
+}
+
+/// Tells the main window's page what the browser shows now; in its own window
+/// the subtitle says which role acts.
+pub fn tell(label: &str) {
+    let Some(app) = crate::window::APP.get() else {
+        return;
+    };
+    let paused = tab::is_paused(label);
+    VIEWS.with_borrow(|views| {
+        let Some(views) = views.get(label) else {
+            return;
+        };
+        if let Some(controls) = &views.controls {
+            let line = match &views.acting {
+                Some(acting) => format!("{} is {}", acting.role, acting.doing),
+                None if paused => "Roles paused".into(),
+                None => views.notice.clone(),
+            };
+            controls.window.setSubtitle(&NSString::from_str(&line));
+        }
+        let shown = Shown {
+            label,
+            project: views.project.display().to_string(),
+            url: &views.url,
+            title: &views.title,
+            acting: views.acting.as_ref(),
+            notice: &views.notice,
+            paused,
+            picking: views.picking,
+            detached: views.controls.is_some(),
+            task: views.task,
+        };
+        let _ = app.emit_to(crate::window::MAIN, "browser", &shown);
+    });
 }
 
 pub fn downloaded(label: &str, path: &Path) {
@@ -499,10 +687,10 @@ fn failed_download_text(name: &str) -> String {
     }
 }
 
-/// Asks, then closes the window and removes the project's logins, cookies and
+/// Asks, then closes the browser and removes the project's logins, cookies and
 /// site data. Downloads stay.
 fn clear(label: &str) {
-    let (Some(main), Some(window)) = (MainThreadMarker::new(), window(label)) else {
+    let (Some(main), Some(webview)) = (MainThreadMarker::new(), webview(label)) else {
         return;
     };
     let Some(project) = VIEWS.with_borrow(|views| views.get(label).map(|v| v.project.clone()))
@@ -522,8 +710,8 @@ fn clear(label: &str) {
     if alert.runModal() != NSAlertFirstButtonReturn {
         return;
     }
-    let app = window.app_handle().clone();
-    if let Err(error) = window.destroy() {
+    let app = webview.app_handle().clone();
+    if let Err(error) = tab::close(&app, label) {
         app_desktop::diagnostic!(
             "shell",
             "could not close the browser to clear its data: {error}"
@@ -531,7 +719,6 @@ fn clear(label: &str) {
         clear_failed(&app);
         return;
     }
-    // The window's Destroyed handler forgets its controls.
     let profile = browser::profile(&project);
     tauri::async_runtime::spawn(async move {
         // WebKit refuses while the closing web view still holds the store.

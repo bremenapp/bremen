@@ -57,8 +57,9 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
   const file = useStore(task.panel, (s) => s.file);
   const show = (next: PanelFile) => showPaneFile(task.panel, next);
   const terminal = useStore(task.panel, (s) => s.terminal);
-  const panel = open && !bare;
-  const shows = panel || terminal;
+  const browser = useStore(task.panel, (s) => s.browser) && !bare;
+  const panel = open && !bare && !browser;
+  const shows = panel || terminal || browser;
   const links = usePathLinks(task, bare ? null : show);
   const calls = useCallLinks(task);
   const screen = useRef<HTMLDivElement>(null);
@@ -74,9 +75,10 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
                 <span class="task-title">{title}</span>
                 <span class="spacer" />
                 {bare ? null : (
-                  <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
-                    onClick={() => task.openBrowser()}>
-                    <Glyph kind="globe" />
+                  <Button tactile="plain" class={`pane-button${browser ? " open" : ""}`}
+                    tip={browser ? "Hide browser, ⇧⌘B" : "Show browser, ⇧⌘B"} aria-label={browser ? "Hide Browser" : "Show Browser"}
+                    onClick={() => (browser ? task.panel.set({ browser: false }) : task.openBrowser())}>
+                    <Glyph kind="globe" size={16} />
                   </Button>
                 )}
                 <ColumnButtons column={task.panel} panel={panel} terminal={terminal} bare={bare} />
@@ -94,7 +96,7 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
             </div>
             {shows ? (
               <TaskPanel view={task} file={panel ? file : null} select={(next) => task.panel.set({ file: next })}
-                panel={panel} terminal={terminal} />
+                panel={panel} terminal={terminal} browser={browser} />
             ) : null}
           </div>
         </CallLinksContext.Provider>
