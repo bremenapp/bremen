@@ -241,3 +241,28 @@ fn a_cli_that_stopped_running_fails_the_launch_check_instead_of_skipping_it() ->
     assert!(client.compatibility.is_none());
     Ok(())
 }
+
+#[test]
+fn an_unsaved_cli_check_still_lets_the_user_stop_work() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (p, mut host, _) = provider_fixture(FixtureProvider::Codex)?;
+    host.cli_checks.stop();
+    // A finished launch check left a changed connection to save.
+    let mut checked = host.settings.runtime.clients[0].clone();
+    checked.reject_connection(&anyhow::anyhow!("check failed"))?;
+    let mut row = Observation::new(Recovery::client(&checked), Some("check failed".into()));
+    row.connection = Some(checked);
+    host.cli_checks.rows.push(row);
+    // The settings cannot be replaced, as on a full disk.
+    let root = p.root.path().to_owned();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o555))?;
+    let home = host.dispatch(Request::Home { before: None });
+    let detach = host.dispatch(Request::Detach {});
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
+    assert!(home.is_err());
+    detach?;
+    // The check result is saved once the folder can be written again.
+    host.dispatch(Request::Home { before: None })?;
+    assert!(host.settings.runtime.clients[0].compatibility.is_none());
+    Ok(())
+}

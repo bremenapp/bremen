@@ -7,7 +7,7 @@
 use anyhow::Result;
 use app_core::Store;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -142,26 +142,36 @@ pub(super) fn run_pass(
 
 /// Archived checkouts this launch already tried. A kept checkout holds work
 /// and is not checked again until the next launch. A failed one is retried in
-/// later passes after the untried ones, and its failure is logged once. This
+/// later passes after the untried ones, the longest waiting first, so ones that
+/// keep failing do not hold back the rest. Its failure is logged once. This
 /// stays in memory rather than in a column like purge's `last_cleanup_ms`, so
 /// each launch checks a kept checkout once more.
 #[derive(Default)]
 pub(super) struct Retirements {
     kept: HashSet<i64>,
-    failed: HashSet<i64>,
+    /// The pass in which each checkout last failed.
+    failed: HashMap<i64, u64>,
+    pass: u64,
 }
 impl Retirements {
+    /// The checkouts to try in this pass, in order.
+    fn order(&self, mut ids: Vec<i64>) -> Vec<i64> {
+        ids.retain(|id| !self.kept.contains(id));
+        ids.sort_by_key(|id| self.failed.get(id).copied());
+        ids.truncate(RETIREMENTS_PER_PASS);
+        ids
+    }
+
     pub(super) fn retry(&mut self, store: &mut Store, running: impl Fn() -> bool) {
-        let mut ids = match store.archived_git_checkouts() {
+        let ids = match store.archived_git_checkouts() {
             Ok(ids) => ids,
             Err(error) => {
                 app_core::diagnostic!("git", "could not list archived worktrees: {error:#}");
                 return;
             }
         };
-        ids.retain(|id| !self.kept.contains(id));
-        ids.sort_by_key(|id| self.failed.contains(id));
-        for id in ids.into_iter().take(RETIREMENTS_PER_PASS) {
+        self.pass += 1;
+        for id in self.order(ids) {
             if !running() {
                 break;
             }
@@ -173,7 +183,7 @@ impl Retirements {
                     self.kept.insert(id);
                 }
                 Err(error) => {
-                    if self.failed.insert(id) {
+                    if self.failed.insert(id, self.pass).is_none() {
                         app_core::diagnostic!(
                             "git",
                             "task {id}: could not remove the archived task's worktree: {error:#}"
@@ -182,5 +192,19 @@ impl Retirements {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_retirements_take_turns_after_untried_ones() {
+        let mut retirements = Retirements::default();
+        retirements.kept.insert(6);
+        // 1, 2 and 3 failed in the last pass; 4 failed long ago.
+        retirements.failed.extend([(1, 5), (2, 5), (3, 5), (4, 2)]);
+        assert_eq!(retirements.order(vec![1, 2, 3, 4, 5, 6]), vec![5, 4, 1]);
     }
 }
