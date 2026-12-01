@@ -294,9 +294,8 @@ impl Session {
         Ok(())
     }
     fn refresh(&mut self) {
-        if let Err(error) = self.poll() {
-            self.state.error = Some(format!("{error:#}"));
-        }
+        // A later successful poll ends a transient read error and its retries.
+        self.state.error = self.poll().err().map(|error| format!("{error:#}"));
     }
     fn members(&self) -> Result<Vec<ProcessIdentity>> {
         self.child
