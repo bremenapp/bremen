@@ -662,7 +662,7 @@ impl Terminal {
         self.call(|s| {
             let mut result = Vec::new();
             for process in s.members()? {
-                let endpoints = role_server::listeners(process.pid)?;
+                let endpoints = role_server::listed_listeners(process.pid)?;
                 if !endpoints.is_empty() {
                     result.push(RoleServer {
                         reference: ServerRef {

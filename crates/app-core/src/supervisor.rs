@@ -203,8 +203,10 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
     };
     if len == 0 {
         let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(None);
+        match error.raw_os_error() {
+            Some(libc::ESRCH) => return Ok(None),
+            Some(libc::EPERM) => return observe_record(pid),
+            _ => {}
         }
         return Err(error)
             .with_context(|| format!("cannot inspect process identity for PID {pid}"));
@@ -224,6 +226,42 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
         parent: info.pbi_ppid as i32,
         pgid: info.pbi_pgid as i32,
         zombie: info.pbi_status == libc::SZOMB,
+    }))
+}
+#[repr(C)]
+#[derive(Default)]
+struct ProcessRecordC {
+    started_seconds: std::ffi::c_long,
+    started_microseconds: std::ffi::c_long,
+    parent: i32,
+    pgid: i32,
+    zombie: i32,
+}
+unsafe extern "C" {
+    fn bremen_process(pid: i32, out: *mut ProcessRecordC) -> i32;
+}
+/// The same observation through sysctl, for a member libproc refuses to
+/// describe, such as a setuid `ps`, `top` or `sudo` the user's own run started.
+fn observe_record(pid: i32) -> Result<Option<Observed>> {
+    let mut record = ProcessRecordC::default();
+    // SAFETY: record is a writable C-layout value for the duration of the call.
+    let result = unsafe { bremen_process(pid, &mut record) };
+    if result == -libc::ESRCH {
+        return Ok(None);
+    }
+    if result < 0 {
+        return Err(io::Error::from_raw_os_error(-result))
+            .with_context(|| format!("cannot inspect process identity for PID {pid}"));
+    }
+    Ok(Some(Observed {
+        identity: ProcessIdentity {
+            pid,
+            started_seconds: record.started_seconds.try_into()?,
+            started_microseconds: record.started_microseconds.try_into()?,
+        },
+        parent: record.parent,
+        pgid: record.pgid,
+        zombie: record.zombie != 0,
     }))
 }
 fn group_pids(pgid: i32) -> Result<Vec<i32>> {
@@ -727,12 +765,15 @@ fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Erro
     }
     Err(error).context("cannot signal owned process group")
 }
-fn denied_inspection(error: &anyhow::Error) -> bool {
+/// The OS error code beneath any added context.
+pub(crate) fn os_error(error: &anyhow::Error) -> Option<i32> {
     error
         .root_cause()
         .downcast_ref::<io::Error>()
         .and_then(io::Error::raw_os_error)
-        == Some(libc::EPERM)
+}
+fn denied_inspection(error: &anyhow::Error) -> bool {
+    os_error(error) == Some(libc::EPERM)
 }
 /// XNU answers EPERM for a group member that is between exec and exit or is
 /// changing credentials (seen on every Claude Code 2.1.303 cleanup, 2026-10-21).
