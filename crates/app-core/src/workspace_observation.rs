@@ -108,7 +108,7 @@ impl WorkspaceObservation {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// A scan before a lease exists also detects an overlapping the app execution
 /// that starts and finishes during the read, even if it restores the files.
@@ -154,7 +154,9 @@ impl FreeWorkspaceObservation {
 /// their lease, which keeps other tasks out during the scan.
 pub(crate) enum AdmissionObservation {
     Free(FreeWorkspaceObservation),
-    Joined(WorkspaceObservation),
+    /// The scan and the attempt that took the lease it joined. A lease that
+    /// ended during the scan let other tasks in, so the admission reads again.
+    Joined(WorkspaceObservation, i64),
 }
 impl AdmissionObservation {
     pub fn read(db: &Connection, task_id: i64, parent: Option<i64>) -> Result<Self> {
@@ -178,28 +180,35 @@ impl AdmissionObservation {
                 },
             )?));
         }
+        let lease = store::lease_attempt(&tx, task_id)?.context("missing workspace lease")?;
         let observed = WorkspaceObservation::read(&tx, &task)?;
         tx.commit()?;
         #[cfg(test)]
         tests::after_scan(task_id);
-        Ok(Self::Joined(observed))
+        Ok(Self::Joined(observed, lease))
     }
     pub fn validate(&self, db: &Connection) -> Result<()> {
         match self {
             Self::Free(o) => o.validate(db),
-            Self::Joined(o) => o.validate(db, &store::task(db, o.task_id)?),
+            Self::Joined(o, lease) => {
+                ensure!(
+                    store::lease_attempt(db, o.task_id)? == Some(*lease),
+                    store::WorkspaceReadChanged
+                );
+                o.validate(db, &store::task(db, o.task_id)?)
+            }
         }
     }
     pub fn revision(&self) -> &str {
         match self {
             Self::Free(o) => &o.revision,
-            Self::Joined(o) => &o.revision,
+            Self::Joined(o, _) => &o.revision,
         }
     }
     pub fn initial_revision(&self) -> Option<String> {
         match self {
             Self::Free(o) => o.initial_revision.clone(),
-            Self::Joined(_) => None,
+            Self::Joined(..) => None,
         }
     }
 }

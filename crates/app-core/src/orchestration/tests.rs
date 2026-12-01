@@ -2129,3 +2129,34 @@ fn latest(store: &Store, task: i64) -> i64 {
         .expect("the task has a checkpoint")
         .id
 }
+
+#[test]
+fn a_lead_joining_a_role_that_ends_during_its_scan_reads_the_folder_again() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.store.task(f.flow.task_id)?;
+    let lead = f.parent()?.id;
+    let reader = f.role(lead, Purpose::ReadOnly)?.id;
+    f.store
+        .finish_attempt(lead, Outcome::Succeeded, stopped())?;
+    f.reload()?;
+    let mut writer = Store::open(&f.store.path)?;
+    let assignment = f.store.attempt(reader)?.assignment;
+    let (policy, quota) = (f.policy.clone(), f.quota.clone());
+    let crew = task.crew.as_ref().map(|crew| crew.id);
+    // The role ends during the new Lead's scan, and another task in the same
+    // folder takes the free workspace before the Lead commits.
+    let _hook = crate::workspace_observation::tests::ScanHook::after(move |_| {
+        writer
+            .finish_attempt(reader, Outcome::Succeeded, stopped())
+            .unwrap();
+        let other = writer
+            .create_task_with_saved_crew("Same folder", &task.workspace, crew)
+            .unwrap();
+        writer
+            .start_attempt(other.id, assignment, &policy, &quota, "fixture")
+            .unwrap();
+    });
+    let error = f.parent().unwrap_err();
+    assert!(error.is::<store::WorkspaceReadChanged>(), "{error:#}");
+    Ok(())
+}
