@@ -142,8 +142,8 @@
      Product decision: text uses three sizes, 12 for secondary lines, 14 for
      body and 16 for headings; 18 and 22 are only for screen, empty-state and
      error titles. Mono uses 12 everywhere: commands, paths, output and logs.
-     Names and emphasis are medium. Semibold is only for titles of 18pt and up and
-     for an unread task's title in the sidebar. */
+     Names, emphasis and an unread task's title in the sidebar are medium.
+     Semibold is only for titles of 18pt and up. */
   --text: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
   /* Paths, commands and numbers only, never Korean prose. */
   --mono: ui-monospace, "SF Mono", Menlo, "Apple SD Gothic Neo", monospace;

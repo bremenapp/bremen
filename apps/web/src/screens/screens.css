@@ -135,11 +135,12 @@
 @keyframes mark-in { from { opacity: 0; transform: scale(0.8); } }
 @media (prefers-reduced-motion: reduce) { .mark-in { animation: none; } }
 /* Product decision: a row's name reads in fog, and in ink only while selected,
-   shown in the other pane or finished unread; unread is also semibold. */
+   shown in the other pane or finished unread. Selected and unread names are
+   medium; the ink tells unread from read, the background tells it from
+   selected. Semibold made unread Korean titles look bold beside the design. */
 .task-name { flex: 1; min-width: 0; font-size: 14px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .task-row.selected .task-name, .task-row.shown .task-name, .task-row.unread .task-name { color: var(--ink); }
-.task-row.selected .task-name { font-weight: 500; }
-.task-row.unread .task-name { font-weight: 600; }
+.task-row.selected .task-name, .task-row.unread .task-name { font-weight: 500; }
 .task-row.provisional .task-name { color: var(--fog); }
 /* Product decision: renaming swaps the name for a field in the row itself, its
    text where the name's was, under a hairline. */
