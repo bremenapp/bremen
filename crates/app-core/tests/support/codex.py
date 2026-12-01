@@ -677,7 +677,10 @@ for line in sys.stdin:
         send({'id':'file-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'file-request','tool':'app_write_file','arguments':{'path':str(path),'content':(path.read_text() if path.exists() else '')+'|codex' if mode()=='handoff' else ('product tool' if mode()=='file-tool' else str(count)),'expected_sha256':expected}}})
     elif method == 'turn/interrupt':
         if p['threadId'] in child_status:
-            child_status[p['threadId']] = 'idle'; (root/'child-interrupted').touch(); reply(i,{}); continue
+            child_status[p['threadId']] = 'idle'
+            if (root/'child-ends-before-interrupt').exists():
+                send({'id':i,'error':{'code':-32600,'message':'no active turn to interrupt'}}); continue
+            (root/'child-interrupted').touch(); reply(i,{}); continue
         db = sqlite3.connect('file:'+os.path.realpath(root/'tasks.sqlite')+'?mode=ro', uri=True)
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))

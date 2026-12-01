@@ -2821,6 +2821,20 @@ fn active_child_interrupt_lists_only_its_latest_turn() -> Result<()> {
 }
 
 #[test]
+fn a_child_that_ends_before_its_interrupt_still_settles() -> Result<()> {
+    let mut p = Project::new("workflow");
+    fs::write(p.root.path().join("child-ends-before-interrupt"), "")?;
+    let reads = settle_child(&mut p, json!({}))?;
+    // The idle read after the refused interrupt is the settlement evidence.
+    assert_eq!(
+        reads.last(),
+        Some(&json!({"threadId":"child-fixture","includeTurns":false}))
+    );
+    assert!(!p.root.path().join("child-interrupted").exists());
+    Ok(())
+}
+
+#[test]
 fn active_child_without_turn_listing_reads_its_history() -> Result<()> {
     let mut p = Project::new("missing-turns-list");
     assert!(!p.discovery.turns_list);

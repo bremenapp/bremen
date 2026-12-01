@@ -6,7 +6,7 @@ use super::{
     CodexAttempt, CodexEvent, CodexState, Context, Duration, HashSet, Instant, Outcome, Result,
     StopEvidence, StopScope, Store, TurnStatus, Usage, Value, RPC_WAIT,
 };
-use crate::codex::protocol;
+use crate::codex::{protocol, wire};
 
 /// A native app-server request, with its complete permission context preserved
 /// for the trusted host. `params` is provider data, never authority to approve.
@@ -411,11 +411,13 @@ impl CodexAttempt {
                 != Some("idle")
             {
                 let turn = self.latest_turn(store, &child)?;
-                self.rpc(
+                // The child can finish between the read and the interrupt;
+                // the idle wait below confirms either way.
+                wire::interrupted(self.rpc(
                     store,
                     "turn/interrupt",
                     json!({"threadId":child,"turnId":turn}),
-                )?;
+                ))?;
                 let deadline = Instant::now() + RPC_WAIT;
                 loop {
                     let current = self.rpc(

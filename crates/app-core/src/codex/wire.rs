@@ -93,6 +93,26 @@ impl std::fmt::Display for MissingThread {
 }
 impl std::error::Error for MissingThread {}
 
+/// `turn/interrupt` reached a turn that had already ended. Callers wait for
+/// the idle or terminal evidence they would wait for after an accepted interrupt.
+#[derive(Debug)]
+pub(super) struct NoActiveTurn;
+impl std::fmt::Display for NoActiveTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the Codex turn had already ended before its interrupt")
+    }
+}
+impl std::error::Error for NoActiveTurn {}
+
+/// Accepts a `turn/interrupt` reply. An already-ended turn is not a failure;
+/// the caller still waits for the evidence an accepted interrupt would need.
+pub(super) fn interrupted(reply: Result<Value>) -> Result<()> {
+    match reply {
+        Err(error) if !error.is::<NoActiveTurn>() => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Codex answered a request with an error reply, as opposed to the connection
 /// failing. Only the code is kept; the message may quote user data.
 #[derive(Debug)]
@@ -112,9 +132,8 @@ pub(super) fn response(value: Value, method: &str) -> Result<Value> {
         match CliText::rpc_error(method, error) {
             Some(RpcError::MissingThread) => return Err(MissingThread.into()),
             Some(RpcError::ArchivedThread) => return Err(ArchivedThread.into()),
-            // Only the outstanding interrupt handler can accept this race;
-            // it still waits for terminal events and cleanup confirmation.
-            Some(RpcError::NoActiveTurn) | None => {}
+            Some(RpcError::NoActiveTurn) => return Err(NoActiveTurn.into()),
+            None => {}
         }
         return Err(Refused {
             method: method.into(),
