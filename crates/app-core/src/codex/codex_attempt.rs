@@ -1382,11 +1382,7 @@ impl CodexAttempt {
             // A terminal event can win the race with an already-sent interrupt.
             // This response never counts as termination: keep pumping until the
             // matching turn/completed and normal cleanup evidence arrive.
-            let no_active_turn = super::CliText::rpc_error("turn/interrupt", &value["error"])
-                == Some(super::cli_text::RpcError::NoActiveTurn);
-            if !no_active_turn {
-                wire::response(value, "turn/interrupt")?;
-            }
+            wire::interrupted(wire::response(value, "turn/interrupt"))?;
             self.interrupt_id = None;
             return Ok(());
         }
