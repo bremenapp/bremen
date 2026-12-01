@@ -1210,6 +1210,27 @@ fn trash_cancels_a_pending_approval_before_hiding_the_task() -> Result<()> {
 }
 
 #[test]
+fn trash_refused_by_another_running_task_leaves_the_task_open() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let crew = host.store.default_crew()?.reference.id;
+    let idle = host
+        .store
+        .create_task_with_saved_crew("idle", &p.workspace, Some(crew))?;
+    host.dispatch(Request::PrepareTask { task_id: idle.id })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    command(&p, &host, "open('must-not-run','w').close()")?;
+    run(&mut host)?;
+    wait(&host, |s| s.pending.is_some())?;
+    let error = host
+        .dispatch(Request::TrashTask { task_id: idle.id })
+        .unwrap_err();
+    assert!(error.to_string().starts_with("Another task is running"));
+    assert!(host.views.iter().any(|(id, _)| *id == idle.id));
+    assert!(host.store.trashed_tasks(None, 50)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -> Result<()> {
     let (p, mut host) = fixture()?;
     command(&p, &host, "open('must-not-run','w').close()")?;

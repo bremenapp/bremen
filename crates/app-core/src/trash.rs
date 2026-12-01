@@ -69,6 +69,9 @@ pub(crate) fn ensure_workspace_available(db: &Connection, workspace: &Path) -> R
     Ok(())
 }
 
+const OTHER_TASK_RUNS: &str =
+    "Another task is running in this folder. Move this task to Trash after it finishes.";
+
 fn stopped(db: &Connection, id: i64, workspace: &Path) -> Result<()> {
     let leased: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM leases WHERE task_id=?1)",
@@ -85,6 +88,24 @@ fn stopped(db: &Connection, id: i64, workspace: &Path) -> Result<()> {
 }
 
 impl Store {
+    /// Refuse Trash while another task runs in the folder or a restore there
+    /// is unfinished. The host checks this before it stops the task, so a
+    /// refusal leaves the task's own run and terminal alone; `trash_task`
+    /// checks again once they have stopped.
+    pub fn ensure_trash_allowed(&self, id: i64) -> Result<()> {
+        let task = store::task(&self.db, id)?;
+        store::other_executions_free(&self.db, &task.workspace, Some(id)).map_err(|error| {
+            if error.is::<store::WorkspaceBusy>() {
+                anyhow::anyhow!(OTHER_TASK_RUNS)
+            } else {
+                error
+            }
+        })?;
+        #[cfg(target_os = "macos")]
+        crate::git_workspace::ensure_no_workspace_restore(&self.db, &task.workspace, None)?;
+        Ok(())
+    }
+
     pub fn trash_task(&mut self, id: i64) -> Result<()> {
         let tx = self
             .db
@@ -992,6 +1013,20 @@ mod tests {
                 .get::<_, String>(0))
                 .unwrap(),
             "keep"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn trash_waits_for_another_task_running_in_the_folder() {
+        let (_root, mut store, task) = fixture();
+        // Its own run does not block the check; the host stops it first.
+        crate::supervisor::tests::try_admit(&mut store, task.id).unwrap();
+        store.ensure_trash_allowed(task.id).unwrap();
+        let idle = store.create_task("idle", &task.workspace).unwrap();
+        assert_eq!(
+            store.ensure_trash_allowed(idle.id).unwrap_err().to_string(),
+            OTHER_TASK_RUNS
         );
     }
 

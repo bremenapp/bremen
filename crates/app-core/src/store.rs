@@ -363,9 +363,20 @@ pub(crate) fn workspace_writers_free(db: &Connection, workspace: &Path) -> Resul
 
 /// Only restore recovery may separately exclude its own durable restore lease.
 pub(crate) fn workspace_executions_free(db: &Connection, workspace: &Path) -> Result<()> {
-    let mut query =
-        db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id")?;
-    let paths = query.query_map([], |r| r.get::<_, String>(0))?;
+    other_executions_free(db, workspace, None)
+}
+
+/// Like `workspace_executions_free`, but leaves out the leases of `except`,
+/// whose caller ends that task's own execution itself.
+pub(crate) fn other_executions_free(
+    db: &Connection,
+    workspace: &Path,
+    except: Option<i64>,
+) -> Result<()> {
+    let mut query = db.prepare(
+        "SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id WHERE l.task_id IS NOT ?1",
+    )?;
+    let paths = query.query_map([except], |r| r.get::<_, String>(0))?;
     for path in paths {
         let path = PathBuf::from(path?);
         ensure!(
