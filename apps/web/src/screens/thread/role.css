@@ -1,23 +1,38 @@
-/* A role's conversation, in the panel's role tab. */
-.call-column { display: flex; flex-direction: column; gap: 24px; padding-top: 29px; }
-/* The role's tile and name head the conversation; the author rows below start at the same edge. */
-.call-head { display: flex; align-items: center; gap: 12px; }
-.call-name { flex: none; font-size: 16px; font-weight: 500; }
-.call-model { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); }
-.call-ask { font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.call-actions { display: flex; flex-direction: column; gap: 13px; }
-.call-actions-toggle { all: unset; align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--quiet); }
-.call-actions-chevron { display: inline-flex; transform: rotate(-90deg); transition: transform var(--quick) var(--ease); }
-.call-actions-chevron.open { transform: none; }
-.call-action-list { display: flex; flex-direction: column; gap: 9px; }
-.call-action-line { display: flex; align-items: flex-start; gap: 12px; font-size: 14px; }
-.call-action-mark { flex: none; width: 12px; height: 20px; display: flex; align-items: center; justify-content: center; color: var(--quiet); }
-.call-action-text { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.call-action-line .failed { color: var(--red); }
-.call-action-line .mono { font-size: 12px; }
-/* Lines up with the action text, past the mark column. */
-.call-action-earlier { align-self: flex-start; margin-left: 24px; font-size: 12px; font-weight: 500; color: var(--fog); }
-/* An open file's ground reaches past the row's text, as a sidebar row's does. */
-.attempt-files .file-row.selected { margin: 0 -8px; padding: 9px 8px; width: calc(100% + 16px); border-radius: var(--radius-s); }
-.call-reply { display: flex; flex-direction: column; gap: 12px; }
-.call-reply-to { font-size: 12px; color: var(--quiet); align-self: flex-end; }
+/* A role's conversation, in the panel's role tab (E41). */
+.call-column { display: flex; flex-direction: column; gap: 14px; padding-top: 16px; }
+/* Product decision: the task's state and Rewind files share one line above the ask (E45). */
+.call-status { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12px; color: var(--fog); }
+.call-rewind { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--radius-s);
+  box-shadow: inset 0 0 0 1px var(--field-edge); font-size: 12px; font-weight: 500; color: var(--ink); }
+.call-ask-block { display: flex; flex-direction: column; gap: 4px; }
+.call-label { font-size: 12px; color: var(--fog); }
+.call-ask { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.call-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--quiet); }
+.call-meta-num { font-family: var(--mono); color: var(--quiet); }
+/* One flat list: a mark column, the line, and a quiet line under it; a hair between rows. */
+.call-list { display: flex; flex-direction: column; }
+.call-row { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: flex-start; gap: 10px; padding: 10px 0;
+  border-bottom: 1px solid var(--hair); font-size: 12px; }
+.call-row.toggle { cursor: default; }
+.call-row-mark { flex: none; width: 14px; height: 18px; display: flex; align-items: center; justify-content: center; color: var(--fog); }
+.call-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.call-row-main { color: var(--ink); line-height: 18px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.call-row-main .mono { font-family: var(--mono); font-size: 12px; }
+.call-row-sub { color: var(--fog); line-height: 16px; }
+.call-row.failed .call-row-mark, .call-row .failed { color: var(--red); }
+.call-row-chevron { flex: none; height: 18px; display: inline-flex; align-items: center; color: var(--fog); transform: rotate(-90deg); transition: transform var(--quick) var(--ease); }
+.call-row-chevron.open { transform: none; }
+.call-files { padding: 4px 0 6px 24px; border-bottom: 1px solid var(--hair); }
+/* The role's last words: 14pt, after Done, Stopped or Failed. */
+.call-words { font-size: 14px; }
+.call-words .call-row-mark { height: 22px; }
+.call-words .call-row-body > .blocks > .block:first-child .md > :first-child::before { content: var(--end-word, none); }
+.call-words.done .call-row-mark { color: var(--added-text); }
+.call-words.failed .call-row-mark { color: var(--red); }
+/* Lines up with the command text, past the mark column. */
+.call-action-earlier { align-self: flex-start; margin: 8px 0 0 24px; font-size: 12px; font-weight: 500; color: var(--fog); }
+.call-reply { display: flex; flex-direction: column; gap: 12px; padding-top: 8px; }
+.call-show-changes { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; height: 28px; font-size: 14px; color: var(--ink); }
+.call-answer { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; }
+.call-answer-mark { flex: none; height: 22px; display: flex; align-items: center; }
+.call-answer-words { flex: 1; min-width: 0; }

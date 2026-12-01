@@ -6,7 +6,7 @@
 // can tell the Lead why they rewound.
 import { lineCounts } from "../../app/diff";
 import { effortLevel } from "../../app/effort";
-import { effortTitle, modelTitle } from "../../app/format";
+import { counted, effortTitle, modelTitle } from "../../app/format";
 import { restoreAction, restoreFailed, restoreText, type TaskCrew } from "../../app/model";
 import { rowTitle } from "../../app/text";
 import type { TaskView } from "../../app/taskView";
@@ -14,7 +14,7 @@ import { useCanAct } from "../paneHooks";
 import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
-import type { FileChange, PushResult, TaskPullRequest } from "../../native/types";
+import type { FileChange, PushResult, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
@@ -200,32 +200,46 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
       ?? (failed ? "File restoration did not finish. Recover before continuing." : "Model conversations are unchanged.");
     body = (
       <>
-        {/* Product decision: the rewind as a short label: the rewind icon,
-            whose call it went back before, and +N later calls it took too;
-            why it failed is the tip. */}
+        {/* Product decision: the rewind as one sentence in a quiet card
+            (E46): whose call it went back before and how many later write
+            calls went back too; why it failed is the tip. */}
         <span class="restore-what" {...tipped(`${restoreText(status, alone)}. ${tip}`, true)}>
-          {failed ? <ProblemMark size={10} /> : <Icon name="rewind" size={11} />}
-          <span>{alone ? "Rewound a turn" : `Rewound before ${status.role}`}</span>
-          {!alone && status.later_calls > 0 ? <span class="restore-more">{`+${status.later_calls} later`}</span> : null}
-          {status.checkpoint.workspace_snapshot?.phase === "undo" ? <span class="restore-more">Undone</span> : null}
+          {failed ? <ProblemMark size={10} /> : <Icon name="rewind" size={12} />}
+          <span>{rewoundSentence(status, alone, failed)}</span>
         </span>
         {action && s.control?.running !== true ? (
-          <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</Button>
-        ) : null}
-        {canExplain && !writing ? (
-          <Button tactile="ghost" class="restore-action" tip={`Tell ${reader} why you rewound`}
-            onClick={() => setExplaining(status.checkpoint.id)}>Add reason</Button>
+          <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>
+            {action === "Undo" ? <Icon name="rewind" size={11} /> : null}{action}
+          </Button>
         ) : null}
       </>
     );
   }
+  const explainable = status && canExplain && !writing && !task.restoringFiles && !failure;
   return (
-    <>
+    <div class="restore-card">
       <div class="restore-line">{body}</div>
-      {writing ? (
-        <CommentEditor label="Why you rewound" placeholder={`Reason for ${reader}`} action={alone ? "Send" : "Send to Lead"} blocked={!canExplain}
-          cancel={() => setExplaining(null)} save={(text) => task.explainRewind(text, () => setExplaining(null))} />
+      {explainable ? (
+        <Button tactile="ghost" class="restore-reason" tip={`Tell ${reader} why you rewound`}
+          onClick={() => setExplaining(status.checkpoint.id)}>Add reason</Button>
       ) : null}
-    </>
+      {writing ? (
+        <>
+          <div class="restore-reason-label">Add reason · {reader === "the Lead" ? "Lead" : reader} reads it once, with which {point} was rewound</div>
+          <CommentEditor placeholder={`Reason for ${reader}`} action={alone ? "Send" : "Send to Lead"} blocked={!canExplain}
+            cancel={() => setExplaining(null)} save={(text) => task.explainRewind(text, () => setExplaining(null))} />
+        </>
+      ) : null}
+    </div>
   );
+}
+
+// "Rewound files to before Coding's call · 1 later write call went back too".
+function rewoundSentence(status: WorkspaceRestoreStatus, alone: boolean, failed: boolean): string {
+  const point = `before ${status.role}'s ${alone ? "turn" : "call"}`;
+  if (failed) return `Rewind ${point} unfinished`;
+  if (status.checkpoint.workspace_snapshot?.phase === "undo") return `Rewind ${point} undone`;
+  const later = alone || status.later_calls === 0 ? ""
+    : ` · ${counted(status.later_calls, "later write call")} went back too`;
+  return `Rewound files to ${point}${later}`;
 }

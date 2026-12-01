@@ -11,7 +11,7 @@ import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections } from "../ui/Chooser";
-import { Button, Copyable, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, TurnDot, providerLetter } from "../ui/common";
+import { Button, Copyable, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, providerLetter } from "../ui/common";
 import { MarkLine } from "../ui/MarkLine";
 import { focusMessageBox } from "../ui/dropTarget";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
@@ -43,7 +43,7 @@ export function Composer({ task, to = null, openCall, back }: {
   );
 }
 
-// Product decision: once a role answers the user directly, this line stays
+// Product decision: once a role answers the user directly, this box stays
 // until the conversation goes to the Lead. The app never guesses when the
 // conversation is over. A conversation that stopped the Lead's work says so,
 // in the role's conversation and in the Lead's.
@@ -55,16 +55,18 @@ function HandBack({ task, to, back }: { task: TaskView; to: RoleCallEntry | null
   if (!control || !call) return null;
   const unsent = control.direct_exchanges.some((e) => e.call === call.attempt);
   if (!unsent && paused !== call.attempt) return null;
+  const messages = control.direct_exchanges.find((e) => e.call === call.attempt)?.messages ?? 0;
   return (
     <div class="hand-back">
-      {/* Product decision: a short label, not a sentence: whose state it is
-          ("Lead paused" or "Not sent to Lead") and the role's chip. */}
-      <span class="hand-back-who">
-        {paused === call.attempt ? <><Icon name="pause" size={10} /><span>Lead paused</span></> : <><TurnDot /><span>Not sent to Lead</span></>}
-        <span class="hand-back-role"><RoleTile symbol={call.symbol} size={16} />{call.role}</span>
+      {/* Product decision: one box over the message box (E41): what the Lead
+          has not seen, then Send to Lead with the Lead's mark. */}
+      <span class="hand-back-text">
+        {paused === call.attempt
+          ? <>Lead paused for {call.role} and waits until you send this conversation.</>
+          : <>{counted(messages, "message")} Lead hasn't seen. {call.role} talks to you directly; Lead stays asleep.</>}
       </span>
       <Button tactile="ghost" class="hand-back-send" disabled={!canAct}
-        onClick={() => task.sendToLead(call.role, back)}>Send to Lead</Button>
+        onClick={() => task.sendToLead(call.role, back)}><RoleTile symbol="compass" size={12} bare />Send to Lead</Button>
     </div>
   );
 }

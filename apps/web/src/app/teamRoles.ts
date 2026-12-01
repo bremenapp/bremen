@@ -32,7 +32,7 @@ export interface TeamRole {
 type Attempt = TaskUsageReport["attempts"][number];
 
 // Input and output of every meter; cache and reasoning counts are part of them.
-function attemptTokens(item: Attempt): number {
+export function callTokens(item: Attempt): number {
   return item.usage.reduce((sum, meter) => sum + (meter.input_tokens ?? 0) + (meter.output_tokens ?? 0), 0);
 }
 
@@ -70,7 +70,7 @@ export function teamRoles(
       attempt: item.attempt.id,
       started: item.attempt.started_ms,
       ended: item.attempt.ended_ms,
-      tokens: attemptTokens(item),
+      tokens: callTokens(item),
       working: working.includes(item.attempt.id),
       writes: item.attempt.assignment.writes_workspace,
     }));
