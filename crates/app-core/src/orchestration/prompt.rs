@@ -21,6 +21,8 @@ use super::{
 pub(super) const REPORTS_BYTES: usize = 32 * 1024;
 pub(super) const CALL_BYTES: usize = 8 * 1024;
 const OLDER_REPORTS: &str = "\n\n[Older role reports omitted; use team_history to find their attempt_id, then read the full report with report_offset=0 and follow next_report_offset.]";
+/// A resumed Lead's reports past the budget stay unread for its next input.
+const LATER_REPORTS: &str = "\n\n[More role reports did not fit; they come in your next input.]";
 
 /// A role's report reaches the lead inside one marked block that the report
 /// cannot close early, because roles read pages, files and command output that
@@ -259,12 +261,11 @@ fn finished_reports(
 ) -> Result<(String, String)> {
     let mut reports = String::new();
     for call in flow.calls.iter().filter(|call| call.unread()) {
-        delivered.push(call.attempt_id);
         // A new session gets every report with the restored ones.
         if resumed {
             let remaining = REPORTS_BYTES.saturating_sub(reports.len());
             if remaining < 2 * 1024 {
-                reports.push_str(OLDER_REPORTS);
+                reports.push_str(LATER_REPORTS);
                 break;
             }
             if !reports.is_empty() {
@@ -272,6 +273,8 @@ fn finished_reports(
             }
             reports.push_str(&finished_call(store, call, remaining.min(CALL_BYTES))?);
         }
+        // Only a report this input carries counts as read.
+        delivered.push(call.attempt_id);
     }
     for failure in &flow.start_failures {
         if !reports.is_empty() {
@@ -284,7 +287,7 @@ fn finished_reports(
     let reviewed = flow
         .calls
         .iter()
-        .any(|call| call.unread() && call.purpose == Purpose::Review);
+        .any(|call| delivered.contains(&call.attempt_id) && call.purpose == Purpose::Review);
     if resumed && reviewed {
         if let Some(problems) = store.problems_status(flow.task_id)? {
             reports.push_str("\n\n");

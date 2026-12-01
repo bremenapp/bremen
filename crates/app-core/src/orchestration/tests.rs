@@ -1492,6 +1492,33 @@ fn stopping_the_last_running_role_lets_the_lead_take_the_next_message() -> Resul
     Ok(())
 }
 
+/// A resumed Lead's input counts as read only the reports it carries; the
+/// ones past the budget wait for its next input.
+#[test]
+fn a_resumed_leads_reports_past_the_budget_stay_unread() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    for _ in 0..6 {
+        f.record("implementation", Purpose::ReadOnly)?;
+        let call = f.flow.calls.last_mut().context("recorded call")?;
+        call.undelivered = true;
+        call.report = Some(format!("REPORT-{} {}", call.attempt_id, "x".repeat(9000)));
+    }
+    let (prompt, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    assert!(!prompt.reports.is_empty() && prompt.reports.len() < 6);
+    for call in &f.flow.calls {
+        assert_eq!(
+            prompt.reports.contains(&call.attempt_id),
+            prompt
+                .text
+                .contains(&format!("REPORT-{} ", call.attempt_id)),
+            "{:?}",
+            prompt.reports
+        );
+    }
+    assert!(prompt.text.contains("they come in your next input"));
+    Ok(())
+}
+
 #[test]
 fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read() -> Result<()> {
     let f = Fixture::try_new()?;
