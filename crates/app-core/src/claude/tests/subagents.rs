@@ -727,3 +727,50 @@ fn only_a_task_bremen_stopped_ends_unobserved() {
     );
     assert_eq!(background_end(None, true), AgentToolStatus::Failed);
 }
+
+#[test]
+/// A stopped role's settle does not fail when Claude refuses a repeated
+/// `stop_task` for the child it already killed.
+fn settling_after_a_stop_survives_a_refused_repeat_stop() {
+    let mut p = Project::new();
+    p.mode("native-child-background-stop-race");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate in background")
+        .unwrap();
+    // Approve the Agent call; the background child then asks to Read.
+    let agent = request(&mut s, &mut p.store);
+    assert_eq!(agent.params["tool_name"], "Agent");
+    s.answer_approval(&mut p.store, &agent, ApprovalDecision::Approve)
+        .unwrap();
+    let read = request(&mut s, &mut p.store);
+    assert_eq!(read.params["tool_name"], "Read");
+    assert!(!s.native.children.is_empty());
+    // The user stops the role while its background child runs.
+    s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    super::completed(&mut s, &mut p.store);
+    s.settle_native(&mut p.store).unwrap();
+    assert!(!s.state.protocol_failed);
+}
+
+#[test]
+/// A background child that finished as the turn ended answers the settle's
+/// `stop_task` with an error; the role's run still settles.
+fn settling_survives_a_refused_stop_for_a_child_that_just_finished() {
+    let mut p = Project::new();
+    p.mode("native-child-background-done-race");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate in background")
+        .unwrap();
+    for _ in 0..2 {
+        let approval = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+            .unwrap();
+    }
+    // The turn's result is read; the child's own completion is still in the pipe.
+    super::completed(&mut s, &mut p.store);
+    assert!(!s.native.children.is_empty());
+    s.settle_native(&mut p.store).unwrap();
+    assert!(p.root.path().join("child-stop-request").exists());
+    assert!(!s.state.protocol_failed);
+    assert!(s.native.children.is_empty());
+}

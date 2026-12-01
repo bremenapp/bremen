@@ -1335,7 +1335,11 @@ impl ClaudeAttempt {
                     let id = id.to_owned();
                     // An acknowledgment requests a stop; only the tool result
                     // and physical process cleanup establish termination.
-                    wire::response(value)?;
+                    // Claude refuses a stop for a task that already ended, so
+                    // a refusal is not a protocol failure either.
+                    if let Err(error) = wire::response(value) {
+                        crate::diagnostic!("claude", "stop_task refused: {error:#}");
+                    }
                     self.native.stop_requests.remove(&id);
                     return Ok(());
                 }
