@@ -2221,6 +2221,7 @@ impl AppHost {
             Request::Archive {} => Ok(json!({"tasks":self.store.archived_tasks()?})),
             Request::TrashTask { task_id } => {
                 self.ensure_creation_released(task_id)?;
+                self.store.ensure_trash_allowed(task_id)?;
                 self.runtime.close_task(task_id)?;
                 self.close_view(task_id);
                 self.store.trash_task(task_id)?;
