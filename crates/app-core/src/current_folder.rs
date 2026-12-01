@@ -201,11 +201,15 @@ fn scan(
     let mut selected = BTreeSet::new();
     if root.join(".git").try_exists()? {
         selected = crate::git_workspace::current_paths(database, root)?;
+        // Git does not list ignored files, so read the saved ones by name.
+        for path in known {
+            selected.insert(relative(&path)?);
+        }
     } else {
+        // The listing names every entry, so a saved path it lacks is gone. A
+        // lookup by name would still find it after a case-only rename on a
+        // case-insensitive volume and hide the deletion.
         paths(root, Path::new(""), &mut selected)?;
-    }
-    for path in known {
-        selected.insert(relative(&path)?);
     }
     let mut entries = BTreeMap::new();
     let real = root.canonicalize()?;
@@ -552,6 +556,25 @@ mod tests {
             .after
             .is_none());
         assert!(!changes.baseline.unwrap().git);
+        Ok(())
+    }
+    #[test]
+    fn a_case_only_rename_shows_the_old_name_deleted() -> Result<()> {
+        let (_root, mut store, root) = fixture()?;
+        fs::write(root.join("Notes.txt"), "notes\n")?;
+        let task = store.create_task("rename", &root)?;
+        fs::rename(root.join("Notes.txt"), root.join("notes.txt"))?;
+        // Only a case-insensitive volume still finds the old name.
+        if !root.join("Notes.txt").exists() {
+            return Ok(());
+        }
+        let changes = store.current_folder_changes(task.id)?.changes;
+        let mut paths: Vec<_> = changes
+            .iter()
+            .map(|c| (c.display_path.as_str(), c.after.is_some()))
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(paths, [("Notes.txt", false), ("notes.txt", true)]);
         Ok(())
     }
     #[test]
