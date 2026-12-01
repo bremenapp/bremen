@@ -154,8 +154,10 @@ fi
                     .context("Invalid Git hook path")?
             )
         );
+        // Parallel roles of one task run Git through this hook while another
+        // role's start rewrites it.
         if fs::read(hooks.join("pre-push")).ok().as_deref() != Some(script.as_bytes()) {
-            fs::write(hooks.join("pre-push"), script)?;
+            crate::durable_file::replace_executable(&hooks.join("pre-push"), script.as_bytes())?;
         }
         fs::set_permissions(hooks.join("pre-push"), fs::Permissions::from_mode(0o755))?;
         // Persist settings only in the app's managed worktree. Current-folder
@@ -416,7 +418,7 @@ fn write_shim(hooks: &Path, gitdir: [&Path; 2], store: &Path, shared: &Path) -> 
         );
     let git = directory.join("git");
     if fs::read(&git).ok().as_deref() != Some(script.as_bytes()) {
-        fs::write(&git, script)?;
+        crate::durable_file::replace_executable(&git, script.as_bytes())?;
     }
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755))?;
     Ok(directory)
