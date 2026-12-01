@@ -3,7 +3,10 @@
    Status marks differ by shape first: an arc turns while work moves, an amber
    dot waits for the user, and nothing shows when there is nothing to look at.
    Ink marks actions, never a status. Provider colors appear only beside model
-   names and usage meters. */
+   names and usage meters.
+   Product decision: text is drawn with grayscale antialiasing, as the design
+   canvas draws it. WebKit's default on macOS thickens strokes until 600 reads
+   as 700. */
 :root {
   color-scheme: light dark;
   /* The sidebar's ground and the recessed fill of code, output and table
@@ -200,7 +203,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 body {
   background: var(--paper);
   color: var(--ink);
