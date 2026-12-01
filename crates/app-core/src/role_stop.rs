@@ -23,6 +23,16 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS role_stop_requests(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id) ON DELETE CASCADE,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE);")?;
     Ok(())
 }
+/// Whether the user stopped this role call alone. A whole-task cancel removes
+/// the request, so the call then stops with the task. A primary-key lookup.
+pub(crate) fn requested(db: &Connection, attempt_id: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM role_stop_requests WHERE attempt_id=?1)",
+        [attempt_id],
+        |r| r.get(0),
+    )?)
+}
+
 impl Store {
     /// Role calls running under the task's lease, oldest first.
     pub fn running_roles(&self, task_id: i64) -> Result<Vec<RunningRole>> {
@@ -53,14 +63,10 @@ impl Store {
             })
             .collect()
     }
-    /// Whether the user stopped this role call alone. A primary-key lookup,
-    /// since a running execution asks on every poll.
+    /// Whether the user stopped this role call alone, asked by a running
+    /// execution on every poll.
     pub(crate) fn role_stop_requested(&self, attempt_id: i64) -> Result<bool> {
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM role_stop_requests WHERE attempt_id=?1)",
-            [attempt_id],
-            |r| r.get(0),
-        )?)
+        requested(&self.db, attempt_id)
     }
     /// Stop one running role call. The others and the Lead keep working.
     pub fn stop_role(&mut self, task_id: i64, attempt_id: i64) -> Result<()> {

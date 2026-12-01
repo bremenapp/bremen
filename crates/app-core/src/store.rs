@@ -567,15 +567,18 @@ pub(crate) fn holders(db: &Connection, task_id: i64) -> Result<Vec<Attempt>> {
 }
 
 /// The task state its holders imply: Blocked while a stop is unconfirmed,
-/// Stopping once every holder was asked to stop, otherwise Running.
-fn held_state(holders: &[Attempt]) -> TaskState {
+/// Stopping once every holder was asked to stop with the task, otherwise
+/// Running. A role call the user stopped alone does not stop the task.
+fn held_state(db: &Connection, holders: &[Attempt]) -> Result<TaskState> {
     if holders.iter().any(|a| a.ended_ms.is_some()) {
-        TaskState::Blocked
-    } else if holders.iter().all(|a| a.stop_requested.is_some()) {
-        TaskState::Stopping
-    } else {
-        TaskState::Running
+        return Ok(TaskState::Blocked);
     }
+    for holder in holders {
+        if holder.stop_requested.is_none() || crate::role_stop::requested(db, holder.id)? {
+            return Ok(TaskState::Running);
+        }
+    }
+    Ok(TaskState::Stopping)
 }
 
 /// Roles may keep working after the Lead's turn ends. The task is free for a
@@ -588,10 +591,27 @@ pub(crate) fn top_level_free(db: &Connection, task: &Task) -> Result<bool> {
     roles_only(db, task)
 }
 
-/// Whether the task is held, and held only by running role calls.
+/// Whether the task is held, and held only by role calls that are working or
+/// that the user stopped alone and that are still exiting.
 pub(crate) fn roles_only(db: &Connection, task: &Task) -> Result<bool> {
     let holders = holders(db, task.id)?;
-    Ok(!holders.is_empty() && task.state == TaskState::Running && holders.iter().all(running_role))
+    if holders.is_empty() || task.state != TaskState::Running {
+        return Ok(false);
+    }
+    for holder in &holders {
+        if !role_call_working(db, holder)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A role call that has not ended and was not stopped with the task.
+fn role_call_working(db: &Connection, a: &Attempt) -> Result<bool> {
+    if a.parent_attempt.is_none() || a.ended_ms.is_some() {
+        return Ok(false);
+    }
+    Ok(a.stop_requested.is_none() || crate::role_stop::requested(db, a.id)?)
 }
 
 /// A role call still working: not ended and not asked to stop.
@@ -683,7 +703,7 @@ fn release(db: &Connection, value: &Attempt, task: &Task, revision: Option<Strin
     )? != 0;
     let rest = holders(db, task.id)?;
     if !rest.is_empty() {
-        return state(db, task.id, held_state(&rest));
+        return state(db, task.id, held_state(db, &rest)?);
     }
     db.execute("DELETE FROM leases WHERE task_id=?1", [task.id])?;
     state(
@@ -799,7 +819,11 @@ pub(crate) fn stop_attempt(db: &rusqlite::Connection, id: i64, outcome: Outcome)
         value.outcome = Some(Outcome::Cancelled);
     }
     save_attempt(db, &value)?;
-    state(db, value.task_id, held_state(&holders(db, value.task_id)?))?;
+    state(
+        db,
+        value.task_id,
+        held_state(db, &holders(db, value.task_id)?)?,
+    )?;
     audit(
         db,
         value.task_id,
@@ -1518,7 +1542,7 @@ impl Store {
             if held.is_empty() {
                 matches!(task.state, TaskState::Ready | TaskState::Waiting)
             } else {
-                held_state(&held) == TaskState::Running
+                held_state(&tx, &held)? == TaskState::Running
             },
             "task cannot be assigned in this state"
         );

@@ -1466,6 +1466,32 @@ fn stopping_one_role_keeps_the_lead_and_task_stop_wins() -> Result<()> {
     Ok(())
 }
 
+/// A role the user stops alone, after the Lead's turn ended, leaves the task
+/// running: the Lead takes the user's next message while the role exits. A
+/// whole-task stop still stops the task.
+#[test]
+fn stopping_the_last_running_role_lets_the_lead_take_the_next_message() -> Result<()> {
+    for stop_task in [false, true] {
+        let mut f = Fixture::try_new()?;
+        let task = f.flow.task_id;
+        let parent = f.parent()?;
+        let child = f.role(parent.id, Purpose::ReadOnly)?;
+        f.store
+            .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
+        f.reload()?;
+        f.store.stop_role(task, child.id)?;
+        assert_eq!(f.store.task(task)?.state, TaskState::Running);
+        if stop_task {
+            f.store.cancel_task(task)?;
+            assert_eq!(f.store.task(task)?.state, TaskState::Stopping);
+            continue;
+        }
+        f.store.send_message(task, "instead", "Do it another way")?;
+        assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    }
+    Ok(())
+}
+
 #[test]
 fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read() -> Result<()> {
     let f = Fixture::try_new()?;
