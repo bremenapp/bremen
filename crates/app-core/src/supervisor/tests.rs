@@ -1550,3 +1550,62 @@ while True: time.sleep(.02)
         ProcessPhase::GroupStopped
     );
 }
+
+fn observed_fields(observed: Option<Observed>) -> Option<(ProcessIdentity, i32, i32, bool)> {
+    observed.map(|o| (o.identity, o.parent, o.pgid, o.zombie))
+}
+
+#[test]
+fn the_sysctl_record_matches_libproc_for_live_and_exited_processes() -> Result<()> {
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()?;
+    let mut exited = std::process::Command::new("/usr/bin/true").spawn()?;
+    // Left unreaped, so both observers see the same zombie.
+    until(|| peek_exit(&exited).is_ok_and(|status| status.is_some()));
+    for pid in [
+        std::process::id() as i32,
+        child.id() as i32,
+        exited.id() as i32,
+    ] {
+        let libproc = observed_fields(observe(pid)?);
+        assert!(libproc.is_some());
+        assert_eq!(libproc, observed_fields(observe_record(pid)?));
+    }
+    assert!(observe_record(exited.id() as i32)?.is_some_and(|o| o.zombie));
+    child.kill()?;
+    child.wait()?;
+    exited.wait()?;
+    Ok(())
+}
+
+#[test]
+fn a_setuid_member_is_observed_through_sysctl() -> Result<()> {
+    let mut top = std::process::Command::new("/usr/bin/top")
+        .args(["-l", "0", "-s", "5"])
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    let pid = top.id() as i32;
+    // libproc refuses once the setuid exec has changed credentials.
+    until(|| {
+        let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        // SAFETY: info is a writable proc_bsdinfo of the requested size.
+        let len = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                1,
+                info.as_mut_ptr().cast(),
+                mem::size_of::<libc::proc_bsdinfo>() as i32,
+            )
+        };
+        len == 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    });
+    let observed = observe(pid)?.context("top is running")?;
+    assert_eq!(observed.parent, std::process::id() as i32);
+    assert!(!observed.zombie);
+    top.kill()?;
+    top.wait()?;
+    Ok(())
+}

@@ -441,3 +441,14 @@ fn a_refresh_error_clears_once_the_terminal_reads_again() -> Result<()> {
     assert!(terminal.state()?.running);
     terminal.close()
 }
+
+#[test]
+fn a_setuid_program_in_the_terminal_still_lists_and_closes() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    send(&terminal, b"/usr/bin/top -l 0 -s 5 >/dev/null\n")?;
+    until(|| foreground_child(&terminal))?;
+    assert!(terminal.servers()?.is_empty());
+    assert!(terminal.has_work()?);
+    terminal.close()
+}
