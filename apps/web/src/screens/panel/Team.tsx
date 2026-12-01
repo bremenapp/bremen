@@ -3,7 +3,7 @@
 // task, then the accounts the task uses. A working role's mark has the arc.
 // A role that has run opens its latest call as the panel's role tab; the
 // Lead's own conversation is the thread. An Auto team not yet saved offers
-// Save as team.
+// Save team.
 //
 // The tab reads only the report and crew the task view already keeps.
 import { useMemo } from "preact/hooks";
@@ -26,7 +26,7 @@ export function TeamPanel({ view }: { view: TaskView }) {
   const working = useStore(view.store, (s) => workingAttempts(s.control, s.report), sameAttempts);
   const roles = useMemo(() => teamRoles(report, crew, working, (id) => view.roleLabel(id)), [report, crew, working]);
   const accounts = useMemo(() => usedAccounts(roles, report?.account_labels ?? []), [roles, report]);
-  // Product decision: Save as team only for an Auto team not yet saved, as on the result card.
+  // Product decision: Save team only for an Auto team not yet saved, as on the result card.
   const saveable = !row?.alone && crew !== null && crew.name === null;
   const open = (role: TeamRole) => {
     const latest = role.calls.at(-1);
@@ -40,7 +40,7 @@ export function TeamPanel({ view }: { view: TaskView }) {
         <span class="spacer" />
         {saveable ? (
           <Button tactile="ghost" class="team-save" disabled={busy} onClick={() => askSaveTeam(view, crew, row ? rowTitle(row) : "")}>
-            <Icon name="plus" size={10} />Save as team
+            <Icon name="plus" size={10} />Save team
           </Button>
         ) : null}
       </div>
