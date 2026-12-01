@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window's page: Bremen's own commands and core change events. The window plugin only moves and zooms the window from its title bar; the shell calls other plugins from Rust.",
-  "windows": ["main"],
+  "description": "The main web view's page: Bremen's own commands and core change events. It names the web view, not the window, so the browser web view in the same window gets nothing. The window plugin only moves and zooms the window from its title bar; the shell calls other plugins from Rust.",
+  "webviews": ["main"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",

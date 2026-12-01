@@ -18,6 +18,7 @@ import {
   answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
+import { browsers } from "./browser";
 import { closePaneRole, newPanel, showPaneRole, type Panel, type PanelState } from "./pane";
 import { sameJSON, Store } from "./store";
 import { appliedRewind, FOLLOWING, ThreadStore, type ReadingPlace } from "./thread";
@@ -1079,8 +1080,12 @@ export class TaskView {
   removeAttachment(id: string): void {
     this.set({ attachments: this.app.removeTaskAttachment(this.id, id) });
   }
+  // The browser opens in this pane's column, in place of the panel; one in a
+  // window of its own comes forward there instead.
   openBrowser(port?: number): void {
-    this.app.openBrowser(this.id, port);
+    void this.app.openBrowser(this.id, port).then((label) => {
+      if (label !== null && !browsers.state.byLabel[label]?.detached) this.panel.set({ browser: true });
+    });
   }
 }
 

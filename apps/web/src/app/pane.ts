@@ -25,6 +25,8 @@ export interface PanelState {
   // The role conversation open as the last tab, by its thread entry.
   readonly role: string | null;
   readonly terminal: boolean;
+  // The project's browser shows in the column in place of the panel.
+  readonly browser: boolean;
 }
 export type Panel = Store<PanelState>;
 
@@ -34,14 +36,16 @@ export type Panel = Store<PanelState>;
 // before: showing it starts the task's shell.
 export function newPanel(from?: PanelState, terminalShown = false): Panel {
   const tab = from?.tab === "role" ? "team" : from?.tab ?? "team";
-  return new Store<PanelState>({ open: from?.open ?? false, tab, file: null, changedBy: null, role: null, terminal: (from?.terminal ?? false) && terminalShown });
+  return new Store<PanelState>({ open: from?.open ?? false, tab, file: null, changedBy: null, role: null, terminal: (from?.terminal ?? false) && terminalShown, browser: false });
 }
+// The panel button brings the panel back in place of the browser.
 export function togglePane(panel: Panel): void {
-  panel.set({ open: !panel.state.open, file: null });
+  if (panel.state.browser) panel.set({ browser: false, open: true });
+  else panel.set({ open: !panel.state.open, file: null });
 }
 // A tab chosen from the menu or the panel shows that tab, not an open file.
 export function showPaneTab(panel: Panel, tab: PaneTab): void {
-  panel.set({ open: true, tab, file: null });
+  panel.set({ open: true, tab, file: null, browser: false });
 }
 // A role conversation opens as the panel's last tab, beside the Lead's.
 export function showPaneRole(panel: Panel, entry: string): void {
@@ -52,7 +56,7 @@ export function closePaneRole(panel: Panel): void {
   panel.set({ role: null, ...(panel.state.tab === "role" ? { tab: "team" as const } : {}) });
 }
 export function showPaneFile(panel: Panel, file: PanelFile): void {
-  panel.set({ open: true, file });
+  panel.set({ open: true, file, browser: false });
 }
 // A count of changed files opens that one file's diff, or the Changes tab.
 export function showPaneChanges(panel: Panel, path: string | null): void {

@@ -1426,11 +1426,17 @@ export class AppModel {
   }
   // Opens the in-app browser for a task: at a server's port on this Mac, or
   // with the task's own development server as its suggested address.
-  openBrowser(id: number, port?: number): void {
+  // Answers the browser's label, or null when it did not open.
+  async openBrowser(id: number, port?: number): Promise<string | null> {
     const row = this.taskRow(id);
-    if (!row || this.isBare(row.id)) return;
+    if (!row || this.isBare(row.id)) return null;
     const url = port === undefined ? undefined : `http://localhost:${port}`;
-    native.openBrowser(row.id, row.project, url).catch((error) => this.failed(error));
+    try {
+      return (await native.openBrowser(row.id, row.project, url)) ?? null;
+    } catch (error) {
+      this.failed(error);
+      return null;
+    }
   }
   // A note the user wrote in the browser: its text joins the task's draft and
   // its picture is attached, and the user sends it to the Lead as any message.

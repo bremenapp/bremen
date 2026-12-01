@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use tauri::async_runtime::{channel, Sender};
 use tauri::ipc::Response;
 use tauri::menu::{ContextMenu, IconMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, Window};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -90,7 +90,7 @@ pub fn ready(app: AppHandle) -> Option<i64> {
 #[tauri::command]
 pub fn set_status(
     app: AppHandle,
-    window: WebviewWindow,
+    window: Window,
     activity: State<'_, native::Activity>,
     badge: u64,
     active: bool,
@@ -120,7 +120,7 @@ pub fn set_task_titles(app: AppHandle, titles: Vec<String>) -> Result<(), String
 /// Split view needs room for two task panes beside the sidebar; one pane
 /// returns the window to its usual minimum. A narrower window widens.
 #[tauri::command]
-pub fn set_split(window: WebviewWindow, split: bool) -> Result<(), String> {
+pub fn set_split(window: Window, split: bool) -> Result<(), String> {
     let width = if split {
         crate::window::SPLIT_MIN_WIDTH
     } else {
@@ -191,7 +191,7 @@ pub fn copy_text(text: String) {
 /// The window only hides: closing would drop the page and its state. The first
 /// close's notice is remembered.
 #[tauri::command]
-pub fn hide_window(window: WebviewWindow, remember: bool) {
+pub fn hide_window(window: Window, remember: bool) {
     if remember {
         native::defaults::set_flag(native::defaults::CLOSE_NOTICE_SHOWN, true);
     }
@@ -249,12 +249,7 @@ pub struct MenuEntry {
 /// menus stay system menus. A pick arrives as a `context-menu` event with the
 /// item's id; closing the menu without one sends nothing.
 #[tauri::command]
-pub fn show_menu(
-    window: WebviewWindow,
-    items: Vec<MenuEntry>,
-    x: f64,
-    y: f64,
-) -> Result<(), String> {
+pub fn show_menu(window: Window, items: Vec<MenuEntry>, x: f64, y: f64) -> Result<(), String> {
     let app = window.app_handle();
     let menu = Menu::new(app).map_err(text)?;
     for entry in &items {
@@ -273,7 +268,7 @@ pub fn show_menu(
         };
         added.map_err(text)?;
     }
-    menu.popup_at(window.as_ref().window(), LogicalPosition::new(x, y))
+    menu.popup_at(window, LogicalPosition::new(x, y))
         .map_err(text)
 }
 
@@ -393,15 +388,16 @@ pub fn paste_text(text: String) -> Result<String, String> {
         .map_err(|e| format!("Couldn't save the pasted text: {e}"))
 }
 
-/// The task's browser window, in front. Without an address it offers the
-/// task's own development server; with one it opens it, if it is a web page.
+/// The task's browser, made if needed; returns its label. Without an address
+/// it offers the task's own development server; with one it opens it, if it is
+/// a web page.
 #[tauri::command]
 pub fn open_browser(
     app: AppHandle,
     task: i64,
     project: String,
     url: Option<String>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let data = data_directory(&app).map_err(text)?;
     crate::browser::show(
         &app,
@@ -411,6 +407,58 @@ pub fn open_browser(
         url.as_deref(),
     )
     .map_err(text)
+}
+
+/// Where the page draws the browser: a box in the window's points, or none
+/// to put it out of sight; `covered` hides it under the page's own layers.
+#[tauri::command]
+pub fn browser_place(
+    app: AppHandle,
+    label: String,
+    rect: Option<[f64; 4]>,
+    covered: bool,
+) -> Result<(), String> {
+    crate::browser::place(&app, &label, rect, covered).map_err(text)
+}
+
+/// Back, forward, reload, or an address typed in the browser's controls.
+#[tauri::command]
+pub fn browser_go(label: String, action: String, address: Option<String>) -> Result<(), String> {
+    let go = match action.as_str() {
+        "back" => crate::browser::Go::Back,
+        "forward" => crate::browser::Go::Forward,
+        "reload" => crate::browser::Go::Reload,
+        "address" => crate::browser::Go::Address(address.unwrap_or_default()),
+        other => return Err(format!("Unknown browser action {other}")),
+    };
+    crate::browser::go(&label, go);
+    Ok(())
+}
+
+/// Point: the user picks something on the page to note.
+#[tauri::command]
+pub fn browser_point(label: String, on: bool) {
+    crate::browser::point(&label, on);
+}
+
+/// Stops roles in the browser, or lets them back in.
+#[tauri::command]
+pub fn browser_pause(label: String, paused: bool) {
+    crate::browser::pause(&label, paused);
+}
+
+/// Moves the browser into a window of its own.
+#[tauri::command]
+pub fn browser_detach(app: AppHandle, label: String) -> Result<(), String> {
+    crate::browser::detach(&app, &label).map_err(text)
+}
+
+/// The browser as a picture, to lay in its place under the page's layers.
+#[tauri::command(async)]
+pub fn browser_picture(label: String) -> Result<tauri::ipc::Response, String> {
+    crate::browser::picture(&label)
+        .map(tauri::ipc::Response::new)
+        .map_err(text)
 }
 
 /// Removes a pasted file's folder once it is imported. Only paste folders go.

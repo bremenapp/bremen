@@ -1,4 +1,4 @@
-// Role actions in the browser window. The shell runs this in WebKit's client
+// Role actions in the browser. The shell runs this in WebKit's client
 // content world: it shares the page's DOM but not its scripts, so the page
 // cannot see or replace these functions or the element refs they keep.
 // `step` is the action from the role tool; the shell appends the call.
