@@ -1,4 +1,4 @@
-// A role's or team member's calls laid out by day in Bremen's brass, deeper on
+// A role's calls laid out by day in Bremen's brass, deeper on
 // busier days. Days are the viewer's local days.
 import { useMemo } from "preact/hooks";
 import { counted, day } from "../app/format";
@@ -19,7 +19,7 @@ function addDays(ms: number, days: number): number {
 function monday(ms: number): number {
   return addDays(midnight(ms), -((new Date(ms).getDay() + 6) % 7));
 }
-// Calls per day, or per week with `monday`.
+// Calls per day.
 function counts(starts: readonly number[], key: (ms: number) => number = midnight): Map<number, number> {
   const tally = new Map<number, number>();
   for (const start of starts) {
@@ -33,10 +33,8 @@ function weekStarts(weeks: number, now: number): number[] {
   return Array.from({ length: weeks }, (_, i) => addDays(last, (i - weeks + 1) * 7));
 }
 
-// Product decision: a day's brass deepens at 1, 2, 4 and 7 calls; a week's at
-// 1, 4, 10 and 20.
+// Product decision: a day's brass deepens at 1, 2, 4 and 7 calls.
 const DAY_STEPS = [1, 2, 4, 7];
-const WEEK_STEPS = [1, 4, 10, 20];
 function step(n: number, steps: readonly number[]): number {
   return steps.filter((s) => n >= s).length;
 }
@@ -62,22 +60,5 @@ export function RoleGrass({ starts, weeks, now = Date.now() }: { starts: readonl
         }))}
       </div>
     </div>
-  );
-}
-
-// One cell per week. Weeks before the member's first call here are not drawn,
-// so a role that joined later starts later.
-export function WeekGrass({ starts, weeks, now = Date.now() }: { starts: readonly number[]; weeks: number; now?: number }) {
-  const columns = weekStarts(weeks, now);
-  const first = starts.length ? monday(starts[0]!) : Infinity;
-  const perWeek = useMemo(() => counts(starts, monday), [starts]);
-  return (
-    <span class="week-grass">
-      {columns.map((week) => {
-        if (week < first) return <i key={week} class="grass-later" />;
-        const n = perWeek.get(week) ?? 0;
-        return <i key={week} class={`grass-step-${step(n, WEEK_STEPS)}`} {...tipped(`${counted(n, "call")} in the week of ${day(week)}`)} />;
-      })}
-    </span>
   );
 }

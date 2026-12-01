@@ -1,11 +1,13 @@
 // Teams are lists of roles; a role's name, instructions, model and effort live
 // on the role, and every team using it shares them. A team can set its own
-// instructions, model and effort for a role; those stay when the shared role
-// changes. Changes apply to new tasks.
+// model and effort for a role, and its own instructions, which replace the
+// role's in that team; those stay when the shared role changes. Changes apply
+// to new tasks. The list on the left holds Auto, the saved teams and the roles;
+// the page beside it shows the one selected, and a team's role opens in a side
+// sheet.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { ComponentChildren } from "preact";
-import { effortLevel, level, sameEffort } from "../app/effort";
-import { counted, day, duration, modelTitle, sameModel, tokenCount } from "../app/format";
+import { effortLevel, level } from "../app/effort";
+import { counted, day, duration, modelTitle, tokenCount } from "../app/format";
 import { type AppModel, bindingsOf } from "../app/model";
 import { useStoreKeys } from "../app/store";
 import type {
@@ -13,35 +15,41 @@ import type {
 } from "../native/types";
 import { Chooser } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
-import { RoleGrass, WeekGrass } from "../ui/Grass";
+import { RoleGrass } from "../ui/Grass";
+import { showMenu } from "../ui/menu";
 import { askName, confirm } from "../ui/Modal";
 import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
-import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
-import { TeamTile } from "../ui/Who";
 
 // Product decision: typing saves after a short pause.
 const SAVE_DELAY = 700;
+// Product decision: a role's calendar shows 46 weeks, which fills the 688pt
+// page beside the weekday names.
+const ROLE_WEEKS = 46;
+
+type Selection = { kind: "auto" } | { kind: "team"; id: number } | { kind: "role"; id: number };
 
 export function TeamsScreen({ model }: { model: AppModel }) {
-  const [tab, setTab] = useState<"teams" | "roles">("teams");
-  const [teamID, setTeam] = useState<number | null>(null);
-  const [roleID, setRole] = useState<number | null>(null);
+  const [selection, select] = useState<Selection>({ kind: "auto" });
+  const [sheet, setSheet] = useState<number | null>(null);
   const s = useStoreKeys(model.store, ["crews", "home"]);
   const teams = model.savedTeams(s);
   const roles = model.roleList(s);
-  const defaultTeam = s.home?.default_team.id ?? null;
   const lead = model.leadRoleReference(s);
   useEffect(() => {
     model.loadCrews();
     model.loadRecords();
   }, []);
-  const team = teams.find((t) => t.reference.id === teamID) ?? teams[0] ?? null;
-  const role = roles.find((r) => r.reference.id === roleID) ?? roles[0] ?? null;
+  const team = selection.kind === "team" ? teams.find((t) => t.reference.id === selection.id) ?? null : null;
+  const role = selection.kind === "role" ? roles.find((r) => r.reference.id === selection.id) ?? null : null;
+  const open = (next: Selection) => {
+    setSheet(null);
+    select(next);
+  };
 
   const newTeam = () => askName("New team", "Create", (name) => {
-    if (lead) model.createCrew(name, [{ role: lead, required: true }], (created) => setTeam(created.reference.id));
+    if (lead) model.createCrew(name, [{ role: lead, required: true }], (created) => open({ kind: "team", id: created.reference.id }));
   });
   const newRole = () => {
     const leadDefinition = roles.find((r) => r.reference.id === lead?.id)?.definition;
@@ -49,205 +57,288 @@ export function TeamsScreen({ model }: { model: AppModel }) {
       name: "New role", instructions: "", speed: "standard", symbol: "sparkles", functions: [],
       model: leadDefinition?.model, effort: leadDefinition?.effort,
     };
-    model.createRole(draft, [], undefined, (created) => setRole(created.reference.id));
+    model.createRole(draft, [], undefined, (created) => open({ kind: "role", id: created.reference.id }));
   };
-  // The host keeps one default: deleting it needs the replacement here.
+  // The host still keeps one team as its default and asks for another in its
+  // place; the screen does not show it. With one team left the host refuses.
   const deleteTeam = (item: ExecutionSnapshot) => {
-    const replacement = item.reference.id === defaultTeam
+    const replacement = item.reference.id === s.home?.default_team.id
       ? (teams.find((t) => t.reference.id !== item.reference.id)?.reference.id ?? null) : null;
-    confirm(`Delete ${item.config.name}?`, "Tasks that used it keep their roles.", "Delete", () => model.deleteCrew(item, replacement));
+    confirm(`Delete ${item.config.name}?`, "Tasks that used it keep their roles.", "Delete", () => {
+      model.deleteCrew(item, replacement);
+      open({ kind: "auto" });
+    });
   };
   return (
     <div class="sheet-screen teams-screen">
-      <div class="teams-list">
-        <Segments value={tab} choose={setTab} options={[["teams", "Teams"], ["roles", "Roles"]]} />
-        <div class="teams-rows">
-          {tab === "teams" ? (
-            <>
-              {teams.map((item) => (
-                <ListRow key={item.reference.id} name={item.config.name} on={item.reference.id === team?.reference.id}
-                  select={() => setTeam(item.reference.id)} />
-              ))}
-              <Button tactile="ghost" class="teams-add" onClick={newTeam}><Icon name="plus" size={11} />New team</Button>
-            </>
-          ) : (
-            <>
-              {roles.map((item) => (
-                <ListRow key={item.reference.id} name={item.definition.name} on={item.reference.id === role?.reference.id}
-                  select={() => setRole(item.reference.id)} symbol={item.definition.symbol} />
-              ))}
-              <Button tactile="ghost" class="teams-add" onClick={newRole}><Icon name="plus" size={11} />New role</Button>
-            </>
-          )}
-        </div>
-      </div>
+      <nav class="teams-list" aria-label="Teams and roles">
+        <ListHead title="Teams" add={newTeam} addLabel="New team" />
+        <Button class={`teams-row tall${selection.kind === "auto" ? " on" : ""}`} aria-current={selection.kind === "auto"}
+          onClick={() => open({ kind: "auto" })}>
+          <span class="teams-row-name">Auto</span>
+          <span class="teams-row-note">Lead proposes a team per task</span>
+        </Button>
+        {teams.map((item) => {
+          const on = team?.reference.id === item.reference.id;
+          return (
+            <Button key={item.reference.id} class={`teams-row tall${on ? " on" : ""}`} aria-current={on}
+              onClick={() => open({ kind: "team", id: item.reference.id })}>
+              <span class="teams-row-name">{item.config.name}</span>
+              <span class="teams-row-marks">
+                {item.config.roles.map((member) => <RoleTile key={member.id} symbol={member.symbol} size={12} bare />)}
+              </span>
+            </Button>
+          );
+        })}
+        <ListHead title="Roles" add={newRole} addLabel="New role" />
+        {roles.map((item) => {
+          const on = role?.reference.id === item.reference.id;
+          return (
+            <Button key={item.reference.id} class={`teams-row${on ? " on" : ""}`} aria-current={on}
+              onClick={() => open({ kind: "role", id: item.reference.id })}>
+              <RoleTile symbol={item.definition.symbol} size={14} bare />
+              <span class="teams-row-name">{item.definition.name}</span>
+            </Button>
+          );
+        })}
+      </nav>
       <div class="page-scroll">
-        {tab === "roles" && role ? <RoleDetail key={role.reference.id} model={model} role={role} />
-          : tab === "teams" && team ? <TeamDetail key={team.reference.id} model={model} team={team} remove={deleteTeam} /> : null}
+        {role ? <RoleDetail key={role.reference.id} model={model} role={role} open={open} />
+          : team ? <TeamDetail key={team.reference.id} model={model} team={team} remove={deleteTeam} sheet={sheet} setSheet={setSheet} />
+          : <AutoDetail model={model} open={open} />}
       </div>
+      {team && sheet !== null ? (
+        <TeamRoleSheet key={`${team.reference.id} ${sheet}`} model={model} team={team} roleID={sheet} close={() => setSheet(null)} open={open} />
+      ) : null}
     </div>
   );
 }
 
-function ListRow({ name, on, select, symbol }: { name: string; on: boolean; select: () => void; symbol?: RoleRevision["definition"]["symbol"] }) {
+function ListHead({ title, add, addLabel }: { title: string; add: () => void; addLabel: string }) {
   return (
-    <Button class={`teams-row${on ? " on" : ""}`} aria-current={on} onClick={select}>
-      {symbol ? <RoleTile symbol={symbol} size={18} /> : null}
-      <span class="teams-row-name">{name}</span>
-    </Button>
+    <div class="teams-list-head">
+      <span>{title}</span>
+      <Button tactile="ghost" class="teams-list-add" aria-label={addLabel} {...tipped(addLabel)} onClick={add}>
+        <Icon name="plus" size={12} />
+      </Button>
+    </div>
   );
 }
 
-// Product decision: a role's calendar shows 46 weeks, which fills the 720pt
-// page beside the weekday names; a team member's row shows 26 weeks.
-const ROLE_WEEKS = 46;
-const TEAM_WEEKS = 26;
+// Auto has no roster: Lead proposes one per task. The page shows that, and the
+// Lead's model and effort, which are the Lead role's.
+function AutoDetail({ model, open }: { model: AppModel; open: (next: Selection) => void }) {
+  const s = useStoreKeys(model.store, ["crews", "home"]);
+  const lead = model.roleList(s).find((r) => r.reference.id === model.leadRoleReference(s)?.id) ?? null;
+  const capabilities = model.modelChoices(s);
+  return (
+    <div class="page team-page">
+      <h1 class="page-title">Auto</h1>
+      <p class="team-lead">Lead proposes a team for each task. You approve it, change it or turn it down.</p>
+      {lead ? (
+        <div class="team-table">
+          <div class="team-table-head"><span class="team-cell-role">Role</span><span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span></div>
+          <div class="team-table-row">
+            <Button tactile="plain" class="team-cell-role team-role-open" onClick={() => open({ kind: "role", id: lead.reference.id })}>
+              <RoleTile symbol={lead.definition.symbol} size={16} bare />
+              <span class="team-role-name">{lead.definition.name}</span>
+            </Button>
+            <LeadRun model={model} lead={lead} capabilities={capabilities} />
+          </div>
+        </div>
+      ) : null}
+      <p class="team-foot">Lead's model and effort are the Lead role's, so every team uses them too.</p>
+    </div>
+  );
+}
 
-function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionSnapshot; remove: (team: ExecutionSnapshot) => void }) {
-  const s = useStoreKeys(model.store, ["crews", "home", "busy", "records"]);
+function LeadRun({ model, lead, capabilities }: { model: AppModel; lead: RoleRevision; capabilities: readonly ModelCapability[] }) {
+  const current = { model: lead.definition.model ?? null, effort: lead.definition.effort ?? null };
+  return (
+    <RunCells capabilities={capabilities} model={current.model} effort={current.effort}
+      choose={(change) => model.updateRole(lead, {
+        ...lead.definition,
+        model: change.model ?? lead.definition.model,
+        effort: change.effort ?? undefined,
+      })} />
+  );
+}
+
+// A team's roster as a table: each role with its model and effort in this
+// team and its calls here. The role's name opens its sheet.
+function TeamDetail({ model, team, remove, sheet, setSheet }: {
+  model: AppModel; team: ExecutionSnapshot; remove: (team: ExecutionSnapshot) => void;
+  sheet: number | null; setSheet: (role: number | null) => void;
+}) {
+  const s = useStoreKeys(model.store, ["crews", "home", "records", "busy"]);
   const record = s.records?.teams.find((t) => t.team_id === team.reference.id);
   const roles = model.roleList(s);
-  const several = model.savedTeams(s).length > 1;
-  const lead = model.leadRoleReference(s);
   const capabilities = model.modelChoices(s);
   const members = team.config.roles.flatMap((member) => roles.filter((r) => r.reference.id === member.definition?.id)
     .map((role) => ({ member, role })));
   const others = roles.filter((role) => !members.some((m) => m.role.reference.id === role.reference.id));
+  const first = record ? Math.min(...record.members.flatMap((m) => m.starts.slice(0, 1))) : Infinity;
+  const duplicate = () => askName("Duplicate team", "Duplicate", (name) => model.saveTeam(team.reference, name),
+    { initial: `${team.config.name} copy` });
   return (
-    <div class={`page team-page${record ? " with-record" : ""}`}>
-      <div class="team-head">
+    <div class="page team-page">
+      <div class="team-page-head">
         <h1 class="page-title">{team.config.name}</h1>
         <span class="spacer" />
-        {several ? <Button tactile="ghost" class="settings-quiet-action page-head-action" onClick={() => remove(team)}>Delete</Button> : null}
-      </div>
-      {record ? (
-        <div class="team-record">
-          Used for {counted(record.tasks, "task")} since {day(Math.min(...record.members.map((m) => m.starts[0]!)))}.
-        </div>
-      ) : null}
-      <div class="team-columns">
-        <span class="team-role-column">Role</span><span class="team-model-column">Model</span>
-        {record ? <><span class="team-weeks-column">Last {TEAM_WEEKS} weeks</span><span class="team-calls-column">Calls</span></> : null}
-      </div>
-      {members.map(({ member, role }) => (
-        <TeamRole key={role.reference.id} model={model} team={team} custom={member.custom ?? null} role={role} capabilities={capabilities}
-          record={record ? { starts: record.members.find((m) => m.role_id === role.reference.id)?.starts ?? [] } : null}
-          remove={role.reference.id !== lead?.id && !s.busy
-            ? () => model.setCrewMembers(team, bindingsOf(team).filter((b) => b.role.id !== role.reference.id)) : null} />
-      ))}
-      {others.length > 0 ? (
-        <div class="team-add">
-          <Chooser width={240} tactile="ghost" sections={() => [{
-            choices: others.map((role) => ({
-              id: String(role.reference.id), title: role.definition.name,
-              pick: () => model.setCrewMembers(team, [...bindingsOf(team), { role: role.reference, required: false }]),
-            })),
-          }]}>
-            <span class="settings-action team-add-label"><Icon name="plus" size={11} />Add role</span>
-          </Chooser>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-interface TeamValues {
-  readonly instructions: string;
-  readonly model: ModelIdentity | null;
-  readonly effort: Effort | null;
-}
-
-// A role in a team runs with the shared role's values or the team's own. The
-// row opens to edit them for this team; Reset returns to the shared values.
-function TeamRole({ model, team, custom, role, capabilities, record, remove }: {
-  model: AppModel; team: ExecutionSnapshot; custom: RoleOverride | null; role: RoleRevision;
-  capabilities: readonly ModelCapability[]; record: { starts: readonly number[] } | null; remove: (() => void) | null;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div class="team-role-block">
-      <div class="team-role">
-        <Button tactile="plain" class="team-role-open" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <RoleTile symbol={role.definition.symbol} size={28} />
-          <span class="team-role-name">{role.definition.name}</span>
-          {custom ? <span class="team-role-own" {...tipped("Set for this team")}><Icon name="pencil" size={12} /></span> : null}
+        <Button tactile="ghost" class="page-head-icon" aria-label="Duplicate team" {...tipped("Duplicate team")} onClick={duplicate}>
+          <Icon name="copy" size={13} />
         </Button>
-        <span class="team-model-column">
-          <ModelName model={custom?.run?.model ?? role.definition.model ?? null} />
-          <span class="spacer" />
-          {/* Remove shows on hover and to the keyboard. */}
-          {remove ? <Button tactile="ghost" class="settings-quiet-action team-remove" onClick={remove}>Remove</Button> : null}
-        </span>
-        {record ? (
-          <>
-            <span class="team-weeks-column">{record.starts.length > 0 ? <WeekGrass starts={record.starts} weeks={TEAM_WEEKS} /> : null}</span>
-            <span class="team-calls-column">{record.starts.length}</span>
-          </>
+        <Button tactile="ghost" class="page-head-icon" aria-label="More" {...tipped("More")}
+          onClick={(event: MouseEvent) => showMenu(event, [{ title: "Delete Team…", run: () => remove(team) }])}>
+          <Icon name="ellipsis" size={13} />
+        </Button>
+      </div>
+      <p class="team-lead">
+        {record && Number.isFinite(first) ? `Used for ${counted(record.tasks, "task")} since ${day(first)}. ` : ""}
+        Pick it under Who in a new task. Changes apply from the next task.
+      </p>
+      <div class="team-table">
+        <div class="team-table-head">
+          <span class="team-cell-role">Role</span><span class="team-cell-model">Model</span>
+          <span class="team-cell-effort">Effort</span><span class="team-cell-calls">Calls</span>
+        </div>
+        {members.map(({ member, role }) => (
+          <TeamRow key={role.reference.id} model={model} team={team} custom={member.custom ?? null} role={role}
+            capabilities={capabilities} on={sheet === role.reference.id} open={() => setSheet(role.reference.id)}
+            calls={record ? record.members.find((m) => m.role_id === role.reference.id)?.starts.length ?? 0 : null} />
+        ))}
+        {others.length > 0 && !s.busy ? (
+          <div class="team-table-row team-add">
+            <Chooser width={240} tactile="ghost" sections={() => [{
+              choices: others.map((role) => ({
+                id: String(role.reference.id), title: role.definition.name,
+                pick: () => model.setCrewMembers(team, [...bindingsOf(team), { role: role.reference, required: false }]),
+              })),
+            }]}>
+              <span class="team-add-label"><Icon name="plus" size={11} />Add role</span>
+            </Chooser>
+          </div>
         ) : null}
       </div>
-      {open ? <TeamRoleEditor model={model} team={team} custom={custom} role={role} capabilities={capabilities} /> : null}
     </div>
   );
 }
 
-function TeamRoleEditor({ model, team, custom, role, capabilities }: {
-  model: AppModel; team: ExecutionSnapshot; custom: RoleOverride | null; role: RoleRevision; capabilities: readonly ModelCapability[];
+// A role in a team runs with the shared role's values or the team's own.
+function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
+  model: AppModel; team: ExecutionSnapshot; custom: RoleOverride | null; role: RoleRevision;
+  capabilities: readonly ModelCapability[]; on: boolean; open: () => void; calls: number | null;
 }) {
-  const shared = role.definition;
-  const valuesOf = (own: RoleOverride | null): TeamValues => ({
-    instructions: own?.instructions ?? shared.instructions,
-    model: own?.run?.model ?? shared.model ?? null,
-    effort: own?.run?.effort ?? shared.effort ?? null,
-  });
-  const [draft, setDraft] = useState<TeamValues>(() => valuesOf(custom));
-  const saved = valuesOf(custom);
-  const unsaved = draft.instructions !== saved.instructions
-    || !(draft.model === saved.model || sameModel(draft.model, saved.model)) || !sameEffort(draft.effort, saved.effort);
-  // The host keeps only what differs from the shared role, so Reset just
-  // returns the draft to the shared values.
-  const { error, setError } = useAutosave(draft, unsaved, (failed) => model.setTeamRole(team, role.reference.id, {
-    instructions: draft.instructions,
-    run: draft.model && draft.effort ? { model: draft.model, effort: draft.effort } : undefined,
-  }, failed));
-  const edit = (change: Partial<TeamValues>) => setDraft((current) => ({ ...current, ...change }));
+  const run = { model: custom?.run?.model ?? role.definition.model ?? null, effort: custom?.run?.effort ?? role.definition.effort ?? null };
+  const [error, setError] = useState<string | null>(null);
   return (
-    <div class="team-role-edit">
-      <div class="role-field top">
-        <span class="role-label">Instructions</span>
-        <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
-          onInput={(event) => edit({ instructions: event.currentTarget.value })} />
+    <>
+      <div class={`team-table-row${on ? " on" : ""}`}>
+        <Button tactile="plain" class="team-cell-role team-role-open" aria-expanded={on} onClick={open}>
+          <RoleTile symbol={role.definition.symbol} size={16} bare />
+          <span class="team-role-name">{role.definition.name}</span>
+          {custom?.instructions != null ? (
+            <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
+          ) : null}
+        </Button>
+        <RunCells capabilities={capabilities} model={run.model} effort={run.effort} plain
+          choose={(change) => {
+            const nextModel = change.model ?? run.model;
+            const nextEffort = change.effort ?? (change.model ? null : run.effort);
+            setError(null);
+            model.setTeamRole(team, role.reference.id, {
+              instructions: custom?.instructions,
+              run: nextModel && nextEffort ? { model: nextModel, effort: nextEffort } : undefined,
+            }, setError);
+          }} />
+        {calls !== null ? <span class="team-cell-calls">{calls}</span> : null}
       </div>
-      <RunFields capabilities={capabilities} model={draft.model} effort={draft.effort} choose={edit}
-        action={custom ? <Button tactile="ghost" class="settings-quiet-action" onClick={() => setDraft(valuesOf(null))}>Reset</Button> : null} />
       {error ? <SaveError error={error} close={() => setError(null)} /> : null}
-    </div>
+    </>
   );
 }
 
-// A role's model and effort rows, on a role's page and in a team's role row.
-function RunFields({ capabilities, model, effort, choose, action = null }: {
+// The model chooser and effort segments of one table row.
+function RunCells({ capabilities, model, effort, choose, plain = false }: {
   capabilities: readonly ModelCapability[]; model: ModelIdentity | null; effort: Effort | null;
-  choose: (change: { model?: ModelIdentity; effort: Effort | null }) => void; action?: ComponentChildren;
+  choose: (change: { model?: ModelIdentity; effort: Effort | null }) => void; plain?: boolean;
 }) {
   const levels = effortLevelsFor(capabilities, model);
   return (
     <>
-      <div class="role-field">
-        <span class="role-label">Model</span>
-        <ModelChooser capabilities={capabilities} model={model} effort={effort}
+      <span class="team-cell-model">
+        <ModelChooser capabilities={capabilities} model={model} effort={effort} plain={plain}
           label={`Model, ${model ? modelTitle(model.model) : "none"}`}
           choose={(model, effort) => choose({ model, effort })} />
-        <span class="spacer" />
-        {action}
-      </div>
-      {levels.length > 1 ? (
-        <div class="role-field">
-          <span class="role-label">Effort</span>
-          <EffortControl levels={levels} model={model}
+      </span>
+      <span class="team-cell-effort">
+        {levels.length > 1 ? (
+          <EffortControl compact levels={levels} model={model}
             value={effortLevel(effort)} choose={(value) => choose({ effort: level(value) })} />
-        </div>
-      ) : null}
+        ) : null}
+      </span>
     </>
+  );
+}
+
+// One role in one team: the team's own instructions, which replace the role's
+// here, beside the role's for reference.
+function TeamRoleSheet({ model, team, roleID, close, open }: {
+  model: AppModel; team: ExecutionSnapshot; roleID: number; close: () => void; open: (next: Selection) => void;
+}) {
+  const s = useStoreKeys(model.store, ["crews", "home", "busy"]);
+  const role = model.roleList(s).find((r) => r.reference.id === roleID) ?? null;
+  const member = team.config.roles.find((m) => m.definition?.id === roleID) ?? null;
+  const custom = member?.custom ?? null;
+  const [draft, setDraft] = useState(custom?.instructions ?? "");
+  const saved = custom?.instructions ?? "";
+  const lead = model.leadRoleReference(s)?.id === roleID;
+  const { error, setError } = useAutosave(draft, draft !== saved, (failed) => model.setTeamRole(team, roleID, {
+    instructions: draft.trim() === "" ? undefined : draft,
+    run: custom?.run,
+  }, failed));
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, []);
+  if (!role || !member) return null;
+  return (
+    <aside class="team-sheet" aria-label={`${role.definition.name} in ${team.config.name}`}>
+      <div class="team-sheet-head">
+        <RoleTile symbol={role.definition.symbol} size={16} bare />
+        <span class="team-sheet-title">{role.definition.name}<span class="quiet"> in {team.config.name}</span></span>
+        <span class="spacer" />
+        <Button tactile="ghost" class="page-head-icon" aria-label="Close" onClick={close}><Icon name="xmark" size={11} /></Button>
+      </div>
+      <div class="team-sheet-label"><b>In this team</b><span>replaces the role's instructions</span></div>
+      <textarea class="role-instructions" aria-label="Instructions in this team" value={draft}
+        placeholder="Empty: the role's instructions apply" onInput={(event) => setDraft(event.currentTarget.value)} />
+      {error ? <SaveError error={error} close={() => setError(null)} /> : null}
+      <div class="team-sheet-label">
+        <b>The role's instructions</b>
+        <span class="spacer" />
+        <Button tactile="ghost" class="settings-quiet-action" onClick={() => open({ kind: "role", id: roleID })}>
+          Edit role <Icon name="arrowRight" size={10} />
+        </Button>
+      </div>
+      <div class="team-sheet-shared selectable">{role.definition.instructions || "No instructions"}</div>
+      <div class="team-sheet-actions">
+        {custom ? (
+          <Button tactile="ghost" class="settings-quiet-action" onClick={() => {
+            setDraft("");
+            model.setTeamRole(team, roleID, {}, setError);
+          }}>Reset to the role's values</Button>
+        ) : null}
+        <span class="spacer" />
+        {!lead && !s.busy ? (
+          <Button tactile="ghost" class="settings-quiet-action" onClick={() => {
+            close();
+            model.setCrewMembers(team, bindingsOf(team).filter((b) => b.role.id !== roleID));
+          }}>Remove from team</Button>
+        ) : null}
+      </div>
+    </aside>
   );
 }
 
@@ -281,91 +372,131 @@ function SaveError({ error, close }: { error: string; close: () => void }) {
 }
 
 // A role's fields save as they change; there is no Save.
-function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
+function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision; open: (next: Selection) => void }) {
   const [draft, setDraft] = useState<RoleDefinition>(role.definition);
   const s = useStoreKeys(model.store, ["crews", "home", "records"]);
   const capabilities = model.modelChoices(s);
   const lead = model.leadRoleReference(s)?.id === role.reference.id;
   const builtIn = s.home?.recommendations?.roles.some((r) => r.name === role.definition.name) === true;
-  const usedIn = model.savedTeams(s)
-    .filter((team) => team.config.roles.some((member) => member.definition?.id === role.reference.id))
-    .map((team) => team.config.name);
+  const usedIn = model.savedTeams(s).flatMap((team) => {
+    const member = team.config.roles.find((m) => m.definition?.id === role.reference.id);
+    return member ? [{ team, own: member.custom?.instructions != null }] : [];
+  });
+  const replacing = usedIn.filter((u) => u.own).map((u) => u.team.config.name);
   const saved = useMemo(() => JSON.stringify(role.definition), [role.definition]);
   const unsaved = draft !== role.definition && JSON.stringify(draft) !== saved && draft.name.trim() !== "";
   const { error, setError } = useAutosave(draft, unsaved, (failed) => model.updateRole(role, draft, failed));
   const edit = (change: Partial<RoleDefinition>) => setDraft((current) => ({ ...current, ...change }));
+  const levels = effortLevelsFor(capabilities, draft.model ?? null);
   return (
     <div class="page role-page">
       <div class="role-head">
-        <RoleTile symbol={draft.symbol} size={28} />
+        <RoleTile symbol={draft.symbol} size={20} bare />
         {lead ? <span class="page-title">{draft.name}</span> : (
           <input class="role-name" placeholder="Role name" aria-label="Role name" value={draft.name}
             onInput={(event) => edit({ name: event.currentTarget.value })} />
         )}
-        <span class="spacer" />
-        {builtIn ? (
-          <Button tactile="ghost" class="settings-quiet-action page-head-action" onClick={() => model.resetRole(role, (saved) => setDraft(saved.definition))}>Reset</Button>
-        ) : null}
         {!lead ? (
-          <Button tactile="ghost" class="settings-quiet-action page-head-action" onClick={() => confirm(`Delete ${role.definition.name}?`,
-            "Tasks that used it keep their settings.", "Delete", () => model.deleteRole(role))}>Delete</Button>
+          <Button tactile="ghost" class="page-head-icon" aria-label="More" {...tipped("More")}
+            onClick={(event: MouseEvent) => showMenu(event, [{
+              title: "Delete Role…",
+              run: () => confirm(`Delete ${role.definition.name}?`, "Tasks that used it keep their settings.", "Delete", () => {
+                model.deleteRole(role);
+                open({ kind: "auto" });
+              }),
+            }])}>
+            <Icon name="ellipsis" size={13} />
+          </Button>
+        ) : null}
+      </div>
+      <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes, unless a team replaces them</span></div>
+      <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
+        onInput={(event) => edit({ instructions: event.currentTarget.value })} />
+      {builtIn ? (
+        <div class="role-under">
+          <Button tactile="ghost" class="settings-quiet-action" onClick={() => model.resetRole(role, (saved) => setDraft(saved.definition))}>Reset to default</Button>
+        </div>
+      ) : null}
+      {error ? <SaveError error={error} close={() => setError(null)} /> : null}
+      <div class="role-fields">
+        <div class="role-field">
+          <span class="role-label">Model</span>
+          <ModelChooser capabilities={capabilities} model={draft.model ?? null} effort={draft.effort ?? null}
+            label={`Model, ${draft.model ? modelTitle(draft.model.model) : "none"}`}
+            choose={(model, effort) => edit({ model, effort: effort ?? undefined })} />
+        </div>
+        {levels.length > 1 ? (
+          <div class="role-field">
+            <span class="role-label">Effort</span>
+            <EffortControl levels={levels} model={draft.model ?? null}
+              value={effortLevel(draft.effort ?? null)} choose={(value) => edit({ effort: level(value) ?? undefined })} />
+          </div>
         ) : null}
       </div>
       {usedIn.length > 0 ? (
-        // Product decision: the teams that use the role as chips after a
-        // short label, not a sentence that lists them.
-        <div class="role-used">
-          <span>Used in</span>
-          {usedIn.map((name) => <span key={name} class="role-used-team"><TeamTile size={14} />{name}</span>)}
-        </div>
+        <>
+          <div class="role-section-label"><b>Used in</b></div>
+          <div class="role-used">
+            {usedIn.map(({ team }) => (
+              <Button key={team.reference.id} tactile="ghost" class="role-used-team" onClick={() => open({ kind: "team", id: team.reference.id })}>
+                {team.config.name}
+              </Button>
+            ))}
+            {replacing.length > 0 ? <span>· {replacing.join(", ")} {replacing.length > 1 ? "use their" : "uses its"} own instructions</span> : null}
+          </div>
+        </>
       ) : null}
+      {!lead ? <HowItRuns /> : null}
       {s.records ? <RoleRecordView record={s.records.roles.find((r) => r.role_id === role.reference.id)} /> : null}
-      <div class="role-fields">
-        <div class="role-field top">
-          <span class="role-label">Instructions</span>
-          <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
-            onInput={(event) => edit({ instructions: event.currentTarget.value })} />
-        </div>
-        <RunFields capabilities={capabilities} model={draft.model ?? null} effort={draft.effort ?? null} choose={edit} />
-      </div>
-      {error ? <SaveError error={error} close={() => setError(null)} /> : null}
     </div>
+  );
+}
+
+// How Bremen runs any role but Lead. It is the same for every role, so it is
+// read-only text.
+function HowItRuns() {
+  return (
+    <>
+      <div class="role-section-label"><b>How it runs</b></div>
+      <div class="role-how">
+        <p>Lead picks how each call runs: <b>work</b> changes the task's copy, one call at a time; <b>read-only</b> looks and reports; <b>review</b> checks finished work.</p>
+        <p>Inside the task's copy, a role can do anything. Outside it, what can be undone goes ahead; what can't, like deleting, overwriting or pushing, comes to you first.</p>
+      </div>
+    </>
   );
 }
 
 // What the role has done: its days in brass, then each model it ran on.
 function RoleRecordView({ record }: { record: RecordBook["roles"][number] | undefined }) {
-  if (!record) return <div class="role-record"><div class="role-record-summary">No calls yet.</div></div>;
   return (
     <div class="role-record">
-      <div class="role-record-summary">
-        {counted(record.starts.length, "call")} in {counted(record.tasks, "task")} since {day(record.starts[0]!)}.
+      <div class="role-section-label">
+        <b>Record</b>
+        <span>{record ? `${counted(record.starts.length, "call")} · ${counted(record.tasks, "task")} · first call ${day(record.starts[0]!)}` : "No calls yet"}</span>
       </div>
-      <RoleGrass starts={record.starts} weeks={ROLE_WEEKS} />
-      <div class="role-record-models">
-        {record.models.map((line) => (
-          <div key={`${line.model.provider} ${line.model.model}`} class="role-record-model">
-            <ModelName model={line.model} />
-            <span class="spacer" />
-            <RecordNumbers totals={line.totals} />
+      {record ? (
+        <>
+          <RoleGrass starts={record.starts} weeks={ROLE_WEEKS} />
+          <div class="role-record-table">
+            <span>Model</span><span>Calls</span><span>Failed</span><span>Time</span><span>Tokens</span>
+            {record.models.map((line) => <RecordLine key={`${line.model.provider} ${line.model.model}`} model={line.model} totals={line.totals} />)}
           </div>
-        ))}
-      </div>
+        </>
+      ) : null}
     </div>
   );
 }
 
-function RecordNumbers({ totals }: { totals: CallTotals }) {
+function RecordLine({ model, totals }: { model: ModelIdentity; totals: CallTotals }) {
   return (
     <>
-      <span>{counted(totals.calls, "call")}</span>
-      {totals.failed ? <span class="red">{totals.failed} failed</span> : null}
-      {totals.active_ms ? <span>{duration(totals.active_ms)}</span> : null}
-      {totals.tokens != null ? (
-        <span {...tipped(totals.tokens_incomplete ? "Some calls did not report tokens" : null)}>
-          {tokenCount(totals.tokens)}{totals.tokens_incomplete ? "+" : ""} tokens
-        </span>
-      ) : null}
+      <span><ModelName model={model} plain /></span>
+      <span>{totals.calls}</span>
+      <span class={totals.failed ? "red" : "quiet"}>{totals.failed ? `${totals.failed} failed` : "–"}</span>
+      <span>{totals.active_ms ? duration(totals.active_ms) : "–"}</span>
+      <span {...tipped(totals.tokens_incomplete ? "Some calls did not report tokens" : null)}>
+        {totals.tokens != null ? `${tokenCount(totals.tokens)}${totals.tokens_incomplete ? "+" : ""}` : "–"}
+      </span>
     </>
   );
 }
