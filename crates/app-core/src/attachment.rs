@@ -267,13 +267,9 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         drop(q);
         for attachment in expired {
-            // A refused removal keeps the row, so the file is never orphaned.
-            let result = remove(&directory, &attachment).and_then(|()| {
-                self.db
-                    .execute("DELETE FROM attachments WHERE id=?1", [&attachment.id])?;
-                Ok(())
-            });
-            if let Err(e) = result {
+            #[cfg(test)]
+            tests::before_expired_removal(&attachment.id);
+            if let Err(e) = self.purge_expired_draft(&directory, &attachment) {
                 errors.push(format!("Attachment {} cleanup: {e:#}", attachment.id));
             }
         }
@@ -295,6 +291,24 @@ impl Store {
                 ));
             }
         }
+        Ok(())
+    }
+    /// A task can claim the draft after the expired list was read; the claim
+    /// and this removal exclude each other, and a claimed draft stays.
+    fn purge_expired_draft(&mut self, directory: &Path, attachment: &Attachment) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "DELETE FROM attachments WHERE id=?1 AND task_id IS NULL",
+            [&attachment.id],
+        )? == 0
+        {
+            return Ok(());
+        }
+        // A refused removal rolls back, so the file is never orphaned.
+        remove(directory, attachment)?;
+        tx.commit()?;
         Ok(())
     }
     fn purge_untracked_attachment(&self, entry: &fs::DirEntry, cutoff: i64) -> Result<()> {
@@ -346,6 +360,54 @@ fn claim(tx: &Connection, task: i64, ids: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnOnce(&str)>;
+    thread_local! {
+        static BEFORE_REMOVAL: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+    pub(super) fn before_expired_removal(id: &str) {
+        if let Some(hook) = BEFORE_REMOVAL.with_borrow_mut(Option::take) {
+            hook(id);
+        }
+    }
+
+    #[test]
+    fn a_draft_claimed_while_maintenance_purges_it_stays_with_its_task() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace)?;
+        let source = root.join("notes.txt");
+        fs::write(&source, b"notes")?;
+        let database = root.join("tasks.sqlite");
+        let mut store = Store::open(&database)?;
+        let task = store.create_task("Attached task", &workspace)?;
+        let mut file = store.import_attachment(&source, None, Some("draft"))?;
+        // The draft is past the retention window.
+        file.created_ms = 0;
+        store.db.execute(
+            "UPDATE attachments SET data=?2 WHERE id=?1",
+            params![file.id, store::encode(&file)?],
+        )?;
+        let id = file.id.clone();
+        BEFORE_REMOVAL.with_borrow_mut(|slot| {
+            *slot = Some(Box::new(move |_| {
+                Store::open(&database)
+                    .unwrap()
+                    .claim_initial_attachments(task.id, &[id])
+                    .unwrap();
+            }));
+        });
+        let mut errors = Vec::new();
+        store.purge_abandoned_attachments(&mut errors)?;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(file.path.exists());
+        assert!(store
+            .initial_attachment_input(task.id)?
+            .contains(file.path.to_str().unwrap()));
+        Ok(())
+    }
 
     #[test]
     fn copied_attachments_survive_source_changes_reopen_and_archive_then_purge() -> Result<()> {
