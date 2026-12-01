@@ -1895,3 +1895,48 @@ fn a_git_task_whose_checkout_failed_keeps_its_attachments_for_try_again() -> Res
     host.dispatch(Request::Shutdown {})?;
     Ok(())
 }
+
+#[test]
+fn a_chat_waiting_on_a_usage_limit_keeps_its_model_until_answered() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        who: lead_alone(&host)?,
+        request: "Discuss this".into(),
+        attachments: vec![],
+    })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    let id = created["result"]["task_id"].as_i64().unwrap();
+    wait(&host, |s| s.waiting_until.is_some())?;
+    let settings = host.store.chat_settings(id)?;
+    let error = host
+        .store
+        .set_chat_model(
+            id,
+            settings.revision,
+            settings.model,
+            settings.effort,
+            &host.settings.runtime.catalog,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Answer the usage limit question first; it can switch the model"
+    );
+    let revision = host.store.workflow(id)?.unwrap().revision;
+    let crew = host.store.default_crew()?.reference;
+    let error = host
+        .store
+        .hand_to_team(id, revision, &CrewSelection::Saved { crew })
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Answer the usage limit question first; it can switch the model"
+    );
+    // The question still answers its own request.
+    host.store
+        .answer_limit(id, revision, app_core::LimitChoice::Stop)?;
+    Ok(())
+}
