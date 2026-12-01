@@ -102,6 +102,10 @@ impl AppHost {
         if let Some(account) = &client.account {
             self.runtime
                 .ensure_account_idle(provider.identity().0, account)?;
+            ensure!(
+                !self.usage_refresh.reading(provider.identity().0, account),
+                "Wait for this account's usage to finish refreshing before removing it."
+            );
         }
         managed_profile(&self.directory, client.profile.as_deref())?;
         let uses = match &client.account {
