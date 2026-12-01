@@ -1286,6 +1286,25 @@ fn stopping_at_a_limit_question_discards_the_queued_work_calls() -> Result<()> {
 }
 
 #[test]
+fn a_typed_limit_answer_leaves_the_queued_line() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    // The page is open, so the thread keeps its facts up to date.
+    f.store.thread_open(task, 50)?;
+    let limit = crate::policy::QuotaLimitReached {
+        can_continue: false,
+        window: "fixture".into(),
+        resets_ms: store::now()? + 60_000,
+    };
+    f.store.ask_limit(&mut f.flow, &[], &limit)?;
+    let revision = f.store.workflow(task)?.unwrap().revision;
+    f.store
+        .send_message_at(task, "answer", "wait", Some(revision))?;
+    assert!(f.store.thread_changes(task, 0)?.queued.is_empty());
+    Ok(())
+}
+
+#[test]
 fn a_limit_wait_left_by_a_crash_goes_back_to_the_user_at_launch() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let task = f.flow.task_id;

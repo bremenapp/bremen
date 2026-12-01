@@ -516,7 +516,15 @@ pub(crate) fn insert(
             queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
             "unconsumed messages exceed 64 KiB of context; wait for a model decision or cancel the outstanding work"
         );
-    tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery,to_attempt) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending',?8)", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64,to_attempt])?;
+    // A limit answer is handled below in this transaction. Saving it handled
+    // before its receipt is recorded keeps it off the Queued line: the thread
+    // reads a message's state only when a record names it.
+    let (status, delivery) = if limit.is_some() {
+        ("applied", "handled")
+    } else {
+        ("pending", "pending")
+    };
+    tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery,to_attempt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64,status,delivery,to_attempt])?;
     let id = tx.last_insert_rowid();
     store::audit(
         tx,
@@ -532,10 +540,6 @@ pub(crate) fn insert(
             task_id,
             reply_to.context("limit reply needs a revision")?,
             text,
-        )?;
-        tx.execute(
-            "UPDATE user_messages SET status='applied',delivery='handled' WHERE id=?1",
-            [id],
         )?;
     }
     Ok(true)
