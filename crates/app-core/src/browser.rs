@@ -168,7 +168,14 @@ impl Downloads {
     /// writes. The name cannot lead out of the folder.
     pub fn start(&mut self, url: String, folder: &Path, suggested: &str) -> PathBuf {
         let path = download_path(folder, suggested, |path| {
-            path.exists() || self.0.iter().any(|(_, taken)| taken == path)
+            // APFS ignores case by default, so a name that differs only in
+            // case would write the same file.
+            let name = path.to_string_lossy().to_lowercase();
+            path.exists()
+                || self
+                    .0
+                    .iter()
+                    .any(|(_, taken)| taken.to_string_lossy().to_lowercase() == name)
         });
         self.keep(url, path.clone());
         path
@@ -435,6 +442,16 @@ mod tests {
         assert_eq!(downloads.finish(url), Some(first));
         assert_eq!(downloads.finish(url), Some(second));
         assert_eq!(downloads.finish(url), None);
+    }
+
+    #[test]
+    fn downloads_whose_names_differ_only_in_case_keep_apart() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut downloads = Downloads::default();
+        let first = downloads.start("https://a.test/1".into(), folder.path(), "Report.pdf");
+        let second = downloads.start("https://a.test/2".into(), folder.path(), "report.pdf");
+        assert_eq!(first, folder.path().join("Report.pdf"));
+        assert_eq!(second, folder.path().join("report 2.pdf"));
     }
 
     #[test]
