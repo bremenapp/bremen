@@ -55,6 +55,15 @@ impl UsageRefresh {
             .remove(&(provider.to_owned(), account.to_owned()));
     }
 
+    /// Whether this account's usage is being read now. Its read would save
+    /// the usage again after the account is removed.
+    pub(crate) fn reading(&self, provider: &str, account: &str) -> bool {
+        self.running
+            .lock()
+            .expect("Shared state must not be used after a panicking update")
+            .contains(&(provider.to_owned(), account.to_owned()))
+    }
+
     /// Accounts being read now, as (usage provider, account).
     pub(crate) fn running(&self) -> Vec<(String, String)> {
         self.running

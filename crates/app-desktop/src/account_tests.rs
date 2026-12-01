@@ -670,3 +670,40 @@ fn account_removal_cleans_a_saved_pending_registration_without_discovery() -> Re
     assert!(!profile.exists());
     Ok(())
 }
+
+#[test]
+fn account_removal_waits_for_its_usage_read() -> Result<()> {
+    let p = Project::try_new()?;
+    let fixture = p.fixture(FixtureProvider::Claude)?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.connect(
+        Client::new(Provider::Claude, fixture.executable),
+        Some(&p.workspace),
+        73.,
+        &BTreeMap::new(),
+    )?;
+    let client = host.settings.runtime.clients[0].clone();
+    let account = client.account.clone().unwrap();
+    // The read holds until the fixture is released.
+    p.mode(FixtureProvider::Claude, "usage-timeout")?;
+    host.dispatch(Request::RefreshUsage {
+        provider: "anthropic".into(),
+        account,
+    })?;
+    // Removing now would let the read save the account's usage again.
+    assert!(remove(&mut host, &client, Some(vec![])).is_err());
+    fs::write(p.root.path().join("claude/usage-release"), "")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !host.usage_refresh.running().is_empty() {
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "the usage read did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    remove(&mut host, &client, Some(vec![]))?;
+    assert!(host.settings.runtime.clients.is_empty());
+    assert!(host.store.usage_windows()?.is_empty());
+    assert!(host.usage_refresh.failures().is_empty());
+    Ok(())
+}
