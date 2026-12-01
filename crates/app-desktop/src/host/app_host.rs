@@ -1852,12 +1852,11 @@ impl AppHost {
         self.runtime
             .refresh_configuration(&mut self.settings.runtime)?;
         self.finish_connection();
-        self.finish_cli_checks()?;
-        self.finish_usage_refresh()?;
 
-        // A failed account cleanup must not prevent observing or stopping an
-        // existing worker. These requests cannot start a new task execution;
-        // responses only control work that was already admitted.
+        // A failed account cleanup or settings save must not prevent observing
+        // or stopping an existing worker. These requests cannot start a new
+        // task execution; responses only control work that was already
+        // admitted. Check results and emails wait for the next other request.
         if !matches!(
             request,
             Request::OpenTask { .. }
@@ -1877,6 +1876,8 @@ impl AppHost {
                     ..
                 }
         ) {
+            self.finish_cli_checks()?;
+            self.finish_usage_refresh()?;
             self.finish_account_removal()?;
         }
         match request {
