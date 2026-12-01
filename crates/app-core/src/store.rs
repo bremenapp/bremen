@@ -557,6 +557,18 @@ pub(crate) fn leased(db: &Connection, task_id: i64) -> Result<bool> {
     )?)
 }
 
+/// The attempt that took the task's current lease. A lease ended and taken
+/// again names a different attempt.
+pub(crate) fn lease_attempt(db: &Connection, task_id: i64) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT attempt_id FROM leases WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Every attempt holding the task's workspace, oldest first.
 pub(crate) fn holders(db: &Connection, task_id: i64) -> Result<Vec<Attempt>> {
     let mut query = db.prepare(

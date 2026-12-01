@@ -37,7 +37,7 @@ use std::fs;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-struct ScanHook;
+pub(crate) struct ScanHook;
 impl ScanHook {
     fn during(hook: impl FnOnce(i64) + 'static) -> Self {
         DURING.with_borrow_mut(|slot| {
@@ -46,7 +46,7 @@ impl ScanHook {
         });
         Self
     }
-    fn after(hook: impl FnOnce(i64) + 'static) -> Self {
+    pub(crate) fn after(hook: impl FnOnce(i64) + 'static) -> Self {
         AFTER.with_borrow_mut(|slot| {
             assert!(slot.is_none());
             *slot = Some(Box::new(hook));
