@@ -94,12 +94,12 @@
 .plan .comment-card { margin: 4px 12px 8px 38px; }
 
 /* Team: one row per role, its mark, name and tokens, then its model and
-   effort as a chip. Product decision: a 12pt header line, 64pt rows on 8pt
+   effort as a chip. Product decision: a 12pt header line, 58pt rows on 8pt
    radius, a working role's row filled. */
 .team { padding: 8px 8px 16px; }
 .team-head { display: flex; align-items: center; height: 32px; margin-bottom: 4px; padding: 0 12px; font-size: 12px; color: var(--fog); }
 .team-save { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px; margin-right: -6px; font-size: 12px; color: var(--ink); }
-.team-role { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px 12px; border: 0;
+.team-role { width: 100%; height: 58px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px 12px; border: 0;
   border-radius: var(--radius-m); background: none; text-align: left; color: var(--ink); }
 button.team-role:hover { background: var(--soft); }
 .team-role.working { background: var(--soft); }

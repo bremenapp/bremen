@@ -7,11 +7,13 @@ import { Chooser, modelSections } from "./Chooser";
 import { Icon, ProviderMark, providerTint } from "./common";
 import { radioKey, radioStop } from "./focus";
 
-export function ModelName({ model }: { model: ModelIdentity | null }) {
+// `plain` drops the platform mark where no list of platforms is shown, as a
+// team's rows and a role's record do (E02).
+export function ModelName({ model, plain = false }: { model: ModelIdentity | null; plain?: boolean }) {
   if (!model) return <span class="model-name red">Choose a model</span>;
   return (
     <span class="model-name">
-      <ProviderMark provider={model.provider} size={6} />
+      {plain ? null : <ProviderMark provider={model.provider} size={6} />}
       <span class="model-name-title">{modelTitle(model.model)}</span>
     </span>
   );
@@ -23,16 +25,16 @@ export function effortLevelsFor(capabilities: readonly ModelCapability[], model:
 }
 
 // Picking a model keeps the effort when the new model supports it.
-export function ModelChooser({ capabilities, model, effort, label, choose, problem }: {
+export function ModelChooser({ capabilities, model, effort, label, choose, problem, plain = false }: {
   capabilities: readonly ModelCapability[]; model: ModelIdentity | null; effort: Effort | null | undefined;
   label: string; choose: (model: ModelIdentity, effort: Effort | null) => void;
-  problem?: (provider: string, account: string) => string | null;
+  problem?: (provider: string, account: string) => string | null; plain?: boolean;
 }) {
   return (
     <Chooser width={260} filterPrompt="Filter models" tactile="ghost" label={label}
       sections={() => modelSections(capabilities, model, (chosen) => choose(chosen.model, effortForModel(chosen, effort)), problem)}>
       <span class="model-choice">
-        <ModelName model={model} />
+        <ModelName model={model} plain={plain} />
         <span class="quiet"><Icon name="chevronDown" size={8} /></span>
       </span>
     </Chooser>
