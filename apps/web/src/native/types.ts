@@ -67,7 +67,9 @@ export const RoleDefinition = obj({
 });
 export type RoleDefinition = Infer<typeof RoleDefinition>;
 
-export const RoleRevision = obj({ reference: RoleReference, definition: RoleDefinition });
+// `description` is a built-in role's one-line summary, matched by its name;
+// null for a user role or a renamed built-in one.
+export const RoleRevision = obj({ reference: RoleReference, definition: RoleDefinition, description: optional(str) });
 export type RoleRevision = Infer<typeof RoleRevision>;
 
 // A saved team's own values for one role. Each set value replaces the shared
@@ -1131,6 +1133,9 @@ export const TrashReply = obj({
     task: obj({ id: int, request: str }),
     // Same saved lead title used in the sidebar; the request is the fallback.
     title: optional(str),
+    // The folder the user picked, as on a Home row.
+    project: str,
+    no_folder: bool,
     deleted_ms: int,
     expires_ms: int,
     // Deleted, or expired: the next maintenance pass removes it.
@@ -1541,7 +1546,9 @@ export const TaskServersReply = obj({
 });
 export type TaskServersReply = Infer<typeof TaskServersReply>;
 
-export const ArchiveReply = obj({ tasks: arr(obj({ id: int, request: str, title: optional(str) })) });
+// Archived tasks as Home rows, newest first; Archive reads the folder, status,
+// PRs and last activity from them.
+export const ArchiveReply = obj({ tasks: arr(TaskRow) });
 export type ArchiveReply = Infer<typeof ArchiveReply>;
 
 // Import files into app storage before sending these paths to the Lead. For a

@@ -2,8 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { usageFor } from "../src/app/effort";
+import { day } from "../src/app/format";
 import { connectionCheck, connectionProblem, connectionRunning } from "../src/app/model";
-import type { ClientConfiguration, TaskUsageReport } from "../src/native/types";
+import { archiveNote } from "../src/app/text";
+import type { ClientConfiguration, TaskRow, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
 import { AppModel, hidden, opened, providers, quiet, setup, shell, track, pane } from "./support/app";
 import { execution, field, home, sleep, task, waitFor } from "./support/shell";
@@ -508,4 +510,30 @@ test("a default folder that is gone is not read, and a read that failed before H
   late.auto.home = () => home({ projects: ["/gone"], folder_missing: ["/gone"], new_task_defaults: defaults });
   model.refreshHome();
   await waitFor(() => model.store.state.error === null, "the error taken back");
+});
+
+test("a notification switch sends all three kinds and takes the saved choice from Home", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const before = model.store.state.home!.notifications;
+  model.setNotifications({ ...before, completed: "off" });
+  const notifications = { response_needed: "sound", completed: "off", failed: "silent" } as const;
+  assert.deepEqual(host.request("set_notifications"), { op: "set_notifications", notifications });
+  await host.reply("set_notifications", home({ notifications }));
+  assert.deepEqual(model.store.state.home!.notifications, notifications);
+});
+
+test("an Archive row reads folder, Merged or the status, and the day it was last active", async () => {
+  const at = Date.UTC(2026, 10, 20, 12);
+  const merged = task(1, { last_activity_ms: at, status: { kind: "done", reason: "completed", label: null, detail: null, resets_ms: null },
+    pull_requests: [{ number: 631, url: "https://example.test/pr/631", state: "merged" }] }) as TaskRow;
+  assert.equal(archiveNote(merged, "graphic-ml"), `graphic-ml · Merged · ${day(at)}`);
+  const stopped = task(2, { last_activity_ms: at, status: { kind: "stopped", reason: "error", label: null, detail: null, resets_ms: null } }) as TaskRow;
+  assert.equal(archiveNote(stopped, "No folder"), `No folder · Stopped on an error · ${day(at)}`);
+  assert.equal(archiveNote(task(3, { last_activity_ms: null }) as TaskRow, "demo"), "demo");
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.refreshArchive();
+  await host.reply("archive", { tasks: [merged] });
+  assert.equal(model.store.state.archive?.tasks[0]?.project, "/projects/demo");
 });

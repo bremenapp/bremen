@@ -772,6 +772,11 @@ pub(super) fn load(db: &Connection, id: i64) -> Result<Option<GitWorkspace>> {
         .optional()?;
     raw.map(store::decode).transpose()
 }
+/// The folder the user picked for the task: the source of its managed
+/// worktree, else its own folder. Reads Trash rows too.
+pub(crate) fn project(db: &Connection, task: &Task) -> Result<PathBuf> {
+    Ok(load(db, task.id)?.map_or_else(|| task.workspace.clone(), |git| git.source))
+}
 pub(crate) fn for_workspace(db: &Connection, workspace: &Path) -> Result<Option<GitWorkspace>> {
     let raw: Option<String> = db.query_row(
         "SELECT g.data FROM git_workspaces g JOIN tasks t ON t.id=g.task_id WHERE t.workspace=?1",

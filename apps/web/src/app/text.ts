@@ -1,4 +1,5 @@
-import type { CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskStatus, TaskStatusLabel } from "../native/types";
+import { day } from "./format";
+import type { CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -95,6 +96,15 @@ export function creationNews(before: TaskCreation | null, after: TaskCreation):
   const stage = creationStage(after);
   if (was && was.state !== "stopping" && creationStage(was) === stage) return null;
   return { text: CREATION_STAGES[stage][0], urgent: false };
+}
+
+// An Archive row's line: "folder · status · date", with Merged when the last
+// PR was merged, else the task's status, and the day it was last active.
+export function archiveNote(task: TaskRow, folder: string): string {
+  const pr = task.pull_requests.at(-1);
+  const status = pr?.state === "merged" ? "Merged" : task.status ? statusLabel(task.status) : null;
+  return [folder, status, task.last_activity_ms === null ? null : day(task.last_activity_ms)]
+    .filter((part) => part !== null).join(" · ");
 }
 
 // A task status in a few words: the sidebar mark's tip and the menu bar's detail.

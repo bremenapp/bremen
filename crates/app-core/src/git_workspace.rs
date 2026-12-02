@@ -24,7 +24,7 @@ mod workspace;
 mod workspace_snapshot;
 pub(crate) use workspace::{
     alternate_path, current_paths, current_status, ensure_no_nested_git, ensure_removable,
-    for_workspace, open_regular, revision, validate_managed, GitWorkspaceBusy, Lock,
+    for_workspace, open_regular, project, revision, validate_managed, GitWorkspaceBusy, Lock,
 };
 use workspace::{args, git_in, metadata, oid, GitContext};
 pub(crate) use workspace_snapshot::{

@@ -1173,6 +1173,38 @@ fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
 }
 
 #[test]
+fn archive_and_trash_rows_name_the_folder_like_home() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let home = host.home(None)?;
+    let row = home["tasks"][0].clone();
+    assert_eq!(row["id"], p.task.id);
+    host.dispatch(Request::ArchiveTask {
+        task_id: p.task.id,
+        archived: true,
+    })?;
+    let archive = host.dispatch(Request::Archive {})?;
+    let archived = &archive["tasks"][0];
+    // The same row Home showed: folder, status, PRs and last activity.
+    for key in [
+        "id",
+        "project",
+        "no_folder",
+        "status",
+        "pull_requests",
+        "title",
+    ] {
+        assert_eq!(archived[key], row[key], "{key}");
+    }
+    assert!(archived["last_activity_ms"].as_i64().is_some());
+    host.dispatch(Request::TrashTask { task_id: p.task.id })?;
+    assert_eq!(host.dispatch(Request::Archive {})?["tasks"], json!([]));
+    let trash = host.dispatch(Request::Trash { before: None })?;
+    assert_eq!(trash["tasks"][0]["project"], row["project"]);
+    assert_eq!(trash["tasks"][0]["no_folder"], false);
+    Ok(())
+}
+
+#[test]
 fn deleting_from_trash_is_permanent() -> Result<()> {
     let (p, mut host) = fixture()?;
     assert!(host
@@ -4697,9 +4729,30 @@ fn legacy_credit_settings_are_ignored_without_a_database_migration() -> Result<(
 }
 
 #[test]
+fn notification_switches_are_saved_and_survive_reopen() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    let chosen = json!({"response_needed":"sound","completed":"off","failed":"off"});
+    let request: Request =
+        serde_json::from_value(json!({"op":"set_notifications","notifications": chosen}))?;
+    let home = host.dispatch(request)?;
+    assert_eq!(home["notifications"], chosen);
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let host = AppHost::open(root.path())?;
+    assert_eq!(host.home(None)?["notifications"], chosen);
+    // An unknown kind is refused instead of saving part of the choice.
+    assert!(serde_json::from_value::<Request>(json!({
+        "op":"set_notifications",
+        "notifications": {"response_needed":"sound","completed":"off","failed":"off","limit":"off"},
+    }))
+    .is_err());
+    Ok(())
+}
+
+#[test]
 fn screen_retired_requests_are_rejected_with_complete_payloads() {
     for value in [
-        json!({"op":"set_notifications","notifications":{"response_needed":"sound","completed":"silent","failed":"silent"}}),
         json!({"op":"begin_account_login","provider":"codex","label":"Work","executable":null,"profile":null}),
         json!({"op":"rename_account","provider":"codex","account":"saved","profile":null,"label":"Work"}),
         json!({"op":"apply_role_recommendations","roles":[1]}),

@@ -1,4 +1,4 @@
-//! Sidebar projection over saved facts and this runtime's existing workers.
+//! Sidebar and Archive rows over saved facts and this runtime's existing workers.
 //! Listing never attaches a controller, starts a worker or inspects project files.
 use super::task_controller::StatusLine;
 use super::{
@@ -264,40 +264,10 @@ impl TaskRuntime {
         // Scan only compact task/control facts for the global badge. Do not load
         // every saved workflow, transcript, provider state, plan, catalog or
         // project tree.
-        let mut scan = tx.prepare(&format!("SELECT t.id,t.state,f.task_id,f.action,f.question,coalesce(f.active,0),
-            EXISTS(SELECT 1 FROM leases WHERE task_id=t.id),
-            EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
-            coalesce(f.pr_open,0),f.pull_requests,substr(t.request,1,180),
-            1,
-            coalesce((SELECT title FROM task_details WHERE task_id=t.id),f.title),coalesce(f.workspace_conflict,0),
-            EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending'),
-            coalesce(f.paused,0)
-            FROM tasks t LEFT JOIN orchestration_facts f ON f.task_id=t.id
-            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)
-            AND t.id NOT IN ({}) ORDER BY t.id DESC", self.store.legacy_conversation_tasks()))?;
-        let rows = scan.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                Saved {
-                    state: TaskState::Ready,
-                    prepared: r.get::<_, Option<i64>>(2)?.is_some(),
-                    action: r.get(3)?,
-                    question: r.get(4)?,
-                    active: r.get(5)?,
-                    owner: r.get(6)?,
-                    limit: r.get(7)?,
-                    pr_open: r.get(8)?,
-                    workspace_conflict: r.get(13)?,
-                    queued: r.get(14)?,
-                    paused: r.get(15)?,
-                },
-                r.get::<_, Option<String>>(9)?,
-                r.get::<_, String>(10)?,
-                r.get::<_, bool>(11)?,
-                r.get::<_, Option<String>>(12)?,
-            ))
-        })?;
+        let mut scan = tx.prepare(
+            &self.scan("NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)"),
+        )?;
+        let rows = scan.query_map([], saved_row)?;
         let mut tasks = Vec::new();
         let mut response_needed = 0;
         let mut notification_tasks = Vec::new();
@@ -335,73 +305,15 @@ impl TaskRuntime {
             if id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
                 continue;
             }
-            let task = self.store.task(id)?;
-            let location = self.store.workspace_location(id)?;
-            let alone = match task.crew {
-                Some(crew) if crate::task_plan::is_chat(&tx, id)? => {
-                    let config = self.store.crew_revision(crew)?.config;
-                    config
-                        .roles
-                        .iter()
-                        .find(|r| config.orchestrator.as_deref() == Some(r.id.as_str()))
-                        .map(|r| crate::RoleIdentity {
-                            id: r.id.clone(),
-                            name: r.name.clone(),
-                            symbol: r.symbol,
-                        })
-                }
-                _ => None,
-            };
-            let no_folder: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM chat_workspaces WHERE task_id=?1)",
-                [id],
-                |r| r.get(0),
-            )?;
-            let journal: Option<i64> = tx
-                .query_row(
-                    "SELECT at_ms FROM timeline_entries WHERE task_id=?1 ORDER BY seq DESC LIMIT 1",
-                    [id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let audit: Option<i64> = tx
-                .query_row(
-                    "SELECT at_ms FROM events WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
-                    [id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            tasks.push(TaskListItem {
+            tasks.push(self.list_item(
+                &tx,
                 id,
-                request: task.request.chars().take(180).collect(),
-                title,
-                workspace: task.workspace,
-                project: location.project,
-                alone,
-                no_folder,
-                state: task.state,
-                crew: task.crew,
-                prepared: saved.prepared,
+                saved.prepared,
                 status,
-                // Parsed only for the page; the badge scan above needs just pr_open.
-                pull_requests: pull_requests
-                    .map(|raw| serde_json::from_str::<Vec<PullRequestObservation>>(&raw))
-                    .transpose()?
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|o| TaskPullRequest {
-                        number: o.pr.number,
-                        url: o.pr.url,
-                        state: o.pr.state,
-                        title: o.pr.title,
-                        additions: o.pr.additions,
-                        deletions: o.pr.deletions,
-                    })
-                    .collect(),
-                last_activity_ms: journal
-                    .max(audit)
-                    .max(live.get(&id).and_then(|s| s.changed_ms)),
-            });
+                pull_requests,
+                title,
+                live.get(&id),
+            )?);
         }
         Ok(TaskOverview {
             tasks,
@@ -413,6 +325,162 @@ impl TaskRuntime {
             notification_tasks,
         })
     }
+
+    /// One sidebar or Archive row from its saved facts; reads the task's
+    /// folder, PRs and last activity, so only rows on the page pay for it.
+    #[allow(clippy::too_many_arguments, reason = "the scan's columns for one row")]
+    fn list_item(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: i64,
+        prepared: bool,
+        status: Option<TaskStatus>,
+        pull_requests: Option<String>,
+        title: Option<String>,
+        live: Option<&Live>,
+    ) -> Result<TaskListItem> {
+        let task = self.store.task(id)?;
+        let location = self.store.workspace_location(id)?;
+        let alone = match task.crew {
+            Some(crew) if crate::task_plan::is_chat(tx, id)? => {
+                let config = self.store.crew_revision(crew)?.config;
+                config
+                    .roles
+                    .iter()
+                    .find(|r| config.orchestrator.as_deref() == Some(r.id.as_str()))
+                    .map(|r| crate::RoleIdentity {
+                        id: r.id.clone(),
+                        name: r.name.clone(),
+                        symbol: r.symbol,
+                    })
+            }
+            _ => None,
+        };
+        let no_folder: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_workspaces WHERE task_id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        let journal: Option<i64> = tx
+            .query_row(
+                "SELECT at_ms FROM timeline_entries WHERE task_id=?1 ORDER BY seq DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let audit: Option<i64> = tx
+            .query_row(
+                "SELECT at_ms FROM events WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(TaskListItem {
+            id,
+            request: task.request.chars().take(180).collect(),
+            title,
+            workspace: task.workspace,
+            project: location.project,
+            alone,
+            no_folder,
+            state: task.state,
+            crew: task.crew,
+            prepared,
+            status,
+            // Parsed only for the page; the badge scan above needs just pr_open.
+            pull_requests: pull_requests
+                .map(|raw| serde_json::from_str::<Vec<PullRequestObservation>>(&raw))
+                .transpose()?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|o| TaskPullRequest {
+                    number: o.pr.number,
+                    url: o.pr.url,
+                    state: o.pr.state,
+                    title: o.pr.title,
+                    additions: o.pr.additions,
+                    deletions: o.pr.deletions,
+                })
+                .collect(),
+            last_activity_ms: journal.max(audit).max(live.and_then(|s| s.changed_ms)),
+        })
+    }
+
+    /// Task rows of the scan's shape, newest first, outside Trash and the
+    /// retired conversation containers.
+    fn scan(&self, filter: &str) -> String {
+        format!("SELECT t.id,t.state,f.task_id,f.action,f.question,coalesce(f.active,0),
+            EXISTS(SELECT 1 FROM leases WHERE task_id=t.id),
+            EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
+            coalesce(f.pr_open,0),f.pull_requests,substr(t.request,1,180),
+            1,
+            coalesce((SELECT title FROM task_details WHERE task_id=t.id),f.title),coalesce(f.workspace_conflict,0),
+            EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending'),
+            coalesce(f.paused,0)
+            FROM tasks t LEFT JOIN orchestration_facts f ON f.task_id=t.id
+            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND {filter}
+            AND t.id NOT IN ({}) ORDER BY t.id DESC", self.store.legacy_conversation_tasks())
+    }
+
+    /// Archived tasks as Home rows: folder, saved status, PRs and last
+    /// activity. Archived tasks have no worker, so the status is the saved one.
+    pub fn archived(&self) -> Result<Vec<TaskListItem>> {
+        let tx = self.store.db.unchecked_transaction()?;
+        let mut scan = tx.prepare(
+            &self.scan("EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)"),
+        )?;
+        let rows = scan.query_map([], saved_row)?;
+        let mut tasks = Vec::new();
+        for row in rows {
+            let (id, state, mut saved, pull_requests, _request, _matches, title) = row?;
+            saved.state = crate::store::decode(state)?;
+            let status = status(&saved, None);
+            tasks.push(self.list_item(
+                &tx,
+                id,
+                saved.prepared,
+                status,
+                pull_requests,
+                title,
+                None,
+            )?);
+        }
+        Ok(tasks)
+    }
+}
+
+type SavedRow = (
+    i64,
+    String,
+    Saved,
+    Option<String>,
+    String,
+    bool,
+    Option<String>,
+);
+
+fn saved_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SavedRow> {
+    Ok((
+        r.get::<_, i64>(0)?,
+        r.get::<_, String>(1)?,
+        Saved {
+            state: TaskState::Ready,
+            prepared: r.get::<_, Option<i64>>(2)?.is_some(),
+            action: r.get(3)?,
+            question: r.get(4)?,
+            active: r.get(5)?,
+            owner: r.get(6)?,
+            limit: r.get(7)?,
+            pr_open: r.get(8)?,
+            workspace_conflict: r.get(13)?,
+            queued: r.get(14)?,
+            paused: r.get(15)?,
+        },
+        r.get::<_, Option<String>>(9)?,
+        r.get::<_, String>(10)?,
+        r.get::<_, bool>(11)?,
+        r.get::<_, Option<String>>(12)?,
+    ))
 }
 
 #[cfg(test)]

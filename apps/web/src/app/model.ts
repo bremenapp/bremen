@@ -14,6 +14,7 @@ import type {
   ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
+  NotificationPreferences,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { SheetDraft, sheetKeys } from "./sheet";
@@ -1072,6 +1073,9 @@ export class AppModel {
       this.updateHome(home);
       this.setLimits(changes.slice(1));
     });
+  }
+  setNotifications(notifications: NotificationPreferences): void {
+    this.submit(requests.setNotifications(notifications), {}, (home) => this.updateHome(home));
   }
   setTaskExtensions(enabled: boolean): void {
     this.submit(requests.setTaskExtensions(enabled), {}, (home) => this.updateHome(home));

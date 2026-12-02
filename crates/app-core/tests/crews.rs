@@ -228,6 +228,41 @@ fn a_new_store_has_the_seven_default_roles_and_no_team() {
 }
 
 #[test]
+fn built_in_roles_carry_a_description_and_user_roles_do_not() {
+    let mut p = Project::new();
+    for role in p.store.roles().unwrap() {
+        let value = serde_json::to_value(&role).unwrap();
+        let description = value["description"].as_str().unwrap_or_default();
+        assert!(
+            !description.is_empty(),
+            "{} has no description",
+            role.definition.name
+        );
+    }
+    let own = p
+        .store
+        .create_role(
+            RoleDefinition {
+                requires_computer_use: false,
+                fresh_session: false,
+                speed: Default::default(),
+                symbol: RoleSymbol::Sparkles,
+                effort: Some(Effort::Level("low".into())),
+                model: Some(model("a")),
+                name: "API work".into(),
+                instructions: "Preserve response compatibility".into(),
+                functions: vec![],
+            },
+            &catalog(),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&own).unwrap()["description"],
+        serde_json::Value::Null
+    );
+}
+
+#[test]
 fn optimistic_team_edits_survive_reopen_and_any_team_can_be_deleted() {
     let mut p = Project::new();
     let first = p.store.create_crew(config("First", "a")).unwrap();

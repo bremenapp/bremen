@@ -10,9 +10,9 @@ import {
   type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers,
 } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
-import { connectionProblemTitle, rowTitle } from "../app/text";
+import { archiveNote, connectionProblemTitle, rowTitle } from "../app/text";
 import { type Appearance, native, type NotificationPermission } from "../native/host";
-import type { CLIConnectionProgress, ClientConfiguration, ProviderConnectionInfo, TrashReply } from "../native/types";
+import type { CLIConnectionProgress, ClientConfiguration, NotificationPreferences, ProviderConnectionInfo, TrashReply } from "../native/types";
 import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
@@ -275,10 +275,21 @@ function AccountLine({ model, info, client, many, running }: {
 
 // ---- Notifications -------------------------------------------------------------
 
+// Product decision: one switch per kind of alert. On restores the kind's
+// default delivery (a sound for your turn and a finished task, silent for a
+// failure), off stops that kind; Bremen keeps no other choice.
+const ALERTS: readonly { kind: keyof NotificationPreferences; on: NotificationPreferences[keyof NotificationPreferences]; title: string; note: string }[] = [
+  { kind: "response_needed", on: "sound", title: "It's my turn", note: "Questions, approvals, team proposals and limits" },
+  { kind: "completed", on: "sound", title: "A task finishes", note: "When its result card is ready" },
+  { kind: "failed", on: "silent", title: "Something fails", note: "When a task stops on an error" },
+];
+
 // macOS decides whether Bremen may post; the line says which and how to change
 // it, and reads again when the window comes back, as from System Settings.
 function Notifications({ model }: { model: AppModel }) {
   const active = useStore(model.store, (s) => s.active);
+  const s = useStoreKeys(model.store, ["home", "busy"]);
+  const preferences = s.home?.notifications ?? null;
   const [permission, setPermission] = useState<NotificationPermission | null | undefined>(undefined);
   useEffect(() => {
     if (active) void native.notificationPermission().then(setPermission);
@@ -316,6 +327,16 @@ function Notifications({ model }: { model: AppModel }) {
         Bremen tells you when it's your turn, a task finishes or something fails. It stays quiet about the task you're looking at.
       </Heading>
       {line}
+      <h2 class="settings-heading">Notify me when</h2>
+      <div class="settings-box">
+        {ALERTS.map((alert) => (
+          <Row key={alert.kind} title={alert.title} note={alert.note}>
+            <Switch label={alert.title} on={preferences !== null && preferences[alert.kind] !== "off"}
+              disabled={s.busy || preferences === null}
+              change={(on) => preferences && model.setNotifications({ ...preferences, [alert.kind]: on ? alert.on : "off" })} />
+          </Row>
+        ))}
+      </div>
     </>
   );
 }
@@ -358,7 +379,11 @@ function ArchiveSection({ model }: { model: AppModel }) {
 
 type Matches = (row: { title?: string | null; request: string }) => boolean;
 
-// Archive rows carry only the title, so the line under it is left out.
+// The row's folder, as the sidebar names it.
+function folderName(model: AppModel, row: { project: string; no_folder: boolean }): string {
+  return row.no_folder ? "No folder" : model.projectName(row.project);
+}
+
 function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
   const tasks = useStore(model.store, (s) => s.archive)?.tasks ?? [];
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
@@ -370,7 +395,10 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
       {rows.map((task) => (
         <div key={task.id} class="settings-line archive-row">
           <span class="archive-mark"><Icon name="archive" size={12} /></span>
-          <span class="settings-line-text"><span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span></span>
+          <span class="settings-line-text">
+            <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span>
+            <span class="settings-line-note">{archiveNote(task, folderName(model, task))}</span>
+          </span>
           <IconAction icon="refresh" title="Restore" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
           <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />
         </div>
@@ -379,8 +407,8 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
   );
 }
 
-// Trash rows carry the title or request, when the task was moved, when it
-// expires and whether cleanup is running.
+// Trash rows carry the title or request, the folder, when the task was moved,
+// when it expires and whether cleanup is running.
 function Trash({ model, matches }: { model: AppModel; matches: Matches }) {
   const trash = useStore(model.store, (s) => s.trash);
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
@@ -439,7 +467,7 @@ function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks
       <span class="archive-mark"><Icon name="trash" size={12} /></span>
       <span class="settings-line-text">
         <span class="settings-line-title" {...tipped(row.title ?? row.task.request)}>{rowTitle({ title: row.title, request: row.task.request })}</span>
-        <span class="settings-line-note">Moved to Trash {day(row.deleted_ms)} · {left}</span>
+        <span class="settings-line-note">{folderName(model, row)} · Moved to Trash {day(row.deleted_ms)} · {left}</span>
       </span>
       <IconAction icon="refresh" title="Restore" disabled={blocked || removing} onClick={() => model.restoreTask(row.task.id)} />
       <Button tactile="ghost" class="settings-quiet-action" disabled={blocked || removing}

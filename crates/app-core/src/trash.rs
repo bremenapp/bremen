@@ -10,7 +10,7 @@ use crate::Task;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,10 @@ pub struct Purge {
 pub struct TrashedTask {
     pub task: Task,
     pub title: Option<String>,
+    /// The folder the user picked, shown on the row like the sidebar's group.
+    pub project: PathBuf,
+    /// The task ran in a folder Bremen made for it, not the user's.
+    pub no_folder: bool,
     pub deleted_ms: i64,
     pub expires_ms: i64,
     pub purging: bool,
@@ -143,8 +147,15 @@ impl Store {
             })?
             .map(|row| {
                 let (id, deleted_ms, expires_ms, purging, title) = row?;
+                let task = store::task_including_trash(&tx, id)?;
                 Ok(TrashedTask {
-                    task: store::task_including_trash(&tx, id)?,
+                    project: crate::git_workspace::project(&tx, &task)?,
+                    no_folder: tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM chat_workspaces WHERE task_id=?1)",
+                        [id],
+                        |r| r.get(0),
+                    )?,
+                    task,
                     title,
                     deleted_ms,
                     expires_ms,
