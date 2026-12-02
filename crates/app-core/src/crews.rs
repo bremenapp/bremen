@@ -341,10 +341,16 @@ impl CrewConfig {
             }
         }
         let mut roles = HashSet::new();
+        let mut names = HashSet::new();
         for role in &self.roles {
             nonempty(&role.id, "role ID")?;
             nonempty(&role.name, "role name")?;
             ensure!(roles.insert(&role.id), "duplicate role ID");
+            ensure!(
+                names.insert(role_name_key(&role.name)),
+                "Two roles in this team are named {}. Rename one so the Lead can call it.",
+                role.name.trim()
+            );
             role.execution.validate()?;
             role.custom.validate()?;
             let mut connected = HashSet::new();
@@ -483,6 +489,16 @@ fn encode_config(config: &CrewConfig) -> Result<String> {
         });
     }
     store::encode(config)
+}
+
+/// The Lead calls a role by name, ignoring ASCII case and outer spaces, so
+/// names with one key are one role to it.
+pub(crate) fn role_name_key(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
+pub(crate) fn same_role_name(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
 }
 
 pub(crate) fn insert(db: &Connection, config: CrewConfig) -> Result<CrewRevision> {

@@ -1034,7 +1034,7 @@ pub(super) fn role_request(
     let wanted = instructions.role.trim();
     let mut named = config
         .callable_roles()
-        .filter(|r| r.name.eq_ignore_ascii_case(wanted));
+        .filter(|r| crate::crews::same_role_name(&r.name, wanted));
     let role = config
         .callable_roles()
         .find(|r| r.id == wanted)
