@@ -6,6 +6,8 @@
 //! the task's commits (`git_workspace::task_objects`). The system Git called
 //! by path in the worktree cannot write objects there. That `git` also records
 //! how each push ended, which Bremen saves for the page (`push_result`).
+//! The remote guard reaches a role's Git through `GIT_CONFIG_PARAMETERS`, which
+//! every Git version with `core.hooksPath` (2.9 and later) reads.
 use crate::supervisor::ProcessCommand;
 use crate::Store;
 use anyhow::{ensure, Context, Result};
@@ -321,20 +323,6 @@ fi
         }
         // gc settings join the hook only in an app-managed worktree.
         let settings = if self.managed() { 3 } else { 1 };
-        let inherited = spec
-            .env
-            .get(std::ffi::OsStr::new("GIT_CONFIG_COUNT"))
-            .cloned()
-            .or_else(|| std::env::var_os("GIT_CONFIG_COUNT"));
-        let count: usize = inherited
-            .map(|s| {
-                s.to_str()
-                    .context("Invalid Git config count")?
-                    .parse()
-                    .context("Invalid Git config count")
-            })
-            .transpose()?
-            .unwrap_or(0);
         let overrides = [
             (
                 "core.hooksPath",
@@ -342,23 +330,19 @@ fi
             ),
             ("gc.auto", "0"),
             ("maintenance.auto", "false"),
-        ]
-        .into_iter()
-        .take(settings)
-        .enumerate();
-        for (index, (key, value)) in overrides {
-            spec.env.insert(
-                format!("GIT_CONFIG_KEY_{}", count + index).into(),
-                key.into(),
-            );
-            spec.env.insert(
-                format!("GIT_CONFIG_VALUE_{}", count + index).into(),
-                value.into(),
-            );
-        }
+        ];
+        let inherited = spec
+            .env
+            .get(std::ffi::OsStr::new(CONFIG_PARAMETERS))
+            .cloned()
+            .or_else(|| std::env::var_os(CONFIG_PARAMETERS));
+        let inherited = inherited
+            .as_deref()
+            .map(|value| value.to_str().context("Invalid Git config parameters"))
+            .transpose()?;
         spec.env.insert(
-            "GIT_CONFIG_COUNT".into(),
-            (count + settings).to_string().into(),
+            CONFIG_PARAMETERS.into(),
+            config_parameters(inherited, &overrides[..settings]).into(),
         );
         Ok(())
     }
@@ -383,6 +367,26 @@ fi
 }
 
 const SHIM_DIRECTORY: &str = "bin";
+
+/// Every Git version reads settings from this variable, which `git -c` also
+/// passes to the Git commands it starts. `GIT_CONFIG_COUNT` would be simpler,
+/// but Git before 2.31 ignores it, which would drop the remote guard.
+const CONFIG_PARAMETERS: &str = "GIT_CONFIG_PARAMETERS";
+
+/// Append `settings` to `inherited` in the form Git before 2.31 reads: one
+/// quoted `key=value` word per setting. Git 2.31 writes `'key'='value'`, which
+/// older Git refuses. The last value of a key wins, so Bremen's settings go
+/// after the inherited ones.
+fn config_parameters(inherited: Option<&str>, settings: &[(&str, &str)]) -> String {
+    let mut parameters = inherited.unwrap_or_default().trim().to_owned();
+    for (key, value) in settings {
+        if !parameters.is_empty() {
+            parameters.push(' ');
+        }
+        parameters.push_str(&shell(&format!("{key}={value}")));
+    }
+    parameters
+}
 
 /// Write the role's `git` into `hooks/bin`, which only Bremen writes, and
 /// return that folder. `gitdir` is the task's Git folder, resolved and as Git
