@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 pub(crate) const HISTORY: &str = "team_history";
 const MAX_BYTES: usize = 48 * 1024;
 
+const NO_SUCH_CALL: &str = "No role call with this attempt_id in this task. Read the history without attempt_id to list the calls.";
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct History {
@@ -24,10 +26,14 @@ impl History {
     pub fn read(&self, store: &Store, task: i64) -> Result<String> {
         store.task(task)?;
         if let Some(id) = self.attempt_id {
-            ensure!(
-                store.attempt(id)?.task_id == task,
-                "The call belongs to another task"
-            );
+            // A missing call and another task's call read the same, so the
+            // model learns nothing about other tasks.
+            let here: bool = store.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?1 AND task_id=?2)",
+                rusqlite::params![id, task],
+                |r| r.get(0),
+            )?;
+            ensure!(here, NO_SUCH_CALL);
         }
         ensure!(
             self.offset <= i64::MAX as usize,
@@ -335,12 +341,15 @@ mod tests {
         let task = store.create_task("Read this task", &workspace)?;
         let other = store.create_task("Another task", &workspace)?;
         insert_attempt(&store, 42, other.id, "review")?;
-        assert!(History {
-            attempt_id: Some(42),
-            ..History::default()
+        for id in [42, 99_999] {
+            let error = History {
+                attempt_id: Some(id),
+                ..History::default()
+            }
+            .read(&store, task.id)
+            .unwrap_err();
+            assert_eq!(error.to_string(), NO_SUCH_CALL);
         }
-        .read(&store, task.id)
-        .is_err());
         assert!(History {
             offset: usize::MAX,
             ..History::default()
