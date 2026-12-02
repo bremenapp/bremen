@@ -698,6 +698,53 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
 }
 
 #[test]
+fn a_team_cannot_hold_two_roles_the_lead_would_call_by_one_name() {
+    let mut p = Project::new();
+    let lead = configured_lead(&mut p.store, "a");
+    let first = user_role(&mut p.store, "Docs", "a");
+    let second = user_role(&mut p.store, " docs", "a");
+    let binding = |role: &RoleRevision| RoleBinding {
+        role: role.reference,
+        required: false,
+    };
+    let error = p
+        .store
+        .create_crew_from_roles(
+            "A".into(),
+            &[
+                binding(&first),
+                binding(&second),
+                lead_binding(lead.reference),
+            ],
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Two roles in this team are named docs. Rename one so the Lead can call it."
+    );
+    // Renaming a member to another member's name is refused the same way.
+    let other = user_role(&mut p.store, "Notes", "a");
+    p.store
+        .create_crew_from_roles(
+            "B".into(),
+            &[
+                binding(&first),
+                binding(&other),
+                lead_binding(lead.reference),
+            ],
+            None,
+        )
+        .unwrap();
+    let mut renamed = other.definition.clone();
+    renamed.name = "DOCS".into();
+    assert!(p
+        .store
+        .update_role(other.reference, renamed, &catalog())
+        .is_err());
+}
+
+#[test]
 fn a_team_override_replaces_shared_values_in_that_team_only_and_survives_shared_edits() {
     let mut p = Project::new();
     let role = user_role(&mut p.store, "API work", "a");

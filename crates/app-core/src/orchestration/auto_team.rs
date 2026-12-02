@@ -102,7 +102,11 @@ impl Propose {
             (1..=MOST_PROPOSED_ROLES).contains(&self.roles.len()),
             "Propose one to {MOST_PROPOSED_ROLES} roles besides the Lead"
         );
-        let mut seen: HashSet<String> = team.roles.iter().map(|r| r.name.to_lowercase()).collect();
+        let mut seen: HashSet<String> = team
+            .roles
+            .iter()
+            .map(|r| crate::crews::role_name_key(&r.name))
+            .collect();
         let mut roles = Vec::new();
         let mut asked = Vec::new();
         for item in self.roles {
@@ -122,7 +126,7 @@ impl Propose {
                 (Some(wanted), None) => {
                     let mut named = library.iter().filter(|r| {
                         r.definition.name != "Lead"
-                            && r.definition.name.eq_ignore_ascii_case(wanted)
+                            && crate::crews::same_role_name(&r.definition.name, wanted)
                     });
                     let role = named
                         .next()
@@ -179,7 +183,7 @@ impl Propose {
                 }
             };
             ensure!(
-                seen.insert(role.name.to_lowercase()),
+                seen.insert(crate::crews::role_name_key(&role.name)),
                 "{} is already on this team or proposed twice; propose only roles the team lacks",
                 role.name
             );
@@ -438,7 +442,7 @@ pub(super) fn team_roster(config: &CrewConfig) -> String {
     let shared = |name: &str| {
         config
             .callable_roles()
-            .filter(|r| r.name.eq_ignore_ascii_case(name))
+            .filter(|r| crate::crews::same_role_name(&r.name, name))
             .count()
             > 1
     };
@@ -538,7 +542,7 @@ fn free_name(library: &[RoleRevision], wanted: &str) -> String {
     let taken = |name: &str| {
         library
             .iter()
-            .any(|r| r.definition.name.eq_ignore_ascii_case(name))
+            .any(|r| crate::crews::same_role_name(&r.definition.name, name))
     };
     if !taken(wanted) {
         return wanted.to_owned();
