@@ -1295,6 +1295,16 @@ fn killed_host_keeps_lock_until_its_actual_git_child_exits() {
 }
 
 #[test]
+fn a_branch_named_task_does_not_block_task_branches() {
+    let mut p = Project::new();
+    p.git(&["branch", "task"]);
+    let task = p.create();
+    let branch = p.worktree(task.id).branch;
+    assert!(!branch.starts_with("task/"), "{branch}");
+    p.git(&["rev-parse", "--verify", &format!("refs/heads/{branch}")]);
+}
+
+#[test]
 fn worktrees_share_a_base_but_keep_branches_and_indexes_separate() {
     let mut p = Project::new();
     p.git(&[
