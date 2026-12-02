@@ -168,7 +168,7 @@ def child_start():
  if mode() in BACKGROUND_MODES:send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':False,'content':'background task started'}]},'tool_use_result':{'status':'async_launched','agentId':cid}})
  if mode() in ['native-child-hold','native-child-stop-ack']:return
  send({'type':'system','subtype':'task_progress','session_id':session,'task_id':cid,'tool_use_id':pid,'usage':{'total_tokens':1,'tool_uses':0,'duration_ms':1}})
- name='Write' if mode()=='native-child-write' else 'Read'
+ name='Write' if mode() in ('native-child-write','native-child-cancel-write') else 'Read'
  args={'file_path':str(Path('fixture.txt').absolute())}
  send({'type':'assistant','session_id':session,'parent_tool_use_id':pid,'message':{'id':'child-message','model':'wrong-model' if mode()=='native-child-model' else model,'content':[{'type':'tool_use','id':'read-'+str(turn),'name':name,'input':args}]}})
  # The child's next tool is announced while the parent runs; its approval request comes only after the parent's result.
@@ -415,7 +415,7 @@ for line in sys.stdin:
    send({'type':'assistant','session_id':session,'parent_tool_use_id':'tool-'+str(turn),'message':{'model':model,'content':[{'type':'text','text':'stopping child'}]}})
    child_done(False)
   elif active and mode()!='native-child-stop-ack':
-   if mode()=='native-child-cancel-read':send({'type':'control_cancel_request','request_id':'child-request-'+str(turn)})
+   if mode() in ('native-child-cancel-read','native-child-cancel-write'):send({'type':'control_cancel_request','request_id':'child-request-'+str(turn)})
    child_done(False,read=False)
  elif name=='interrupt':
   if active:
