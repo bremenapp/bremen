@@ -244,15 +244,23 @@ impl Store {
         }
         Ok(())
     }
+    /// The check, row and file go together: a task cannot claim the draft
+    /// between them, and a failed removal keeps both the row and the file.
     pub fn discard_draft_attachment(&mut self, id: &str, draft: &str) -> Result<()> {
-        let attachment = read(&self.db, id)?;
+        let directory = root(self)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let attachment = read(&tx, id)?;
         ensure!(
             attachment.task_id.is_none() && attachment.draft_id.as_deref() == Some(draft),
             "Only this draft's unsent attachment can be removed"
         );
-        remove(&root(self)?, &attachment)?;
-        self.db
-            .execute("DELETE FROM attachments WHERE id=?1", [id])?;
+        #[cfg(test)]
+        tests::before_removal(id);
+        tx.execute("DELETE FROM attachments WHERE id=?1", [id])?;
+        remove(&directory, &attachment)?;
+        tx.commit()?;
         Ok(())
     }
     /// Remove expired draft files and untracked files. A bad entry is added to
@@ -268,7 +276,7 @@ impl Store {
         drop(q);
         for attachment in expired {
             #[cfg(test)]
-            tests::before_expired_removal(&attachment.id);
+            tests::before_removal(&attachment.id);
             if let Err(e) = self.purge_expired_draft(&directory, &attachment) {
                 errors.push(format!("Attachment {} cleanup: {e:#}", attachment.id));
             }
@@ -366,7 +374,9 @@ mod tests {
     thread_local! {
         static BEFORE_REMOVAL: RefCell<Option<Hook>> = const { RefCell::new(None) };
     }
-    pub(super) fn before_expired_removal(id: &str) {
+    /// Runs before a draft's file is removed: before the purge takes its
+    /// write lock, and after the discard takes its own.
+    pub(super) fn before_removal(id: &str) {
         if let Some(hook) = BEFORE_REMOVAL.with_borrow_mut(Option::take) {
             hook(id);
         }
@@ -406,6 +416,33 @@ mod tests {
         assert!(store
             .initial_attachment_input(task.id)?
             .contains(file.path.to_str().unwrap()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_cannot_be_claimed_while_it_is_discarded() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace)?;
+        let source = root.join("notes.txt");
+        fs::write(&source, b"notes")?;
+        let database = root.join("tasks.sqlite");
+        let mut store = Store::open(&database)?;
+        let task = store.create_task("Attached task", &workspace)?;
+        let file = store.import_attachment(&source, None, Some("draft"))?;
+        let id = file.id.clone();
+        BEFORE_REMOVAL.with_borrow_mut(|slot| {
+            *slot = Some(Box::new(move |_| {
+                let mut other = Store::open(&database).unwrap();
+                other.db.busy_timeout(std::time::Duration::ZERO).unwrap();
+                // The discard holds the write lock, so the claim cannot start.
+                let error = other.claim_initial_attachments(task.id, &[id]).unwrap_err();
+                assert!(format!("{error:#}").contains("locked"), "{error:#}");
+            }));
+        });
+        store.discard_draft_attachment(&file.id, "draft")?;
+        assert!(!file.path.exists());
         Ok(())
     }
 
