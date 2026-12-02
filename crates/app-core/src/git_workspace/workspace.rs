@@ -1648,22 +1648,29 @@ impl Store {
             .checkout_commit
             .clone()
             .unwrap_or_else(|| value.source_head.clone());
-        let prefix = format!("task/{}", value.owner_token);
+        let exists = |branch: &str| {
+            metadata(
+                lock,
+                &value.source,
+                false,
+                &[
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )
+            .is_ok()
+        };
+        // A user's branch named `task` leaves no room for `task/...` refs.
+        let prefix = if exists("task") {
+            value.owner_token.clone()
+        } else {
+            format!("task/{}", value.owner_token)
+        };
         let mut branch = prefix.clone();
         let mut suffix = 2;
-        while metadata(
-            lock,
-            &value.source,
-            false,
-            &[
-                "show-ref",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{branch}"),
-            ],
-        )
-        .is_ok()
-        {
+        while exists(&branch) {
             branch = format!("{prefix}-{suffix}");
             suffix += 1;
         }
