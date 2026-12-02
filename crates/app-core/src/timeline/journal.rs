@@ -11,7 +11,7 @@ use std::time::Duration;
 // Per-event display payload limits; the journal never ages out task history.
 // Assignment and transition instructions stay whole, because the thread
 // compares them to count a role's redos. A user's question to a role is kept whole.
-pub(super) const TEXT_LIMIT: usize = 8192;
+pub(crate) const TEXT_LIMIT: usize = 8192;
 pub(super) const DETAIL_LIMIT: usize = 2048;
 const FIELD_LIMIT: usize = 512;
 
