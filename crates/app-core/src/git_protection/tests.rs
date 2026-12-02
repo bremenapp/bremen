@@ -617,3 +617,76 @@ fn check_push_results_are_recorded(provider: &str) -> Result<()> {
     );
     Ok(())
 }
+
+/// A `git` that runs the system Git as Git before 2.31 would: it does not read
+/// `GIT_CONFIG_COUNT` and its numbered keys.
+fn git_before_2_31(root: &Path) -> Result<PathBuf> {
+    let directory = root.join("old-git");
+    fs::create_dir_all(&directory)?;
+    let git = directory.join("git");
+    fs::write(
+        &git,
+        "#!/bin/sh\n\
+         for name in $(env | cut -d= -f1 | grep -E '^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+)$'); do\n\
+         \tunset \"$name\"\n\
+         done\n\
+         exec /usr/bin/git \"$@\"\n",
+    )?;
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755))?;
+    Ok(directory)
+}
+
+#[test]
+fn git_before_2_31_on_the_path_keeps_the_remote_guard() -> Result<()> {
+    let f = Fixture::try_new(false, false)?;
+    let old = git_before_2_31(f.home.parent().unwrap())?;
+    let path = std::env::join_paths(std::iter::once(old).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))?;
+    let run = |args: &[&str]| -> Result<Output> {
+        Ok(f.command("claude", "git", args)?
+            .env("PATH", &path)
+            .output()?)
+    };
+    let found = f
+        .command("claude", "/bin/sh", &["-c", "command -v git"])?
+        .env("PATH", &path)
+        .output()?;
+    assert!(String::from_utf8(found.stdout)?
+        .trim()
+        .ends_with("old-git/git"));
+    let denied = run(&["push", "--delete", "origin", "other"])?;
+    ensure!(
+        !denied.status.success(),
+        "Git before 2.31 deleted another branch"
+    );
+    git(
+        &f.source,
+        &["rev-parse", "--verify", "refs/remotes/origin/other"],
+    )?;
+    // The user's own pre-push hook still runs after the guard.
+    git(&f.source, &["commit", "--allow-empty", "-m", "task"])?;
+    let pushed = run(&["push", "origin", "main"])?;
+    ensure!(
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
+    assert!(fs::read_to_string(f.source.join(".user-push-input"))?.contains("refs/heads/main"));
+    Ok(())
+}
+
+#[test]
+fn config_parameters_use_the_form_old_git_reads() {
+    assert_eq!(
+        config_parameters(None, &[("core.hooksPath", "/data/it's hooks")]),
+        r"'core.hooksPath=/data/it'\''s hooks'"
+    );
+    assert_eq!(
+        config_parameters(
+            Some("'user.name'='Fixture' "),
+            &[("core.hooksPath", "/hooks"), ("gc.auto", "0")]
+        ),
+        "'user.name'='Fixture' 'core.hooksPath=/hooks' 'gc.auto=0'"
+    );
+}
