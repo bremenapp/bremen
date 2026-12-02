@@ -4498,3 +4498,42 @@ fn bug_fix(store: &mut app_core::Store) -> Result<app_core::CrewRevision> {
         .collect::<Vec<_>>();
     store.create_crew_from_roles("Bug fix".into(), &bindings, None)
 }
+
+/// A Lead whose CLI dies mid-turn ends its turn's capture, so the next run
+/// does not report output that may not have been saved.
+#[test]
+fn a_lead_that_dies_mid_turn_closes_its_capture() -> Result<()> {
+    let which = Provider::Claude;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    start(
+        &mut p,
+        request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+        &[],
+    )?;
+    script(
+        &p,
+        which,
+        json!({"orchestrator":[
+            {"command":"printf ok","text":"Unused","exit_during_approval":0.3},
+            {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead ran again"}]}),
+    )?;
+    let failed = models.advance(&mut p, &mut Host::new())?;
+    ensure!(matches!(failed, flow::Status::Paused(..)), "{failed:?}");
+    let page = p.store.timeline(p.task.id, None, 200)?;
+    ensure!(
+        !page.capture_unfinished,
+        "the failed turn left its capture open"
+    );
+    let status = models.advance(&mut p, &mut Host::new())?;
+    ensure!(status == flow::Status::Completed, "{status:?}");
+    let page = p.store.timeline(p.task.id, None, 200)?;
+    ensure!(
+        !page
+            .entries
+            .iter()
+            .any(|e| e.kind == app_core::timeline::TimelineKind::Gap),
+        "the next run reported unsaved output"
+    );
+    Ok(())
+}
