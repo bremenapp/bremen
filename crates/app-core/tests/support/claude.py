@@ -256,9 +256,10 @@ for line in sys.stdin:
    complete(mode()=='cancel-file')
   continue
  if m['type']=='user':
-  if mode()=='turn-start-stall':
+  if mode() in ['turn-start-stall','turn-start-cancelled']:
    # Claude Code 2.1.325 sometimes takes a first turn and never starts it.
    with (state/'stalled-starts').open('a') as log:log.write(str(os.getpid())+'\n')
+   if mode()=='turn-start-cancelled':turn_id=m['uuid']
    continue
   with (state/'account-turns').open('a') as log:log.write(account_identity()+'\n')
   turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(state/'submitted').write_text(json.dumps(m));init()
@@ -420,7 +421,7 @@ for line in sys.stdin:
  elif name=='interrupt':
   if active:
    db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(state/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
-  reply(i,{'still_queued':[]} if mode()=='missing-cancel-receipt' else {'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})
+  reply(i,{'still_queued':[]} if mode()=='missing-cancel-receipt' else {'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode() in ['queued-cancel','turn-start-cancelled'] else []})
   if mode()=='queued-cancel':active=False
   if active:
    if mode()=='cancel-file':

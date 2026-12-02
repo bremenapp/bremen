@@ -1826,6 +1826,8 @@ impl ClaudeAttempt {
         {
             self.state.turn_status = Some(TurnStatus::Interrupted);
             self.state.usage_turn_id = None;
+            // A turn cancelled while queued never reports init.
+            self.first_turn_start = None;
             self.retire_permissions()?;
             self.emit(ClaudeEvent::Turn {
                 id: self

@@ -517,6 +517,26 @@ fn a_first_turn_without_init_ends_as_an_unresponsive_cli() {
     assert!(s.abort(&mut p.store, Outcome::Failed).is_ok());
 }
 #[test]
+fn a_first_turn_cancelled_before_it_starts_is_not_unresponsive() {
+    let mut p = Project::new();
+    let mut s = p.connect();
+    p.mode("turn-start-cancelled");
+    s.start_turn(&mut p.store, "start").unwrap();
+    s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while s.state.turn_status == Some(TurnStatus::Running) {
+        assert!(Instant::now() < end);
+        s.next_event(&mut p.store, Duration::from_millis(50))
+            .unwrap();
+    }
+    assert_eq!(s.state.turn_status, Some(TurnStatus::Interrupted));
+    // The CLI never reports init for this turn, so its start limit must not
+    // later read as an unresponsive CLI.
+    assert!(s.first_turn_start.is_none());
+    assert!(!s.state.protocol_failed);
+}
+
+#[test]
 fn cancellation_is_saved_before_interrupt_and_denies_late_writes() {
     for mode in ["hold", "cancel-file", "queued-cancel"] {
         let mut p = Project::new();
