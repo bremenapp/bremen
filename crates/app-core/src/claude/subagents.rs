@@ -290,6 +290,7 @@ impl ClaudeAttempt {
 
     pub(super) fn finish_subagent(
         &mut self,
+        store: &mut Store,
         key: &str,
         value: &Value,
         block: &Value,
@@ -306,12 +307,23 @@ impl ClaudeAttempt {
             return Ok(());
         }
         // The CLI cancels a waiting child permission, then returns the failed
-        // Agent result without a separate result for that unexecuted read.
-        // Only explicitly denied/revoked read calls can be retired this way.
+        // Agent result without a separate result for that unexecuted tool.
+        // Only explicitly denied/revoked calls can be retired this way; one
+        // already shown, such as a file change, ends as declined.
         if block["is_error"] == true {
-            self.native
+            let revoked: Vec<_> = self
+                .native
                 .tools
-                .retain(|_, t| !(t.parent.as_deref() == Some(key) && t.permission == Some(false)));
+                .extract_if(.., |_, t| {
+                    t.parent.as_deref() == Some(key) && t.permission == Some(false)
+                })
+                .filter_map(|(_, t)| t.run)
+                .collect();
+            for mut run in revoked {
+                run.status = AgentToolStatus::Declined;
+                let run = store.record_agent_tool(run)?;
+                self.emit(ClaudeEvent::Tool(run));
+            }
         }
         ensure!(
             !self

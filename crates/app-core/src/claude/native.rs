@@ -1048,7 +1048,7 @@ impl ClaudeAttempt {
                 self.native.background.insert(key.into());
                 continue;
             }
-            self.finish_subagent(key, value, block)?;
+            self.finish_subagent(store, key, value, block)?;
             self.native.background.remove(key);
             let mut tool = self
                 .native

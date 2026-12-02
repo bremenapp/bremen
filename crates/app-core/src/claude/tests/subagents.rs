@@ -281,16 +281,25 @@ fn activity_after_a_child_result_keeps_cleanup_unconfirmed() {
 }
 
 #[test]
-fn a_revoked_child_read_can_finish_without_a_read_result() {
+fn a_revoked_child_tool_finishes_without_its_result() {
+    for (mode, tool) in [
+        ("native-child-cancel-read", "Read"),
+        ("native-child-cancel-write", "Write"),
+    ] {
+        revoked_child_tool_finishes(mode, tool);
+    }
+}
+
+fn revoked_child_tool_finishes(mode: &str, tool: &str) {
     let mut p = Project::new();
-    p.mode("native-child-cancel-read");
+    p.mode(mode);
     let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
     s.start_turn(&mut p.store, "delegate").unwrap();
     let spawn = request(&mut s, &mut p.store);
     s.answer_approval(&mut p.store, &spawn, ApprovalDecision::Approve)
         .unwrap();
     let read = request(&mut s, &mut p.store);
-    assert_eq!(read.params["tool_name"], "Read");
+    assert_eq!(read.params["tool_name"], tool);
     s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
     super::completed(&mut s, &mut p.store);
     settle(&mut s, &mut p.store);
@@ -298,6 +307,11 @@ fn a_revoked_child_read_can_finish_without_a_read_result() {
     assert_eq!(
         p.store.attempt(p.attempt.id).unwrap().outcome,
         Some(Outcome::Cancelled)
+    );
+    let tools = p.store.agent_tools(p.task.id, 0, 10).unwrap();
+    assert!(
+        tools.iter().all(|t| t.status != AgentToolStatus::Running),
+        "{tools:?}"
     );
 }
 
