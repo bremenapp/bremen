@@ -486,7 +486,7 @@ test("a new task starts empty on the default branch and keeps the last team", as
 
 test("a notification click waits for the window, a running request and chained writes", async () => {
   const host = quiet(setup());
-  host.auto.crews = () => ({ crews: [], models: [], default_team: { id: 1, revision: 1 } });
+  host.auto.crews = () => ({ crews: [], models: [] });
   const known = () => home({ notification_tasks: [99, 100, 101].map((id) => ({ id, request: "", title: null, status: null })) });
   host.auto.home = known;
   const model = await opened(host, known());

@@ -271,7 +271,6 @@ pub(crate) enum Request {
     #[serde(rename = "delete_team")]
     DeleteCrew {
         expected: CrewRef,
-        replacement_default: Option<i64>,
     },
     #[serde(rename = "update_role_team")]
     UpdateCrewRoles {
@@ -664,9 +663,9 @@ impl AppHost {
             settings.starter_version = 1;
             migrated = true;
         }
-        // Version 2 added the Deploy role to the default library.
+        // Version 2 added Deploy to the default roles, which no longer hold
+        // it. A library that has Deploy keeps it as the user's role.
         if settings.starter_version < 2 {
-            store.add_default_roles(&["Deploy"])?;
             settings.starter_version = 2;
             migrated = true;
         }
@@ -859,7 +858,6 @@ impl AppHost {
         policy["windows"] = serde_json::to_value(current_policy.windows())?;
         Ok(
             json!({ "tasks": tasks, "next_before": next_before, "working_roles": working_roles, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
-            "default_team": self.store.default_crew()?.reference,
             "clients": self.clients_value()?, "catalog": self.catalog_value()?,
             "new_task_defaults": {"who": self.settings.new_task_defaults.who(), "project": self.settings.new_task_defaults.project},
             "task_execution": self.settings.task_execution,
@@ -1012,7 +1010,6 @@ impl AppHost {
         Ok(json!({
             "crews": self.store.crews()?.iter().map(Crew::display_value).collect::<Result<Vec<_>>>()?,
             "models": self.catalog_value()?,
-            "default_team": self.store.default_crew()?.reference,
         }))
     }
 
@@ -1445,21 +1442,9 @@ impl AppHost {
         self.home(None)
     }
 
-    /// The default team's Lead role: One model's role and Auto's proposer.
-    pub(super) fn default_lead(&self) -> Result<RoleRef> {
-        let team = self.store.default_crew()?;
-        team.config
-            .roles
-            .iter()
-            .find(|role| Some(role.id.as_str()) == team.config.orchestrator.as_deref())
-            .context("The default team has no Lead")?
-            .definition
-            .context("The Lead role is missing")
-    }
-
     /// Auto: the Lead alone, proposing the team for the user to approve.
     fn auto_crew(&self) -> Result<CrewSelection> {
-        let lead = self.default_lead()?;
+        let lead = self.store.lead_role()?;
         ensure!(
             self.store.role_revision(lead)?.runnable(),
             "Connect Claude or Codex to configure the Lead model"
@@ -2398,11 +2383,8 @@ impl AppHost {
                 self.store.delete_role(expected)?;
                 self.crews()
             }
-            Request::DeleteCrew {
-                expected,
-                replacement_default,
-            } => {
-                self.store.delete_crew(expected, replacement_default)?;
+            Request::DeleteCrew { expected } => {
+                self.store.delete_crew(expected)?;
                 self.crews()
             }
             Request::UpdateCrewRoles {

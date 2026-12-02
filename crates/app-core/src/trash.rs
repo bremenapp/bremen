@@ -1201,6 +1201,7 @@ mod tests {
     #[test]
     fn purging_an_ad_hoc_task_removes_its_private_snapshot_but_keeps_roles() {
         let (_root, mut store, task) = fixture();
+        let teams = store.saved_crews().unwrap().len();
         let role = store
             .roles()
             .unwrap()
@@ -1237,7 +1238,7 @@ mod tests {
         store.purge_task_with_clients(ad_hoc.id, &[]).unwrap();
         assert!(store.crew_revision(snapshot).is_err());
         assert!(store.role_revision(role).is_ok());
-        assert_eq!(store.saved_crews().unwrap().len(), 4);
+        assert_eq!(store.saved_crews().unwrap().len(), teams);
         assert!(task.workspace.join("user.txt").exists());
     }
 }

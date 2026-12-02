@@ -12,8 +12,12 @@ const team = (id: number, revision: number) => {
   const snapshot = execution(`T${id}`);
   return { kind: "team", value: { ...snapshot, reference: { id, revision } } };
 };
-const crews = (ids: number[], revision: number, defaultTeam: number) =>
-  ({ crews: ids.map((id) => team(id, revision)), models: [], default_team: { id: defaultTeam, revision } });
+const role = (id: number, name: string) => ({
+  kind: "role",
+  value: { reference: { id, revision: 1 }, definition: { name, instructions: "", speed: "standard", symbol: "sparkles", functions: [] } },
+});
+const crews = (ids: number[], revision: number, roles: unknown[] = []) =>
+  ({ crews: [...ids.map((id) => team(id, revision)), ...roles], models: [] });
 // The words a provider's first account shows under its row.
 const failureText = (model: { store: { state: Parameters<typeof connectionProblem>[0] } }, provider: string) => {
   const state = model.store.state;
@@ -21,29 +25,41 @@ const failureText = (model: { store: { state: Parameters<typeof connectionProble
 };
 const definition = { name: "Review", instructions: "Keep these instructions", speed: "standard", symbol: "eye", functions: [] } as const;
 
-test("deleting a crew names its revision and the new default, and takes the host's list", async () => {
+test("deleting the last team names its revision, takes the host's list and falls back to Auto", async () => {
   const host = quiet(setup());
   const model = await opened(host);
   model.loadCrews();
-  await host.reply("crews", crews([1, 2, 3], 4, 1));
-  const deleted = model.savedTeams()[0]!;
-  model.deleteCrew(deleted, 3);
+  await host.reply("crews", crews([1], 4));
+  model.setNewChoice({ kind: "team", id: 1 });
+  model.deleteCrew(model.savedTeams()[0]!);
   const sent = host.request("delete_team");
-  assert.deepEqual(sent.expected, { id: 1, revision: 4 });
-  assert.equal(sent.replacement_default, 3);
-  await host.reply("delete_team", crews([2, 3], 4, 3));
-  assert.deepEqual(model.savedTeams().map((t) => t.reference.id), [2, 3]);
-  assert.equal(model.store.state.crews?.default_team.id, 3);
+  assert.deepEqual(sent, { op: "delete_team", expected: { id: 1, revision: 4 } });
+  await host.reply("delete_team", crews([], 4));
+  assert.deepEqual(model.savedTeams(), []);
+  assert.deepEqual(model.store.state.newChoice, { kind: "auto" });
+});
+
+test("with no saved team the Lead comes from the roles and a remembered team falls back to Auto", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ new_task_defaults: { who: { kind: "team", id: 7 }, project: null } }));
+  assert.deepEqual(model.store.state.newChoice, { kind: "team", id: 7 });
+  model.loadCrews();
+  await host.reply("crews", crews([], 1, [role(3, "Coding"), role(1, "Lead")]));
+  assert.deepEqual(model.leadRoleReference(), { id: 1, revision: 1 });
+  assert.deepEqual(model.whoChoice(), { kind: "auto" });
+  model.setNewRequest("Fix the cart total");
+  model.createTask(() => {});
+  assert.deepEqual(host.request("new_task").who, { kind: "auto" });
 });
 
 test("a chosen crew stays chosen when its revision changes; a saved crew is handed back", async () => {
   const host = quiet(setup());
   const model = await opened(host);
   model.loadCrews();
-  await host.reply("crews", crews([1], 1, 1));
+  await host.reply("crews", crews([1], 1));
   model.setNewChoice({ kind: "team", id: 1 });
   model.loadCrews();
-  await host.reply("crews", crews([1], 2, 1));
+  await host.reply("crews", crews([1], 2));
   assert.deepEqual(model.store.state.newChoice, { kind: "team", id: 1 });
   let saved: number | undefined;
   model.createCrew("Docs", [], (created) => { saved = created.reference.id; });

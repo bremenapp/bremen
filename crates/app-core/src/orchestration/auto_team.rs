@@ -745,9 +745,12 @@ mod tests {
         crate::CrewConfig,
     ) {
         let root = tempfile::tempdir().expect("a test directory");
-        let store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
+        let mut store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
         let roles = store.roles().expect("the role library");
-        let team = store.default_crew().expect("a default team").config;
+        // A team without every role, as the user saves one.
+        let mut team = store.default_crew().expect("a default team").config;
+        team.roles
+            .retain(|r| !["quick", "research"].contains(&r.id.as_str()));
         (root, roles, team)
     }
 

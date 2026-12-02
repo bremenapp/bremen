@@ -1875,9 +1875,16 @@ fn team_call_input_size_against_per_role_tools() -> Result<()> {
         bytes(&crate::role_tools::specs()) + super::auto_team::team_roster(crew).len() + addable
     };
     let all = CrewConfig::starter("All".into(), true)?;
+    // With the seven default roles a full team still pays the fixed cost of
+    // the shared tools; each role it adds costs less than its own tool did.
+    let mut lead = all.clone();
+    lead.roles
+        .retain(|r| Some(r.id.as_str()) == all.orchestrator.as_deref());
     assert!(
-        new(&all) < old(&all),
-        "a full team costs less than per-role tools"
+        new(&all) - new(&lead) < old(&all) - old(&lead),
+        "each role costs less than its own tool: {} against {} bytes",
+        new(&all) - new(&lead),
+        old(&all) - old(&lead)
     );
     let propose =
         bytes(&crate::role_tools::specs()) - bytes(&without(&[crate::role_tools::PROPOSE]));

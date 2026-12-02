@@ -4105,12 +4105,7 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
         .find(|r| r.definition.name == "Design")
         .unwrap()
         .reference;
-    let saved = p
-        .store
-        .saved_crews()?
-        .into_iter()
-        .find(|c| c.config.name == "Bug fix")
-        .unwrap();
+    let saved = bug_fix(&mut p.store)?;
     let workspace = p.root.path().join("saved");
     fs::create_dir(&workspace)?;
     p.task = p.store.create_task_with_crew(
@@ -4367,12 +4362,7 @@ fn approve_addition_while_coding_works(stop: bool) -> Result<()> {
         .find(|r| r.definition.name == "Design")
         .unwrap()
         .reference;
-    let saved = p
-        .store
-        .saved_crews()?
-        .into_iter()
-        .find(|c| c.config.name == "Bug fix")
-        .unwrap();
+    let saved = bug_fix(&mut p.store)?;
     let workspace = p.root.path().join("saved");
     fs::create_dir(&workspace)?;
     p.task = p.store.create_task_with_crew(
@@ -4493,4 +4483,18 @@ fn approve_addition_while_coding_works(stop: bool) -> Result<()> {
     let saved = p.store.workflow(p.task.id)?.unwrap();
     assert_eq!(Some(saved.crew), p.store.task(p.task.id)?.crew);
     Ok(())
+}
+
+/// A team the user saved with the Lead, Coding and Review.
+fn bug_fix(store: &mut app_core::Store) -> Result<app_core::CrewRevision> {
+    let bindings = store
+        .roles()?
+        .into_iter()
+        .filter(|r| ["Lead", "Coding", "Review"].contains(&r.definition.name.as_str()))
+        .map(|r| app_core::RoleBinding {
+            role: r.reference,
+            required: false,
+        })
+        .collect::<Vec<_>>();
+    store.create_crew_from_roles("Bug fix".into(), &bindings, None)
 }

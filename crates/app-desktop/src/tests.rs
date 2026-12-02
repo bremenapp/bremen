@@ -2214,16 +2214,15 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
 }
 
 #[test]
-fn saved_team_deletion_returns_current_crews_and_default_without_changing_history() -> Result<()> {
+fn saved_team_deletion_returns_current_crews_without_changing_history() -> Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = tempfile::tempdir()?;
     let mut host = AppHost::open(root.path())?;
-    let default = host.store.default_crew()?.reference.id;
-    for crew in host.store.saved_crews()? {
-        if crew.reference.id != default {
-            host.store.delete_crew(crew.reference, None)?;
-        }
-    }
+    // New data has no team, and neither reply names a default one.
+    assert_eq!(host.store.saved_crews()?, vec![]);
+    let crews = host.dispatch(Request::Crews {})?;
+    assert!(crews.get("default_team").is_none());
+    assert!(host.home(None)?.get("default_team").is_none());
     let first = host.store.default_crew()?;
     let roles = host.store.roles()?;
     let task = host.store.create_task_with_saved_crew(
@@ -2231,77 +2230,37 @@ fn saved_team_deletion_returns_current_crews_and_default_without_changing_histor
         workspace.path(),
         Some(first.reference.id),
     )?;
-    assert!(host
-        .dispatch(Request::DeleteCrew {
-            expected: first.reference,
-            replacement_default: None,
-        })
-        .is_err());
     let second = host.store.copy_crew(first.reference, "Second".into())?;
-    let third = host.store.copy_crew(first.reference, "Third".into())?;
     let mut renamed = second.config.clone();
     renamed.name = "Renamed".into();
     let second_current = host.store.update_crew(second.reference, renamed)?;
     assert!(host
         .dispatch(Request::DeleteCrew {
             expected: second.reference,
-            replacement_default: None,
         })
         .is_err());
-    for replacement_default in [None, Some(-1), Some(first.reference.id)] {
-        assert!(host
-            .dispatch(Request::DeleteCrew {
-                expected: first.reference,
-                replacement_default,
-            })
-            .is_err());
-        assert_eq!(host.store.default_crew()?, first);
-        assert_eq!(host.store.saved_crews()?.len(), 3);
-    }
     let deleted = host.dispatch(Request::DeleteCrew {
         expected: first.reference,
-        replacement_default: Some(second_current.reference.id),
     })?;
     assert_eq!(deleted, host.dispatch(Request::Crews {})?);
-    assert_eq!(
-        deleted["default_team"],
-        serde_json::to_value(second_current.reference)?
-    );
     assert!(!deleted["crews"].as_array().unwrap().iter().any(
         |crew| crew["kind"] == "team" && crew["value"]["reference"]["id"] == first.reference.id
     ));
     assert_eq!(host.store.task_crew_revision(task.id)?, first);
     assert_eq!(host.store.roles()?, roles);
-    let automatic = host.dispatch(Request::DeleteCrew {
+    // The last team can go too: Auto needs no saved team.
+    let empty = host.dispatch(Request::DeleteCrew {
         expected: second_current.reference,
-        replacement_default: None,
     })?;
-    assert_eq!(
-        automatic["default_team"],
-        serde_json::to_value(third.reference)?
-    );
-    let fourth = host.store.copy_crew(third.reference, "Fourth".into())?;
-    assert!(host
-        .dispatch(Request::DeleteCrew {
-            expected: fourth.reference,
-            replacement_default: Some(third.reference.id),
-        })
-        .is_err());
-    let unchanged_default = host.dispatch(Request::DeleteCrew {
-        expected: fourth.reference,
-        replacement_default: None,
-    })?;
-    assert_eq!(unchanged_default, automatic);
-    assert!(host
-        .dispatch(Request::DeleteCrew {
-            expected: third.reference,
-            replacement_default: None,
-        })
-        .is_err());
+    assert!(!empty["crews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|crew| crew["kind"] == "team"));
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let reopened = AppHost::open(root.path())?;
-    assert_eq!(reopened.crews()?, automatic);
+    assert_eq!(reopened.crews()?, empty);
     assert_eq!(reopened.store.task_crew_revision(task.id)?, first);
     assert_eq!(reopened.store.roles()?, roles);
     Ok(())

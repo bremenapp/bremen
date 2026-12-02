@@ -1364,12 +1364,14 @@ impl Store {
             .collect()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Start a task branch at source HEAD, leaving all source working files alone.
     /// Reuse the returned task when continuing work; creation is an explicit choice.
     pub fn create_git_task(&mut self, request: &str, source: &Path) -> Result<Task> {
         self.create_git_task_from(request, source, "HEAD")
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     /// Start at a chosen local revision. Resolve it once before creating the branch.
     pub fn create_git_task_from(
         &mut self,
@@ -1380,7 +1382,8 @@ impl Store {
         self.create_git_task_with_saved_crew(request, source, base, None)
     }
 
-    /// Start from a chosen commit with an explicit crew, or the current default.
+    #[cfg(any(test, feature = "test-support"))]
+    /// Start from a chosen commit with an explicit crew, or the tests' default.
     pub fn create_git_task_with_saved_crew(
         &mut self,
         request: &str,
@@ -1390,7 +1393,10 @@ impl Store {
     ) -> Result<Task> {
         self.create_git_task_with_configuration(request, source, base, None, None, |db| {
             Ok((
-                crate::crews::choose(db, crew)?,
+                match crew {
+                    Some(id) => crate::crews::choose(db, id)?,
+                    None => crate::crews::fixture(db)?,
+                },
                 crate::TaskSettings::default(),
                 false,
             ))

@@ -141,9 +141,6 @@ export type Crew = Infer<typeof Crew>;
 export const CrewsReply = obj({
   crews: arr(Crew),
   models: arr(ModelCapability),
-  // The current saved default is included after crew deletion so one response
-  // updates both the list and the default, without reloading Home.
-  default_team: ExecutionReference,
 });
 export type CrewsReply = Infer<typeof CrewsReply>;
 
@@ -1063,7 +1060,6 @@ export const HomeReply = obj({
   // Cursor past the page's last task; the page has older entries only when set.
   next_before: nullable(int),
   teams: arr(TeamRow),
-  default_team: ExecutionReference,
   clients: arr(ClientConfiguration),
   catalog: arr(json),
   projects: arr(str),

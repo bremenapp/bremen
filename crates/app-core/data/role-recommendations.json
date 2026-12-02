@@ -93,21 +93,6 @@
       ]
     },
     {
-      "role": "product",
-      "name": "Product",
-      "reason": null,
-      "candidates": [
-        {
-          "model": "opus",
-          "effort": "default"
-        },
-        {
-          "model": "astra",
-          "effort": "high"
-        }
-      ]
-    },
-    {
       "role": "design",
       "name": "Design",
       "reason": null,
@@ -172,21 +157,6 @@
         {
           "model": "sol",
           "effort": "high"
-        }
-      ]
-    },
-    {
-      "role": "deploy",
-      "name": "Deploy",
-      "reason": null,
-      "candidates": [
-        {
-          "model": "sonnet",
-          "effort": "default"
-        },
-        {
-          "model": "terra",
-          "effort": "default"
         }
       ]
     }
