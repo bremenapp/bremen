@@ -105,9 +105,14 @@ export function assetURL(path: string): string {
   return inShell() ? convertFileSrc(path, "attachment") : path;
 }
 
-// The menu bar item's rows: tasks that need a response and running tasks.
-export interface MenuBarTask { readonly id: number; readonly title: string }
+// The menu bar item's rows: tasks that need a response and running tasks,
+// each with the sidebar's mark (amber dot, red triangle, pause or arc) and a
+// few words after the title: why it waits, or who works and for how long.
+export interface MenuBarTask { readonly id: number; readonly title: string; readonly mark: "turn" | "error" | "pause" | "arc"; readonly detail: string }
 export interface MenuBarTasks { readonly waiting: MenuBarTask[]; readonly running: MenuBarTask[] }
+// One item per platform: its name, its domino's windows in percent (shortest
+// first) and the domino's tone.
+export interface MenuBarUsage { readonly name: string; readonly windows: number[]; readonly tone: "over" | "warn" | "" }
 
 export const native = {
   bootstrap: () => command<Bootstrap>("bootstrap"),
@@ -116,8 +121,8 @@ export const native = {
   ready: async () => (await command<number | null>("ready")) ?? null,
   // The Dock badge and the menu bar item count tasks waiting for the user;
   // running work keeps the Mac awake and shows in the menu bar item.
-  setStatus: (badge: number, active: boolean, tasks: MenuBarTasks) =>
-    command<void>("set_status", { badge, active, tasks }),
+  setStatus: (badge: number, active: boolean, tasks: MenuBarTasks, usage: MenuBarUsage[]) =>
+    command<void>("set_status", { badge, active, tasks, usage }),
   // Settings › Show in Menu Bar.
   menuBarShown: async () => (await command<boolean>("menu_bar_shown")) ?? true,
   setMenuBarShown: (shown: boolean) => command<void>("set_menu_bar_shown", { shown }),

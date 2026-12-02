@@ -134,3 +134,8 @@ export function serverEndpoints(endpoints: readonly { address: string; port: num
     local.has(address) ? `localhost:${port}` : address.includes(":") ? `[${address}]:${port}` : `${address}:${port}`);
   return [...new Set(shown)].join(", ");
 }
+
+// At or past the saved cap, or used up.
+export function usageOver(used: number | null, cap: number | null): boolean {
+  return used !== null && used >= Math.min(100, cap ?? 100);
+}

@@ -95,10 +95,11 @@ pub fn set_status(
     badge: u64,
     active: bool,
     tasks: tray::Tasks,
+    usage: Vec<tray::Usage>,
 ) {
     let _ = window.set_badge_label((badge > 0).then(|| badge.to_string()));
     activity.set(active);
-    tray::update(&app, tasks, badge, active);
+    tray::update(&app, tasks, usage, badge, active);
 }
 
 /// Settings › Show in Menu Bar.

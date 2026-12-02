@@ -5,7 +5,7 @@
 // here by task ID, so a pane that shows the task again picks them up. A
 // `core-changed` notice marks what to read again; a pane reads only when its
 // own task changed, and one timer here and one in each pane batch the reads.
-import { call, native, NativeFailure, type ShellEvents } from "../native/host";
+import { call, type MenuBarUsage, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
@@ -17,7 +17,7 @@ import type {
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { SheetDraft, sheetKeys } from "./sheet";
-import { basename, observedAt, usageFresh } from "./format";
+import { basename, observedAt, usageFresh, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, rowTitle } from "./text";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
@@ -230,6 +230,8 @@ export const providers = {
 
 // Product decision: a folder's file list is read again after ten seconds.
 const MENTION_FILES_FRESH = 10_000;
+// Product decision: past 70% of a window the usage dots turn amber.
+const USAGE_WARN_FROM = 70;
 
 // Prompts answered in a form card: MCP elicitations and Codex and Claude
 // user-input questions.
@@ -469,6 +471,34 @@ export class AppModel {
       .filter((w) => w.scope == null && ((w.duration_minutes ?? 0) > 0 || this.cap(usage.provider, usage.account, w.window) !== null))
       .sort((a, b) => (a.duration_minutes ?? Infinity) - (b.duration_minutes ?? Infinity));
   }
+  // The first connected account's reading for each platform, in Home's order:
+  // the sidebar's usage lines and the menu bar's.
+  platformUsage(usage: readonly ProviderUsage[]): ProviderUsage[] {
+    const lines = new Map<string, ProviderUsage>();
+    for (const reading of usage) {
+      if (lines.has(reading.provider)) continue;
+      const first = this.accounts(reading.provider)[0]?.account;
+      lines.set(reading.provider, usage.find((u) => u.provider === reading.provider && u.account === first) ?? reading);
+    }
+    return [...lines.values()];
+  }
+  // Red once a window reaches its cap, amber past 70%, else the ink.
+  usageTone(reading: ProviderUsage, windows: readonly ProviderUsage["windows"][number][]): "over" | "warn" | "" {
+    if (windows.some((w) => usageOver(w.used_percent ?? null, this.cap(reading.provider, reading.account, w.window)))) return "over";
+    return windows.some((w) => (w.used_percent ?? 0) > USAGE_WARN_FROM) ? "warn" : "";
+  }
+  // The menu bar's usage items: each platform's shared windows as the
+  // sidebar's domino shows them, with their figures.
+  private menuBarUsage(home: HomeReply): MenuBarUsage[] {
+    return this.platformUsage(home.usage).flatMap((reading) => {
+      const windows = this.sharedWindows(reading).slice(0, 2);
+      if (windows.length === 0) return [];
+      return [{
+        name: providers.name(reading.provider), tone: this.usageTone(reading, windows),
+        windows: windows.map((w) => Math.min(100, Math.max(0, w.used_percent ?? 0))),
+      }];
+    });
+  }
   // Connected accounts of a usage provider (openai, anthropic, google).
   accounts(provider: string): ClientConfiguration[] {
     return (this.s.home?.clients ?? []).filter((c) => providers.usage(c.provider) === provider && c.account != null);
@@ -640,7 +670,7 @@ export class AppModel {
     for (const pane of this.s.panes) pane.homeChanged();
     // The Dock badge and the menu bar item count tasks waiting for the user;
     // running work keeps the Mac awake and shows in the menu bar item.
-    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home));
+    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home, Date.now()), this.menuBarUsage(home));
     this.notify(home);
   }
   // A task that starts waiting, finishes or fails posts a notification; one

@@ -1,5 +1,6 @@
 // The page's entry point: wire the shell's events to the app model and draw.
 import { render } from "preact";
+import { runCommand, setCommandHandler } from "./app/commands";
 import { counted } from "./app/format";
 import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
@@ -42,7 +43,7 @@ on("core-changed", (change) => model.changed(change));
 on("visibility", ({ visible, active }) => model.visibility(visible, active));
 on("find", find);
 on("open-task", (id) => model.openNotificationTask(id));
-on("command", (name) => {
+setCommandHandler((name) => {
   switch (name) {
     case "quit": void quit(); break;
     case "newTask": model.startNewTask(); break;
@@ -67,6 +68,7 @@ on("command", (name) => {
     }
   }
 });
+on("command", runCommand);
 on("open-shown-task", (n) => openShownTask(model, n - 1));
 on("browser-note", (note) => model.browserNote(note));
 on("browser", browserEvent);

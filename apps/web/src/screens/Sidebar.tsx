@@ -1,20 +1,19 @@
 // Task window frame: the sidebar beside the screen. Search and Settings, New
 // task and Teams, the task list by folder with No folder last, and usage at the bottom.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { runCommand } from "../app/commands";
 import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, providers, type AppState, type SidebarNote } from "../app/model";
+import { AppModel, providers, SETTINGS_SECTIONS, type AppState, type SidebarNote } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
-import { rowTitle } from "../app/text";
+import { rowTitle, statusLabel } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
 import { openChooser, type Choice, type ChoiceSection } from "../ui/Chooser";
 import { followRowDrag, type Side } from "./rowDrag";
-import { RoleTile } from "../ui/RoleTile";
-import { usageOver } from "../ui/UsageCells";
-import { TeamTile } from "../ui/Who";
+import { SETTINGS_SECTION_INFO } from "./settingsSections";
 import { composingKey } from "../ui/sendsOnReturn";
 import { tipped } from "../ui/tips";
 import { ConnectionProblemLine } from "../ui/ConnectionProblemLine";
@@ -102,41 +101,56 @@ export function nextTaskNeedingYou(model: AppModel): void {
   if (next && next.id !== current) model.openTask(next.id, !(model.taskRow(next.id)?.prepared ?? true));
 }
 
-// ⌘K: any loaded task by name; the ones that need the user first, then each
-// folder in the sidebar's order.
+// ⌘K: tasks by name, the ones that need the user first, then each folder's in
+// the sidebar's order, with the folder at the end; ⌘↩ opens one in Split View.
+// Under them the menu's actions with their shortcuts, and Settings' sections.
 export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = state.screen === "work" ? state.selected : null;
-  const choice = (task: TaskRow, where?: string): Choice => ({
-    id: String(task.id), title: rowTitle(task), detail: where, selected: task.id === current,
-    leading: <TaskTile task={task} size={16} />, trailing: <span class="status-icon"><StatusIcon status={task.status} /></span>,
-    pick: () => openTask(model, task),
+  const task = (row: TaskRow, where: string): Choice => ({
+    id: `task ${row.id}`, title: rowTitle(row), selected: row.id === current,
+    leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
+    trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
+    pick: () => openTask(model, row), alt: () => openTask(model, row, true),
   });
   const needed: Choice[] = [];
-  const folders: ChoiceSection[] = [];
+  const rest: Choice[] = [];
   for (const g of sidebarGroups(model.taskRows())) {
-    const name = folderName(model, g.project);
-    const rest: Choice[] = [];
-    for (const task of g.members) {
-      if (needsAnswer(task.status)) needed.push(choice(task, name));
-      else rest.push(choice(task));
-    }
-    if (rest.length > 0) folders.push({ title: name, choices: rest });
+    const where = folderName(model, g.project);
+    for (const row of g.members) (needsAnswer(row.status) ? needed : rest).push(task(row, where));
   }
+  const action = (id: string, title: string, glyph: GlyphKind, shortcut: string | undefined, pick: () => void): Choice => ({
+    id, title, shortcut, leading: <span class="palette-mark"><Glyph kind={glyph} /></span>, pick,
+  });
+  const actions: Choice[] = [action("newTask", "New task", "plus", "⌘N", () => runCommand("newTask"))];
+  if (state.screen === "work") {
+    actions.push(
+      action("showTeam", "Show Team", "panel", "⌥⌘1", () => runCommand("showTeam")),
+      action("showPlan", "Show Plan", "panel", "⌥⌘2", () => runCommand("showPlan")),
+      action("showChanges", "Show Changes", "panel", "⌥⌘3", () => runCommand("showChanges")),
+      action("toggleTerminal", "Terminal", "terminal", "⌃`", () => runCommand("toggleTerminal")),
+      action("openBrowser", "Browser", "globe", "⇧⌘B", () => runCommand("openBrowser")),
+    );
+  }
+  actions.push(action("teams", "Teams", "people", undefined, () => model.setScreen("teams")));
+  const settings = SETTINGS_SECTIONS.map((section) => ({
+    id: `settings ${section}`, title: SETTINGS_SECTION_INFO[section].title, shortcut: section === "general" ? "⌘," : undefined,
+    leading: <span class="palette-mark"><Icon name={SETTINGS_SECTION_INFO[section].icon} size={12} /></span>,
+    pick: () => model.openSettings(section),
+  }));
   openChooser({
-    width: 480, filter: true, filterPrompt: "Go to task", emptyMessage: "No tasks",
-    sections: needed.length > 0 ? [{ title: "Needs you", choices: needed }, ...folders] : folders,
+    width: 600, filter: true, palette: true, filterPrompt: "Go to a task or action", emptyMessage: "No tasks",
+    sections: [
+      ...(needed.length + rest.length > 0 ? [{ title: "Tasks", choices: [...needed, ...rest] }] : []),
+      { title: "Actions", choices: actions },
+      { title: "Settings", choices: settings },
+    ],
   });
 }
 
 // A group's name: its folder's, or No folder.
 function folderName(model: AppModel, project: string | null): string {
   return project === null ? "No folder" : model.projectName(project);
-}
-
-// Who works on a task: a role's tile when it works alone, else the team glyph.
-function TaskTile({ task, size }: { task: TaskRow; size: number }) {
-  return task.alone ? <RoleTile symbol={task.alone.symbol} size={size} /> : <TeamTile size={size} />;
 }
 
 // Product decision: tasks archived or moved to Trash from the sidebar, or a
@@ -565,27 +579,6 @@ function waits(status: TaskStatus | null): boolean {
   return status?.kind === "response_needed";
 }
 
-export function statusLabel(status: TaskStatus | null): string {
-  switch (status?.kind) {
-    case "running": return "Running";
-    case "stopping": return "Stopping";
-    case "response_needed":
-      switch (status.reason) {
-        case "approval": return "Approval";
-        case "question": return "Question";
-        case "role_paused": return "Paused for you";
-        case "limit": return "Limit choice";
-        case "workspace_changed": return "Files changed";
-        case "queued": return "Ready to run";
-        case "stop_confirmation": case "recovery": return "Stop check";
-        default: return "Needs response";
-      }
-    case "waiting": return "Waiting for reset";
-    case "stopped": return status.reason === "error" ? "Stopped on an error" : "Stopped";
-    case "done": return status.reason === "pull_request_open" ? "Done, PR open" : "Done";
-    default: return "Unknown status";
-  }
-}
 
 // The name in place of the row's, as Finder renames: Return or a click
 // elsewhere saves, Escape cancels, and an empty or unchanged name keeps the old.
@@ -643,7 +636,6 @@ type Window = ProviderUsage["windows"][number];
 // and each model's own window, such as Fable's; a press opens the popover
 // with every account, refresh, errors and Check.
 const DOTS = 14;
-const WARN_FROM = 70;
 
 function UsageMeters({ model, usage, visible }: { model: AppModel; usage: ProviderUsage[]; visible: boolean }) {
   const [open, setOpen] = useState(false);
@@ -651,7 +643,7 @@ function UsageMeters({ model, usage, visible }: { model: AppModel; usage: Provid
   useNow(30_000, visible);
   return (
     <div class="usage">
-      {platformLines(model, usage).map((reading) => (
+      {model.platformUsage(usage).map((reading) => (
         <UsageLine key={reading.provider} model={model} reading={reading} open={open} toggle={() => setOpen(!open)} />
       ))}
       {open ? <UsagePopover model={model} usage={usage} close={() => setOpen(false)} /> : null}
@@ -659,21 +651,10 @@ function UsageMeters({ model, usage, visible }: { model: AppModel; usage: Provid
   );
 }
 
-// The first connected account's reading for each platform, in Home's order.
-function platformLines(model: AppModel, usage: readonly ProviderUsage[]): ProviderUsage[] {
-  const lines = new Map<string, ProviderUsage>();
-  for (const reading of usage) {
-    if (lines.has(reading.provider)) continue;
-    const first = model.accounts(reading.provider)[0]?.account;
-    lines.set(reading.provider, usage.find((u) => u.provider === reading.provider && u.account === first) ?? reading);
-  }
-  return [...lines.values()];
-}
-
 function UsageLine({ model, reading, open, toggle }: { model: AppModel; reading: ProviderUsage; open: boolean; toggle: () => void }) {
   const name = providers.name(reading.provider);
   const shared = model.sharedWindows(reading).slice(0, 2);
-  const tone = usageTone(model, reading, shared);
+  const tone = model.usageTone(reading, shared);
   // The account needs the user (signed out, an update): the amber dot of a task
   // waiting on them. Else a failed read: the popover says why.
   const problem = model.accountProblem(reading.provider, reading.account);
@@ -690,12 +671,6 @@ function UsageLine({ model, reading, open, toggle }: { model: AppModel; reading:
   );
 }
 
-// Red once a window reaches its cap, amber past 70%, else the ink.
-export function usageTone(model: AppModel, reading: ProviderUsage, windows: readonly Window[]): "over" | "warn" | "" {
-  if (windows.some((w) => over(model, reading, w))) return "over";
-  return windows.some((w) => (w.used_percent ?? 0) > WARN_FROM) ? "warn" : "";
-}
-
 // A folder's first letter, in place of its repository icon.
 function initial(name: string): string {
   return [...name][0]?.toUpperCase() ?? "";
@@ -707,10 +682,6 @@ function usageTip(model: AppModel, reading: ProviderUsage, problem: string): str
   const lines = reading.windows.filter((w) => w.used_percent != null).map((w) =>
     `${usageWindowLabel(w)} ${Math.round(w.used_percent ?? 0)}%${w.resets_ms != null ? `, resets in ${countdown(w.resets_ms)}` : ""}`);
   return [...lines, ...(problem ? [problem] : [])].join("\n") || providers.name(reading.provider);
-}
-
-function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
-  return usageOver(window.used_percent ?? null, model.cap(usage.provider, usage.account, window.window));
 }
 
 // Rows of dots, shortest window first. The tone colors every lit dot.
@@ -786,7 +757,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
             ) : null}
             {/* A window without a reading, such as unused credits, says nothing here. */}
             {reading.windows.filter((w) => w.used_percent != null).map((window) => {
-              const tone = usageTone(model, reading, [window]);
+              const tone = model.usageTone(reading, [window]);
               return (
                 <div key={window.window} class="usage-popover-window" style={{ opacity: usageStale(window.observed_ms) ? 0.45 : 1 }}>
                   <span class="usage-popover-label">{usageWindowLabel(window)}</span>

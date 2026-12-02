@@ -1,6 +1,8 @@
 // Every pick opens this popover instead of a system menu: an optional filter,
 // sections of rows, and the current row on the selection fill with an ink
-// check. ↑↓ move, ↩ picks, esc closes. Action menus (…) and right-click menus
+// check. ↑↓ move, ↩ picks, esc closes. ⌘K opens it as a palette: a larger
+// field, menu shortcuts at the row ends, ⌘↩ for a row's second action and a
+// line of keys under the rows. Action menus (…) and right-click menus
 // stay system menus (ui/menu.ts).
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -34,7 +36,11 @@ export interface Choice {
   readonly trailing?: ComponentChildren;
   // Auto's brass plate: a taller row with the note under the title.
   readonly plate?: boolean;
+  // The menu shortcut for the same action, at the end of the row.
+  readonly shortcut?: string;
   readonly pick: () => void;
+  // ⌘↩ on the row: the task in Split View.
+  readonly alt?: () => void;
 }
 export interface ChoiceSection {
   readonly title?: string;
@@ -49,6 +55,8 @@ interface Open {
   readonly emptyMessage: string;
   // The filter shows however short the list is.
   readonly filter?: boolean;
+  // ⌘K: the field on top with esc, and the keys under the rows.
+  readonly palette?: boolean;
 }
 const popover = new Store<{ open: Open | null }>({ open: null });
 // The control that had the keyboard when the chooser opened. Closing gives it
@@ -66,7 +74,7 @@ const close = () => {
 // Whether a chooser is open, so keys meant for the list stay there.
 export const chooserOpen = (): boolean => popover.state.open !== null;
 
-type Show = { width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean };
+type Show = { width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean; palette?: boolean };
 // Where the last list opened, for a pick that opens a second list in its place.
 let lastAnchor: { anchor: DOMRect; width: number } | null = null;
 function show(anchor: DOMRect, o: Show): void {
@@ -74,7 +82,7 @@ function show(anchor: DOMRect, o: Show): void {
   lastAnchor = { anchor, width: o.width ?? 260 };
   popover.set({
     open: {
-      anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter,
+      anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter, palette: o.palette,
       filterPrompt: o.filterPrompt ?? "Filter", emptyMessage: o.emptyMessage ?? "No options available",
     },
   });
@@ -86,10 +94,10 @@ export function openNext(o: Show): void {
   if (lastAnchor) show(lastAnchor.anchor, { width: lastAnchor.width, ...o });
 }
 
-// Product decision: without a button, as ⌘K opens it, the chooser hangs 46pt
-// from the window's top, centred, just under the screen bar's title.
+// Product decision: without a button the chooser hangs 46pt from the window's
+// top, centred, just under the screen bar's title; ⌘K's palette hangs 120pt down.
 export function openChooser(o: Show & { width: number }): void {
-  show(new DOMRect(Math.max(8, (window.innerWidth - o.width) / 2), 46, o.width, 0), o);
+  show(new DOMRect(Math.max(8, (window.innerWidth - o.width) / 2), o.palette ? 114 : 46, o.width, 0), o);
 }
 
 // A button that opens the chooser under itself.
@@ -245,7 +253,11 @@ function ChoiceList({ open }: { open: Open }) {
       setActive(ids[(index + step + ids.length) % ids.length]);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      choose(pickable.find((c) => c.id === active));
+      const choice = pickable.find((c) => c.id === active);
+      if (event.metaKey && choice?.alt) {
+        close();
+        choice.alt();
+      } else choose(choice);
     } else if (event.key === "Escape") {
       event.preventDefault();
       close();
@@ -257,12 +269,13 @@ function ChoiceList({ open }: { open: Open }) {
     ? open.anchor.left
     : Math.max(8, open.anchor.right - open.width);
   return (
-    <div class="chooser" style={{ left, top, width: open.width }} onKeyDown={keys} ref={list}>
+    <div class={`chooser${open.palette ? " palette" : ""}`} style={{ left, top, width: open.width }} onKeyDown={keys} ref={list}>
       {filters ? (
         <label class="chooser-filter">
-          <Icon name="magnifier" size={11} />
+          <Icon name="magnifier" size={open.palette ? 13 : 11} />
           <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => setQuery(e.currentTarget.value)}
             role="combobox" aria-expanded aria-controls={`${uid}-rows`} aria-activedescendant={activeId} aria-label={open.filterPrompt} />
+          {open.palette ? <span class="palette-key">esc</span> : null}
         </label>
       ) : null}
       <div class="chooser-rows" ref={rowsRef} style={{ maxHeight: rowsHeight }} id={`${uid}-rows`} role="listbox" tabIndex={-1}
@@ -292,7 +305,8 @@ function ChoiceList({ open }: { open: Open }) {
                   <span class="spacer" />
                   {choice.detail ? <span class="chooser-detail">{choice.detail}</span> : null}
                   {choice.trailing ?? null}
-                  {check}
+                  {choice.shortcut ? <span class="palette-key">{choice.shortcut}</span> : null}
+                  {open.palette ? null : check}
                 </>
               );
               return (
@@ -316,6 +330,12 @@ function ChoiceList({ open }: { open: Open }) {
         ))}
         {shown.length === 0 ? <div class="chooser-empty">{query ? "No matches" : open.emptyMessage}</div> : null}
       </div>
+      {open.palette ? (
+        <div class="palette-foot" aria-hidden="true">
+          <span>↑↓</span><span>↩ open</span>
+          {pickable.some((c) => c.alt) ? <span>⌘↩ open in Split View</span> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
