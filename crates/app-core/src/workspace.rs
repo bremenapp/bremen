@@ -389,6 +389,10 @@ fn walk(root: &Path, relative: &Path, hash: &mut Sha256, reader: &mut Reader) ->
         }
         let path = relative.join(entry.file_name());
         let meta = fs::symlink_metadata(entry.path())?;
+        // Sockets, FIFOs and devices hold no content a task can change.
+        if !(meta.is_dir() || meta.is_file() || meta.is_symlink()) {
+            continue;
+        }
         field(hash, path.as_os_str().as_bytes());
         if meta.is_dir() {
             field(hash, &(meta.permissions().mode() & 0o777).to_le_bytes());
@@ -403,7 +407,8 @@ fn walk(root: &Path, relative: &Path, hash: &mut Sha256, reader: &mut Reader) ->
 /// Content fingerprint for checkpoint/assignment boundaries, not a watcher or sandbox.
 /// At a Git root, includes HEAD/index paths (even if ignored) and nonignored
 /// untracked files. Ignored caches/build output are outside that artifact scope.
-/// Other directories include all files. Deletions, modes and symlinks are covered.
+/// Other directories include all files but sockets, FIFOs and devices.
+/// Deletions, modes and symlinks are covered.
 /// Symlink entries record their targets rather than hashing the target contents.
 /// External symlink target contents and `.git` metadata are outside this revision.
 pub fn workspace_revision(workspace: &Path) -> Result<String> {
