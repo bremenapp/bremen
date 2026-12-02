@@ -721,14 +721,15 @@ impl<H: Host> Runner<'_, H> {
 
     fn begin(&mut self, store: &mut Store, flow: &mut Workflow, live: &mut Live) -> Result<()> {
         let attempt = &live.attempt;
+        // First, so that any failure below ends a capture this turn opened.
+        if attempt.parent_attempt.is_none() {
+            store.begin_timeline_turn(attempt.task_id)?;
+        }
         let session = &mut live.session;
         let lead = attempt.is_lead();
         let (prompt, messages) =
             prompt::build(store, flow, &live.request, lead, session.resumed())?;
         let id = attempt.id;
-        if attempt.parent_attempt.is_none() {
-            store.begin_timeline_turn(attempt.task_id)?;
-        }
         let sending = store.record_message_sending(attempt.task_id, id, &messages)?;
         let turns = session.turns_started();
         let start = session.start(store, &prompt.text);
@@ -961,6 +962,14 @@ impl<H: Host> Runner<'_, H> {
                 evidence.confirmed(),
                 "{error_text}; provider cleanup remains unconfirmed"
             );
+            // A confirmed stop sends nothing more, so the turn's capture ends
+            // as it does when the turn ends on its own. An unconfirmed one
+            // stays open: the provider may still be writing.
+            if attempt.parent_attempt.is_none() {
+                store
+                    .end_timeline_turn(attempt.task_id)
+                    .map_err(|end| anyhow::anyhow!("{error_text}; timeline: {end:#}"))?;
+            }
             Ok(())
         })();
         let error = store
