@@ -139,12 +139,10 @@ fn read(
         WorkspaceEntryKind::Symlink
     } else if info.is_dir() {
         WorkspaceEntryKind::Directory
+    } else if !info.is_file() {
+        // Sockets, FIFOs and devices hold no content a task can change.
+        return Ok(None);
     } else {
-        ensure!(
-            info.is_file(),
-            "unsupported workspace entry: {}",
-            path.display()
-        );
         let mut file = fs::OpenOptions::new()
             .read(true)
             // No link anywhere in the path, so a parent swapped for one after
@@ -444,6 +442,22 @@ mod tests {
                 .success(),
             "fixture Git failed"
         );
+        Ok(())
+    }
+    #[test]
+    fn a_plain_folder_with_a_socket_or_fifo_still_starts_and_compares() -> Result<()> {
+        let (_temp, mut store, root) = fixture()?;
+        fs::write(root.join("notes.txt"), "one")?;
+        let _socket = std::os::unix::net::UnixListener::bind(root.join("server.sock"))?;
+        let fifo = std::ffi::CString::new(root.join("pipe").as_os_str().as_bytes())?;
+        // SAFETY: fifo is a live, NUL-terminated CString for this fixture path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let before = crate::workspace::workspace_revision(&root)?;
+        let task = store.create_task("inspect", &root)?;
+        fs::write(root.join("notes.txt"), "two")?;
+        let changes = store.current_folder_changes(task.id)?.changes;
+        assert_eq!(changes.len(), 1);
+        assert_ne!(crate::workspace::workspace_revision(&root)?, before);
         Ok(())
     }
     #[test]
