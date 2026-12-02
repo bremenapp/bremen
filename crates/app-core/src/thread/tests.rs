@@ -86,6 +86,23 @@ fn project() -> (tempfile::TempDir, Store, i64) {
 }
 
 #[test]
+fn a_long_first_request_shows_past_the_journal_detail_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    // 3000 bytes: past the 2048-byte detail limit, within the text limit.
+    let request = "검토".repeat(500);
+    let task = store.create_task(&request, &workspace).unwrap();
+    let page = store.thread_open(task.id, 40).unwrap();
+    let shown = page.items.iter().find_map(|item| match &item.value {
+        Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(shown, Some(request));
+}
+
+#[test]
 fn lead_questions_discard_legacy_branch_origin() {
     let (_root, store, task) = project();
     store

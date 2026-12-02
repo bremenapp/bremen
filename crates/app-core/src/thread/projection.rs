@@ -310,7 +310,9 @@ impl Input {
                 }
                 match row.payload {
                     Some(TimelinePayload::TaskRequested) => {
-                        let text = if row.detail.is_empty() {
+                        // The journal keeps a short detail; the task holds the
+                        // request at the full text limit.
+                        let text = if row.detail.is_empty() || row.truncated {
                             self.task
                                 .as_ref()
                                 .map(|t| t.request.clone())

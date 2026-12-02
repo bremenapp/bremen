@@ -98,7 +98,8 @@ struct ContextFacts {
 }
 fn context(db: &Connection, task_id: i64) -> Result<ContextFacts> {
     let task = store::task(db, task_id)?;
-    let (request, request_truncated) = crate::timeline::clip(&task.request, 8192);
+    let (request, request_truncated) =
+        crate::timeline::clip(&task.request, crate::timeline::TEXT_LIMIT);
     let receipt: Option<String> = db.query_row(
         "SELECT initial_delivery FROM tasks WHERE id=?1",
         [task_id],

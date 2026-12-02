@@ -21,8 +21,7 @@ pub use presentation::*;
 mod tests;
 pub(crate) use projection::audit;
 mod journal;
-use journal::TEXT_LIMIT;
-pub(crate) use journal::{append, clip, entry, source};
+pub(crate) use journal::{append, clip, entry, source, TEXT_LIMIT};
 pub use journal::{
     TimelineEntry, TimelineKind, TimelinePage, TimelineReader, TimelineReference, TimelineSource,
     TimelineStream, TimelineTask,
