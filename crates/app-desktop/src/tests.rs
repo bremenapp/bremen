@@ -1715,6 +1715,32 @@ fn a_new_limit_question_rejects_only_unreceived_unbound_messages() -> Result<()>
 }
 
 #[test]
+fn a_refused_connection_keeps_the_limit_wait() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut host)?;
+    wait(&host, |s| s.waiting_until.is_some())?;
+    let begin =
+        |max_percent, account: Option<&str>, workspace: Option<PathBuf>| Request::BeginConnection {
+            provider: Provider::Codex,
+            account: account.map(Into::into),
+            executable: None,
+            workspace,
+            max_percent,
+            limits: BTreeMap::new(),
+        };
+    for request in [
+        begin(0.0, None, None),
+        begin(90.0, Some("unknown account"), None),
+        begin(90.0, None, Some(p.workspace.join("missing"))),
+    ] {
+        assert!(host.dispatch(request).is_err());
+        assert!(snapshot(&host)?.waiting_until.is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
