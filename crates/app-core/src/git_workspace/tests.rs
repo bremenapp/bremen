@@ -494,7 +494,7 @@ fn git_task_creation_pins_the_selected_team_without_changing_the_default() {
         .unwrap();
     assert_eq!(task.crew, Some(selected.reference));
     assert_eq!(p.store.default_crew().unwrap(), initial);
-    p.store.delete_crew(selected.reference, None).unwrap();
+    p.store.delete_crew(selected.reference).unwrap();
     p.reopen();
     p.store.recover_git_workspace(task.id).unwrap();
     assert!(p.store.git_diff(task.id).unwrap().patch.is_empty());
@@ -1987,6 +1987,7 @@ fn trash_retains_original_directory_converted_to_shared_bare_repository() {
 #[test]
 fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
     let mut p = Project::new();
+    let teams = p.store.saved_crews().unwrap();
     let role = p
         .store
         .roles()
@@ -2028,7 +2029,7 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
     let config = p.store.crew_revision(task.crew.unwrap()).unwrap();
     assert_eq!(config.config.composition, CompositionKind::AdHoc);
     assert_eq!(config.config.roles[0].definition, Some(role.reference));
-    assert_eq!(p.store.saved_crews().unwrap().len(), 4);
+    assert_eq!(p.store.saved_crews().unwrap(), teams);
     assert_eq!(
         fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
         "base\n"

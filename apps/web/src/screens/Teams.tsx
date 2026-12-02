@@ -59,13 +59,9 @@ export function TeamsScreen({ model }: { model: AppModel }) {
     };
     model.createRole(draft, [], undefined, (created) => open({ kind: "role", id: created.reference.id }));
   };
-  // The host still keeps one team as its default and asks for another in its
-  // place; the screen does not show it. With one team left the host refuses.
   const deleteTeam = (item: ExecutionSnapshot) => {
-    const replacement = item.reference.id === s.home?.default_team.id
-      ? (teams.find((t) => t.reference.id !== item.reference.id)?.reference.id ?? null) : null;
     confirm(`Delete ${item.config.name}?`, "Tasks that used it keep their roles.", "Delete", () => {
-      model.deleteCrew(item, replacement);
+      model.deleteCrew(item);
       open({ kind: "auto" });
     });
   };

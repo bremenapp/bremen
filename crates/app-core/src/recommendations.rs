@@ -395,7 +395,6 @@ mod tests {
         let r = calculate(&clients, &catalog);
         for (role, model, effort) in [
             ("Lead", "claude-opus-5-5", "medium"),
-            ("Product", "claude-opus-5-5", "medium"),
             ("Design", "claude-opus-5-5", "medium"),
             ("Architecture", "claude-fable-5-1", "high"),
             ("Quick", "gpt-6.1-terra", "low"),

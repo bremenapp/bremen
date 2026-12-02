@@ -979,12 +979,14 @@ impl Store {
             })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create_task(&mut self, request: &str, workspace: &Path) -> Result<Task> {
         self.create_task_with_saved_crew(request, workspace, None)
     }
 
-    /// Select a crew at creation; None uses the current default in the same
-    /// transaction. The task pins that revision even if the crew is later edited.
+    /// Start a test task with a saved team; None uses the tests' default team.
+    /// The task pins that revision even if the team is later edited.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create_task_with_saved_crew(
         &mut self,
         request: &str,
@@ -994,7 +996,10 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let reference = crate::crews::choose(&tx, crew)?;
+        let reference = match crew {
+            Some(id) => crate::crews::choose(&tx, id)?,
+            None => crate::crews::fixture(&tx)?,
+        };
         let value = create_task_in(&tx, &self.path, request, workspace, reference)?;
         tx.commit()?;
         Ok(value)

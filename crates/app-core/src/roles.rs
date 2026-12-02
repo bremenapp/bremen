@@ -350,53 +350,32 @@ pub(crate) fn require_lead(config: &CrewConfig) -> Result<()> {
     Ok(())
 }
 
-/// First-install roles are shared by the four 0.1 teams. Task selections pin
-/// their resolved revision, so editing a role cannot alter an existing task.
+/// First-install roles. A new store has no team: Teams holds Auto and the
+/// teams the user saves.
 pub(crate) fn seed(db: &Connection) -> Result<()> {
-    let mut base = CrewConfig::starter("Product build".into(), true)?;
-    let definitions = base
-        .roles
-        .iter()
-        .map(|role| definition(&base, role))
-        .collect::<Result<Vec<_>>>()?;
-    for (member, definition) in base.roles.iter_mut().zip(definitions) {
-        let role = insert(db, definition)?;
+    for definition in RoleDefinition::defaults()? {
+        insert(db, definition)?;
+    }
+    Ok(())
+}
+
+/// Tests' default team: every default role, bound to the library's roles.
+/// A store never makes one on its own.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn fixture_team(db: &Connection) -> Result<CrewRevision> {
+    let mut config = CrewConfig::starter("Default".into(), true)?;
+    let library = library(db)?;
+    for member in &mut config.roles {
+        let role = library
+            .iter()
+            .find(|r| r.definition.name == member.name)
+            .context("A default role is missing")?;
         member.definition = Some(role.reference);
         member.execution = overrides(role.execution());
     }
-    for (index, (name, ids)) in [
-        (
-            "Product build",
-            vec![
-                "product",
-                "design",
-                "architecture",
-                "implementation",
-                "verification",
-            ],
-        ),
-        ("Bug fix", vec!["implementation", "verification"]),
-        (
-            "Design pass",
-            vec!["design", "implementation", "verification"],
-        ),
-        ("Research", vec!["research", "verification"]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut config = base.clone();
-        config.name = name.into();
-        config
-            .roles
-            .retain(|role| role.id == "orchestrator" || ids.contains(&role.id.as_str()));
-        let crew = crate::crews::insert(db, config)?;
-        if index == 0 {
-            db.execute("INSERT INTO team_default VALUES(1,?1)", [crew.reference.id])?;
-        }
-        index_crew(db, &crew)?;
-    }
-    Ok(())
+    let crew = crate::crews::insert(db, config)?;
+    index_crew(db, &crew)?;
+    Ok(crew)
 }
 
 pub(crate) fn normalize(db: &Connection, config: &mut CrewConfig) -> Result<()> {
@@ -962,6 +941,16 @@ impl Store {
         library(&self.db)
     }
 
+    /// The Lead role: Auto's proposer and every team's leader. It cannot be
+    /// deleted or renamed, and no other role can take its name.
+    pub fn lead_role(&self) -> Result<RoleRef> {
+        library(&self.db)?
+            .into_iter()
+            .find(|role| role.definition.name == "Lead")
+            .map(|role| role.reference)
+            .context("The Lead role is missing")
+    }
+
     pub fn role_revision(&self, reference: RoleRef) -> Result<RoleRevision> {
         store::decode(self.db.query_row(
             "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
@@ -970,8 +959,9 @@ impl Store {
         )?)
     }
 
-    /// One-time additive upgrade for pre-0.1 stores. Existing task snapshots
-    /// and user model choices are retained; missing starter presets are added.
+    /// One-time additive upgrade for pre-0.1 stores. Existing task snapshots,
+    /// teams and user model choices are retained; missing default roles are
+    /// added. Teams are only the user's, so none is added.
     pub fn migrate_starter_presets(&mut self) -> Result<()> {
         let tx = self
             .db
@@ -1013,53 +1003,6 @@ impl Store {
             }
         }
         refresh_role_crews(&tx, &changed)?;
-        for (name, members) in [
-            (
-                "Product build",
-                vec![
-                    "Lead",
-                    "Product",
-                    "Design",
-                    "Architecture",
-                    "Coding",
-                    "Review",
-                ],
-            ),
-            ("Bug fix", vec!["Lead", "Coding", "Review"]),
-            ("Design pass", vec!["Lead", "Design", "Coding", "Review"]),
-            ("Research", vec!["Lead", "Research", "Review"]),
-        ] {
-            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 AND json_extract(r.data,'$.name')=?1)",[name],|r|r.get(0))?;
-            if exists {
-                continue;
-            }
-            let selected = members
-                .iter()
-                .map(|name| {
-                    roles
-                        .iter()
-                        .find(|r| r.definition.name == *name)
-                        .map(|r| r.reference)
-                        .context("A starter role is missing")
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let bindings = selected
-                .iter()
-                .map(|role| RoleBinding {
-                    role: *role,
-                    required: false,
-                })
-                .collect::<Vec<_>>();
-            let config = compose(
-                &tx,
-                name.into(),
-                &selected,
-                Leader::Lead(None),
-                Some(&bindings),
-                &Kept::new(),
-            )?;
-            crate::crews::insert(&tx, config)?;
-        }
         tx.commit()?;
         Ok(())
     }
@@ -1175,7 +1118,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure!(
-            crate::crews::choose(&tx, Some(expected.id))? == expected,
+            crate::crews::choose(&tx, expected.id)? == expected,
             "team changed; reload before editing"
         );
         let previous = crate::crews::revision(&tx, expected)?.config;
@@ -1229,7 +1172,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure!(
-            crate::crews::choose(&tx, Some(expected.id))? == expected,
+            crate::crews::choose(&tx, expected.id)? == expected,
             "team changed; reload before editing"
         );
         let shared = current(&tx, role)?;
@@ -1260,24 +1203,6 @@ impl Store {
         let crew = crate::crews::write_revision(&tx, expected, config)?;
         tx.commit()?;
         Ok(crew)
-    }
-
-    /// Add the named default roles that the library lacks, leaving teams as
-    /// they are. Upgrades use it for defaults added after a store was made.
-    pub fn add_default_roles(&mut self, names: &[&str]) -> Result<()> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let library = library(&tx)?;
-        for definition in RoleDefinition::defaults()? {
-            if names.contains(&definition.name.as_str())
-                && !library.iter().any(|r| r.definition.name == definition.name)
-            {
-                insert(&tx, definition)?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     /// Refresh untouched automatic choices. Older assignments without recorded

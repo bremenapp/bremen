@@ -66,7 +66,6 @@ export function home(extra: Record<string, unknown> = {}): Record<string, unknow
     tasks: [],
     next_before: null,
     teams: [],
-    default_team: { id: 1, revision: 1 },
     clients: [],
     catalog: [],
     projects: [],

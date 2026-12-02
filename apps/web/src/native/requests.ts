@@ -176,8 +176,7 @@ export const requests = {
   updateRole: (expected: RoleReference, definition: RoleDefinition) =>
     request("update_role", RoleRevision, { expected, definition }),
   deleteRole: (expected: RoleReference) => request("delete_role", CrewsReply, { expected }),
-  deleteTeam: (expected: ExecutionReference, replacementDefault?: number) =>
-    request("delete_team", CrewsReply, { expected, replacement_default: replacementDefault }),
+  deleteTeam: (expected: ExecutionReference) => request("delete_team", CrewsReply, { expected }),
   updateRoleTeam: (expected: ExecutionReference, bindings: readonly RoleBinding[]) =>
     request("update_role_team", ExecutionSnapshot, { expected, bindings }),
   createRoleTeam: (name: string, bindings: readonly RoleBinding[]) =>

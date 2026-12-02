@@ -366,11 +366,19 @@ export class AppModel {
   modelChoices(state = this.s): ModelCapability[] {
     return (state.crews?.models ?? []).filter((c) => c.model.provider !== "antigravity");
   }
-  // The Lead's role, from the default team; every new team starts with it.
+  // The Lead's role; every new team starts with it. It cannot be deleted or
+  // renamed, and no other role can take its name.
   leadRoleReference(state = this.s): RoleReference | null {
-    const team = this.savedTeams(state).find((t) => t.reference.id === state.home?.default_team.id);
-    const orchestrator = team?.config.orchestrator;
-    return team?.config.roles.find((member) => member.id === orchestrator)?.definition ?? null;
+    return this.roleList(state).find((r) => r.definition.name === "Lead")?.reference ?? null;
+  }
+  // Who works on a new task. A remembered team or role that no longer exists
+  // falls back to Auto, the default when nothing was chosen.
+  whoChoice(state = this.s): Who {
+    const who = state.newChoice;
+    if (state.crews === null) return who;
+    if (who.kind === "team" && !this.savedTeams(state).some((t) => t.reference.id === who.id)) return AUTO;
+    if (who.kind === "role" && !this.roleList(state).some((r) => r.reference.id === who.id)) return AUTO;
+    return who;
   }
   roleList(state = this.s): RoleRevision[] {
     return state.crews?.crews.flatMap((crew) => (crew.kind === "role" ? [crew.value] : [])) ?? [];
@@ -1098,9 +1106,9 @@ export class AppModel {
   // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
     if (this.s.creation && creationActive(this.s.creation)) return;
-    const { newRequest: request, newChoice, project, base, newAttachments, floatNew: stay } = this.s;
+    const { newRequest: request, project, base, newAttachments, floatNew: stay } = this.s;
     this.submit(requests.newTask({
-      project: project === "" ? undefined : project, base: project === "" ? "" : base, who: newChoice,
+      project: project === "" ? undefined : project, base: project === "" ? "" : base, who: this.whoChoice(),
       request, attachments: newAttachments.map((a) => a.id),
     }), {}, (value) => {
       this.set({ creation: null });
@@ -1322,10 +1330,9 @@ export class AppModel {
       done(team);
     });
   }
-  // The host keeps one default: with several crews left, deleting the default
-  // needs the user's replacement; with one left, the host picks it.
-  deleteCrew(team: ExecutionSnapshot, replacement: number | null): void {
-    this.submit(requests.deleteTeam(team.reference, replacement ?? undefined), {}, (value) => {
+  // Any team can go, the last one too: Auto needs no saved team.
+  deleteCrew(team: ExecutionSnapshot): void {
+    this.submit(requests.deleteTeam(team.reference), {}, (value) => {
       this.set({ crews: value });
       if (this.s.newChoice.kind === "team" && this.s.newChoice.id === team.reference.id) this.set({ newChoice: AUTO });
       this.refreshHome();

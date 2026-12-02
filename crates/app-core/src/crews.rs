@@ -3,10 +3,11 @@
 //! the same immutable crew revision, which tasks keep after later edits.
 //! Creating or editing a crew never starts a provider or makes a model call.
 //!
-//! The database tables (`teams`, `team_revisions`, `team_default`, `team_roles`,
-//! `task_teams`), the stored JSON keys and the Native wire names (`team`,
-//! `saved_team`, `default_team`, `teams`) predate the crew vocabulary and stay
-//! unchanged so saved data keeps working without a migration.
+//! The database tables (`teams`, `team_revisions`, `team_roles`, `task_teams`),
+//! the stored JSON keys and the Native wire names (`team`, `saved_team`,
+//! `teams`) predate the crew vocabulary and stay unchanged so saved data keeps
+//! working without a migration. There is no default team. `team_default`
+//! stays in the schema because older stores have it; only tests read it.
 use crate::store;
 use crate::store::Store;
 use crate::{
@@ -295,25 +296,21 @@ impl CrewConfig {
                 ("orchestrator", "Lead", "Coordinate the user's goal in the user's language. Choose the needed roles from the saved team without asking permission to assign them. Give clear instructions, pass results between roles, keep the plan and user decisions, and verify evidence before reporting completion. Do not ask the user to carry messages between models."),
                 ("quick", "Quick", "Handle small, well-defined requests promptly and report the result."),
                 ("research", "Research", "Research the question using primary sources and the available project evidence. Report useful findings, source addresses and uncertainty."),
-                ("product", "Product", "Clarify the user's goal, product behavior and acceptance criteria. Ask only for decisions that materially affect the result. Preserve confirmed decisions for the team."),
                 ("design", "Design", "Design the screens and implement the frontend. Follow the project's visual references and use real data. Ask the user first when a necessary design decision depends on their intent or preferences. Verify the result in context and report what the next role needs."),
                 ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the user's goal and evidence."),
                 ("implementation", "Coding", "Implement and test the requested work, including changes handed over by Design. State what could not be verified."),
                 ("verification", "Review", "Independently review the requested outcome and changed code in a fresh session. Verify the relevant behavior, report supported findings, and explain any remaining uncertainty."),
-                ("deploy", "Deploy", "Ship the requested change using the project's release steps and tools. Before shipping, confirm that the required build, tests and checks pass on the exact version you deploy, and know how to roll it back. Before an irreversible step, such as a production deploy, a data migration, publishing a release or deleting data, state what will happen and get the user's confirmation. After deploying, verify the live result from the platform's own output, such as the published URL, version and health; with Sites, report the URL and version from the Sites result. A successful command alone does not establish a successful deployment. If the result fails, roll back. Report what was deployed, where, and what could not be verified."),
             ].into_iter()
             .filter(|(id, _, _)| all_roles || ["orchestrator", "architecture", "implementation", "verification"].contains(id))
             .map(|(id, name, instructions)| CrewRole {
                 requires_computer_use: false,
                 fresh_session: id == "verification",
                 symbol: match name {
-                    "Product" => RoleSymbol::Layers,
                     "Architecture" => RoleSymbol::Nodes,
                     "Coding" => RoleSymbol::Code,
                     "Review" => RoleSymbol::MagnifyingGlass,
                     "Design" => RoleSymbol::Pen,
                     "Research" => RoleSymbol::Book,
-                    "Deploy" => RoleSymbol::Rocket,
                     _ => RoleSymbol::for_name(name),
                 },
                 definition: None,
@@ -582,16 +579,29 @@ fn decode_config(db: &Connection, data: &str) -> Result<CrewConfig> {
     }
 }
 
-pub(crate) fn choose(db: &Connection, crew: Option<i64>) -> Result<CrewRef> {
-    let id = match crew {
-        Some(id) => id,
-        None => db.query_row(
-            "SELECT team_id FROM team_default WHERE singleton=1",
+pub(crate) fn choose(db: &Connection, id: i64) -> Result<CrewRef> {
+    active(db, id)
+}
+
+/// The team a test task without a named team uses, made on first use.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn fixture(db: &Connection) -> Result<CrewRef> {
+    let saved: Option<i64> = db
+        .query_row(
+            "SELECT d.team_id FROM team_default d JOIN teams t ON t.id=d.team_id WHERE d.singleton=1 AND t.deleted=0",
             [],
             |row| row.get(0),
-        )?,
-    };
-    active(db, id)
+        )
+        .optional()?;
+    if let Some(id) = saved {
+        return active(db, id);
+    }
+    let crew = crate::roles::fixture_team(db)?;
+    db.execute(
+        "INSERT OR REPLACE INTO team_default VALUES(1,?1)",
+        [crew.reference.id],
+    )?;
+    Ok(crew.reference)
 }
 
 pub(crate) fn attach(db: &Connection, task: i64, crew: CrewRef) -> Result<()> {
@@ -699,9 +709,15 @@ impl Store {
         .collect()
     }
 
-    pub fn default_crew(&self) -> Result<CrewRevision> {
-        let tx = self.db.unchecked_transaction()?;
-        revision(&tx, choose(&tx, None)?)
+    /// Tests' default team, made on first use.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn default_crew(&mut self) -> Result<CrewRevision> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let crew = revision(&tx, fixture(&tx)?)?;
+        tx.commit()?;
+        Ok(crew)
     }
 
     /// Historical revisions remain readable after editing or deleting a crew.
@@ -766,24 +782,21 @@ impl Store {
         Ok(crew)
     }
 
+    /// Make a team the tests' default team.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_default_crew(&mut self, id: i64) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::roles::require_lead(&revision(&tx, active(&tx, id)?)?.config)?;
-        tx.execute("UPDATE team_default SET team_id=?1 WHERE singleton=1", [id])?;
+        tx.execute("INSERT OR REPLACE INTO team_default VALUES(1,?1)", [id])?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Hide a crew from new selections, retaining revisions used by older tasks.
-    /// Deleting the default chooses the sole remaining crew, or requires an
-    /// explicit replacement when more than one crew remains, in this transaction.
-    pub fn delete_crew(
-        &mut self,
-        expected: CrewRef,
-        replacement_default: Option<i64>,
-    ) -> Result<()> {
+    /// Hide a team from new selections, keeping the revisions older tasks use.
+    /// Any team can go, the last one too: Auto needs no saved team.
+    pub fn delete_crew(&mut self, expected: CrewRef) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -791,38 +804,6 @@ impl Store {
             active(&tx, expected.id)? == expected,
             "team changed; reload before deleting"
         );
-        let count: i64 = tx.query_row(
-            "SELECT count(*) FROM teams WHERE deleted=0 AND ad_hoc=0",
-            [],
-            |row| row.get(0),
-        )?;
-        ensure!(count > 1, "at least one team must remain");
-        let default = choose(&tx, None)?;
-        if default.id == expected.id {
-            let next = match replacement_default {
-                Some(id) => id,
-                None if count == 2 => tx.query_row(
-                    "SELECT id FROM teams WHERE deleted=0 AND ad_hoc=0 AND id!=?1",
-                    [expected.id],
-                    |row| row.get(0),
-                )?,
-                None => bail!("choose a replacement default team"),
-            };
-            ensure!(
-                next != expected.id,
-                "replacement default must be another team"
-            );
-            crate::roles::require_lead(&revision(&tx, active(&tx, next)?)?.config)?;
-            tx.execute(
-                "UPDATE team_default SET team_id=?1 WHERE singleton=1",
-                [next],
-            )?;
-        } else {
-            ensure!(
-                replacement_default.is_none(),
-                "only deleting the default team requires a replacement"
-            );
-        }
         tx.execute("UPDATE teams SET deleted=1 WHERE id=?1", [expected.id])?;
         tx.commit()?;
         Ok(())
@@ -922,7 +903,7 @@ pub(crate) fn select(db: &Connection, crew: &CrewSelection) -> Result<CrewRef> {
         CrewSelection::Role { role } => crate::roles::alone(db, *role),
         CrewSelection::Saved { crew } => {
             ensure!(
-                crate::crews::choose(db, Some(crew.id))? == *crew,
+                crate::crews::choose(db, crew.id)? == *crew,
                 "team changed; reload before starting work"
             );
             Ok(*crew)

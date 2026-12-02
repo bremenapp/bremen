@@ -63,7 +63,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
   const [glint, setGlint] = useState(0);
   const teams = model.savedTeams(s);
   const roles = model.roleList(s);
-  const who = s.newChoice;
+  const who = model.whoChoice(s);
   const team = who.kind === "team" ? teams.find((t) => t.reference.id === who.id) : undefined;
   const role = who.kind === "role" ? roles.find((r) => r.reference.id === who.id) : undefined;
   const whoName = team?.config.name ?? role?.definition.name ?? "Auto";
