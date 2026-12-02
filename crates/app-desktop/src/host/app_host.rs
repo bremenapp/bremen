@@ -1074,20 +1074,20 @@ impl AppHost {
         max_percent: f64,
         overrides: &BTreeMap<String, f64>,
     ) -> Result<Value> {
+        let catalog = discovery.capabilities();
+        ensure!(
+            !catalog.is_empty(),
+            "Could not find supported models for the connected account"
+        );
         self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
             "Finish or cancel running tasks before changing connection settings"
         );
-        let catalog = discovery.capabilities();
         let observations = discovery.observations();
         self.store.observe_quota_metadata(observations)?;
         self.runtime
             .refresh_configuration(&mut self.settings.runtime)?;
-        ensure!(
-            !catalog.is_empty(),
-            "Could not find supported models for the connected account"
-        );
         let client = self.bind_client(client, discovery)?;
         let provider = client.provider.identity().0;
         let account = discovery.account();
@@ -1289,11 +1289,7 @@ impl AppHost {
         max_percent: f64,
         limits: BTreeMap<String, f64>,
     ) -> Result<Value> {
-        self.runtime.end_limit_waits()?;
-        ensure!(
-            !self.runtime.has_active_work(),
-            "Finish or cancel running tasks before changing connection settings"
-        );
+        // A refused request must not end a task's wait for its usage reset.
         let percentages = std::iter::once(&max_percent).chain(limits.values());
         for percent in percentages {
             ensure_percent(*percent)?;
@@ -1318,6 +1314,11 @@ impl AppHost {
         ensure!(
             account.is_none() || saved.is_some(),
             "The registered account was not found"
+        );
+        self.runtime.end_limit_waits()?;
+        ensure!(
+            !self.runtime.has_active_work(),
+            "Finish or cancel running tasks before changing connection settings"
         );
         self.connection.start(
             crate::connections::Pending {
