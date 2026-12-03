@@ -250,10 +250,13 @@ fn a_second_provider_refreshes_only_untouched_automatic_roles() -> Result<()> {
         .iter()
         .find(|r| r.definition.name == "Review")
         .unwrap();
-    // Even choosing the same displayed model is an explicit user edit.
+    // Changing only what the role does is an explicit user edit too, so the
+    // role keeps the model it had.
+    let mut described = review.definition.clone();
+    described.description = Some("Checks finished work before it ships".into());
     let chosen = host.store.update_role(
         review.reference,
-        review.definition.clone(),
+        described,
         &host.settings.runtime.catalog,
     )?;
     host.settings.runtime.clients.push(client(Provider::Codex));

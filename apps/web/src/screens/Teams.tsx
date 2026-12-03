@@ -23,6 +23,9 @@ import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/R
 import { RoleTile } from "../ui/RoleTile";
 import { tipped } from "../ui/tips";
 
+// Product decision: a role's description is one line of at most 200
+// characters, as the core keeps it.
+const DESCRIPTION_CHARS = 200;
 // Product decision: typing saves after a short pause.
 const SAVE_DELAY = 700;
 // Product decision: a role's calendar shows 46 weeks, which fills the 688pt
@@ -215,7 +218,7 @@ function TeamDetail({ model, team, remove, sheet, setSheet, newRole }: {
           <div class="team-table-row team-add">
             <Chooser width={300} tactile="ghost" sections={() => [{
               choices: others.map((role) => ({
-                id: String(role.reference.id), title: role.definition.name, description: role.description ?? undefined,
+                id: String(role.reference.id), title: role.definition.name, description: role.definition.description ?? undefined,
                 leading: <RoleTile symbol={role.definition.symbol} size={14} bare />,
                 pick: () => model.setCrewMembers(team, [...bindingsOf(team), { role: role.reference, required: false }]),
               })),
@@ -266,10 +269,10 @@ function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
   );
 }
 
-// What a built-in role does, as the tip on its name in a table. A user role
-// has no description and no tip; a cut-off name then shows itself whole.
+// What a role does, as the tip on its name in a table. A role without a
+// description has no tip; a cut-off name then shows itself whole.
 function described(role: RoleRevision) {
-  return role.description ? tipped(role.description) : {};
+  return role.definition.description ? tipped(role.definition.description) : {};
 }
 
 // The model chooser and effort segments of one table row.
@@ -423,7 +426,10 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
           </Button>
         ) : null}
       </div>
-      {role.description ? <p class="role-does">{role.description}</p> : null}
+      <input class="role-does" placeholder="What this role does, in one line" aria-label="What this role does"
+        maxLength={DESCRIPTION_CHARS} value={draft.description ?? ""}
+        onInput={(event) => edit({ description: event.currentTarget.value })}
+        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
       <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes, unless a team replaces them</span></div>
       <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
         onInput={(event) => edit({ instructions: event.currentTarget.value })} />

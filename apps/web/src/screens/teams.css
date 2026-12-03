@@ -100,7 +100,10 @@
   color: var(--ink);
   font: 600 20px/1.2 var(--text);
 }
-.role-does { margin: 4px 0 0 30px; font-size: 14px; color: var(--quiet); }
+/* What the role does: an inline line under the title, quiet like a subtitle;
+   the empty hint is fainter still. */
+.role-does { all: unset; box-sizing: border-box; display: block; width: calc(100% - 30px); margin: 4px 0 0 30px; font-size: 14px; color: var(--quiet); }
+.role-does::placeholder { color: var(--fog); }
 .role-page .role-section-label { margin: 26px 0 10px; }
 .role-instructions {
   width: 100%;

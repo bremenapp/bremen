@@ -3603,7 +3603,7 @@ fn auto_team_approval(which: Provider) -> Result<()> {
                 ],"record_input":true,"text":"Proposed"},
                 {"calls":[propose(json!([
                     {"role_id":coding.id,"reason":"Builds the screens"},
-                    {"name":"Design","instructions":"Tune how screens enter","symbol":"brush","reason":"Owns timing"}]))
+                    {"name":"Design","description":"Tunes  how\n screens enter","instructions":"Tune how screens enter","symbol":"brush","reason":"Owns timing"}]))
                 ],"record_input":true,"text":"Proposed again"},
                 {"calls":[
                     {"name":"team_propose","arguments":{"roles":[{"role_id":coding.id,"reason":"Late"}]}},
@@ -3722,11 +3722,17 @@ fn auto_team_approval(which: Provider) -> Result<()> {
         .store
         .approve_team(p.task.id, revision, &approval, &models.catalog)
         .is_err());
-    assert!(p
+    // The new role keeps the Lead's description, on one line.
+    let design = p
         .store
         .roles()?
-        .iter()
-        .any(|r| r.definition.name == "Design 2"));
+        .into_iter()
+        .find(|r| r.definition.name == "Design 2")
+        .expect("the new role is saved");
+    assert_eq!(
+        design.definition.description.as_deref(),
+        Some("Tunes how screens enter")
+    );
     let team = p.store.task_crew_revision(p.task.id)?;
     assert_eq!(
         team.config

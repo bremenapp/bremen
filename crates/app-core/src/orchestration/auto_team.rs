@@ -58,6 +58,10 @@ pub struct ProposedRole {
     /// None for a new role, saved to the library only on approval.
     pub role: Option<RoleRef>,
     pub name: String,
+    /// What the role does, in one line: a saved role's own, or the Lead's for
+    /// a new role. None in proposals saved before roles had one.
+    #[serde(default)]
+    pub description: Option<String>,
     pub instructions: String,
     pub symbol: RoleSymbol,
     /// The model the card starts from: a saved role's own, or the connected
@@ -82,6 +86,7 @@ struct ProposeRole {
     /// A saved role by id; Leads that saw ids before the roster named roles.
     role_id: Option<i64>,
     name: Option<String>,
+    description: Option<String>,
     instructions: Option<String>,
     symbol: Option<RoleSymbol>,
     model: Option<String>,
@@ -144,7 +149,10 @@ impl Propose {
             };
             let role = if let Some(role) = saved {
                 ensure!(
-                    item.name.is_none() && item.instructions.is_none() && item.symbol.is_none(),
+                    item.name.is_none()
+                        && item.description.is_none()
+                        && item.instructions.is_none()
+                        && item.symbol.is_none(),
                     "Give role for a saved role, or name and instructions for a new one"
                 );
                 let (model, effort) = card_run(
@@ -157,6 +165,7 @@ impl Propose {
                 ProposedRole {
                     role: Some(role.reference),
                     name: role.definition.name.clone(),
+                    description: role.definition.description.clone(),
                     instructions: role.definition.instructions.clone(),
                     symbol: role.definition.symbol,
                     model,
@@ -174,6 +183,13 @@ impl Propose {
                 ProposedRole {
                     role: None,
                     name,
+                    // One line within the library's limit; a blank one is none.
+                    description: given(item.description).map(|text| {
+                        squash(&text)
+                            .chars()
+                            .take(crate::roles::DESCRIPTION_CHARS)
+                            .collect()
+                    }),
                     instructions,
                     // Settled by mark_new_roles once the whole team is known.
                     symbol: RoleSymbol::default(),
@@ -639,6 +655,7 @@ impl Store {
                             effort: Some(item.effort.clone()),
                             speed: Default::default(),
                             name: free_name(library, &new.name),
+                            description: new.description.clone(),
                             instructions: new.instructions.clone(),
                             functions: vec![],
                         },
