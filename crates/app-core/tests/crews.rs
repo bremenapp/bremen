@@ -311,7 +311,7 @@ fn a_renamed_default_role_stays_built_in_and_a_user_role_named_like_one_does_not
     p.store
         .update_role(coding.reference, renamed, &catalog())
         .unwrap();
-    let mut imitation = coding.definition.clone();
+    let mut imitation = coding.definition;
     imitation.name = "Coding".into();
     p.store.create_role(imitation, &catalog()).unwrap();
     p.reopen();
