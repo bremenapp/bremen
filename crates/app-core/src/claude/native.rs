@@ -600,6 +600,7 @@ impl ClaudeAttempt {
                 .map(|tool| {
                     store.record_agent_tool(AgentToolRun {
                         started_ms: None,
+                        ended_ms: None,
                         display: None,
                         id: 0,
                         attempt_id: self.state.attempt_id,

@@ -65,6 +65,7 @@ mod tests {
         let mut p = crate::supervisor::tests::Project::new();
         let first = p.store.record_agent_tool(AgentToolRun {
             started_ms: None,
+            ended_ms: None,
             display: None,
             id: 0,
             attempt_id: p.attempt.id,
@@ -122,6 +123,7 @@ mod terminal_tests {
             ] {
                 let mut run = p.store.record_agent_tool(AgentToolRun {
                     started_ms: None,
+                    ended_ms: None,
                     display: None,
                     id: 0,
                     attempt_id: p.attempt.id,

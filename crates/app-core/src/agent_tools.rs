@@ -49,6 +49,11 @@ pub struct AgentToolRun {
     /// First command/tool observation, preserved across later status updates.
     #[serde(default)]
     pub started_ms: Option<i64>,
+    /// When the provider reported the tool finished; absent while running,
+    /// for tools an attempt end interrupted, and in records saved before it
+    /// was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<crate::timeline::ToolMetadata>,
     pub id: i64,
@@ -218,6 +223,7 @@ impl Store {
             previous.id = id;
             run.id = id;
             run.started_ms = previous.started_ms;
+            run.ended_ms = previous.ended_ms;
             ensure!(
                 std::mem::discriminant(&previous.tool) == std::mem::discriminant(&run.tool),
                 "agent tool kind changed"
@@ -279,6 +285,9 @@ impl Store {
                 "completed agent tool changed"
             );
             if previous.status == AgentToolStatus::Running {
+                if run.status != AgentToolStatus::Running {
+                    run.ended_ms = Some(store::now()?);
+                }
                 settled_command = matches!(run.tool, AgentTool::Command { .. })
                     && run.status != AgentToolStatus::Running
                     && owner.assignment.writes_workspace;
