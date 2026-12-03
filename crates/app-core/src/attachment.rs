@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 // Joins a sent message to the list of files saved with it; the page splits
@@ -55,6 +57,52 @@ fn root(store: &Store) -> Result<PathBuf> {
     );
     Ok(parent)
 }
+/// Clone `input` to the new file `path`, private to this user and dated now
+/// so draft cleanup ages it from the import, not from the source's date.
+fn clone_file(input: &File, path: &Path) -> std::io::Result<File> {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: input is an open descriptor and name is a NUL-terminated path.
+    if unsafe { libc::fclonefileat(input.as_raw_fd(), libc::AT_FDCWD, name.as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let opened = (|| {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.set_modified(std::time::SystemTime::now())?;
+        Ok(file)
+    })();
+    if opened.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    opened
+}
+
+/// Read `input` to its end, writing each block to `output` when given, and
+/// return its SHA-256 and length.
+fn hashed(input: &mut File, mut output: Option<&mut File>) -> Result<(String, u64)> {
+    let mut hash = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+        if let Some(output) = output.as_deref_mut() {
+            output.write_all(&buffer[..count])?;
+        }
+        bytes = bytes
+            .checked_add(count as u64)
+            .context("The attachment is too large")?;
+    }
+    Ok((format!("{:x}", hash.finalize()), bytes))
+}
+
 fn remove(root: &Path, attachment: &Attachment) -> Result<()> {
     ensure!(
         attachment.path.parent() == Some(root)
@@ -108,24 +156,20 @@ impl Store {
             .filter(|s| s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
             .map(|s| format!(".{s}"))
             .unwrap_or_default();
-        let mut temporary = tempfile::Builder::new()
-            .prefix("attachment-")
-            .suffix(&suffix)
-            .tempfile_in(&directory)?;
-        let mut hash = Sha256::new();
-        let mut bytes = 0_u64;
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let count = input.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            hash.update(&buffer[..count]);
-            temporary.write_all(&buffer[..count])?;
-            bytes = bytes
-                .checked_add(count as u64)
-                .context("The attachment is too large")?;
-        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("attachment-").suffix(&suffix);
+        // On APFS a clone shares the source's blocks until either side
+        // changes, so even a large file costs no copy time or space, and later
+        // edits to the source still never reach the saved file. Another volume
+        // or file system copies instead.
+        let ((sha256, bytes), temporary) =
+            match builder.make_in(&directory, |path| clone_file(&input, path)) {
+                Ok(mut file) => (hashed(file.as_file_mut(), None)?, file),
+                Err(_) => {
+                    let mut file = builder.tempfile_in(&directory)?;
+                    (hashed(&mut input, Some(file.as_file_mut()))?, file)
+                }
+            };
         temporary.as_file().sync_all()?;
         let path = temporary.path().to_path_buf();
         let attachment = Attachment {
@@ -143,7 +187,7 @@ impl Store {
                 .into_owned(),
             path,
             bytes,
-            sha256: format!("{:x}", hash.finalize()),
+            sha256,
             created_ms: store::now()?,
         };
         let tx = self
@@ -479,6 +523,30 @@ mod tests {
         assert!(store.purge_expired_tasks()?.is_empty());
         assert!(!file.path.exists());
         assert!(source.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_copy_is_private_and_dated_from_its_import() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let source = root.join("old.txt");
+        fs::write(&source, b"old file")?;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o644))?;
+        File::options()
+            .write(true)
+            .open(&source)?
+            .set_modified(std::time::UNIX_EPOCH)?;
+        let mut store = Store::open(&root.join("tasks.sqlite"))?;
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        let file = store.import_attachment(&source, None, Some("draft"))?;
+        let saved = fs::metadata(&file.path)?;
+        assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+        // Draft cleanup ages files by this date, so it must not be the source's.
+        assert!(saved.modified()? >= before);
+        assert_eq!(fs::read(&file.path)?, b"old file");
+        assert_eq!(file.sha256, format!("{:x}", Sha256::digest(b"old file")));
+        assert_eq!(file.bytes, 8);
         Ok(())
     }
 
