@@ -267,7 +267,9 @@ fn built_in_roles_carry_a_description_and_user_roles_do_not() {
     let mut p = Project::new();
     for role in p.store.roles().unwrap() {
         let value = serde_json::to_value(&role).unwrap();
-        let description = value["definition"]["description"].as_str().unwrap_or_default();
+        let description = value["definition"]["description"]
+            .as_str()
+            .unwrap_or_default();
         assert!(
             !description.is_empty(),
             "{} has no description",
