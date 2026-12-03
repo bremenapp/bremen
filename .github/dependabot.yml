@@ -4,5 +4,9 @@ updates:
     directory: /tools/test-cli
     schedule:
       interval: weekly
+    groups:
+      cli:
+        patterns:
+          - "*"
     commit-message:
       prefix: chore

@@ -9,7 +9,7 @@ set -eu
 # stage; ordinary Cargo tests report these cases as ignored with this command.
 # No account or model calls: both drivers use isolated homes and loopback APIs.
 # The explicit --ignored list excludes subscription and account-metadata tests.
-# Node.js and npm are required. Update tools/test-cli through the Dependabot PRs.
+# Node.js and npm are required. Update tools/test-cli through the weekly Dependabot PR.
 # --prepare only installs and compares the CLI text; --tests only runs the
 # tests. check.sh --all runs --prepare before its other tests and --tests after.
 
