@@ -2215,7 +2215,10 @@ impl AppHost {
                 }
                 self.home(None)
             }
-            Request::Archive {} => Ok(json!({"tasks": self.runtime.archived()?})),
+            Request::Archive {} => Ok(json!({
+                "tasks": self.runtime.archived()?,
+                "archived_ms": self.store.archived_times()?,
+            })),
             Request::TrashTask { task_id } => {
                 self.ensure_creation_released(task_id)?;
                 self.store.ensure_trash_allowed(task_id)?;

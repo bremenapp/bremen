@@ -337,6 +337,58 @@ fn a_renamed_default_role_stays_built_in_and_a_user_role_named_like_one_does_not
 }
 
 #[test]
+fn a_default_role_renamed_before_the_built_in_key_is_found_by_its_first_name() {
+    let mut p = Project::new();
+    let roles = p.store.roles().unwrap();
+    let coding = roles
+        .iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap()
+        .clone();
+    let mut renamed = coding.definition.clone();
+    renamed.name = "Builder".into();
+    p.store
+        .update_role(coding.reference, renamed, &catalog())
+        .unwrap();
+    // A user role first saved as "Coding" later than the default one.
+    let imitation = p
+        .store
+        .create_role(coding.definition, &catalog())
+        .unwrap();
+    // Revisions written before the key existed have no `built_in`.
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    db.execute(
+        "UPDATE role_revisions SET data=json_remove(data,'$.built_in')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    p.reopen();
+    let roles = p.store.roles().unwrap();
+    let by_name = |name: &str| roles.iter().find(|r| r.definition.name == name).unwrap();
+    assert_eq!(by_name("Builder").built_in.as_deref(), Some("Coding"));
+    assert_eq!(by_name("Research").built_in.as_deref(), Some("Research"));
+    let imitation = roles
+        .iter()
+        .find(|r| r.reference.id == imitation.reference.id)
+        .unwrap();
+    assert_eq!(imitation.built_in, None);
+    // The key is written once and survives later opens.
+    p.reopen();
+    assert_eq!(
+        p.store
+            .roles()
+            .unwrap()
+            .iter()
+            .find(|r| r.definition.name == "Builder")
+            .unwrap()
+            .built_in
+            .as_deref(),
+        Some("Coding")
+    );
+}
+
+#[test]
 fn a_role_saved_before_the_built_in_key_is_matched_by_its_name() {
     let mut value = serde_json::to_value(&Project::new().store.roles().unwrap()[0]).unwrap();
     let name = value["definition"]["name"].clone();

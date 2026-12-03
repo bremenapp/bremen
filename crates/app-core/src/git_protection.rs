@@ -7,7 +7,9 @@
 //! by path in the worktree cannot write objects there. That `git` also records
 //! how each push ended, which Bremen saves for the page (`push_result`).
 //! The remote guard reaches a role's Git through `GIT_CONFIG_PARAMETERS`, which
-//! every Git version with `core.hooksPath` (2.9 and later) reads.
+//! every Git version with `core.hooksPath` (2.9 and later) reads. Outside an
+//! app-managed worktree the role runs the first `git` on its PATH, so a role
+//! does not start when that Git is older than 2.9.
 use crate::supervisor::ProcessCommand;
 use crate::Store;
 use anyhow::{ensure, Context, Result};
@@ -308,6 +310,16 @@ fi
     }
 
     pub fn environment(&self, spec: &mut ProcessCommand) -> Result<()> {
+        if !self.managed() {
+            require_hooks_path(
+                &spec
+                    .env
+                    .get(std::ffi::OsStr::new("PATH"))
+                    .cloned()
+                    .or_else(|| std::env::var_os("PATH"))
+                    .unwrap_or_default(),
+            )?;
+        }
         if let Some(shim) = &self.shim {
             let inherited = spec
                 .env
@@ -367,6 +379,46 @@ fi
 }
 
 const SHIM_DIRECTORY: &str = "bin";
+
+/// The oldest Git with `core.hooksPath`, which carries the remote guard.
+const HOOKS_PATH_GIT: (u32, u32) = (2, 9);
+
+/// Refuse a role whose first `git` on `path` would ignore the remote guard.
+/// No `git` on the path means the role cannot push with Git at all.
+fn require_hooks_path(path: &std::ffi::OsStr) -> Result<()> {
+    let Some(git) = std::env::split_paths(path)
+        .map(|directory| directory.join("git"))
+        .find(|candidate| {
+            fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+    else {
+        return Ok(());
+    };
+    let output = Command::new(&git)
+        .arg("--version")
+        .output()
+        .with_context(|| format!("Could not run {}", git.display()))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = git_version(&text)
+        .with_context(|| format!("Could not read the version of {}", git.display()))?;
+    ensure!(
+        version >= HOOKS_PATH_GIT,
+        "{} is Git {}.{}. Bremen needs Git 2.9 or later to stop a role from deleting or overwriting other branches when it pushes. Update Git or put a newer Git first on PATH.",
+        git.display(),
+        version.0,
+        version.1
+    );
+    Ok(())
+}
+
+/// The major and minor version in `git --version` output, such as
+/// "git version 2.39.5 (Apple Git-154)".
+fn git_version(output: &str) -> Option<(u32, u32)> {
+    let version = output.trim().strip_prefix("git version ")?;
+    let mut parts = version.split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
 
 /// Every Git version reads settings from this variable, which `git -c` also
 /// passes to the Git commands it starts. `GIT_CONFIG_COUNT` would be simpler,

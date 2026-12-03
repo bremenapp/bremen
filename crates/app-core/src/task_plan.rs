@@ -69,7 +69,10 @@ impl From<SavedDecision> for TaskPlanDecision {
 
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS task_details(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,title TEXT,archived INTEGER NOT NULL DEFAULT 0,plan TEXT);")?;
-    crate::store::add_column_if_missing(db, "task_details", "chat", "INTEGER NOT NULL DEFAULT 0")
+    crate::store::add_column_if_missing(db, "task_details", "chat", "INTEGER NOT NULL DEFAULT 0")?;
+    // When the task was last archived; null for tasks archived before the
+    // column existed and for tasks not archived.
+    crate::store::add_column_if_missing(db, "task_details", "archived_ms", "INTEGER")
 }
 /// The `chat` column marks a task where one role works alone, with or
 /// without a folder. The name predates Git folders for one role.
@@ -170,8 +173,18 @@ impl Store {
     }
     pub fn set_task_archived(&self, id: i64, archived: bool) -> Result<()> {
         self.task(id)?;
-        self.db.execute("INSERT INTO task_details(task_id,archived) VALUES(?1,?2) ON CONFLICT(task_id) DO UPDATE SET archived=excluded.archived",params![id,archived])?;
+        let at = archived.then(crate::store::now).transpose()?;
+        self.db.execute("INSERT INTO task_details(task_id,archived,archived_ms) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET archived=excluded.archived,archived_ms=excluded.archived_ms",params![id,archived,at])?;
         Ok(())
+    }
+    /// When each archived task was archived, for tasks archived since Bremen
+    /// recorded it.
+    pub fn archived_times(&self) -> Result<std::collections::BTreeMap<i64, i64>> {
+        self.db
+            .prepare("SELECT task_id,archived_ms FROM task_details WHERE archived=1 AND archived_ms IS NOT NULL AND task_id NOT IN (SELECT task_id FROM task_trash)")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .map(|r| Ok(r?))
+            .collect()
     }
     pub fn task_archived(&self, id: i64) -> Result<bool> {
         Ok(self

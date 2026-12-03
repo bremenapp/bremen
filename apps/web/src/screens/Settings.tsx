@@ -385,7 +385,8 @@ function folderName(model: AppModel, row: { project: string; no_folder: boolean 
 }
 
 function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
-  const tasks = useStore(model.store, (s) => s.archive)?.tasks ?? [];
+  const archive = useStore(model.store, (s) => s.archive);
+  const tasks = archive?.tasks ?? [];
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
   const rows = tasks.filter(matches);
   if (tasks.length === 0) return <div class="settings-box"><div class="settings-line archive-empty">Archive is empty</div></div>;
@@ -397,7 +398,7 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
           <span class="archive-mark"><Icon name="archive" size={12} /></span>
           <span class="settings-line-text">
             <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span>
-            <span class="settings-line-note">{archiveNote(task, folderName(model, task))}</span>
+            <span class="settings-line-note">{archiveNote(task, folderName(model, task), archive?.archived_ms[String(task.id)])}</span>
           </span>
           <IconAction icon="refresh" title="Restore" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
           <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />

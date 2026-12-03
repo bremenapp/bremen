@@ -1178,11 +1178,21 @@ fn archive_and_trash_rows_name_the_folder_like_home() -> Result<()> {
     let home = host.home(None)?;
     let row = home["tasks"][0].clone();
     assert_eq!(row["id"], p.task.id);
+    let before = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
     host.dispatch(Request::ArchiveTask {
         task_id: p.task.id,
         archived: true,
     })?;
     let archive = host.dispatch(Request::Archive {})?;
+    // The row's line shows the day the task was archived.
+    let at = archive["archived_ms"][p.task.id.to_string()]
+        .as_i64()
+        .expect("the archive time is recorded");
+    assert!(at >= before, "{at} < {before}");
     let archived = &archive["tasks"][0];
     // The same row Home showed: folder, status, PRs and last activity.
     for key in [
@@ -1196,8 +1206,20 @@ fn archive_and_trash_rows_name_the_folder_like_home() -> Result<()> {
         assert_eq!(archived[key], row[key], "{key}");
     }
     assert!(archived["last_activity_ms"].as_i64().is_some());
+    // Restoring forgets the time; archiving again records a new one.
+    host.dispatch(Request::ArchiveTask {
+        task_id: p.task.id,
+        archived: false,
+    })?;
+    assert_eq!(host.store.archived_times()?.len(), 0);
+    host.dispatch(Request::ArchiveTask {
+        task_id: p.task.id,
+        archived: true,
+    })?;
+    assert!(host.store.archived_times()?[&p.task.id] >= at);
     host.dispatch(Request::TrashTask { task_id: p.task.id })?;
     assert_eq!(host.dispatch(Request::Archive {})?["tasks"], json!([]));
+    assert_eq!(host.dispatch(Request::Archive {})?["archived_ms"], json!({}));
     let trash = host.dispatch(Request::Trash { before: None })?;
     assert_eq!(trash["tasks"][0]["project"], row["project"]);
     assert_eq!(trash["tasks"][0]["no_folder"], false);
