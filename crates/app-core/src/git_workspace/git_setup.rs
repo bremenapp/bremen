@@ -74,6 +74,7 @@ impl Store {
             listed.total <= METADATA_LIMIT as u64,
             "This folder has too many files to set up Git here"
         );
+        refuse_embedded(&listed.bytes)?;
         let mut files = 0;
         let mut bytes = 0;
         for path in listed.bytes.split(|b| *b == 0).filter(|p| !p.is_empty()) {
@@ -133,6 +134,9 @@ fn make_repository(run: &dyn Fn(&[&str]) -> Result<Capture>, git_directory: &Pat
     excluded.push_str(EXCLUDED);
     fs::create_dir_all(git_directory.join("info"))?;
     fs::write(&exclude, excluded)?;
+    // The preview refused this too; a repository made since then is caught
+    // here, before Git adds it as a submodule link or stops on it.
+    refuse_embedded(&run(&["ls-files", "--others", "--exclude-standard", "-z"])?.bytes)?;
     run(&["add", "--all"])?;
     // The user's own identity signs the commit when Git has one.
     let named = run(&["config", "--get", "user.email"]).is_ok()
@@ -145,6 +149,19 @@ fn make_repository(run: &dyn Fn(&[&str]) -> Result<Capture>, git_directory: &Pat
     }
     commit.extend(["commit", "--quiet", "--allow-empty", "-m", "Initial commit"]);
     run(&commit).context("Git couldn't make the first commit")?;
+    Ok(())
+}
+
+/// Refuses a listing of untracked paths that holds another repository: Git
+/// lists one as its folder name with a trailing slash.
+fn refuse_embedded(listed: &[u8]) -> Result<()> {
+    if let Some(inner) = listed.split(|b| *b == 0).find(|path| path.ends_with(b"/")) {
+        let path = String::from_utf8_lossy(inner);
+        anyhow::bail!(
+            "This folder holds another Git repository at {}. Move it out of this folder, or choose that repository's folder instead.",
+            path.trim_end_matches('/')
+        );
+    }
     Ok(())
 }
 
@@ -241,6 +258,46 @@ mod tests {
                 root: folder.canonicalize().expect("a folder")
             }
         );
+    }
+
+    #[test]
+    fn a_folder_holding_another_repository_is_refused_with_its_path() {
+        let root = tempfile::tempdir().expect("a test directory");
+        let store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
+        let folder = root.path().join("plain");
+        let inner = folder.join("vendor/lib");
+        fs::create_dir_all(&inner).expect("a folder");
+        fs::write(folder.join("main.txt"), "hello").expect("a file");
+        fs::write(inner.join("lib.txt"), "lib").expect("a file");
+        let git = |values: &[&str]| {
+            assert!(Command::new("/usr/bin/git")
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.test"
+                ])
+                .args(values)
+                .current_dir(&inner)
+                .status()
+                .expect("git runs")
+                .success());
+        };
+        git(&["init", "--quiet"]);
+        let refused = "holds another Git repository at vendor/lib.";
+        // Without a commit Git stops on it; with one, Git adds a submodule link.
+        for committed in [false, true] {
+            if committed {
+                git(&["add", "."]);
+                git(&["commit", "--quiet", "-m", "lib"]);
+            }
+            let preview = store.git_setup_preview(&folder).unwrap_err();
+            assert!(format!("{preview:#}").contains(refused), "{preview:#}");
+            let setup = store.set_up_git(&folder).unwrap_err();
+            assert!(format!("{setup:#}").contains(refused), "{setup:#}");
+            assert!(!folder.join(".git").exists());
+            assert!(inner.join(".git").exists());
+        }
     }
 
     #[test]
