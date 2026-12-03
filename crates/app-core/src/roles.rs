@@ -380,6 +380,36 @@ pub(crate) fn create_role_in(
     insert(db, definition, None)
 }
 
+/// Give each role saved before revisions carried `built_in` its key, from the
+/// name it was first saved with, so a default role renamed back then is still
+/// that default. The first role saved with a default name takes it; a later
+/// role with the same first name was the user's. Only the current revision
+/// gains the key, because every edit starts from it.
+pub(crate) fn name_built_in(db: &Connection) -> Result<()> {
+    let unnamed: Vec<(i64, i64, String)> = db
+        .prepare("SELECT a.id,a.revision,(SELECT json_extract(f.data,'$.definition.name') FROM role_revisions f WHERE f.role_id=a.id AND f.revision=1) FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE json_type(r.data,'$.built_in') IS NULL ORDER BY a.id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default())))?
+        .collect::<rusqlite::Result<_>>()?;
+    if unnamed.is_empty() {
+        return Ok(());
+    }
+    let mut claimed: std::collections::HashSet<String> = db
+        .prepare("SELECT json_extract(r.data,'$.built_in') FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE json_type(r.data,'$.built_in')='text'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let tx = db.unchecked_transaction()?;
+    for (id, revision, first) in unnamed {
+        let key = (default_description(&first).is_some() && claimed.insert(first.clone()))
+            .then_some(first);
+        tx.execute(
+            "UPDATE role_revisions SET data=json_set(data,'$.built_in',?3) WHERE role_id=?1 AND revision=?2",
+            params![id, revision, key],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Every role not deleted, at its current revision.
 pub(crate) fn library(db: &Connection) -> Result<Vec<RoleRevision>> {
     db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?

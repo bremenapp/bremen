@@ -98,13 +98,15 @@ export function creationNews(before: TaskCreation | null, after: TaskCreation):
   return { text: CREATION_STAGES[stage][0], urgent: false };
 }
 
-// An Archive row's line: "folder · status · date", with Merged when the last
-// PR was merged, else the task's status, and the day it was last active.
-export function archiveNote(task: TaskRow, folder: string): string {
+// An Archive row's line: "folder · status · Archived date", with Merged when
+// the last PR was merged, else the task's status. A task archived before Bremen
+// recorded the time shows the day it was last active instead.
+export function archiveNote(task: TaskRow, folder: string, archivedMs: number | undefined): string {
   const pr = task.pull_requests.at(-1);
   const status = pr?.state === "merged" ? "Merged" : task.status ? statusLabel(task.status) : null;
-  return [folder, status, task.last_activity_ms === null ? null : day(task.last_activity_ms)]
-    .filter((part) => part !== null).join(" · ");
+  const when = archivedMs !== undefined ? `Archived ${day(archivedMs)}`
+    : task.last_activity_ms === null ? null : day(task.last_activity_ms);
+  return [folder, status, when].filter((part) => part !== null).join(" · ");
 }
 
 // A task status in a few words: the sidebar mark's tip and the menu bar's detail.

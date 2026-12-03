@@ -424,6 +424,8 @@ impl TaskRuntime {
 
     /// Archived tasks as Home rows: folder, saved status, PRs and last
     /// activity. Archived tasks have no worker, so the status is the saved one.
+    /// The most recently archived come first; tasks archived before Bremen
+    /// recorded the time follow, newest task first.
     pub fn archived(&self) -> Result<Vec<TaskListItem>> {
         let tx = self.store.db.unchecked_transaction()?;
         let mut scan = tx.prepare(
@@ -445,6 +447,8 @@ impl TaskRuntime {
                 None,
             )?);
         }
+        let times = self.store.archived_times()?;
+        tasks.sort_by_key(|task| std::cmp::Reverse(times.get(&task.id).copied()));
         Ok(tasks)
     }
 }

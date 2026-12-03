@@ -1554,7 +1554,9 @@ export type TaskServersReply = Infer<typeof TaskServersReply>;
 
 // Archived tasks as Home rows, newest first; Archive reads the folder, status,
 // PRs and last activity from them.
-export const ArchiveReply = obj({ tasks: arr(TaskRow) });
+// `archived_ms` maps a task ID to when it was archived; tasks archived before
+// Bremen recorded the time have no entry.
+export const ArchiveReply = obj({ tasks: arr(TaskRow), archived_ms: record(int) });
 export type ArchiveReply = Infer<typeof ArchiveReply>;
 
 // Import files into app storage before sending these paths to the Lead. For a

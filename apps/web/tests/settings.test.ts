@@ -523,17 +523,20 @@ test("a notification switch sends all three kinds and takes the saved choice fro
   assert.deepEqual(model.store.state.home!.notifications, notifications);
 });
 
-test("an Archive row reads folder, Merged or the status, and the day it was last active", async () => {
+test("an Archive row reads folder, Merged or the status, and the day it was archived", async () => {
   const at = Date.UTC(2026, 10, 20, 12);
+  const archived = Date.UTC(2026, 10, 27, 12);
   const merged = task(1, { last_activity_ms: at, status: { kind: "done", reason: "completed", label: null, detail: null, resets_ms: null },
     pull_requests: [{ number: 631, url: "https://example.test/pr/631", state: "merged" }] }) as TaskRow;
-  assert.equal(archiveNote(merged, "graphic-ml"), `graphic-ml · Merged · ${day(at)}`);
+  assert.equal(archiveNote(merged, "graphic-ml", archived), `graphic-ml · Merged · Archived ${day(archived)}`);
   const stopped = task(2, { last_activity_ms: at, status: { kind: "stopped", reason: "error", label: null, detail: null, resets_ms: null } }) as TaskRow;
-  assert.equal(archiveNote(stopped, "No folder"), `No folder · Stopped on an error · ${day(at)}`);
-  assert.equal(archiveNote(task(3, { last_activity_ms: null }) as TaskRow, "demo"), "demo");
+  // Archived before Bremen recorded the time: the day it was last active.
+  assert.equal(archiveNote(stopped, "No folder", undefined), `No folder · Stopped on an error · ${day(at)}`);
+  assert.equal(archiveNote(task(3, { last_activity_ms: null }) as TaskRow, "demo", undefined), "demo");
   const host = quiet(setup());
   const model = await opened(host);
   model.refreshArchive();
-  await host.reply("archive", { tasks: [merged] });
+  await host.reply("archive", { tasks: [merged], archived_ms: { "1": archived } });
   assert.equal(model.store.state.archive?.tasks[0]?.project, "/projects/demo");
+  assert.equal(model.store.state.archive?.archived_ms["1"], archived);
 });

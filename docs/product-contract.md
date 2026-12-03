@@ -73,6 +73,7 @@
 - 역할 하나는 모델을 바꾸거나 Add a team으로 Auto 팀에 넘겨도 대화 ID·메시지·이력을 유지한다. 끝나면 팀 작업과 같은 결과 카드를 두고, Open PR은 push 승인을 받은 뒤 앱이 PR을 연다.
 - 팀은 넘겨받은 작업 폴더에서 이어 가고, 폴더 없이 시작한 작업만 넘길 때 Git 폴더를 고를 수 있다.
 - 앱 관리 워크트리에서 역할이 `git push`를 실행하면 Bremen의 `git`이 결과(성공, 원격이 앞섬, 거절, 원격 없음, 분리된 HEAD, 그 밖의 실패)와 Git 오류 줄을 기록하고, 시험 실행(`--dry-run`)과 도움말은 기록하지 않는다. Lead 턴이 끝날 때 마지막 결과를 작업에 저장하므로 워크트리를 지운 뒤에도 남는다.
+- 현재 폴더 작업의 역할은 PATH 맨 앞의 Git을 쓰므로, 그 Git이 다른 브랜치를 지키는 push 차단을 읽지 못하는 2.9 미만이면 역할을 시작하지 않고 Git을 업데이트하라고 알린다.
 
 **한계**
 
@@ -373,7 +374,7 @@
 - Settings는 왼쪽 목록의 General(모양·메뉴 막대·로그인 시 열기), Subscriptions, Notifications, Archive, Advanced(작업 사본 위치·정리, 진단)다. Subscriptions는 연결한 구독마다 상자 하나에 계정·플랜과 가장 짧은 창의 사용량을 보이고, 계정의 ⋯ 메뉴로 다시 확인하거나 연결을 끊으며, 연결하지 않은 구독은 Add a subscription 아래 한 줄의 Connect로 더한다.
 - Notifications는 macOS가 Bremen의 알림을 허용했는지 한 줄로 보이고, 꺼져 있으면 System Settings의 Bremen 알림을 여는 버튼을, 아직 묻지 않았으면 지금 묻는 버튼을 둔다. Advanced는 작업 사본 폴더와 진단 로그를 Finder에서 연다.
 - Notifications의 Notify me when은 내 차례, 작업 완료, 실패 알림을 종류마다 끄고 켠다. 다시 켜면 그 종류의 기본 전달로 돌아간다.
-- Settings의 Archive는 Archived와 Trash를 세그먼트로 나누고 제목으로 거른다. 보관한 작업 행에는 폴더, 상태(마지막 PR이 병합됐으면 Merged), 마지막 활동 날짜와 복원·휴지통 기호를, Trash 행에는 폴더·옮긴 날·지워질 날, 복원, Delete…를 두고, Trash 머리에 Empty Trash…를 둔다.
+- Settings의 Archive는 Archived와 Trash를 세그먼트로 나누고 제목으로 거른다. 보관한 작업은 최근에 보관한 것부터 두고, 행에는 폴더, 상태(마지막 PR이 병합됐으면 Merged), 보관한 날(보관한 날을 기록하기 전에 보관한 작업은 마지막 활동 날짜)과 복원·휴지통 기호를, Trash 행에는 폴더·옮긴 날·지워질 날, 복원, Delete…를 두고, Trash 머리에 Empty Trash…를 둔다.
 - 끝난 작업은 사이드바에 그대로 둔다. 병합된 결과 카드의 Archive, 행에 올렸을 때의 보관·휴지통 기호, 한 폴더에 끝난 작업이 쌓이면 묶음 아래 한 번 보이는 모두 보관 줄로 정리를 권하고, 그 줄을 닫으면 끝난 작업 수가 두 배가 될 때까지 다시 보이지 않는다.
 - Move to Trash는 확인을 묻지 않고 Undo 줄을 보인다. 영구 삭제와 Empty Trash만 확인한다.
 
