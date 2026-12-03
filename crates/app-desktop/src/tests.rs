@@ -503,13 +503,16 @@ fn a_folder_check_that_hangs_never_holds_home() -> Result<()> {
     let folders = tempfile::tempdir()?;
     let [kept, gone] = ["kept", "gone"].map(|name| folders.path().join(name));
     host.settings.projects = vec![kept, gone.clone()];
-    // Each stat waits until the test drops `release`, as on a dropped volume.
+    // Each stat says it started, then waits until the test drops `release`,
+    // as on a dropped volume.
     let (release, hold) = mpsc::channel::<()>();
+    let (started, stat_started) = mpsc::channel::<()>();
     let hold = Mutex::new(hold);
     let (stats, notices) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (counted, noticed) = (stats.clone(), notices.clone());
     host.folder_probe = crate::folder_probe::FolderProbe::new(
         move |path| {
+            let _ = started.send(());
             let _ = hold.lock().unwrap().recv();
             counted.fetch_add(1, Ordering::SeqCst);
             path.ends_with("gone")
@@ -519,9 +522,14 @@ fn a_folder_check_that_hangs_never_holds_home() -> Result<()> {
         },
     );
     // Home answers while the stat hangs and lists no folder it has not seen.
-    for _ in 0..3 {
+    // The later requests wait until the first pass is inside its stat, so
+    // they arrive during that pass and not before it starts.
+    for request in 0..3 {
         let home = host.dispatch(Request::Home { before: None })?;
         assert_eq!(home["folder_missing"], json!([]));
+        if request == 0 {
+            stat_started.recv()?;
+        }
     }
     drop(release);
     host.folder_probe.wait();
