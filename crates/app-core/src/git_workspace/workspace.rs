@@ -1863,6 +1863,7 @@ impl Store {
                 base.to_owned(),
                 &GitCreationControl::new(|| {}),
                 Some(CONTINUATION_FETCH_LIMIT),
+                false,
             )?;
             let lock = Lock::acquire_waiting(self)?;
             let commit = start.commit;

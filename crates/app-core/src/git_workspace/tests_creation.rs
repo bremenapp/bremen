@@ -184,6 +184,31 @@ fn fetch_succeeds_while_another_task_has_unimported_commits() {
 }
 
 #[test]
+fn a_branch_with_unpushed_commits_starts_from_its_own_commit() {
+    let p = Project::new();
+    let remote = p.root.path().join("remote.git");
+    p.git(&[
+        "clone",
+        "--bare",
+        p.source.to_str().unwrap(),
+        remote.to_str().unwrap(),
+    ]);
+    p.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    p.git(&["fetch", "origin"]);
+    fs::write(p.source.join("tracked.txt"), "unpushed\n").unwrap();
+    p.git(&["commit", "-qam", "unpushed"]);
+    let head = |name: &str| String::from_utf8(p.git(&["rev-parse", name])).unwrap();
+    let main = start(&p, "main");
+    assert_eq!(main.commit, head("main").trim());
+    // A branch made from the remote tracks it, as `git switch -c` sets up.
+    p.git(&["checkout", "-qb", "feature", "--track", "origin/main"]);
+    fs::write(p.source.join("tracked.txt"), "feature\n").unwrap();
+    p.git(&["commit", "-qam", "feature"]);
+    let feature = start(&p, "feature");
+    assert_eq!(feature.commit, head("feature").trim());
+}
+
+#[test]
 fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_same_base() {
     let mut p = Project::new();
     let remote = p.root.path().join("remote.git");
@@ -449,6 +474,7 @@ fn a_fetch_past_its_limit_stops_and_starts_from_the_local_commit() {
             "refs/heads/main".into(),
             &control(),
             Some(Duration::from_millis(500)),
+            true,
         )
         .unwrap();
     assert_eq!(start.source, "local_fallback");

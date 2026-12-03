@@ -271,7 +271,9 @@ pub struct GitStart {
     pub base_reference: String,
     pub commit: String,
     /// refreshed, `local_only`, or `local_fallback`. A failed fetch never silently
-    /// substitutes another branch. The local commit is pinned before fetching.
+    /// substitutes another branch. The local commit is pinned before fetching,
+    /// and a new task keeps it (`local_only`) when the remote lacks some of
+    /// its commits.
     /// A refresh also moves the branch's remote-tracking ref, as `git fetch` does.
     pub source: String,
     pub fetch_error: Option<String>,
@@ -301,20 +303,23 @@ impl Store {
         } else {
             base.to_owned()
         };
-        let mut start = self.refresh_git_start(source, selected, control, None)?;
+        let mut start = self.refresh_git_start(source, selected, control, None, true)?;
         start.uncommitted = summary.uncommitted;
         Ok(Some(start))
     }
 
     /// Resolve a named starting branch and refresh it from its remote, without
     /// reading the rest of the source project. `uncommitted` is left at zero.
-    /// A fetch that outlasts `limit` is stopped and counts as failed.
+    /// A fetch that outlasts `limit` is stopped and counts as failed. With
+    /// `keep_unpushed`, a local branch with commits its remote lacks keeps
+    /// them; otherwise the remote commit wins, as after a merge there.
     pub(super) fn refresh_git_start(
         &self,
         source: &Path,
         mut selected: String,
         control: &GitCreationControl,
         limit: Option<Duration>,
+        keep_unpushed: bool,
     ) -> Result<GitStart> {
         let mut lock = Lock::acquire_waiting(self)?;
         lock.creation = Some(control.clone());
@@ -462,12 +467,21 @@ impl Store {
                     })
                     .and_then(|_| {
                         lock.creation = None;
-                        super::oid(&super::metadata(
+                        let fetched = super::oid(&super::metadata(
                             &lock,
                             source,
                             false,
                             &["rev-parse", "--verify", &tracking],
-                        )?)
+                        )?)?;
+                        let forward = !keep_unpushed
+                            || super::metadata(
+                                &lock,
+                                source,
+                                false,
+                                &["merge-base", "--is-ancestor", &start.commit, &fetched],
+                            )
+                            .is_ok();
+                        Ok(forward.then_some(fetched))
                     })
                 }
                 None => Err(anyhow::anyhow!(
@@ -476,10 +490,11 @@ impl Store {
             };
             control.check()?;
             match fetched {
-                Ok(commit) => {
+                Ok(Some(commit)) => {
                     start.commit = commit;
                     start.source = "refreshed".into();
                 }
+                Ok(None) => {}
                 Err(error) => {
                     start.source = "local_fallback".into();
                     start.fetch_error = Some(format!("{error:#}"));
