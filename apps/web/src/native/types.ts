@@ -61,6 +61,9 @@ export const RoleDefinition = obj({
   model: optional(ModelIdentity),
   effort: optional(Effort),
   name: str,
+  // One line on what the role does, which the user can change; a default role
+  // starts with Bremen's text. Missing or null when the role has none.
+  description: optional(str),
   instructions: str,
   symbol: RoleSymbol,
   functions: arr(RoleFunction),
@@ -68,13 +71,11 @@ export const RoleDefinition = obj({
 export type RoleDefinition = Infer<typeof RoleDefinition>;
 
 // `built_in` is the default name of a role seeded as a default role, kept
-// when the user renames it; null for a role the user made. `description` is
-// that default role's one-line summary.
+// when the user renames it; null for a role the user made.
 export const RoleRevision = obj({
   reference: RoleReference,
   definition: RoleDefinition,
   built_in: optional(str),
-  description: optional(str),
 });
 export type RoleRevision = Infer<typeof RoleRevision>;
 

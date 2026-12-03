@@ -923,6 +923,7 @@ impl Store {
         crate::task_settings::install(&db)?;
         crate::roles::install_recommendations(&db)?;
         crate::roles::name_built_in(&db)?;
+        crate::roles::fill_descriptions(&db)?;
         install_holders(&db)?;
         install_terminal_index(&db)?;
         crate::running_command::install(&db)?;

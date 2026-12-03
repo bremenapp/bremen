@@ -23,6 +23,9 @@ import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/R
 import { RoleTile } from "../ui/RoleTile";
 import { tipped } from "../ui/tips";
 
+// Product decision: a role's description is one line of at most 200
+// characters, as the core keeps it.
+const DESCRIPTION_CHARS = 200;
 // Product decision: typing saves after a short pause.
 const SAVE_DELAY = 700;
 // Product decision: a role's calendar shows 46 weeks, which fills the 688pt
@@ -52,13 +55,14 @@ export function TeamsScreen({ model }: { model: AppModel }) {
   const newTeam = () => askName("New team", "Create", (name) => {
     if (lead) model.createCrew(name, [{ role: lead, required: true }], (created) => open({ kind: "team", id: created.reference.id }));
   });
-  const newRole = () => {
+  // A new role starts with Lead's model; from Add role it joins that team.
+  const newRole = (into: readonly ExecutionSnapshot[] = []) => {
     const leadDefinition = roles.find((r) => r.reference.id === lead?.id)?.definition;
     const draft: RoleDefinition = {
       name: "New role", instructions: "", speed: "standard", symbol: "sparkles", functions: [],
       model: leadDefinition?.model, effort: leadDefinition?.effort,
     };
-    model.createRole(draft, [], undefined, (created) => open({ kind: "role", id: created.reference.id }));
+    model.createRole(draft, into, undefined, (created) => open({ kind: "role", id: created.reference.id }));
   };
   const deleteTeam = (item: ExecutionSnapshot) => {
     confirm(`Delete ${item.config.name}?`, "Tasks that used it keep their roles.", "Delete", () => {
@@ -87,7 +91,7 @@ export function TeamsScreen({ model }: { model: AppModel }) {
             </Button>
           );
         })}
-        <ListHead title="Roles" add={newRole} addLabel="New role" />
+        <ListHead title="Roles" add={() => newRole()} addLabel="New role" />
         {roles.map((item) => {
           const on = role?.reference.id === item.reference.id;
           return (
@@ -102,7 +106,8 @@ export function TeamsScreen({ model }: { model: AppModel }) {
       <div class="page-scroll">
         <div class="teams-error"><ErrorLine model={model} /></div>
         {role ? <RoleDetail key={role.reference.id} model={model} role={role} open={open} />
-          : team ? <TeamDetail key={team.reference.id} model={model} team={team} remove={deleteTeam} sheet={sheet} setSheet={setSheet} />
+          : team ? <TeamDetail key={team.reference.id} model={model} team={team} remove={deleteTeam} sheet={sheet} setSheet={setSheet}
+            newRole={() => newRole([team])} />
           : <AutoDetail model={model} open={open} />}
       </div>
       {team && sheet !== null ? (
@@ -142,10 +147,7 @@ function AutoDetail({ model, open }: { model: AppModel; open: (next: Selection) 
           <div class="team-table-row">
             <Button tactile="plain" class="team-cell-role team-role-open" onClick={() => open({ kind: "role", id: lead.reference.id })}>
               <RoleTile symbol={lead.definition.symbol} size={16} bare />
-              <span class="team-role-text">
-                <span class="team-role-line"><span class="team-role-name">{lead.definition.name}</span></span>
-                {lead.description ? <span class="team-role-does">{lead.description}</span> : null}
-              </span>
+              <span class="team-role-name" {...described(lead)}>{lead.definition.name}</span>
             </Button>
             <LeadRun model={model} lead={lead} capabilities={capabilities} />
           </div>
@@ -170,9 +172,9 @@ function LeadRun({ model, lead, capabilities }: { model: AppModel; lead: RoleRev
 
 // A team's roster as a table: each role with its model and effort in this
 // team and its calls here. The role's name opens its sheet.
-function TeamDetail({ model, team, remove, sheet, setSheet }: {
+function TeamDetail({ model, team, remove, sheet, setSheet, newRole }: {
   model: AppModel; team: ExecutionSnapshot; remove: (team: ExecutionSnapshot) => void;
-  sheet: number | null; setSheet: (role: number | null) => void;
+  sheet: number | null; setSheet: (role: number | null) => void; newRole: () => void;
 }) {
   const s = useStoreKeys(model.store, ["crews", "home", "records", "busy"]);
   const record = s.records?.teams.find((t) => t.team_id === team.reference.id);
@@ -212,14 +214,17 @@ function TeamDetail({ model, team, remove, sheet, setSheet }: {
             capabilities={capabilities} on={sheet === role.reference.id} open={() => setSheet(role.reference.id)}
             calls={s.records ? record?.members.find((m) => m.role_id === role.reference.id)?.starts.length ?? 0 : null} />
         ))}
-        {others.length > 0 && !s.busy ? (
+        {!s.busy ? (
           <div class="team-table-row team-add">
-            <Chooser width={240} tactile="ghost" sections={() => [{
+            <Chooser width={300} tactile="ghost" sections={() => [{
               choices: others.map((role) => ({
-                id: String(role.reference.id), title: role.definition.name,
+                id: String(role.reference.id), title: role.definition.name, description: role.definition.description ?? undefined,
+                leading: <RoleTile symbol={role.definition.symbol} size={14} bare />,
                 pick: () => model.setCrewMembers(team, [...bindingsOf(team), { role: role.reference, required: false }]),
               })),
-            }]}>
+            }, {
+              choices: [{ id: "new", title: "New role", leading: <Icon name="plus" size={11} />, pick: newRole }],
+            }].filter((section) => section.choices.length > 0)}>
               <span class="team-add-label"><Icon name="plus" size={11} />Add role</span>
             </Chooser>
           </div>
@@ -241,15 +246,10 @@ function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
       <div class={`team-table-row${on ? " on" : ""}`}>
         <Button tactile="plain" class="team-cell-role team-role-open" aria-expanded={on} onClick={open}>
           <RoleTile symbol={role.definition.symbol} size={16} bare />
-          <span class="team-role-text">
-            <span class="team-role-line">
-              <span class="team-role-name">{role.definition.name}</span>
-              {custom?.instructions != null ? (
-                <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
-              ) : null}
-            </span>
-            {role.description ? <span class="team-role-does">{role.description}</span> : null}
-          </span>
+          <span class="team-role-name" {...described(role)}>{role.definition.name}</span>
+          {custom?.instructions != null ? (
+            <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
+          ) : null}
         </Button>
         <RunCells capabilities={capabilities} model={run.model} effort={run.effort} plain
           choose={(change) => {
@@ -267,6 +267,12 @@ function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
       {error ? <SaveError error={error} close={() => setError(null)} /> : null}
     </>
   );
+}
+
+// What a role does, as the tip on its name in a table. A role without a
+// description has no tip; a cut-off name then shows itself whole.
+function described(role: RoleRevision) {
+  return role.definition.description ? tipped(role.definition.description) : {};
 }
 
 // The model chooser and effort segments of one table row.
@@ -420,7 +426,10 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
           </Button>
         ) : null}
       </div>
-      {role.description ? <p class="role-does">{role.description}</p> : null}
+      <input class="role-does" placeholder="What this role does, in one line" aria-label="What this role does"
+        maxLength={DESCRIPTION_CHARS} value={draft.description ?? ""}
+        onInput={(event) => edit({ description: event.currentTarget.value })}
+        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
       <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes, unless a team replaces them</span></div>
       <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
         onInput={(event) => edit({ instructions: event.currentTarget.value })} />

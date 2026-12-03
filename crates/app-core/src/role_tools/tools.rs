@@ -99,11 +99,12 @@ pub(crate) fn specs() -> Vec<Value> {
     // Product decision: every Lead can propose roles; the user approves,
     // edits or rejects them. It is one tool before and after Auto's approval,
     // so a session that started before it keeps working.
-    specs.push(json!({"name":PROPOSE,"description":"Propose roles, then end your turn; the user approves, edits or rejects them with a reason. Before the team is approved, propose the whole team; after, only roles the work needs that the team lacks. Name a saved role in role; it runs on its saved model and effort unless you give another connected model or effort, for this task only. Only if none fits, give a new role's name and instructions, and optionally a connected model and an effort that model offers. The user may change any model or effort on the proposal card. Give each a one-line reason in the user's language.",
+    specs.push(json!({"name":PROPOSE,"description":"Propose roles, then end your turn; the user approves, edits or rejects them with a reason. Before the team is approved, propose the whole team; after, only roles the work needs that the team lacks. Name a saved role in role; it runs on its saved model and effort unless you give another connected model or effort, for this task only. Only if none fits, give a new role's name, instructions and a one-line description of what it does, and optionally a connected model and an effort that model offers. The user may change any model or effort on the proposal card. Give each a one-line reason in the user's language.",
         "inputSchema":{"type":"object","properties":{
             "roles":{"type":"array","minItems":1,"maxItems":crate::orchestration::MOST_PROPOSED_ROLES,"items":{"type":"object","properties":{
                 "role":{"type":"string","description":"A saved role's name from the role library"},
                 "name":{"type":"string"},
+                "description":{"type":"string","description":"A new role's one-line summary of what it does, in the user's language"},
                 "instructions":{"type":"string"},
                 "symbol":{"type":"string"},
                 "model":{"type":"string"},

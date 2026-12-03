@@ -32,6 +32,8 @@ export interface Choice {
   readonly leading?: ComponentChildren;
   // Quiet text right after the title, cut off with an ellipsis when long.
   readonly note?: string;
+  // A quiet line under the title that wraps, such as what a role does.
+  readonly description?: string;
   // Content at the end of the row, before the check.
   readonly trailing?: ComponentChildren;
   // Auto's brass plate: a taller row with the note under the title.
@@ -284,7 +286,7 @@ function ChoiceList({ open }: { open: Open }) {
           <div key={section.title ?? index}>
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
             {section.choices.map((choice) => {
-              const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}`;
+              const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}${choice.description ? " described" : ""}`;
               const check = <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} /></span>;
               const body = choice.plate ? (
                 <>
@@ -299,7 +301,12 @@ function ChoiceList({ open }: { open: Open }) {
                 <>
                   {choice.leading ?? null}
                   {choice.provider ? <ProviderMark provider={choice.provider} size={6} /> : null}
-                  <span class={`chooser-title${choice.mono ? " mono" : ""}${choice.recommended ? " recommended" : ""}`}>{choice.title}</span>
+                  {choice.description ? (
+                    <span class="chooser-stack">
+                      <span class="chooser-title">{choice.title}</span>
+                      <span class="chooser-description">{choice.description}</span>
+                    </span>
+                  ) : <span class={`chooser-title${choice.mono ? " mono" : ""}${choice.recommended ? " recommended" : ""}`}>{choice.title}</span>}
                   {choice.note ? <span class="chooser-note">{choice.note}</span> : null}
                   {choice.tag ? <span class="chooser-tag">{choice.tag}</span> : null}
                   <span class="spacer" />

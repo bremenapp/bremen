@@ -270,6 +270,7 @@ fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Resul
     edited.name = "My coder".into();
     edited.instructions = "Custom directions".into();
     edited.symbol = RoleSymbol::Bug;
+    edited.description = Some("My own summary".into());
     let edited: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
         expected: role.reference,
         definition: edited,
@@ -278,13 +279,18 @@ fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Resul
     // default and shows its description.
     assert_eq!(edited.built_in.as_deref(), Some("Coding"));
     assert_eq!(
-        serde_json::to_value(&edited)?["description"],
-        "Writes code and runs tests"
+        serde_json::to_value(&edited)?["definition"]["description"],
+        "My own summary"
     );
     let restored: RoleRevision = serde_json::from_value(host.dispatch(Request::ResetRole {
         expected: edited.reference,
     })?)?;
     assert_eq!(restored.definition.name, "Coding");
+    // Reset brings the default description back too.
+    assert_eq!(
+        restored.definition.description.as_deref(),
+        Some("Writes code and runs tests")
+    );
     assert_eq!(
         restored.definition.instructions,
         RoleDefinition::defaults()?

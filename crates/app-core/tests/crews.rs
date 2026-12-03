@@ -233,6 +233,7 @@ fn a_new_role_can_start_without_a_model_and_get_one_later() {
     // subscription is connected.
     let mut p = Project::new();
     let unset = RoleDefinition {
+        description: None,
         requires_computer_use: false,
         fresh_session: false,
         speed: Default::default(),
@@ -266,7 +267,9 @@ fn built_in_roles_carry_a_description_and_user_roles_do_not() {
     let mut p = Project::new();
     for role in p.store.roles().unwrap() {
         let value = serde_json::to_value(&role).unwrap();
-        let description = value["description"].as_str().unwrap_or_default();
+        let description = value["definition"]["description"]
+            .as_str()
+            .unwrap_or_default();
         assert!(
             !description.is_empty(),
             "{} has no description",
@@ -277,6 +280,7 @@ fn built_in_roles_carry_a_description_and_user_roles_do_not() {
         .store
         .create_role(
             RoleDefinition {
+                description: None,
                 requires_computer_use: false,
                 fresh_session: false,
                 speed: Default::default(),
@@ -291,7 +295,7 @@ fn built_in_roles_carry_a_description_and_user_roles_do_not() {
         )
         .unwrap();
     assert_eq!(
-        serde_json::to_value(&own).unwrap()["description"],
+        serde_json::to_value(&own).unwrap()["definition"]["description"],
         serde_json::Value::Null
     );
 }
@@ -313,6 +317,7 @@ fn a_renamed_default_role_stays_built_in_and_a_user_role_named_like_one_does_not
         .unwrap();
     let mut imitation = coding.definition;
     imitation.name = "Coding".into();
+    imitation.description = None;
     p.store.create_role(imitation, &catalog()).unwrap();
     p.reopen();
     let roles = p.store.roles().unwrap();
@@ -322,7 +327,7 @@ fn a_renamed_default_role_stays_built_in_and_a_user_role_named_like_one_does_not
         .unwrap();
     assert_eq!(builder.built_in.as_deref(), Some("Coding"));
     assert_eq!(
-        serde_json::to_value(builder).unwrap()["description"],
+        serde_json::to_value(builder).unwrap()["definition"]["description"],
         "Writes code and runs tests"
     );
     let imitation = roles
@@ -331,7 +336,7 @@ fn a_renamed_default_role_stays_built_in_and_a_user_role_named_like_one_does_not
         .unwrap();
     assert_eq!(imitation.built_in, None);
     assert_eq!(
-        serde_json::to_value(imitation).unwrap()["description"],
+        serde_json::to_value(imitation).unwrap()["definition"]["description"],
         serde_json::Value::Null
     );
 }
@@ -355,7 +360,7 @@ fn a_default_role_renamed_before_the_built_in_key_is_found_by_its_first_name() {
     // Revisions written before the key existed have no `built_in`.
     let db = rusqlite::Connection::open(&p.db).unwrap();
     db.execute(
-        "UPDATE role_revisions SET data=json_remove(data,'$.built_in')",
+        "UPDATE role_revisions SET data=json_remove(data,'$.built_in','$.definition.description')",
         [],
     )
     .unwrap();
@@ -364,12 +369,18 @@ fn a_default_role_renamed_before_the_built_in_key_is_found_by_its_first_name() {
     let roles = p.store.roles().unwrap();
     let by_name = |name: &str| roles.iter().find(|r| r.definition.name == name).unwrap();
     assert_eq!(by_name("Builder").built_in.as_deref(), Some("Coding"));
+    // A default renamed back then takes its default description.
+    assert_eq!(
+        by_name("Builder").definition.description.as_deref(),
+        Some("Writes code and runs tests")
+    );
     assert_eq!(by_name("Research").built_in.as_deref(), Some("Research"));
     let imitation = roles
         .iter()
         .find(|r| r.reference.id == imitation.reference.id)
         .unwrap();
     assert_eq!(imitation.built_in, None);
+    assert_eq!(imitation.definition.description, None);
     // The key is written once and survives later opens.
     p.reopen();
     assert_eq!(
@@ -382,6 +393,68 @@ fn a_default_role_renamed_before_the_built_in_key_is_found_by_its_first_name() {
             .built_in
             .as_deref(),
         Some("Coding")
+    );
+}
+
+#[test]
+fn any_role_keeps_the_one_line_description_its_user_writes() {
+    let mut p = Project::new();
+    let coding = p
+        .store
+        .roles()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap();
+    let mut own = coding.definition.clone();
+    own.name = "API work".into();
+    own.description = Some("  Keeps the public API compatible  ".into());
+    let own = p.store.create_role(own, &catalog()).unwrap();
+    assert_eq!(
+        own.definition.description.as_deref(),
+        Some("Keeps the public API compatible")
+    );
+    let mut edited = coding.definition.clone();
+    edited.description = Some("Builds features end to end".into());
+    let edited = p
+        .store
+        .update_role(coding.reference, edited, &catalog())
+        .unwrap();
+    assert_eq!(
+        edited.definition.description.as_deref(),
+        Some("Builds features end to end")
+    );
+    // A blank description is none; more than one line is refused.
+    let mut blank = edited.definition.clone();
+    blank.description = Some("   ".into());
+    let blank = p
+        .store
+        .update_role(edited.reference, blank, &catalog())
+        .unwrap();
+    assert_eq!(blank.definition.description, None);
+    let mut lines = blank.definition.clone();
+    lines.description = Some("One\nTwo".into());
+    assert!(p
+        .store
+        .update_role(blank.reference, lines, &catalog())
+        .is_err());
+    let mut long = blank.definition.clone();
+    long.description = Some("x".repeat(201));
+    assert!(p
+        .store
+        .update_role(blank.reference, long, &catalog())
+        .is_err());
+    p.reopen();
+    let own = p
+        .store
+        .roles()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.definition.name == "API work")
+        .unwrap();
+    assert_eq!(
+        own.definition.description.as_deref(),
+        Some("Keeps the public API compatible")
     );
 }
 
@@ -768,6 +841,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         .store
         .create_role(
             RoleDefinition {
+                description: None,
                 requires_computer_use: false,
                 fresh_session: false,
 
@@ -1142,6 +1216,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
         .store
         .create_role(
             RoleDefinition {
+                description: None,
                 requires_computer_use: false,
                 fresh_session: false,
 
@@ -1217,6 +1292,7 @@ fn user_role(store: &mut Store, name: &str, selected: &str) -> RoleRevision {
     store
         .create_role(
             RoleDefinition {
+                description: None,
                 requires_computer_use: false,
                 fresh_session: false,
 
@@ -1930,6 +2006,7 @@ fn saved_computer_use_role(store: &mut Store) -> RoleRevision {
     store
         .create_role(
             RoleDefinition {
+                description: None,
                 requires_computer_use: true,
                 fresh_session: false,
 
@@ -2178,6 +2255,17 @@ fn previous_release_teams_and_product_and_deploy_stay_as_the_users() {
         product.definition.instructions,
         "Write the acceptance criteria the way our team does."
     );
+    // Opening the old store gives each default role today's description and
+    // leaves the user's roles, Product and Deploy among them, without one.
+    for role in &roles {
+        assert_eq!(
+            role.definition.description.as_deref(),
+            app_core::default_description(&role.definition.name),
+            "{}",
+            role.definition.name
+        );
+    }
+    assert!(product.definition.description.is_none());
     // Product and Deploy are no longer default roles, so they have no
     // recommendation and no default to reset to.
     let defaults = RoleDefinition::defaults().unwrap();

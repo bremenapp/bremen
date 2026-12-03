@@ -94,6 +94,11 @@ pub struct RoleDefinition {
     #[serde(default)]
     pub speed: Speed,
     pub name: String,
+    /// One line on what the role does, for Teams. Default roles start from
+    /// `default_description` and the user can change it; None when the role
+    /// has none.
+    #[serde(default)]
+    pub description: Option<String>,
     pub instructions: String,
     pub functions: Vec<RoleFunction>,
 }
@@ -105,9 +110,36 @@ impl RoleDefinition {
         config
             .roles
             .iter()
-            .map(|role| definition(&config, role))
+            .map(|role| {
+                let mut value = definition(&config, role)?;
+                value.description = default_description(&value.name).map(Into::into);
+                Ok(value)
+            })
             .collect()
     }
+}
+
+/// Product decision: a description is one line of at most 200 characters.
+pub(crate) const DESCRIPTION_CHARS: usize = 200;
+
+/// Trim a role's description; a blank one is none.
+fn tidy_description(definition: &mut RoleDefinition) -> Result<()> {
+    definition.description = definition
+        .description
+        .take()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    if let Some(text) = &definition.description {
+        ensure!(
+            !text.contains(['\n', '\r']),
+            "Keep the description to one line"
+        );
+        ensure!(
+            text.chars().count() <= DESCRIPTION_CHARS,
+            "Keep the description within {DESCRIPTION_CHARS} characters"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -122,6 +154,8 @@ struct SavedRoleDefinition {
     speed: Speed,
     symbol: Option<RoleSymbol>,
     name: String,
+    #[serde(default)]
+    description: Option<String>,
     instructions: String,
     functions: Vec<RoleFunction>,
 }
@@ -138,6 +172,7 @@ impl From<SavedRoleDefinition> for RoleDefinition {
             effort: saved.effort,
             speed: saved.speed,
             name: saved.name,
+            description: saved.description,
             instructions: saved.instructions,
             functions: saved.functions,
         }
@@ -195,9 +230,8 @@ pub(crate) fn role_tool_unavailability(requires_computer_use: bool) -> Option<&'
     requires_computer_use.then_some("Computer Use is unavailable. Current Codex and Claude connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
 }
 
-/// Product decision: built-in roles carry a one-line summary for the Teams
-/// table and the role page, looked up by the role's default name, so a renamed
-/// default keeps it and a user role has none.
+/// Product decision: the one-line summary each default role starts with, by
+/// its default name. Reset to default brings it back.
 #[must_use]
 pub fn default_description(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -215,17 +249,13 @@ pub fn default_description(name: &str) -> Option<&'static str> {
 impl Serialize for RoleRevision {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut value = serializer.serialize_struct("RoleRevision", 5)?;
+        let mut value = serializer.serialize_struct("RoleRevision", 4)?;
         value.serialize_field("reference", &self.reference)?;
         value.serialize_field("definition", &self.definition)?;
         value.serialize_field("built_in", &self.built_in)?;
         value.serialize_field(
             "tool_unavailability",
             &role_tool_unavailability(self.definition.requires_computer_use),
-        )?;
-        value.serialize_field(
-            "description",
-            &self.built_in.as_deref().and_then(default_description),
         )?;
         value.end()
     }
@@ -291,6 +321,8 @@ fn definition(config: &CrewConfig, role: &CrewRole) -> Result<RoleDefinition> {
             Preference::Auto => None,
         },
         name: role.name.clone(),
+        // A team keeps no description; the library role holds it.
+        description: None,
         instructions: role.instructions.clone(),
         functions: role
             .functions
@@ -356,9 +388,10 @@ fn insert(
 /// subscription is connected; a chosen model must run with its effort.
 pub(crate) fn create_role_in(
     db: &Connection,
-    definition: RoleDefinition,
+    mut definition: RoleDefinition,
     catalog: &[ModelCapabilities],
 ) -> Result<RoleRevision> {
+    tidy_description(&mut definition)?;
     ensure!(
         definition.name != "Lead",
         "Lead is a built-in role. Edit the existing Lead role."
@@ -404,6 +437,30 @@ pub(crate) fn name_built_in(db: &Connection) -> Result<()> {
         tx.execute(
             "UPDATE role_revisions SET data=json_set(data,'$.built_in',?3) WHERE role_id=?1 AND revision=?2",
             params![id, revision, key],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Give each role saved before definitions carried a description its first
+/// one: a default role takes its default text, a user role none. Runs after
+/// `name_built_in`, so a default renamed earlier is found too. Only the
+/// current revision gains it, because every edit starts from it.
+pub(crate) fn fill_descriptions(db: &Connection) -> Result<()> {
+    let missing: Vec<(i64, i64, Option<String>)> = db
+        .prepare("SELECT a.id,a.revision,json_extract(r.data,'$.built_in') FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE json_type(r.data,'$.definition.description') IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    for (id, revision, built_in) in missing {
+        let text = built_in.as_deref().and_then(default_description);
+        tx.execute(
+            "UPDATE role_revisions SET data=json_set(data,'$.definition.description',?3) WHERE role_id=?1 AND revision=?2",
+            params![id, revision, text],
         )?;
     }
     tx.commit()?;
@@ -495,6 +552,7 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
             value.model = saved.definition.model.clone();
             value.effort = saved.definition.effort.clone();
             value.speed = saved.definition.speed;
+            value.description = saved.definition.description.clone();
             if role.custom.instructions.is_some() {
                 value.instructions = saved.definition.instructions.clone();
             }
@@ -898,6 +956,7 @@ fn update_role_in(
     mut definition: RoleDefinition,
     catalog: &[ModelCapabilities],
 ) -> Result<RoleRevision> {
+    tidy_description(&mut definition)?;
     validate_definition(&definition)?;
     let mut role = current(db, expected.id)?;
     ensure!(

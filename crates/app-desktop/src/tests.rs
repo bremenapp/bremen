@@ -1886,6 +1886,7 @@ fn host_lead_binding(role: RoleRef) -> RoleBinding {
 
 fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
+        description: None,
         requires_computer_use: false,
         fresh_session: false,
 
@@ -2450,6 +2451,7 @@ fn platform_advertised_effort_can_be_saved_without_a_delegation_ban() -> Result<
     assert!(home["catalog"][0].get("unavailable_efforts").is_none());
     let created: RoleRevision = serde_json::from_value(host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
+            description: None,
             name: "Platform effort".into(),
             model: Some(model),
             effort: Some("ultra".into()),
@@ -2471,6 +2473,7 @@ fn platform_advertised_effort_can_be_saved_without_a_delegation_ban() -> Result<
 fn saved_computer_use_role(host: &mut AppHost) -> Result<RoleRevision> {
     host.store.create_role(
         RoleDefinition {
+            description: None,
             requires_computer_use: true,
             fresh_session: false,
 
