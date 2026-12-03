@@ -1,11 +1,11 @@
 {
   "capture": "output.json; captured by capture.py from the native binaries locked in tools/test-cli, with network denied and disposable configuration directories",
   "codex": {
-    "captured_version": "0.169.0",
+    "captured_version": "0.173.0",
     "tested_versions": [
-      "0.169.0"
+      "0.173.0"
     ],
-    "binary_sha256": "739cda86e15d30a6e2b40cf8dcbbfb988aaf48b305b27065573bb8e9fd41d002",
+    "binary_sha256": "c1b28ffe0db1902e6b4e0c8c7df8c028cd0f4509e248ed13e0008bd3923df6f2",
     "commands": [
       "--version",
       "--help",
@@ -14,18 +14,18 @@
     "sources": [
       "https://developers.openai.com/codex/cli/reference",
       "https://developers.openai.com/codex/app-server",
-      "https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/app-server-protocol/schema/json/JSONRPCErrorError.json",
-      "https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/app-server/src/error_code.rs",
-      "https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/app-server/src/request_processors/thread_processor.rs",
-      "https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/app-server/src/request_processors/turn_processor.rs"
+      "https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server-protocol/schema/json/JSONRPCErrorError.json",
+      "https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server/src/error_code.rs",
+      "https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server/src/request_processors/thread_processor.rs",
+      "https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server/src/request_processors/turn_processor.rs"
     ]
   },
   "claude": {
-    "captured_version": "2.1.325",
+    "captured_version": "2.1.335",
     "tested_versions": [
-      "2.1.325"
+      "2.1.335"
     ],
-    "binary_sha256": "84590fefe6338be9087f5814b61f9a54c5f21524163a4c127cb5a808e31009f2",
+    "binary_sha256": "b76fab0438c7eecafb5461d11bec1fa038268f393795bed932f3b124bb12d27c",
     "commands": [
       "--version",
       "auth login --help"
