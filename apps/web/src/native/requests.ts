@@ -9,7 +9,7 @@ import {
   StartEmptyReply, StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
-  type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleOverride, type RoleReference, type ServerReference,
+  type ModelIdentity, type NotificationPreferences, type ProcessOwner, type RoleDefinition, type RoleOverride, type RoleReference, type ServerReference,
   type TimelineReference, type Who,
 } from "./types";
 
@@ -117,6 +117,7 @@ export const requests = {
   // Saves extension inheritance for newly created tasks and returns fresh Home.
   // Existing task snapshots and running executions keep their original value.
   setTaskExtensions: (enabled: boolean) => request("set_task_extensions", HomeReply, { enabled }),
+  setNotifications: (notifications: NotificationPreferences) => request("set_notifications", HomeReply, { notifications }),
   // Points a saved project at the folder it moved to, which must exist. Its
   // place in projects, its preferences (unless `to` has its own) and the New
   // task default follow. Tasks keep the old folder and its preferences.

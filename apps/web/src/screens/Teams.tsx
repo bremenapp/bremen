@@ -133,12 +133,16 @@ function AutoDetail({ model, open }: { model: AppModel; open: (next: Selection) 
       <p class="team-lead">Lead proposes a team for each task. You approve it, change it or turn it down.</p>
       {lead ? (
         <div class="team-table">
-          <div class="team-table-head"><span class="team-cell-role">Role</span><span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span></div>
+          <div class="team-table-head">
+            <span class="team-cell-role">Role</span><span class="team-cell-does">Does</span>
+            <span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span>
+          </div>
           <div class="team-table-row">
             <Button tactile="plain" class="team-cell-role team-role-open" onClick={() => open({ kind: "role", id: lead.reference.id })}>
               <RoleTile symbol={lead.definition.symbol} size={16} bare />
               <span class="team-role-name">{lead.definition.name}</span>
             </Button>
+            <span class="team-cell-does">{lead.description ?? ""}</span>
             <LeadRun model={model} lead={lead} capabilities={capabilities} />
           </div>
         </div>
@@ -195,8 +199,9 @@ function TeamDetail({ model, team, remove, sheet, setSheet }: {
       </p>
       <div class="team-table">
         <div class="team-table-head">
-          <span class="team-cell-role">Role</span><span class="team-cell-model">Model</span>
-          <span class="team-cell-effort">Effort</span><span class="team-cell-calls">Calls</span>
+          <span class="team-cell-role">Role</span><span class="team-cell-does">Does</span>
+          <span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span>
+          <span class="team-cell-calls">Calls</span>
         </div>
         {members.map(({ member, role }) => (
           <TeamRow key={role.reference.id} model={model} team={team} custom={member.custom ?? null} role={role}
@@ -237,6 +242,7 @@ function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
             <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
           ) : null}
         </Button>
+        <span class="team-cell-does">{role.description ?? ""}</span>
         <RunCells capabilities={capabilities} model={run.model} effort={run.effort} plain
           choose={(change) => {
             const nextModel = change.model ?? run.model;
@@ -405,6 +411,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
           </Button>
         ) : null}
       </div>
+      {role.description ? <p class="role-does">{role.description}</p> : null}
       <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes, unless a team replaces them</span></div>
       <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
         onInput={(event) => edit({ instructions: event.currentTarget.value })} />

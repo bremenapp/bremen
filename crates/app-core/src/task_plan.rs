@@ -184,9 +184,4 @@ impl Store {
             .optional()?
             .unwrap_or(false))
     }
-    pub fn archived_tasks(&self) -> Result<Vec<serde_json::Value>> {
-        let mut q=self.db.prepare("SELECT t.id,t.request,coalesce(d.title,f.title) FROM tasks t JOIN task_details d ON d.task_id=t.id LEFT JOIN orchestration_facts f ON f.task_id=t.id WHERE d.archived=1 AND NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
-        let rows=q.query_map([],|r| Ok(serde_json::json!({"id":r.get::<_,i64>(0)?,"request":r.get::<_,String>(1)?,"title":r.get::<_,Option<String>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
 }

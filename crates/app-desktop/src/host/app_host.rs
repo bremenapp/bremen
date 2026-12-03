@@ -40,6 +40,10 @@ pub(crate) enum Request {
     SetTaskExtensions {
         enabled: bool,
     },
+    /// Saves which kinds of task alert Bremen posts; answers with Home.
+    SetNotifications {
+        notifications: NotificationPreferences,
+    },
     /// Points a saved project at the folder it moved to; answers with Home.
     RelocateProject {
         project: PathBuf,
@@ -1881,6 +1885,13 @@ impl AppHost {
                 self.replace_settings(next)?;
                 self.home(None)
             }
+            Request::SetNotifications { notifications } => {
+                let mut next = self.settings.clone();
+                next.notifications = notifications;
+                self.save_settings(&next)?;
+                self.replace_settings(next)?;
+                self.home(None)
+            }
             Request::RelocateProject { project, to } => {
                 self.relocate_project(&project, &to)?;
                 self.home(None)
@@ -2204,7 +2215,7 @@ impl AppHost {
                 }
                 self.home(None)
             }
-            Request::Archive {} => Ok(json!({"tasks":self.store.archived_tasks()?})),
+            Request::Archive {} => Ok(json!({"tasks": self.runtime.archived()?})),
             Request::TrashTask { task_id } => {
                 self.ensure_creation_released(task_id)?;
                 self.store.ensure_trash_allowed(task_id)?;

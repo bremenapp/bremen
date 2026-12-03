@@ -164,16 +164,34 @@ pub(crate) fn role_tool_unavailability(requires_computer_use: bool) -> Option<&'
     requires_computer_use.then_some("Computer Use is unavailable. Current Codex and Claude connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
 }
 
+/// Product decision: built-in roles carry a one-line summary for the Teams
+/// table and the role page. Matched by name, like Reset to default, so a
+/// renamed or user role has none.
+#[must_use]
+pub fn default_description(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Lead" => "Plans the work, assigns roles and checks the result",
+        "Quick" => "Handles small, clear requests",
+        "Research" => "Finds answers in sources and the project",
+        "Design" => "Designs screens and builds the frontend",
+        "Architecture" => "Studies the code and chooses the approach",
+        "Coding" => "Writes code and runs tests",
+        "Review" => "Reviews the work in a fresh session",
+        _ => return None,
+    })
+}
+
 impl Serialize for RoleRevision {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut value = serializer.serialize_struct("RoleRevision", 3)?;
+        let mut value = serializer.serialize_struct("RoleRevision", 4)?;
         value.serialize_field("reference", &self.reference)?;
         value.serialize_field("definition", &self.definition)?;
         value.serialize_field(
             "tool_unavailability",
             &role_tool_unavailability(self.definition.requires_computer_use),
         )?;
+        value.serialize_field("description", &default_description(&self.definition.name))?;
         value.end()
     }
 }
