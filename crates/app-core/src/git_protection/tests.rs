@@ -693,9 +693,15 @@ fn config_parameters_use_the_form_old_git_reads() {
 
 #[test]
 fn git_versions_are_read_from_version_output() {
-    assert_eq!(super::git_version("git version 2.39.5 (Apple Git-154)\n"), Some((2, 39)));
+    assert_eq!(
+        super::git_version("git version 2.39.5 (Apple Git-154)\n"),
+        Some((2, 39))
+    );
     assert_eq!(super::git_version("git version 2.8.6"), Some((2, 8)));
-    assert_eq!(super::git_version("git version 2.9.0.windows.1"), Some((2, 9)));
+    assert_eq!(
+        super::git_version("git version 2.9.0.windows.1"),
+        Some((2, 9))
+    );
     assert_eq!(super::git_version("hub version 2.14"), None);
 }
 
@@ -707,9 +713,9 @@ fn a_role_does_not_start_with_git_before_2_9_first_on_the_path() -> Result<()> {
     let git = directory.join("git");
     fs::write(&git, "#!/bin/sh\necho 'git version 2.8.6'\n")?;
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755))?;
-    let path = std::env::join_paths(std::iter::once(directory.clone()).chain(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-    ))?;
+    let path = std::env::join_paths(std::iter::once(directory).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))?;
     let mut spec = ProcessCommand::new("git".into());
     spec.env.insert("PATH".into(), path.clone());
     let refused = f.guard.environment(&mut spec).unwrap_err().to_string();

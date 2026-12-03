@@ -351,10 +351,7 @@ fn a_default_role_renamed_before_the_built_in_key_is_found_by_its_first_name() {
         .update_role(coding.reference, renamed, &catalog())
         .unwrap();
     // A user role first saved as "Coding" later than the default one.
-    let imitation = p
-        .store
-        .create_role(coding.definition, &catalog())
-        .unwrap();
+    let imitation = p.store.create_role(coding.definition, &catalog()).unwrap();
     // Revisions written before the key existed have no `built_in`.
     let db = rusqlite::Connection::open(&p.db).unwrap();
     db.execute(

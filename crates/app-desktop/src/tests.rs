@@ -1219,7 +1219,10 @@ fn archive_and_trash_rows_name_the_folder_like_home() -> Result<()> {
     assert!(host.store.archived_times()?[&p.task.id] >= at);
     host.dispatch(Request::TrashTask { task_id: p.task.id })?;
     assert_eq!(host.dispatch(Request::Archive {})?["tasks"], json!([]));
-    assert_eq!(host.dispatch(Request::Archive {})?["archived_ms"], json!({}));
+    assert_eq!(
+        host.dispatch(Request::Archive {})?["archived_ms"],
+        json!({})
+    );
     let trash = host.dispatch(Request::Trash { before: None })?;
     assert_eq!(trash["tasks"][0]["project"], row["project"]);
     assert_eq!(trash["tasks"][0]["no_folder"], false);
