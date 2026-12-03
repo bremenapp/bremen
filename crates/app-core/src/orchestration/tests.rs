@@ -120,6 +120,7 @@ impl Fixture {
     ) -> Result<i64> {
         let mut run = AgentToolRun {
             started_ms: None,
+            ended_ms: None,
             display: None,
             id: 0,
             attempt_id: attempt,
@@ -1079,6 +1080,57 @@ fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> 
         .map(|o| o.observed_ms)
         .collect();
     assert_eq!(restamped, stamped);
+    Ok(())
+}
+
+#[test]
+fn the_pr_state_from_the_command_that_ended_last_wins() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let pr = |state: &str| {
+        json!({"url":"https://github.com/example/repo/pull/7","number":7,"state":state,
+            "headRefOid":"a".repeat(40),"baseRefName":"main"})
+        .to_string()
+    };
+    // The watch starts first and reports the merge when it ends; a quick view
+    // that started later ended first with the older state.
+    let watch =
+        "gh pr checks 7 --watch && gh pr view 7 --json url,number,state,headRefOid,baseRefName";
+    let view = "gh pr view 7 --json url,number,state,headRefOid,baseRefName";
+    f.command(
+        parent.id,
+        "watch",
+        AgentToolStatus::Running,
+        watch,
+        None,
+        "",
+    )?;
+    f.command(parent.id, "view", AgentToolStatus::Running, view, None, "")?;
+    f.command(
+        parent.id,
+        "view",
+        AgentToolStatus::Completed,
+        view,
+        Some(0),
+        &pr("OPEN"),
+    )?;
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    f.command(
+        parent.id,
+        "watch",
+        AgentToolStatus::Completed,
+        watch,
+        Some(0),
+        &pr("MERGED"),
+    )?;
+    crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent.id)?;
+    let seen: Vec<_> = f
+        .flow
+        .pull_requests
+        .iter()
+        .map(|o| o.pr.state.as_str())
+        .collect();
+    assert_eq!(seen, ["merged"]);
     Ok(())
 }
 

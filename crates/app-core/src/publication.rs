@@ -33,7 +33,7 @@ pub(crate) fn refresh_observation(
          AND json_extract(data,'$.tool.Command.output_truncated')=0
          AND CASE WHEN json_valid(json_extract(data,'$.tool.Command.output'))
              THEN json_extract(json_extract(data,'$.tool.Command.output'),'$.url') END IS NOT NULL
-         ORDER BY id",
+         ORDER BY coalesce(json_extract(data,'$.ended_ms'),0),id",
     )?;
     let rows = stmt
         .query_map(params![flow.task_id, seen], |r| {
@@ -53,8 +53,10 @@ pub(crate) fn refresh_observation(
     }
     flow.observed_through = through;
     // An unrelated JSON object is not a PR observation. Its command still
-    // remains in the timeline with its original result. Only the newest valid
-    // output per URL in this batch is audited, as before.
+    // remains in the timeline with its original result. Rows come in the order
+    // their commands ended, so the latest output per URL in this batch wins
+    // even when an earlier-started command ended last; only it is audited.
+    // Commands that end in the same millisecond keep their start order.
     let mut fresh = Vec::new();
     for (tool_id, raw) in rows {
         if let Ok(value) = observation(attempt_id, tool_id, &raw) {

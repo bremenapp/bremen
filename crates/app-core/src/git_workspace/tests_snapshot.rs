@@ -209,6 +209,7 @@ fn a_finished_role_command_imports_its_commits() {
     let a = start(&mut p, &task, true);
     let mut run = crate::AgentToolRun {
         started_ms: None,
+        ended_ms: None,
         display: None,
         id: 0,
         attempt_id: a.id,
