@@ -154,9 +154,40 @@ pub struct RoleFunction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(from = "SavedRoleRevision")]
 pub struct RoleRevision {
     pub reference: RoleRef,
     pub definition: RoleDefinition,
+    /// The default role this library role was seeded as, by its default name.
+    /// Kept through every edit, so a renamed default still resets, describes
+    /// itself and takes its recommended model. None for a role the user made.
+    pub built_in: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SavedRoleRevision {
+    reference: RoleRef,
+    definition: RoleDefinition,
+    // Absent only in revisions written before the key existed; null is a
+    // user role.
+    #[serde(default, deserialize_with = "present")]
+    built_in: Option<Option<String>>,
+}
+fn present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+impl From<SavedRoleRevision> for RoleRevision {
+    fn from(saved: SavedRoleRevision) -> Self {
+        // Older revisions name a default role only by its current name.
+        let built_in = saved.built_in.unwrap_or_else(|| {
+            default_description(&saved.definition.name).map(|_| saved.definition.name.clone())
+        });
+        Self {
+            reference: saved.reference,
+            definition: saved.definition,
+            built_in,
+        }
+    }
 }
 
 /// Shared with execution admission; null only means no known tool blocker.
@@ -165,8 +196,8 @@ pub(crate) fn role_tool_unavailability(requires_computer_use: bool) -> Option<&'
 }
 
 /// Product decision: built-in roles carry a one-line summary for the Teams
-/// table and the role page. Matched by name, like Reset to default, so a
-/// renamed or user role has none.
+/// table and the role page, looked up by the role's default name, so a renamed
+/// default keeps it and a user role has none.
 #[must_use]
 pub fn default_description(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -184,14 +215,18 @@ pub fn default_description(name: &str) -> Option<&'static str> {
 impl Serialize for RoleRevision {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut value = serializer.serialize_struct("RoleRevision", 4)?;
+        let mut value = serializer.serialize_struct("RoleRevision", 5)?;
         value.serialize_field("reference", &self.reference)?;
         value.serialize_field("definition", &self.definition)?;
+        value.serialize_field("built_in", &self.built_in)?;
         value.serialize_field(
             "tool_unavailability",
             &role_tool_unavailability(self.definition.requires_computer_use),
         )?;
-        value.serialize_field("description", &default_description(&self.definition.name))?;
+        value.serialize_field(
+            "description",
+            &self.built_in.as_deref().and_then(default_description),
+        )?;
         value.end()
     }
 }
@@ -294,7 +329,11 @@ fn validate_definition(definition: &RoleDefinition) -> Result<()> {
     Ok(())
 }
 
-fn insert(db: &Connection, definition: RoleDefinition) -> Result<RoleRevision> {
+fn insert(
+    db: &Connection,
+    definition: RoleDefinition,
+    built_in: Option<String>,
+) -> Result<RoleRevision> {
     validate_definition(&definition)?;
     db.execute("INSERT INTO roles(revision) VALUES(1)", [])?;
     let role = RoleRevision {
@@ -303,6 +342,7 @@ fn insert(db: &Connection, definition: RoleDefinition) -> Result<RoleRevision> {
             revision: 1,
         },
         definition,
+        built_in,
     };
     db.execute(
         "INSERT INTO role_revisions VALUES(?1,1,?2)",
@@ -337,7 +377,7 @@ pub(crate) fn create_role_in(
             catalog,
         )?;
     }
-    insert(db, definition)
+    insert(db, definition, None)
 }
 
 /// Every role not deleted, at its current revision.
@@ -373,7 +413,8 @@ pub(crate) fn require_lead(config: &CrewConfig) -> Result<()> {
 /// teams the user saves.
 pub(crate) fn seed(db: &Connection) -> Result<()> {
     for definition in RoleDefinition::defaults()? {
-        insert(db, definition)?;
+        let name = definition.name.clone();
+        insert(db, definition, Some(name))?;
     }
     Ok(())
 }
@@ -452,7 +493,7 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
                 role.custom.is_empty(),
                 "save the role before customizing it"
             );
-            insert(db, value)?
+            insert(db, value, None)?
         };
         ensure!(
             seen.insert(saved.reference.id),
@@ -990,7 +1031,7 @@ impl Store {
         for definition in RoleDefinition::defaults()? {
             if let Some(role) = roles
                 .iter_mut()
-                .find(|r| r.definition.name == definition.name)
+                .find(|r| r.built_in.as_deref() == Some(definition.name.as_str()))
             {
                 let mut next = role.definition.clone();
                 if definition.fresh_session {
@@ -1018,7 +1059,8 @@ impl Store {
                     changed.push(role.clone());
                 }
             } else {
-                roles.push(insert(&tx, definition)?);
+                let name = definition.name.clone();
+                roles.push(insert(&tx, definition, Some(name))?);
             }
         }
         refresh_role_crews(&tx, &changed)?;
@@ -1245,7 +1287,11 @@ impl Store {
             {
                 continue;
             }
-            let Some(choice) = recommendations.for_role(&role.definition.name) else {
+            let Some(choice) = role
+                .built_in
+                .as_deref()
+                .and_then(|name| recommendations.for_role(name))
+            else {
                 continue;
             };
             let mut definition = role.definition.clone();

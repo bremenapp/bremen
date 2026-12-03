@@ -67,9 +67,15 @@ export const RoleDefinition = obj({
 });
 export type RoleDefinition = Infer<typeof RoleDefinition>;
 
-// `description` is a built-in role's one-line summary, matched by its name;
-// null for a user role or a renamed built-in one.
-export const RoleRevision = obj({ reference: RoleReference, definition: RoleDefinition, description: optional(str) });
+// `built_in` is the default name of a role seeded as a default role, kept
+// when the user renames it; null for a role the user made. `description` is
+// that default role's one-line summary.
+export const RoleRevision = obj({
+  reference: RoleReference,
+  definition: RoleDefinition,
+  built_in: optional(str),
+  description: optional(str),
+});
 export type RoleRevision = Infer<typeof RoleRevision>;
 
 // A saved team's own values for one role. Each set value replaces the shared

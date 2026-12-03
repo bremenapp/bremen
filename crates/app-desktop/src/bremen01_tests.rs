@@ -274,6 +274,13 @@ fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Resul
         expected: role.reference,
         definition: edited,
     })?)?;
+    // A renamed default is still that default: the page offers Reset to
+    // default and shows its description.
+    assert_eq!(edited.built_in.as_deref(), Some("Coding"));
+    assert_eq!(
+        serde_json::to_value(&edited)?["description"],
+        "Writes code and runs tests"
+    );
     let restored: RoleRevision = serde_json::from_value(host.dispatch(Request::ResetRole {
         expected: edited.reference,
     })?)?;
