@@ -228,6 +228,40 @@ fn a_new_store_has_the_seven_default_roles_and_no_team() {
 }
 
 #[test]
+fn a_new_role_can_start_without_a_model_and_get_one_later() {
+    // Teams' New role takes Lead's model, which is empty before a
+    // subscription is connected.
+    let mut p = Project::new();
+    let unset = RoleDefinition {
+        requires_computer_use: false,
+        fresh_session: false,
+        speed: Default::default(),
+        symbol: RoleSymbol::Sparkles,
+        effort: None,
+        model: None,
+        name: "New role".into(),
+        instructions: String::new(),
+        functions: vec![],
+    };
+    let created = p.store.create_role(unset.clone(), &catalog()).unwrap();
+    assert!(!created.runnable());
+    assert_eq!(created.definition.model, None);
+    let mut chosen = created.definition.clone();
+    chosen.model = Some(model("a"));
+    chosen.effort = Some(Effort::Level("low".into()));
+    let updated = p
+        .store
+        .update_role(created.reference, chosen, &catalog())
+        .unwrap();
+    assert!(updated.runnable());
+    // A chosen model still has to be one the catalog can run.
+    let mut unknown = unset;
+    unknown.model = Some(model("missing"));
+    unknown.effort = Some(Effort::Level("low".into()));
+    assert!(p.store.create_role(unknown, &catalog()).is_err());
+}
+
+#[test]
 fn built_in_roles_carry_a_description_and_user_roles_do_not() {
     let mut p = Project::new();
     for role in p.store.roles().unwrap() {
