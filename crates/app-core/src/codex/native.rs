@@ -181,6 +181,7 @@ pub(super) fn tool(
     }
     Ok(AgentToolRun {
         started_ms: None,
+        ended_ms: None,
         display: Some(display),
         id: 0,
         attempt_id,
