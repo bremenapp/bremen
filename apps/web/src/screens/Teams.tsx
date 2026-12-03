@@ -17,6 +17,7 @@ import { Chooser } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
 import { RoleGrass } from "../ui/Grass";
 import { showMenu } from "../ui/menu";
+import { ErrorLine } from "../ui/messageBox";
 import { askName, confirm } from "../ui/Modal";
 import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
@@ -99,6 +100,7 @@ export function TeamsScreen({ model }: { model: AppModel }) {
         })}
       </nav>
       <div class="page-scroll">
+        <div class="teams-error"><ErrorLine model={model} /></div>
         {role ? <RoleDetail key={role.reference.id} model={model} role={role} open={open} />
           : team ? <TeamDetail key={team.reference.id} model={model} team={team} remove={deleteTeam} sheet={sheet} setSheet={setSheet} />
           : <AutoDetail model={model} open={open} />}

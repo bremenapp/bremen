@@ -1945,13 +1945,14 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
         session,
     })?)?;
     assert_eq!(pinned, host.store.crew_revision(crew.reference)?);
-    let mut missing = updated.definition;
-    missing.model = None;
-    assert!(host
-        .dispatch(Request::CreateRole {
-            definition: missing
-        })
-        .is_err());
+    // A role may start unconfigured, like the default roles before a
+    // subscription; it cannot run until a model is chosen.
+    let mut unset = updated.definition;
+    unset.model = None;
+    unset.effort = None;
+    let created = host.dispatch(Request::CreateRole { definition: unset })?;
+    assert!(created["definition"]["model"].is_null());
+    assert!(created["definition"]["effort"].is_null());
     Ok(())
 }
 

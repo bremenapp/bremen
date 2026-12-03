@@ -312,6 +312,8 @@ fn insert(db: &Connection, definition: RoleDefinition) -> Result<RoleRevision> {
 }
 
 /// The rules for a new library role, shared by Teams and Auto's approval.
+/// A role may start without a model, like the default roles before a
+/// subscription is connected; a chosen model must run with its effort.
 pub(crate) fn create_role_in(
     db: &Connection,
     definition: RoleDefinition,
@@ -321,21 +323,20 @@ pub(crate) fn create_role_in(
         definition.name != "Lead",
         "Lead is a built-in role. Edit the existing Lead role."
     );
-    model_execution(
-        definition
-            .model
-            .as_ref()
-            .context("choose a model for the role")?,
-        &ExecutionPreferences {
-            speed: definition.speed,
-            model: Preference::Auto,
-            effort: definition
-                .effort
-                .clone()
-                .map_or(Preference::Auto, Preference::Fixed),
-        },
-        catalog,
-    )?;
+    if let Some(model) = &definition.model {
+        model_execution(
+            model,
+            &ExecutionPreferences {
+                speed: definition.speed,
+                model: Preference::Auto,
+                effort: definition
+                    .effort
+                    .clone()
+                    .map_or(Preference::Auto, Preference::Fixed),
+            },
+            catalog,
+        )?;
+    }
     insert(db, definition)
 }
 
@@ -1052,7 +1053,7 @@ impl Store {
         Ok(())
     }
 
-    /// Create a reusable role with the user's selected model and supported effort.
+    /// Create a reusable role, unconfigured or with a model and supported effort.
     pub fn create_role(
         &mut self,
         definition: RoleDefinition,

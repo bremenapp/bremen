@@ -29,6 +29,8 @@
    list, with its title 28pt under the header. */
 .team-page, .role-page { box-sizing: content-box; max-width: 892px; padding: 28px 36px 40px; }
 .role-page { max-width: 688px; }
+/* A failed Teams request (New team, New role, Delete) shows above the page. */
+.teams-error:not(:empty) { max-width: 892px; padding: 20px 36px 0; }
 .team-page-head, .role-head { display: flex; align-items: center; gap: 10px; min-height: 30px; }
 .team-page-head .page-title, .role-head .page-title, .team-page > .page-title { font-size: 20px; }
 .page-head-icon { width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--quiet); }
@@ -162,7 +164,7 @@
   .team-cell-effort { width: auto; }
 }
 @container (max-width: 560px) {
-  .team-page, .role-page { padding-left: 20px; padding-right: 20px; }
+  .team-page, .role-page, .teams-error:not(:empty) { padding-left: 20px; padding-right: 20px; }
   .team-cell-model { width: 140px; }
   .role-field { flex-wrap: wrap; row-gap: 8px; padding: 10px 0; }
   .role-label { width: 100%; }
