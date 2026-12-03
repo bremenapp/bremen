@@ -1849,22 +1849,29 @@ impl Store {
             .max()
             .unwrap_or(0);
         if merged > value.continued_after_merge {
-            // A dirty old checkout remains on its old branch. It never becomes
-            // the input for the new continuation branch.
-            let kept = !self.retire_git_workspace(task_id)?;
             let base = value
                 .base_reference
                 .as_deref()
                 .context("This task has no saved starting branch")?;
             // The merge happened on the remote, so refresh the starting branch
-            // the way a new task does. This takes the Git lock itself.
-            let start = self.refresh_git_start(
-                &value.source,
-                base.to_owned(),
-                &GitCreationControl::new(|| {}),
-                Some(CONTINUATION_FETCH_LIMIT),
-                false,
-            )?;
+            // the way a new task does. This takes the Git lock itself. It runs
+            // first: a starting branch that is gone leaves the old checkout.
+            let start = self
+                .refresh_git_start(
+                    &value.source,
+                    base.to_owned(),
+                    &GitCreationControl::new(|| {}),
+                    Some(CONTINUATION_FETCH_LIMIT),
+                    false,
+                )
+                .with_context(|| {
+                    format!(
+                        "The starting branch {base} could not be read to continue after the merge"
+                    )
+                })?;
+            // A dirty old checkout remains on its old branch. It never becomes
+            // the input for the new continuation branch.
+            let kept = !self.retire_git_workspace(task_id)?;
             let lock = Lock::acquire_waiting(self)?;
             let commit = start.commit;
             value.fetch_error = start.fetch_error;
