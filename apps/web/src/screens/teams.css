@@ -38,10 +38,9 @@
 .team-foot { margin: 14px 0 0; font-size: 12px; color: var(--fog); }
 
 /* Product decision: a team's roles sit in one box: a 34pt line of column
-   names, then a row of at least 55pt per role with its model chooser 180pt
-   wide and its effort segments; hairlines part the rows. What a role does is a
-   quiet 12pt line under its name that wraps instead of a column, because a
-   column beside the 180pt and 236pt choosers cut even short summaries. */
+   names, then a 55pt row per role with its model chooser 180pt wide and its
+   effort segments; hairlines part the rows. What a role does is the tip on its
+   name, not a column or a line, so rows keep one height; Add role lists it. */
 .team-table { border: 1px solid var(--rule); border-radius: var(--radius-l); background: var(--card); overflow: hidden; }
 .team-table-head, .team-table-row { display: flex; align-items: center; gap: 16px; padding: 0 16px; }
 .team-table-head { height: 34px; font-size: 12px; color: var(--fog); }
@@ -53,10 +52,7 @@
 .team-cell-effort { width: 236px; flex: none; display: flex; }
 .team-cell-calls { width: 48px; flex: none; text-align: right; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--quiet); }
 .team-table-head .team-cell-calls { font-size: 12px; color: var(--fog); }
-.team-role-open { min-height: 55px; padding: 9px 0; box-sizing: border-box; display: flex; align-items: center; gap: 8px; text-align: left; }
-.team-role-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.team-role-line { min-width: 0; display: flex; align-items: center; gap: 8px; }
-.team-role-does { font-size: 12px; line-height: 16px; color: var(--quiet); }
+.team-role-open { height: 55px; display: flex; align-items: center; gap: 8px; text-align: left; }
 .team-role-name { min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The team's own instructions: a page mark after the name. */
 .team-role-own { display: inline-flex; color: var(--fog); }
