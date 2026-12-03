@@ -804,6 +804,20 @@ fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_
 }
 
 #[test]
+fn a_continuation_whose_starting_branch_is_gone_keeps_the_old_checkout() -> Result<()> {
+    let mut p = Project::new();
+    let (task, mut flow) = task_with_workflow(&mut p)?;
+    observe_merged_pull_request(&mut p, &mut flow)?;
+    // The user renamed the saved starting branch after the merge.
+    p.git(&["branch", "-m", "main", "trunk"]);
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    let kept = p.store.git_workspace(task.id)?.unwrap();
+    assert!(!kept.retired);
+    assert!(task.workspace.join("tracked.txt").exists());
+    Ok(())
+}
+
+#[test]
 fn checkout_progress_reads_only_git_percentages() {
     assert_eq!(
         checkout_progress(b"Updating files:  42% (42/100)\r"),
