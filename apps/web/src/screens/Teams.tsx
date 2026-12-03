@@ -171,7 +171,7 @@ function LeadRun({ model, lead, capabilities }: { model: AppModel; lead: RoleRev
 }
 
 // A team's roster as a table: each role with its model and effort in this
-// team and its calls here. The role's name opens its sheet.
+// team. The role's name opens its sheet.
 function TeamDetail({ model, team, remove, sheet, setSheet, newRole }: {
   model: AppModel; team: ExecutionSnapshot; remove: (team: ExecutionSnapshot) => void;
   sheet: number | null; setSheet: (role: number | null) => void; newRole: () => void;
@@ -207,12 +207,10 @@ function TeamDetail({ model, team, remove, sheet, setSheet, newRole }: {
         <div class="team-table-head">
           <span class="team-cell-role">Role</span>
           <span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span>
-          <span class="team-cell-calls">Calls</span>
         </div>
         {members.map(({ member, role }) => (
           <TeamRow key={role.reference.id} model={model} team={team} custom={member.custom ?? null} role={role}
-            capabilities={capabilities} on={sheet === role.reference.id} open={() => setSheet(role.reference.id)}
-            calls={s.records ? record?.members.find((m) => m.role_id === role.reference.id)?.starts.length ?? 0 : null} />
+            capabilities={capabilities} on={sheet === role.reference.id} open={() => setSheet(role.reference.id)} />
         ))}
         {!s.busy ? (
           <div class="team-table-row team-add">
@@ -235,9 +233,9 @@ function TeamDetail({ model, team, remove, sheet, setSheet, newRole }: {
 }
 
 // A role in a team runs with the shared role's values or the team's own.
-function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
+function TeamRow({ model, team, custom, role, capabilities, on, open }: {
   model: AppModel; team: ExecutionSnapshot; custom: RoleOverride | null; role: RoleRevision;
-  capabilities: readonly ModelCapability[]; on: boolean; open: () => void; calls: number | null;
+  capabilities: readonly ModelCapability[]; on: boolean; open: () => void;
 }) {
   const run = { model: custom?.run?.model ?? role.definition.model ?? null, effort: custom?.run?.effort ?? role.definition.effort ?? null };
   const [error, setError] = useState<string | null>(null);
@@ -261,8 +259,6 @@ function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
               run: nextModel && nextEffort ? { model: nextModel, effort: nextEffort } : undefined,
             }, setError);
           }} />
-        {/* Always drawn, so the cells stay under their column names. */}
-        <span class="team-cell-calls">{calls ?? ""}</span>
       </div>
       {error ? <SaveError error={error} close={() => setError(null)} /> : null}
     </>
