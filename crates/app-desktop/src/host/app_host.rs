@@ -2365,14 +2365,14 @@ impl AppHost {
                 &self.settings.runtime.catalog,
             )?)?),
             Request::ResetRole { expected } => {
-                self.store.role_revision(expected)?;
-                let original = self.store.role_revision(RoleRef {
-                    id: expected.id,
-                    revision: 1,
-                })?;
+                let built_in = self
+                    .store
+                    .role_revision(expected)?
+                    .built_in
+                    .context("This role has no built-in default")?;
                 let mut definition = RoleDefinition::defaults()?
                     .into_iter()
-                    .find(|role| role.name == original.definition.name)
+                    .find(|role| role.name == built_in)
                     .context("This role has no built-in default")?;
                 let recommendations = app_core::recommendations::calculate(
                     &self.settings.runtime.clients,

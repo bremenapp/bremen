@@ -136,15 +136,17 @@ function AutoDetail({ model, open }: { model: AppModel; open: (next: Selection) 
       {lead ? (
         <div class="team-table">
           <div class="team-table-head">
-            <span class="team-cell-role">Role</span><span class="team-cell-does">Does</span>
+            <span class="team-cell-role">Role</span>
             <span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span>
           </div>
           <div class="team-table-row">
             <Button tactile="plain" class="team-cell-role team-role-open" onClick={() => open({ kind: "role", id: lead.reference.id })}>
               <RoleTile symbol={lead.definition.symbol} size={16} bare />
-              <span class="team-role-name">{lead.definition.name}</span>
+              <span class="team-role-text">
+                <span class="team-role-line"><span class="team-role-name">{lead.definition.name}</span></span>
+                {lead.description ? <span class="team-role-does">{lead.description}</span> : null}
+              </span>
             </Button>
-            <span class="team-cell-does">{lead.description ?? ""}</span>
             <LeadRun model={model} lead={lead} capabilities={capabilities} />
           </div>
         </div>
@@ -201,7 +203,7 @@ function TeamDetail({ model, team, remove, sheet, setSheet }: {
       </p>
       <div class="team-table">
         <div class="team-table-head">
-          <span class="team-cell-role">Role</span><span class="team-cell-does">Does</span>
+          <span class="team-cell-role">Role</span>
           <span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span>
           <span class="team-cell-calls">Calls</span>
         </div>
@@ -239,12 +241,16 @@ function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
       <div class={`team-table-row${on ? " on" : ""}`}>
         <Button tactile="plain" class="team-cell-role team-role-open" aria-expanded={on} onClick={open}>
           <RoleTile symbol={role.definition.symbol} size={16} bare />
-          <span class="team-role-name">{role.definition.name}</span>
-          {custom?.instructions != null ? (
-            <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
-          ) : null}
+          <span class="team-role-text">
+            <span class="team-role-line">
+              <span class="team-role-name">{role.definition.name}</span>
+              {custom?.instructions != null ? (
+                <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
+              ) : null}
+            </span>
+            {role.description ? <span class="team-role-does">{role.description}</span> : null}
+          </span>
         </Button>
-        <span class="team-cell-does">{role.description ?? ""}</span>
         <RunCells capabilities={capabilities} model={run.model} effort={run.effort} plain
           choose={(change) => {
             const nextModel = change.model ?? run.model;
@@ -381,7 +387,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
   const s = useStoreKeys(model.store, ["crews", "home", "records"]);
   const capabilities = model.modelChoices(s);
   const lead = model.leadRoleReference(s)?.id === role.reference.id;
-  const builtIn = s.home?.recommendations?.roles.some((r) => r.name === role.definition.name) === true;
+  const builtIn = role.built_in != null;
   const usedIn = model.savedTeams(s).flatMap((team) => {
     const member = team.config.roles.find((m) => m.definition?.id === role.reference.id);
     return member ? [{ team, own: member.custom?.instructions != null }] : [];

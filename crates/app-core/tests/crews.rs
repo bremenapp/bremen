@@ -297,6 +297,58 @@ fn built_in_roles_carry_a_description_and_user_roles_do_not() {
 }
 
 #[test]
+fn a_renamed_default_role_stays_built_in_and_a_user_role_named_like_one_does_not() {
+    let mut p = Project::new();
+    let coding = p
+        .store
+        .roles()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap();
+    let mut renamed = coding.definition.clone();
+    renamed.name = "Builder".into();
+    p.store
+        .update_role(coding.reference, renamed, &catalog())
+        .unwrap();
+    let mut imitation = coding.definition;
+    imitation.name = "Coding".into();
+    p.store.create_role(imitation, &catalog()).unwrap();
+    p.reopen();
+    let roles = p.store.roles().unwrap();
+    let builder = roles
+        .iter()
+        .find(|r| r.definition.name == "Builder")
+        .unwrap();
+    assert_eq!(builder.built_in.as_deref(), Some("Coding"));
+    assert_eq!(
+        serde_json::to_value(builder).unwrap()["description"],
+        "Writes code and runs tests"
+    );
+    let imitation = roles
+        .iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap();
+    assert_eq!(imitation.built_in, None);
+    assert_eq!(
+        serde_json::to_value(imitation).unwrap()["description"],
+        serde_json::Value::Null
+    );
+}
+
+#[test]
+fn a_role_saved_before_the_built_in_key_is_matched_by_its_name() {
+    let mut value = serde_json::to_value(&Project::new().store.roles().unwrap()[0]).unwrap();
+    let name = value["definition"]["name"].clone();
+    value.as_object_mut().unwrap().remove("built_in");
+    let old: app_core::RoleRevision = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(old.built_in.as_deref(), name.as_str());
+    value["definition"]["name"] = "Renamed earlier".into();
+    let renamed: app_core::RoleRevision = serde_json::from_value(value).unwrap();
+    assert_eq!(renamed.built_in, None);
+}
+
+#[test]
 fn optimistic_team_edits_survive_reopen_and_any_team_can_be_deleted() {
     let mut p = Project::new();
     let first = p.store.create_crew(config("First", "a")).unwrap();
