@@ -210,7 +210,7 @@ function TeamDetail({ model, team, remove, sheet, setSheet }: {
         {members.map(({ member, role }) => (
           <TeamRow key={role.reference.id} model={model} team={team} custom={member.custom ?? null} role={role}
             capabilities={capabilities} on={sheet === role.reference.id} open={() => setSheet(role.reference.id)}
-            calls={record ? record.members.find((m) => m.role_id === role.reference.id)?.starts.length ?? 0 : null} />
+            calls={s.records ? record?.members.find((m) => m.role_id === role.reference.id)?.starts.length ?? 0 : null} />
         ))}
         {others.length > 0 && !s.busy ? (
           <div class="team-table-row team-add">
@@ -261,7 +261,8 @@ function TeamRow({ model, team, custom, role, capabilities, on, open, calls }: {
               run: nextModel && nextEffort ? { model: nextModel, effort: nextEffort } : undefined,
             }, setError);
           }} />
-        {calls !== null ? <span class="team-cell-calls">{calls}</span> : null}
+        {/* Always drawn, so the cells stay under their column names. */}
+        <span class="team-cell-calls">{calls ?? ""}</span>
       </div>
       {error ? <SaveError error={error} close={() => setError(null)} /> : null}
     </>

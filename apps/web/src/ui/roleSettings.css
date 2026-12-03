@@ -16,7 +16,8 @@
 .effort-segment:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .effort-segment.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--rule); }
 .effort.compact { padding: 2px; border-radius: var(--radius-m); }
-.effort.compact .effort-segment { height: 22px; min-width: 0; padding: 0 9px; border-radius: calc(var(--radius-m) - 2px); }
+/* 6pt sides fit five levels (Low to Max) in the Teams table's 236pt column. */
+.effort.compact .effort-segment { height: 22px; min-width: 0; padding: 0 6px; border-radius: calc(var(--radius-m) - 2px); }
 /* Only the current level, when it cannot be changed here: a flat chip as wide
    as the proposal row's empty place. */
 .effort.still { padding: 0; background: none; box-shadow: none; }
