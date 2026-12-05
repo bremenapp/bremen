@@ -482,6 +482,19 @@ impl TaskRuntime {
     /// Signal all owned workers without waiting for persistence or cleanup.
     pub fn request_stop(&mut self) {
         self.closed = true;
+        // A woken worker stops its calls at once, which would read as the
+        // user's Stop. The user's Stop commits before it sets `cancelling`.
+        let quitting: Vec<i64> = self
+            .tasks
+            .iter()
+            .filter(|(_, task)| {
+                let state = task.execution.shared.lock();
+                !state.closed && state.running && !state.recovering && !state.cancelling
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        // A failed write is not reported: `shutdown` records the quit then.
+        let _ = self.store.record_quit(&quitting);
         for task in self.tasks.values_mut() {
             let mut state = task.execution.shared.lock();
             if !state.closed && state.running && !state.recovering {

@@ -4,8 +4,10 @@
 //! card, whose Resume starts the stopped role calls again with the same
 //! instructions and continues the Lead if its turn was cut. Hand back to Lead
 //! resumes the Lead alone. A Stop the user gave before the quit stays a quiet
-//! stop and gets no record. The record goes when the task leaves its stopped
-//! state or the user stops it.
+//! stop and gets no record. The quit saves the record before it wakes the
+//! workers, whose own stop would otherwise look like the user's. The record
+//! goes when the task leaves its stopped state, completes, or the user stops
+//! it.
 use crate::orchestration::{ModelRequest, QueuedCall, Workflow};
 use crate::store::{self, Store};
 use crate::{CrewRevision, RunningRole, TaskState};
@@ -44,9 +46,12 @@ pub(crate) fn forget(db: &Connection, task_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// A task leaving its stopped state is no longer stopped by the quit.
+/// A task leaving its stopped state is no longer stopped by the quit, nor is
+/// one that completed while the quit was stopping it.
 pub(crate) fn forget_on_state(db: &Connection, task_id: i64, next: TaskState) -> Result<()> {
-    if next != TaskState::Interrupted {
+    if next == TaskState::Completed {
+        forget(db, task_id)?;
+    } else if next != TaskState::Interrupted {
         db.execute(
             "DELETE FROM task_quit_stops WHERE task_id=?1 AND (SELECT state FROM tasks WHERE id=?1)=?2",
             params![task_id, store::encode(&TaskState::Interrupted)?],

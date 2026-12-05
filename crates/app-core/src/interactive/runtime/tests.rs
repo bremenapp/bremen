@@ -579,3 +579,97 @@ fn a_limit_answer_goes_to_the_tasks_stopped_by_the_same_cause() -> Result<()> {
     app.shutdown()?;
     Ok(())
 }
+
+/// Bremen's quit wakes each worker, and a woken worker stops its calls
+/// before the quit saves the task's cancellation. Its stop is still the
+/// quit's: the task shows the Resume card and keeps its queued message. A
+/// Stop the user gave before the quit stays a quiet stop.
+#[test]
+fn a_quit_stays_the_quits_when_the_worker_stops_its_calls_first() -> Result<()> {
+    use crate::orchestration::tests::{stopped, Fixture};
+    use crate::orchestration::RoleCall;
+    use crate::{Outcome, Purpose};
+    for user_stopped in [false, true] {
+        let mut f = Fixture::try_new()?;
+        let task = f.flow.task_id;
+        let parent = f.parent()?;
+        let child = f.child(parent.id)?;
+        f.reload()?;
+        f.flow.calls.push(RoleCall {
+            question_for: None,
+            role: "implementation".into(),
+            purpose: Purpose::Work,
+            instructions: "Edit files".into(),
+            attempt_id: child.id,
+            report: None,
+            undelivered: false,
+        });
+        f.store.save_workflow(&mut f.flow)?;
+        assert!(f
+            .store
+            .queue_message(task, "later", "Also check the prices")?);
+        let mut app = TaskRuntime::try_new(
+            &f.store.path,
+            RuntimeConfig {
+                catalog: Vec::new(),
+                clients: vec![],
+                policy: f.policy.clone(),
+            },
+        )?;
+        let view = app.open_task(task)?;
+        {
+            let mut state = view.execution.shared.state.lock().unwrap();
+            state.running = true;
+            if user_stopped {
+                // The user's Stop commits before it wakes the worker.
+                f.store.cancel_task(task)?;
+                state.cancelling = true;
+            }
+        }
+        // A working call's worker writes often; one write is under way
+        // when the quit comes.
+        let (held, wait) = std::sync::mpsc::channel();
+        let path = f.store.path.clone();
+        let writer = std::thread::spawn(move || -> Result<()> {
+            let mut db = rusqlite::Connection::open(path)?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            held.send(())?;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            tx.rollback()?;
+            Ok(())
+        });
+        wait.recv()?;
+        app.request_stop();
+        writer.join().unwrap()?;
+        // The woken worker ends its calls and saves the stop before the quit
+        // gets to save the task's cancellation.
+        for id in [child.id, parent.id] {
+            f.store.request_stop(id, Outcome::Cancelled)?;
+            f.store.finish_attempt(id, Outcome::Cancelled, stopped())?;
+        }
+        f.reload()?;
+        if f.store.task(task)?.state != TaskState::Interrupted {
+            f.store.cancel_workflow(&mut f.flow)?;
+        }
+        app.shutdown()?;
+        let card = f.store.quit_stop(task)?;
+        let queued = f.store.thread_open(task, 100)?.queued;
+        if user_stopped {
+            assert!(card.is_none(), "the user's Stop stays quiet");
+            assert!(queued.is_empty(), "the user's Stop cancels queued messages");
+            continue;
+        }
+        let card = card.context("the quit shows the Resume card")?;
+        assert!(card.lead);
+        assert_eq!(
+            card.roles.iter().map(|r| r.attempt_id).collect::<Vec<_>>(),
+            [child.id]
+        );
+        assert_eq!(
+            queued.iter().map(|m| m.text.as_deref()).collect::<Vec<_>>(),
+            [Some("Also check the prices")],
+            "the quit keeps the queued message"
+        );
+    }
+    Ok(())
+}
