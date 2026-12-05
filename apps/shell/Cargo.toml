@@ -1,6 +1,8 @@
 [package]
 name = "app-shell"
-version = "0.1.0"
+# Product decision: the source stays 0.0.0; the Release workflow sets each
+# release's version (scripts/next-version.sh) when it builds it.
+version = "0.0.0"
 edition = "2021"
 rust-version = "1.98"
 publish = false

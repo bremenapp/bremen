@@ -1,16 +1,19 @@
 #!/bin/sh
 set -eu
 
-# Usage: scripts/release-macos.sh <tag> <output directory>
+# Usage: scripts/release-macos.sh <version> <output directory>
 #
-# Builds the files of one GitHub release of Bremen into the output directory:
+# Sets the shell's version (apps/shell/Cargo.toml and Cargo.lock, which the
+# source keeps at 0.0.0) and builds the files of that GitHub release of Bremen
+# into the output directory:
 # Bremen.app.tar.gz and its updater signature, Bremen.dmg, latest.json (the
 # feed release builds check), install.sh and SHA256SUMS. The release workflow
-# (.github/workflows/release.yml) runs it for a pushed tag and uploads them.
+# (.github/workflows/release.yml) runs it and publishes them.
 #
-# To release: set the version in apps/shell/Cargo.toml and Cargo.lock (run
-# `cargo update -p app-shell --offline`), merge it, then push a
-# tag of that version, such as `git tag v0.2.0 && git push origin v0.2.0`.
+# To release, run the Release workflow from GitHub's Actions tab or with
+# `gh workflow run release.yml`; it picks the version with
+# scripts/next-version.sh and publishes the files. A run by hand leaves the
+# two version files changed.
 #
 # Needs a signing identity named by APP_SIGN_IDENTITY (default "Bremen Release")
 # that codesign can use, and TAURI_SIGNING_PRIVATE_KEY, the updater's private
@@ -20,16 +23,19 @@ set -eu
 # RELEASE_DOWNLOAD overrides the download address written into latest.json.
 
 cd "$(dirname "$0")/.."
-[ $# -eq 2 ] || { printf '%s\n' 'Usage: scripts/release-macos.sh <tag> <output directory>' >&2; exit 1; }
-tag=$1 out=$2
-version=$(./scripts/app-version.sh)
-[ "$tag" = "v$version" ] || { printf '%s\n' "The tag $tag does not match the app version $version in apps/shell/Cargo.toml." >&2; exit 1; }
+[ $# -eq 2 ] || { printf '%s\n' 'Usage: scripts/release-macos.sh <version> <output directory>' >&2; exit 1; }
+version=$1 out=$2 tag=v$1
 : "${TAURI_SIGNING_PRIVATE_KEY:?Set TAURI_SIGNING_PRIVATE_KEY to the updater private key.}"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD-}"
 export APP_SIGN_IDENTITY="${APP_SIGN_IDENTITY:-Bremen Release}"
 # Turns on self-update in the shell (apps/shell/src/update.rs).
 export BREMEN_RELEASE=1
 download="${RELEASE_DOWNLOAD:-https://github.com/bremenapp/bremen/releases/download/$tag}"
+# [package]'s version is the file's first `version =` line.
+sed -i '' "1,/^version = /s/^version = .*/version = \"$version\"/" apps/shell/Cargo.toml
+cargo update -p app-shell --quiet
+[ "$(./scripts/app-version.sh)" = "$version" ] ||
+  { printf '%s\n' "Could not set the app version to $version." >&2; exit 1; }
 
 # Not piped, so a failed build stops the release.
 built=$(./scripts/build-macos.sh)
