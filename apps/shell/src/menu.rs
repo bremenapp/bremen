@@ -2,6 +2,7 @@
 //! handles go to it as events; Find has no built-in item for a web view, so
 //! its items do too.
 use crate::tray::TASK_ITEM;
+use crate::update;
 use crate::window::{open_task, send_command, show, MAIN};
 use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Wry};
@@ -44,8 +45,12 @@ const GO: &str = "go";
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let item =
         |id: &str, title: &str, key: &str| MenuItem::with_id(app, id, title, true, Some(key));
-    let app_menu = SubmenuBuilder::new(app, "Bremen")
-        .about_with_text("About Bremen", Some(AboutMetadata::default()))
+    let mut app_menu = SubmenuBuilder::new(app, "Bremen")
+        .about_with_text("About Bremen", Some(AboutMetadata::default()));
+    if update::ENABLED {
+        app_menu = app_menu.item(&update::menu_item(app)?);
+    }
+    let app_menu = app_menu
         .separator()
         .item(&item("openSettings", "Settings…", "CmdOrCtrl+,")?)
         .separator()
@@ -145,6 +150,8 @@ pub fn handle(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     if id == "openWindow" {
         show(app);
+    } else if id == update::ITEM {
+        update::chosen(app);
     } else if PAGE_COMMANDS.contains(&id) {
         send_command(app, id);
     } else if let Some(n) = id

@@ -2,7 +2,7 @@
 //! paste folders of ended launches go; on exit the browser driver closes
 //! before the core stops, and then this launch's paste folder goes. A window
 //! whose web content process macOS ended reloads its page.
-use crate::{attachments, browser, commands, link, menu, native, preview, signals, tray};
+use crate::{attachments, browser, commands, link, menu, native, preview, signals, tray, update};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -30,9 +30,13 @@ macro_rules! handlers {
 }
 
 pub fn run() {
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    if update::ENABLED {
+        builder = builder.plugin(update::plugin());
+    }
+    let app = builder
         .manage(commands::Host::start())
         .manage(native::Activity::default())
         .invoke_handler(app_commands!(handlers))
@@ -66,6 +70,9 @@ pub fn run() {
             let quitting = app.handle().clone();
             signals::install(move |_| quitting.exit(0))?;
             tray::install(app.handle())?;
+            if update::ENABLED {
+                update::start(app.handle());
+            }
             // Show the window even if the page never says it drew.
             let late = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -102,6 +109,7 @@ pub fn run() {
             let _ = app_desktop::request(br#"{"op":"shutdown"}"#);
             // No import reads a pasted file once the core has stopped.
             commands::discard_paste_root();
+            update::exiting();
         }
         _ => {}
     });

@@ -41,17 +41,22 @@ app="target/macos/$profile/$name.app"
 cargo build -p app-shell $release --locked
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-python3 -I - "$app/Contents/Info.plist" <<'PY'
+# The shell's Cargo version is the app's version, which the updater compares.
+version=$(./scripts/app-version.sh)
+python3 -I - "$app/Contents/Info.plist" "$version" <<'PY'
 import json
 import plistlib
 import sys
 from pathlib import Path
 
 product = json.loads(Path("product.json").read_text())
+version = sys.argv[2]
 info = plistlib.loads(Path("apps/shell/Info.plist").read_bytes())
 info.update(CFBundleName=product["display_name"],
             CFBundleDisplayName=product["display_name"],
-            CFBundleIdentifier=product["bundle_id"])
+            CFBundleIdentifier=product["bundle_id"],
+            CFBundleShortVersionString=version,
+            CFBundleVersion=version)
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info, sort_keys=False))
 PY
 # The shell embeds the page and its fonts.
@@ -65,6 +70,8 @@ cp "$built/$profile/DesktopApp" "$app/Contents/MacOS/DesktopApp"
 # macOS ties to it, across rebuilds; an ad hoc signature changes on every build.
 identity="${APP_SIGN_IDENTITY:-$(python3 -I -c 'import json; print(json.load(open("product.json"))["signing_identity"])')}"
 if ! security find-identity -v -p codesigning | grep -qF "\"$identity\""; then
+  # A release must keep its identity, or every user's folder access resets.
+  [ -z "${BREMEN_RELEASE-}" ] || { printf '%s\n' "No \"$identity\" signing identity for the release." >&2; exit 1; }
   printf '%s\n' "No \"$identity\" signing identity; signing ad hoc, so macOS asks for folder access again after each build." >&2
   identity=-
 fi

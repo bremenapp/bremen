@@ -31,8 +31,9 @@ set -eu
 # clean tree and toolchain, such as after a rebase that changed no file, prints
 # "already passed" and stops. CHECK_AGAIN=1 runs it anyway.
 #
-# Each step prints one line; a failed step prints its log tail. Full logs are
-# in target/check/, one file per step. Tests that use a real subscription are ignored by default; their
+# Each step prints one line; a failed step prints its log tail locally and its
+# full log in GitHub Actions. Full logs are in target/check/, one file per
+# step. Tests that use a real subscription are ignored by default; their
 # annotations name the environment they need.
 
 cd "$(dirname "$0")/.."
@@ -91,7 +92,11 @@ step() {
     printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
   else
     printf 'FAIL %4ss  %s  (%s)\n' $(($(date +%s) - start)) "$name" "$log"
-    tail -n 60 "$log"
+    if [ "${GITHUB_ACTIONS-}" = true ]; then
+      cat "$log"
+    else
+      tail -n 60 "$log"
+    fi
     exit 1
   fi
 }
@@ -157,7 +162,7 @@ for path in $changed; do
       web=1 contract=1 ;;
     apps/web/* | scripts/build-web.sh) web=1 ;;
     tools/rust-style/*) rust=1 ;;
-    scripts/check.sh | scripts/run-tests.py) rust=1 contract=1 ;;
+    scripts/check.sh | scripts/run-tests.py | .github/workflows/core.yml) rust=1 contract=1 ;;
     *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
   esac
 done
