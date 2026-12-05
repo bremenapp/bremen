@@ -8,7 +8,9 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { effortLevel, level } from "../app/effort";
 import { counted, day, duration, modelTitle, tokenCount } from "../app/format";
+import { wordRuns } from "../app/diff";
 import { type AppModel, bindingsOf } from "../app/model";
+import { editNote, roleEdits, type RoleFieldEdit } from "../app/roleEdits";
 import { useStoreKeys } from "../app/store";
 import type {
   CallTotals, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, RecordBook, RoleDefinition, RoleOverride, RoleRevision,
@@ -355,6 +357,50 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
   );
 }
 
+// Product decision: Compare opens in the team role sheet's place and shows only
+// what differs from Bremen's default, field by field: the default's lines
+// removed in red, the role's added in green, the changed words marked (E60).
+function CompareSheet({ name, edits, reset, close }: {
+  name: string; edits: readonly RoleFieldEdit[]; reset: () => void; close: () => void;
+}) {
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, []);
+  return (
+    <aside class="team-sheet" aria-label={`${name} compared with Bremen's default`}>
+      <div class="team-sheet-head">
+        <span class="team-sheet-title">{name}<span class="quiet"> · Bremen's default</span></span>
+        <span class="spacer" />
+        <Button tactile="ghost" class="page-head-icon" aria-label="Close" onClick={close}><Icon name="xmark" size={11} /></Button>
+      </div>
+      {edits.map((edit) => <CompareField key={edit.label} edit={edit} />)}
+      <div class="team-sheet-actions">
+        <Button tactile="ghost" class="settings-quiet-action" onClick={reset}>Reset to default</Button>
+      </div>
+    </aside>
+  );
+}
+
+function CompareField({ edit }: { edit: RoleFieldEdit }) {
+  const words = useMemo(() => wordRuns(edit.lines), [edit.lines]);
+  return (
+    <>
+      <div class="team-sheet-label"><b>{edit.label}</b></div>
+      <div class="diff role-compare selectable">
+        {edit.lines.map((line) => (
+          <div key={line.id} class={`diff-line ${line.kind}`}>
+            <span class="hidden-label">{line.kind === "added" ? "Added: " : "Removed: "}</span>
+            <span class="diff-text">{words.get(line.id)?.map((run, at) => (run.changed
+              ? <mark key={at} class="diff-word">{run.text}</mark> : run.text)) ?? (line.text || " ")}</span>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
 // Saves after a short pause in typing, and once more on closing with changes
 // left. `save` runs with the latest render's values.
 function useAutosave(draft: unknown, unsaved: boolean, save: (failed: (message: string) => void) => void) {
@@ -401,6 +447,13 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
   const { error, setError } = useAutosave(draft, unsaved, (failed) => model.updateRole(role, draft, failed));
   const edit = (change: Partial<RoleDefinition>) => setDraft((current) => ({ ...current, ...change }));
   const levels = effortLevelsFor(capabilities, draft.model ?? null);
+  const edits = useMemo(() => roleEdits(draft, role.default), [draft, role.default]);
+  const note = editNote(draft, role.default);
+  const [comparing, setComparing] = useState(false);
+  const reset = () => model.resetRole(role, (saved) => {
+    setDraft(saved.definition);
+    setComparing(false);
+  });
   return (
     <div class="page role-page">
       <div class="role-head">
@@ -431,9 +484,16 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
         onInput={(event) => edit({ instructions: event.currentTarget.value })} />
       {builtIn ? (
         <div class="role-under">
-          <Button tactile="ghost" class="settings-quiet-action" onClick={() => model.resetRole(role, (saved) => setDraft(saved.definition))}>Reset to default</Button>
+          {edits.length > 0 ? (
+            <>
+              <span class="role-edited">{note ? `Edited · ${note}` : "Edited"}</span>
+              <Button tactile="ghost" class="settings-quiet-action" aria-expanded={comparing} onClick={() => setComparing(true)}>Compare</Button>
+            </>
+          ) : null}
+          <Button tactile="ghost" class="settings-quiet-action" onClick={reset}>Reset to default</Button>
         </div>
       ) : null}
+      {comparing && edits.length > 0 ? <CompareSheet name={draft.name} edits={edits} reset={reset} close={() => setComparing(false)} /> : null}
       {error ? <SaveError error={error} close={() => setError(null)} /> : null}
       <div class="role-fields">
         <div class="role-field">
