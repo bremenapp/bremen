@@ -24,6 +24,8 @@ pub enum TimelinePayload {
     TaskRequested,
     TaskResumed,
     TaskModelChanged,
+    /// The task moved to a saved team; the entry's text names it.
+    TeamSwitched,
     Assignment {
         instructions: Option<String>,
     },
