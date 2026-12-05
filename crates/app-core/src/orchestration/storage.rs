@@ -354,7 +354,7 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
     Ok(())
 }
 
-pub(super) fn lead_request(
+pub(crate) fn lead_request(
     crew: &CrewRevision,
     flow: &Workflow,
     instructions: &str,

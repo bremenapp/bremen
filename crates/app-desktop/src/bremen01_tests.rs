@@ -166,6 +166,78 @@ fn explicit_team_without_a_folder_remains_a_task_and_defaults_survive_reopen() -
 }
 
 #[test]
+fn a_role_model_for_one_task_takes_the_clis_default_effort_and_a_chat_is_refused() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let team = host.store.default_crew()?.reference.id;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        who: Who::Team { id: team },
+        request: "A team task".into(),
+        attachments: vec![],
+    })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    let id = created["result"]["task_id"].as_i64().unwrap();
+    approve_fixture_file(&mut host)?;
+    let session = snapshot(&host)?.session;
+    let role = host
+        .store
+        .task_crew_revision(id)?
+        .config
+        .orchestrator
+        .context("the team has a Lead")?;
+    let capability = host
+        .settings
+        .runtime
+        .catalog
+        .iter()
+        .find(|c| app_core::recommendations::default_effort(c).is_some())
+        .context("a model with a default effort")?
+        .clone();
+    host.dispatch(Request::SetTaskRoleModel {
+        task_id: id,
+        session,
+        role: role.clone(),
+        model: capability.model.clone(),
+        effort: None,
+    })?;
+    let (model, effort) = host
+        .store
+        .task_crew_revision(id)?
+        .config
+        .configured_execution(&role, None)?;
+    assert_eq!(model, capability.model);
+    assert_eq!(
+        Some(effort),
+        app_core::recommendations::default_effort(&capability)
+    );
+    let chat = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        who: lead_alone(&host)?,
+        request: "A chat".into(),
+        attachments: vec![],
+    })?;
+    let chat = finish_creation(&mut host, chat["operation_id"].as_str().unwrap())?;
+    let chat = chat["result"]["task_id"].as_i64().unwrap();
+    approve_fixture_file(&mut host)?;
+    let refused = host.dispatch(Request::SetTaskRoleModel {
+        task_id: chat,
+        session: snapshot(&host)?.session,
+        role: host.store.task_crew_revision(chat)?.config.roles[0]
+            .id
+            .clone(),
+        model: capability.model,
+        effort: None,
+    });
+    assert!(refused
+        .unwrap_err()
+        .to_string()
+        .contains("from the composer"));
+    Ok(())
+}
+
+#[test]
 fn stopped_task_resumes_without_adding_or_replaying_a_user_message() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "hold")?;

@@ -861,3 +861,27 @@ test("a role line in the sidebar opens its task with that call's tab once the th
   await waitFor(() => pane(model).panel.state.role === "branch-3", "role tab");
   assert.deepEqual([pane(model).panel.state.open, pane(model).panel.state.tab], [true, "role"]);
 });
+
+test("a role's model changed for this task and a team switch reread the team's models", async () => {
+  const host = setup();
+  Object.assign(host.auto, { diff: () => changes(""), home: () => home(), storage: () => storage() });
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("team"));
+  await host.reply("task_execution", execution("T", [{ id: "writing", name: "Writing" }]));
+  const sol = { provider: "openai", account: "a", product: "codex", model: "gpt-6-sol" };
+  pane(model).setRoleModel("writing", sol, { kind: "level", value: "high" });
+  const change = host.request("set_task_role_model") as Record<string, unknown>;
+  assert.deepEqual([change.task_id, change.session, change.role], [1, "team", "writing"]);
+  assert.equal(field(change, "model", "model"), "gpt-6-sol");
+  assert.equal(field(change, "effort", "value"), "high");
+  await host.reply("set_task_role_model", null);
+  // The task's next calls changed without a new pinned crew: the Team tab reads them again.
+  await host.reply("poll", taskView("team", { model_change: 4 }));
+  await waitFor(() => host.count("task_execution") === 1, "the team's models read again");
+  await host.reply("task_execution", execution("T", [{ id: "writing", name: "Writing" }]));
+  pane(model).switchTeam({ id: 2, revision: 1 });
+  const sent = actionOf(host.request("action"));
+  assert.deepEqual([sent.action, sent.session], ["switch_team", "team"]);
+  assert.deepEqual(sent.team, { id: 2, revision: 1 });
+});

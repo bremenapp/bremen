@@ -2,18 +2,22 @@
 // mark, name, reported tokens and the model and effort it runs with in this
 // task, then the accounts the task uses. A working role's mark has the arc.
 // A role that has run opens its latest call as the panel's role tab; the
-// Lead's own conversation is the thread. An Auto team not yet saved offers
-// Save team.
+// Lead's own conversation is the thread. In a team task each role's model is
+// a chip that changes the role's model and effort for this task only. An Auto
+// team not yet saved offers Save team.
 //
-// The tab reads only the report and crew the task view already keeps.
-import { useMemo } from "preact/hooks";
-import { effortLevel } from "../../app/effort";
+// The tab reads the report and crew the task view already keeps, and the
+// model list Teams reads.
+import { useEffect, useMemo, useRef } from "preact/hooks";
+import { effortForModel, effortLevel, level } from "../../app/effort";
 import { effortTitle, modelTitle, tokenCount } from "../../app/format";
-import { useStore } from "../../app/store";
+import { useStore, useStoreKeys } from "../../app/store";
 import { sameAttempts, teamRoles, workingAttempts, type TeamRole } from "../../app/teamRoles";
 import type { TaskView } from "../../app/taskView";
 import { rowTitle } from "../../app/text";
 import type { AccountLabel } from "../../native/types";
+import { modelSections, openUnder } from "../../ui/Chooser";
+import { EffortControl, effortLevelsFor } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Glyph, Icon, providerLetter } from "../../ui/common";
 import { askSaveTeam } from "../thread/Result";
@@ -28,6 +32,8 @@ export function TeamPanel({ view }: { view: TaskView }) {
   const accounts = useMemo(() => usedAccounts(roles, report?.account_labels ?? []), [roles, report]);
   // Product decision: Save team only for an Auto team not yet saved, as on the result card.
   const saveable = !row?.alone && crew !== null && crew.name === null;
+  // A chat changes its model in the composer; a role the task's team lost has none to change.
+  const changeable = (role: TeamRole) => !row?.alone && role.model !== null && (crew?.members.some((m) => m.id === role.id) ?? false);
   const open = (role: TeamRole) => {
     const latest = role.calls.at(-1);
     if (!latest) return;
@@ -48,28 +54,25 @@ export function TeamPanel({ view }: { view: TaskView }) {
         const opens = !role.lead && role.calls.length > 0;
         // The Lead's mark breathes; a working role's row is also filled.
         const lit = role.working && !role.lead;
-        const body = (
-          <>
-            <span class="team-line">
-              <RoleTile symbol={role.symbol ?? "nodes"} size={14} working={role.working} bare />
-              <span class="team-name">{role.name}</span>
-              <span class="spacer" />
-              <span class="team-tokens">{role.tokens ? tokenCount(role.tokens) : "–"}</span>
-            </span>
-            {role.model ? (
-              <span class="team-model">
-                <span>{modelTitle(role.model.model)}</span>
-                {role.effort ? <span class="fog">{effortTitle(effortLevel(role.effort) ?? "")}</span> : null}
-              </span>
-            ) : null}
-          </>
+        const line = (
+          <span class="team-line">
+            <RoleTile symbol={role.symbol ?? "nodes"} size={14} working={role.working} bare />
+            <span class="team-name">{role.name}</span>
+            <span class="spacer" />
+            <span class="team-tokens">{role.tokens ? tokenCount(role.tokens) : "–"}</span>
+          </span>
         );
         const label = `${role.name}, ${role.tokens ? `${tokenCount(role.tokens)} tokens` : "not started"}`;
-        return opens ? (
-          <button key={role.id} type="button" class={`team-role${lit ? " working" : ""}`} aria-label={label}
-            data-tip={`Open ${role.name}'s latest call`} onClick={() => open(role)}>{body}</button>
-        ) : (
-          <div key={role.id} class={`team-role${lit ? " working" : ""}`} aria-label={label}>{body}</div>
+        return (
+          <div key={role.id} class={`team-role${lit ? " working" : ""}`}>
+            {opens ? (
+              <button type="button" class="team-open" aria-label={label} data-tip={`Open ${role.name}'s latest call`}
+                onClick={() => open(role)}>{line}</button>
+            ) : <span class="team-open" aria-label={label}>{line}</span>}
+            {changeable(role) ? <ModelChip view={view} role={role} /> : role.model ? (
+              <span class="team-model"><ModelLabel role={role} /></span>
+            ) : null}
+          </div>
         );
       })}
       {accounts.length > 0 ? (
@@ -83,6 +86,67 @@ export function TeamPanel({ view }: { view: TaskView }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function ModelLabel({ role }: { role: TeamRole }) {
+  return (
+    <>
+      <span>{role.model ? modelTitle(role.model.model) : ""}</span>
+      {role.effort ? <span class="fog">{effortTitle(effortLevel(role.effort) ?? "")}</span> : null}
+    </>
+  );
+}
+
+// Product decision: the chip opens the model list with the model's effort
+// levels and "From the next call, this task only." under it (E56). A pick
+// changes this task's role from its next call; the saved team keeps its
+// models. ⌘K's "Change <role>'s model" opens the same list.
+function ModelChip({ view, role }: { view: TaskView; role: TeamRole }) {
+  const app = useStoreKeys(view.app.store, ["crews"]);
+  const asked = useStore(view.store, (s) => s.roleChip === role.id);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (app.crews === null) view.app.loadCrews(); }, []);
+  const open = () => {
+    if (!button.current) return;
+    openUnder(button.current, {
+      width: 260, filterPrompt: "Filter models",
+      sections: modelSections(view.app.modelChoices(), role.model,
+        (chosen) => view.setRoleModel(role.id, chosen.model, effortForModel(chosen, role.effort) ?? undefined),
+        view.app.accountProblemTitle),
+      footer: <ChipEffort view={view} role={role.id} />,
+    });
+  };
+  // Once the model list has arrived, so the chip never opens empty.
+  useEffect(() => {
+    if (!asked || app.crews === null) return;
+    view.closeRoleChip();
+    open();
+  }, [asked, app.crews]);
+  return (
+    <button ref={button} type="button" class="team-model team-chip" aria-haspopup="listbox"
+      aria-label={`${role.name}'s model in this task`} onClick={open}>
+      <ModelLabel role={role} />
+      <span class="quiet"><Icon name="chevronDown" size={8} /></span>
+    </button>
+  );
+}
+
+// The chip list's foot: the effort levels the role's current model offers,
+// read live so a pick shows at once, and when a change applies.
+function ChipEffort({ view, role }: { view: TaskView; role: string }) {
+  const member = useStore(view.store, (s) => s.taskCrew?.members.find((m) => m.id === role) ?? null);
+  const app = useStoreKeys(view.app.store, ["crews"]);
+  const model = member?.model ?? null;
+  const levels = effortLevelsFor(view.app.modelChoices(app), model);
+  return (
+    <>
+      {model && levels.length > 1 ? (
+        <EffortControl compact levels={levels} model={model} value={effortLevel(member?.effort)}
+          label={`${member?.name ?? "Role"}'s effort`} choose={(value) => view.setRoleModel(role, model, level(value))} />
+      ) : null}
+      <span class="chooser-foot-note">From the next call, this task only.</span>
+    </>
   );
 }
 

@@ -146,6 +146,11 @@ pub struct Snapshot {
     pub team_proposal: Option<flow::TeamProposal>,
     /// The task's pinned team copy; it changes when a team is approved or handed over.
     pub crew: crate::CrewRef,
+    /// The team the task's next calls run under, and its latest task-only
+    /// model change: either changes what the team runs with. A switch made
+    /// while the task runs reaches `crew` with the Lead's next turn.
+    pub team: Option<crate::CrewRef>,
+    pub model_change: i64,
     /// Auto's Lead has no approved team yet, so its work is choosing one.
     pub awaiting_team: bool,
     pub next_instruction: Option<String>,
@@ -199,6 +204,11 @@ pub enum Action {
         /// boundary. Only a message to the Lead while the task works waits.
         #[serde(default)]
         queue: bool,
+    },
+    /// Move the task to a saved team, at any time (`Store::switch_task_team`).
+    SwitchTeam {
+        session: String,
+        team: crate::CrewRef,
     },
     /// Send a queued message now, as if it had been sent without queueing.
     SendQueuedNow {
@@ -320,6 +330,7 @@ impl Action {
             | Self::StopRole { session, .. }
             | Self::DeletePendingMessage { session, .. }
             | Self::SendQueuedNow { session, .. }
+            | Self::SwitchTeam { session, .. }
             | Self::Message { session, .. }
             | Self::Run { session, .. }
             | Self::Resume { session, .. }
@@ -340,6 +351,7 @@ impl Action {
         match self {
             Self::Message { .. }
             | Self::SendQueuedNow { .. }
+            | Self::SwitchTeam { .. }
             | Self::EditPendingMessage { .. }
             | Self::DeletePendingMessage { .. } => None,
             Self::StopRole { revision, .. }
@@ -643,6 +655,12 @@ impl TaskController {
             },
             team_proposal: question.as_ref().and(flow.team_proposal.clone()),
             crew: flow.crew,
+            team: task.crew,
+            model_change: store.db.query_row(
+                "SELECT coalesce(max(id),0) FROM task_model_changes WHERE task_id=?1",
+                [self.task_id],
+                |r| r.get(0),
+            )?,
             awaiting_team: flow.awaiting_team(),
             next_instruction: if !state.closed
                 && !state.running
@@ -740,6 +758,14 @@ impl TaskController {
                 return Ok(());
             }
             _ => {}
+        }
+        if let Action::SwitchTeam { team, .. } = &action {
+            // The worker owns the saved workflow while it runs; its next Lead
+            // turn seats the team. A reset wait ends, as its question went.
+            store.switch_task_team(self.task_id, *team, !state.running)?;
+            state.changed();
+            self.execution.shared.ready.notify_all();
+            return Ok(());
         }
         if let Action::SendQueuedNow {
             message_id,

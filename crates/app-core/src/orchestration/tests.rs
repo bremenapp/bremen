@@ -2418,3 +2418,48 @@ fn the_users_stop_and_a_restart_forget_the_quit() -> Result<()> {
     assert_eq!(left, 0);
     Ok(())
 }
+
+#[test]
+fn a_team_switched_while_the_lead_works_takes_its_next_calls() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let first = f.store.crew_revision(f.flow.crew)?;
+    let mut config = first.config.clone();
+    config.name = "Second".into();
+    config.roles.retain(|role| role.id != "verification");
+    let second = f.store.create_crew(config)?;
+    let parent = f.parent()?.id;
+    f.store
+        .switch_task_team(f.flow.task_id, second.reference, false)?;
+    // The working Lead keeps its team; the role it calls next is admitted
+    // under the new one, as the pool seats it before the call.
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    crate::task_team::seat_team(&mut f.flow, &crew);
+    let call = f.child(parent)?;
+    assert_eq!(
+        call.assignment.crew.as_ref().map(|b| b.crew),
+        Some(second.reference)
+    );
+    // A call queued for a role the new team lacks does not start.
+    let queued = ModelRequest::configured(
+        &first,
+        "verification",
+        None,
+        "Check".into(),
+        "Role tool".into(),
+    )?;
+    assert!(queued.reconfigured(&crew).is_err());
+    f.store
+        .finish_attempt(call.id, Outcome::Succeeded, stopped())?;
+    f.store
+        .finish_attempt(parent, Outcome::Succeeded, stopped())?;
+    f.reload()?;
+    // The Lead's next turn is admitted under the new team.
+    crate::task_team::seat_team(&mut f.flow, &crew);
+    f.flow.source = storage::lead_request(&crew, &f.flow, "")?;
+    let next = f.parent()?;
+    assert_eq!(
+        next.assignment.crew.as_ref().map(|b| b.crew),
+        Some(second.reference)
+    );
+    Ok(())
+}

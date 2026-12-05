@@ -932,6 +932,7 @@ impl Store {
         crate::lead_stop_reason::install(&db)?;
         crate::quit_stop::install(&db)?;
         crate::messages::install(&db)?;
+        crate::task_team::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::git_workspace::install_retries(&db)?;
         crate::git_workspace::install_restores(&db)?;

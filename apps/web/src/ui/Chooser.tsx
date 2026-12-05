@@ -59,6 +59,9 @@ interface Open {
   readonly filter?: boolean;
   // ⌘K: the field on top with esc, and the keys under the rows.
   readonly palette?: boolean;
+  // Under the rows, below a rule: controls that change the pick without
+  // closing the list, such as the Team tab's effort.
+  readonly footer?: ComponentChildren;
 }
 const popover = new Store<{ open: Open | null }>({ open: null });
 // The control that had the keyboard when the chooser opened. Closing gives it
@@ -76,7 +79,10 @@ const close = () => {
 // Whether a chooser is open, so keys meant for the list stay there.
 export const chooserOpen = (): boolean => popover.state.open !== null;
 
-type Show = { width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean; palette?: boolean };
+type Show = {
+  width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean; palette?: boolean;
+  footer?: ComponentChildren;
+};
 // Where the last list opened, for a pick that opens a second list in its place.
 let lastAnchor: { anchor: DOMRect; width: number } | null = null;
 function show(anchor: DOMRect, o: Show): void {
@@ -84,7 +90,7 @@ function show(anchor: DOMRect, o: Show): void {
   lastAnchor = { anchor, width: o.width ?? 260 };
   popover.set({
     open: {
-      anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter, palette: o.palette,
+      anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter, palette: o.palette, footer: o.footer,
       filterPrompt: o.filterPrompt ?? "Filter", emptyMessage: o.emptyMessage ?? "No options available",
     },
   });
@@ -100,6 +106,12 @@ export function openNext(o: Show): void {
 // top, centred, just under the screen bar's title; ⌘K's palette hangs 120pt down.
 export function openChooser(o: Show & { width: number }): void {
   show(new DOMRect(Math.max(8, (window.innerWidth - o.width) / 2), o.palette ? 114 : 46, o.width, 0), o);
+}
+
+// The chooser under a control that opens it without a click, as ⌘K opens a
+// Team tab chip.
+export function openUnder(element: HTMLElement, o: Show): void {
+  show(element.getBoundingClientRect(), o);
 }
 
 // A button that opens the chooser under itself.
@@ -337,6 +349,7 @@ function ChoiceList({ open }: { open: Open }) {
         ))}
         {shown.length === 0 ? <div class="chooser-empty">{query ? "No matches" : open.emptyMessage}</div> : null}
       </div>
+      {open.footer ? <div class="chooser-foot">{open.footer}</div> : null}
       {open.palette ? (
         <div class="palette-foot" aria-hidden="true">
           <span>↑↓</span><span>↩ open</span>

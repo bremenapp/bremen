@@ -372,6 +372,20 @@ impl ModelRequest {
         Ok(value)
     }
 
+    /// The same call under the task's team as it is now: its model, effort
+    /// and speed as configured, for a call queued before the user changed them.
+    pub(super) fn reconfigured(&self, crew: &CrewRevision) -> Result<Self> {
+        let mut next = Self::configured(
+            crew,
+            &self.role,
+            self.function.as_deref(),
+            self.instructions.clone(),
+            self.reason.clone(),
+        )?;
+        next.purpose = self.purpose;
+        Ok(next)
+    }
+
     pub(super) fn assignment(&self, crew: CrewRef) -> Assignment {
         Assignment {
             purpose: Some(self.purpose),

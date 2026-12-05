@@ -63,6 +63,8 @@
 .palette .chooser-title { font-size: 14px; }
 .palette .chooser-detail { font-size: 12px; }
 .palette-key { font-size: 12px; color: var(--fog); white-space: nowrap; }
+.chooser-foot { margin: 6px 4px 2px; padding-top: 8px; border-top: 1px solid var(--rule); display: flex; flex-direction: column; gap: 8px; }
+.chooser-foot-note { padding: 0 6px 4px; font-size: 12px; color: var(--fog); }
 .palette-foot { height: 36px; padding: 0 16px; display: flex; align-items: center; gap: 16px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--fog); }
 
 /* The @ list opens above the message box it belongs to. */
