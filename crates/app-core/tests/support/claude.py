@@ -153,6 +153,15 @@ def native_result(allowed):
     command=['/usr/bin/sandbox-exec','-p','(version 1)(allow default)(deny file-write*)']+command
    result=subprocess.run(command,capture_output=True,text=True)
    failed=result.returncode!=0;output=result.stdout+result.stderr;structured={'stdout':result.stdout,'stderr':result.stderr,'interrupted':False}
+  elif native_name=='Monitor':
+   # Claude Code runs a Monitor call as a task under the tool's own ID; it is
+   # not a delegation. task_summary is session metadata with no task ID.
+   task={'session_id':session,'task_id':'monitor-'+str(turn),'tool_use_id':'tool-'+str(turn)}
+   send({'type':'system','subtype':'task_started',**task,'task_type':'local_bash','description':'wait','is_backgrounded':False})
+   send({'type':'system','subtype':'task_progress',**task,'description':'wait'})
+   send({'type':'system','subtype':'task_summary','session_id':session,'detail':'Waiting'})
+   send({'type':'system','subtype':'task_notification',**task,'status':'completed'})
+   output='done'
   elif native_name=='Read':output=Path(native_args['file_path']).read_text()
   elif native_name=='Skill':output='skill loaded';(state/'skill-loaded').touch()
  send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
@@ -285,6 +294,7 @@ for line in sys.stdin:
    complete();continue
   if mode()=='native-skill':native_tool('Skill',{'skill':'app-fixture-skill'});continue
   if mode()=='native-foreground-shell':native_tool('Bash',{'command':'printf fixed'});continue
+  if mode()=='native-monitor-task':native_tool('Monitor',{'command':'sleep 1','description':'wait'});continue
   if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
   if mode()=='crew-tools':
    import crew_fixture

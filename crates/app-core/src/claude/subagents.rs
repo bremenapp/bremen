@@ -165,13 +165,17 @@ impl ClaudeAttempt {
         Ok(())
     }
 
+    /// Shows a child's progress under its parent's record. A parent tool
+    /// without a record, such as Monitor, shows none.
     pub(super) fn child_progress(&mut self, parent: &str, text: String) -> Result<()> {
-        let run = self
+        let tool = self
             .native
             .tools
             .get(parent)
-            .and_then(|t| t.run.as_ref())
-            .context("The Claude delegation record is missing")?;
+            .context("The Claude child execution has no matching tool")?;
+        let Some(run) = &tool.run else {
+            return Ok(());
+        };
         self.emit(ClaudeEvent::SubagentProgress {
             run_id: run.id,
             text,
@@ -197,15 +201,16 @@ impl ClaudeAttempt {
                     tool.permission != Some(false) && !self.native.children.contains_key(id),
                     "The Claude child execution configuration differs from the approval"
                 );
-                let run = tool
-                    .run
-                    .as_mut()
-                    .context("The Claude delegation record is missing")?;
-                if let AgentTool::Subagent { provider_id, .. } = &mut run.tool {
-                    ensure!(provider_id.is_none(), "The Claude delegation started twice");
-                    *provider_id = Some(id.into());
+                // A delegation records its child's ID. Other tools, such as
+                // Monitor, can run as a task too; they keep no record here, but
+                // the child is still linked so its status and stop are tracked.
+                if let Some(run) = tool.run.as_mut() {
+                    if let AgentTool::Subagent { provider_id, .. } = &mut run.tool {
+                        ensure!(provider_id.is_none(), "The Claude delegation started twice");
+                        *provider_id = Some(id.into());
+                    }
+                    *run = store.record_agent_tool(run.clone())?;
                 }
-                *run = store.record_agent_tool(run.clone())?;
                 self.native.children.insert(id.into(), parent.into());
                 self.native.unlinked_tasks.remove(id);
                 self.native.retired_children.retain(|(old, _)| old != id);
