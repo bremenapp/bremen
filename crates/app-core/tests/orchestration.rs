@@ -1135,6 +1135,45 @@ fn a_message_queued_while_a_role_works_goes_with_its_report() -> Result<()> {
 }
 
 #[test]
+fn a_message_sent_now_takes_the_queued_ones_with_it_in_order() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"verification","read_only")],"text":"Started","record_input":true},
+                    {"text":"Noted","record_input":true},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done","record_input":true}
+                ],
+                "verification":[{"text":"Checked","delay":1.0}]
+            }),
+        )?;
+        let mut host = Host::new();
+        // Queued during the Lead's first turn, then a message sent now while
+        // the role it called works: the sent one wakes the Lead.
+        host.hold_for_lead = Some(p.db.clone());
+        host.send_now_beside_role = Some(p.db.clone());
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        let queued = inputs.find("Also mention the prices");
+        let sent = inputs.find("Use euros");
+        assert!(
+            queued.is_some() && sent.is_some() && queued < sent,
+            "The queued message reaches the Lead before the one sent after it: {which:?}: {inputs}"
+        );
+        let page = p.store.thread_open(p.task.id, 100)?;
+        assert!(page.queued.is_empty(), "{which:?}: {:#?}", page.queued);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_message_the_lead_already_handled_is_not_sent_again_with_the_next_one() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;

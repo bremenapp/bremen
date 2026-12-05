@@ -818,6 +818,9 @@ impl Store {
             *flow = next;
             return Ok(true);
         }
+        // A message sent now wakes the Lead, and the queued ones wait for its
+        // wake, so they go with it in the order they came.
+        crate::messages::release_held(&tx, task.id)?;
         let crew = crate::limits::effective_execution(&tx, task.id)?;
         let request = lead_request(
             &crew,
