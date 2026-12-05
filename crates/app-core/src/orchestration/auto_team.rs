@@ -722,6 +722,7 @@ impl Store {
             &answer,
             Some(revision),
             None,
+            false,
         )?;
         // The worker running the roles owns the saved workflow. It takes the
         // new team when it applies this approval's message, which starts the

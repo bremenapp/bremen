@@ -11,7 +11,7 @@ mod recorded_command;
 mod session;
 pub(crate) mod storage;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use crate::providers::Discovery;
 pub use crate::providers::{Client, Provider, ProviderEvent};
 use crate::store::{PendingUserMessages, Store};

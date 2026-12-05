@@ -10,6 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::PoisonError;
 use std::thread::JoinHandle;
 
+/// Product decision: after this long the quit starts no new save and stops
+/// waiting for the workers a busy database holds up, so the database cannot
+/// hold up the quit; a save already under way still waits its usual time, and
+/// a worker whose stop was saved still finishes it. The next launch recovers
+/// what the quit could not save.
+pub(crate) const QUIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+const QUIT_OUT_OF_TIME: &str = "the quit ran out of time";
+
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +36,8 @@ pub struct TaskRuntime {
     terminals: HashMap<i64, crate::terminal::Terminal>,
     left_running: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     closed: bool,
+    /// The tasks the quit stopped while they worked, not the user.
+    quitting: Vec<i64>,
 }
 
 impl TaskRuntime {
@@ -276,6 +286,7 @@ impl TaskRuntime {
             terminals: HashMap::new(),
             left_running: None,
             closed: false,
+            quitting: Vec::new(),
         })
     }
 
@@ -482,6 +493,38 @@ impl TaskRuntime {
     /// Signal all owned workers without waiting for persistence or cleanup.
     pub fn request_stop(&mut self) {
         self.closed = true;
+        // A woken worker stops its calls at once, which would read as the
+        // user's Stop. The user's Stop commits before it sets `cancelling`.
+        let quitting: Vec<i64> = self
+            .tasks
+            .iter()
+            .filter(|(_, task)| {
+                let state = task.execution.shared.lock();
+                !state.closed && state.running && !state.recovering && !state.cancelling
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        if let Err(error) = self.store.record_quit(&quitting) {
+            // Read without waiting for the writer that holds the database.
+            let at_ms = crate::store::now().unwrap_or_default();
+            for &task_id in &quitting {
+                match self.store.quit_calls(task_id) {
+                    Ok(Some(attempts)) => {
+                        crate::diagnostic!(
+                            "quit",
+                            "could not save that the quit stopped task {task_id}; its first saved stop will: {error:#}"
+                        );
+                        crate::quit_stop::hold(&self.store.db, task_id, at_ms, attempts);
+                    }
+                    Ok(None) => {}
+                    Err(read) => crate::diagnostic!(
+                        "quit",
+                        "could not save that the quit stopped task {task_id}, nor read its calls: {error:#}; {read:#}"
+                    ),
+                }
+            }
+        }
+        self.quitting.extend(quitting);
         for task in self.tasks.values_mut() {
             let mut state = task.execution.shared.lock();
             if !state.closed && state.running && !state.recovering {
@@ -504,6 +547,7 @@ impl TaskRuntime {
     /// cancellation writes are reported and can be retried by calling again;
     /// execution still stops even when persistence fails.
     pub fn shutdown(&mut self) -> Result<()> {
+        let deadline = std::time::Instant::now() + QUIT_LIMIT;
         self.request_stop();
         let mut errors = Vec::new();
         self.terminals.retain(|task_id, terminal| {
@@ -515,13 +559,40 @@ impl TaskRuntime {
             }
         });
         // No state locks remain held, and every worker has received the signal.
+        let mut deferred = Vec::new();
         for (&task_id, task) in &mut self.tasks {
-            if task.cancel_pending {
-                match self.store.cancel_task_on_quit(task_id) {
-                    Ok(()) => task.cancel_pending = false,
-                    Err(error) => {
-                        errors.push(format!("Saving cancellation for task {task_id}: {error:#}"))
-                    }
+            if !task.cancel_pending {
+                continue;
+            }
+            // No save starts after the quit's deadline.
+            let saved = if std::time::Instant::now() < deadline {
+                self.store.cancel_task_on_quit(task_id)
+            } else {
+                Err(anyhow::anyhow!(QUIT_OUT_OF_TIME))
+            };
+            match saved {
+                Ok(()) => task.cancel_pending = false,
+                // A busy database leaves the stop to the next launch, which
+                // stops the calls still holding the task as after a crash and
+                // keeps what was queued. A later quit, as when the host drops,
+                // does not wait on the save again. Any other failure is
+                // reported so the quit can be tried again.
+                Err(error)
+                    if busy(&error)
+                        && self.quitting.contains(&task_id)
+                        && !crate::store::holders(&self.store.db, task_id)
+                            .unwrap_or_default()
+                            .is_empty() =>
+                {
+                    task.cancel_pending = false;
+                    deferred.push(task_id);
+                    crate::diagnostic!(
+                        "quit",
+                        "task {task_id}: the quit's stop is left for the next launch: {error:#}"
+                    )
+                }
+                Err(error) => {
+                    errors.push(format!("Saving cancellation for task {task_id}: {error:#}"))
                 }
             }
         }
@@ -530,18 +601,36 @@ impl TaskRuntime {
                 clippy::disallowed_methods,
                 reason = "The owned worker handle must remain reachable for joining after a panic."
             )]
-            if let Some(worker) = task
+            let worker = task
                 .execution
                 .worker
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .take()
+                .take();
+            let Some(worker) = worker else { continue };
+            // A worker whose stop was saved finishes its usual stop; one the
+            // busy database holds up is not waited for past the deadline.
+            while deferred.contains(&task_id)
+                && !worker.is_finished()
+                && std::time::Instant::now() < deadline
             {
-                if worker.join().is_err() {
-                    errors.push(format!("The worker for task {task_id} exited unexpectedly"));
-                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if deferred.contains(&task_id) && !worker.is_finished() {
+                // It ends with the app; the next launch stops what it left.
+                crate::diagnostic!(
+                    "quit",
+                    "task {task_id}: the worker was still stopping when the quit ended"
+                );
+            } else if worker.join().is_err() {
+                errors.push(format!("The worker for task {task_id} exited unexpectedly"));
             }
         }
+        // A CLI whose stop could not be saved still ends with the quit.
+        if let Err(error) = self.end_quit_clis() {
+            errors.push(format!("Stopping the CLIs the quit left: {error:#}"));
+        }
+        crate::quit_stop::release(&self.store.db);
         if let Some((cancel, cleanup)) = self.left_running.take() {
             cancel.store(true, Ordering::Relaxed);
             if cleanup.join().is_err() {
@@ -550,6 +639,29 @@ impl TaskRuntime {
         }
         ensure!(errors.is_empty(), "{}", errors.join("\n"));
         Ok(())
+    }
+
+    /// End the CLIs of tasks the quit stopped whose stop is still unsaved: their
+    /// calls still hold the task and their process records are still live.
+    fn end_quit_clis(&self) -> Result<()> {
+        let mut records = Vec::new();
+        for &task_id in &self.quitting {
+            for attempt in crate::store::holders(&self.store.db, task_id)? {
+                if let Some(record) = self.store.process(attempt.id)? {
+                    if record.phase.is_live() && attempt.ended_ms.is_none() {
+                        records.push(record);
+                    }
+                }
+            }
+        }
+        if !records.is_empty() {
+            crate::diagnostic!(
+                "quit",
+                "ending {} CLI process groups whose stop was not saved",
+                records.len()
+            );
+        }
+        crate::supervisor::end_groups(&records)
     }
 
     /// Validate the controller action before ending a terminal for file restore.
@@ -721,4 +833,17 @@ impl Drop for TaskRuntime {
     fn drop(&mut self) {
         let _ = self.shutdown();
     }
+}
+
+/// The database stayed busy, or the quit ran out of time waiting for it.
+fn busy(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.to_string() == QUIT_OUT_OF_TIME
+            || cause.downcast_ref::<rusqlite::Error>().is_some_and(|e| {
+                matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                )
+            })
+    })
 }

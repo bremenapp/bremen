@@ -19,15 +19,15 @@ use crate::QuotaObservation;
 use crate::Speed;
 use tempfile::TempDir;
 
-struct Fixture {
+pub(crate) struct Fixture {
     _root: TempDir,
-    store: Store,
-    flow: Workflow,
-    policy: Policy,
+    pub(crate) store: Store,
+    pub(crate) flow: Workflow,
+    pub(crate) policy: Policy,
     quota: Vec<QuotaObservation>,
 }
 impl Fixture {
-    fn try_new() -> Result<Self> {
+    pub(crate) fn try_new() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
@@ -164,7 +164,7 @@ impl Fixture {
         )
     }
     /// A team Lead runs read-only, as `Runner::launch` admits it.
-    fn parent(&mut self) -> Result<Attempt> {
+    pub(crate) fn parent(&mut self) -> Result<Attempt> {
         self.store.claim_workflow(&mut self.flow)?;
         let mut lead = self.flow.source.clone();
         lead.purpose = Purpose::ReadOnly;
@@ -179,7 +179,7 @@ impl Fixture {
             }),
         )
     }
-    fn child(&mut self, parent: i64) -> Result<Attempt> {
+    pub(crate) fn child(&mut self, parent: i64) -> Result<Attempt> {
         self.role(parent, Purpose::Work)
     }
     /// The implementation role's work call, as the Lead's tool makes it.
@@ -205,7 +205,7 @@ impl Fixture {
         )
     }
     /// The saved workflow after the fixture's attempts changed it.
-    fn reload(&mut self) -> Result<()> {
+    pub(crate) fn reload(&mut self) -> Result<()> {
         self.flow = self.store.workflow(self.flow.task_id)?.unwrap();
         Ok(())
     }
@@ -232,7 +232,7 @@ impl Fixture {
         self.store.save_workflow(&mut self.flow)
     }
 }
-fn stopped() -> StopEvidence {
+pub(crate) fn stopped() -> StopEvidence {
     StopEvidence {
         scope: StopScope::AllWriters,
         provider_finished: true,
@@ -2386,6 +2386,34 @@ fn a_queued_message_waits_survives_the_quit_and_goes_with_the_users_stop() -> Re
     Ok(())
 }
 
+/// The Queued line offers ↑ (send now) for a message that waits for the
+/// Lead, as the thread shows it, and drops it once the message goes.
+#[test]
+fn a_queued_message_shows_send_now_on_the_queued_line() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    f.child(parent.id)?;
+    assert!(f.store.queue_message(task, "later", "And the prices")?);
+    let held = |f: &Fixture| -> Result<Vec<bool>> {
+        Ok(f.store
+            .thread_open(task, 100)?
+            .queued
+            .iter()
+            .map(|m| m.held)
+            .collect())
+    };
+    assert_eq!(held(&f)?, [true], "the queued message waits for the Lead");
+    let id: i64 = f.store.db.query_row(
+        "SELECT id FROM user_messages WHERE client_id='later'",
+        [],
+        |r| r.get(0),
+    )?;
+    f.store.send_queued_now(task, id, "And the prices")?;
+    assert_eq!(held(&f)?, [false], "a message sent now no longer waits");
+    Ok(())
+}
+
 /// The user's Stop is not the quit, and leaves no record; nor does a quit
 /// record outlive the task leaving its stopped state.
 #[test]
@@ -2416,6 +2444,30 @@ fn the_users_stop_and_a_restart_forget_the_quit() -> Result<()> {
         |r| r.get(0),
     )?;
     assert_eq!(left, 0);
+    Ok(())
+}
+
+/// The conversation shows a team switch as one quiet line, as it shows
+/// "Task resumed".
+#[test]
+fn a_team_switch_shows_one_quiet_line_in_the_conversation() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let mut config = f.store.crew_revision(f.flow.crew)?.config;
+    config.name = "Helpers".into();
+    let helpers = f.store.create_crew(config)?;
+    f.store
+        .switch_task_team(f.flow.task_id, helpers.reference, false)?;
+    let lines: Vec<String> = f
+        .store
+        .thread_open(f.flow.task_id, 100)?
+        .items
+        .into_iter()
+        .filter_map(|item| match item.value {
+            crate::thread::Item::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["Switched to Helpers"]);
     Ok(())
 }
 

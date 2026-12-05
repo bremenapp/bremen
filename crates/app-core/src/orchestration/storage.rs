@@ -6,7 +6,7 @@ use super::{
     Result, RoleCall, Store, Task, TaskState, Workflow,
 };
 use crate::{store, ProcessOwner};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashMap;
 
 pub(crate) const WORKSPACE_CHANGED: &str =
@@ -471,6 +471,36 @@ impl Store {
     pub(crate) fn cancel_task_on_quit(&mut self, task_id: i64) -> Result<()> {
         self.cancel_task_inner(task_id, true, None, true)
     }
+    /// The calls Bremen's quit stops in a working task, read without waiting
+    /// for writers; none when the user stopped it first, it ended, or the
+    /// quit is already saved.
+    pub(crate) fn quit_calls(&self, task_id: i64) -> Result<Option<Vec<i64>>> {
+        quit_calls(&self.db, task_id)
+    }
+    /// Before Bremen's quit wakes the workers: remember that the quit, not
+    /// the user, stops these tasks, since a woken worker stops its calls
+    /// before `cancel_task_on_quit` runs. A task the user already stopped
+    /// gets no record. A working task's worker writes often, so this waits
+    /// briefly for the database, but never long enough to hold up the stop.
+    /// If it gives up, the quit holds the record for the first stop saved.
+    pub(crate) fn record_quit(&self, task_ids: &[i64]) -> Result<()> {
+        if task_ids.is_empty() {
+            return Ok(());
+        }
+        // Its own connection, so the store's busy handling stays as it is.
+        let mut db = Connection::open(&self.path)?;
+        // Product decision: the quit waits at most half a second to save
+        // this before it stops the workers.
+        db.busy_timeout(std::time::Duration::from_millis(500))?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for &task_id in task_ids {
+            if let Some(attempts) = quit_calls(&tx, task_id)? {
+                crate::quit_stop::record(&tx, task_id, store::now()?, &attempts)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
     /// After a crash, once the launch stopped the run's processes and found
     /// nothing else using the workspace: stop the task as Bremen's quit would
     /// have, so it shows the Resume card.
@@ -521,6 +551,9 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if quit {
+            crate::quit_stop::save_held(&tx, task_id)?;
+        }
         let current = store::task(&tx, task_id)?;
         let mut recovered = None;
         if let Some((revision, _)) = expected {
@@ -561,10 +594,12 @@ impl Store {
         );
         let attempts: Vec<i64> = store::holders(&tx, task_id)?.iter().map(|a| a.id).collect();
         // A Stop the user gave before quitting stays a quiet stop: the quit
-        // only waits for those calls to end.
-        let recorded =
-            quit && !matches!(current.state, TaskState::Stopping | TaskState::Interrupted);
-        if recorded {
+        // only waits for those calls to end. A record `record_quit` saved
+        // before the worker stopped its calls stands.
+        let kept = quit && crate::quit_stop::recorded(&tx, task_id)?;
+        let recorded = kept
+            || (quit && !matches!(current.state, TaskState::Stopping | TaskState::Interrupted));
+        if recorded && !kept {
             crate::quit_stop::record(&tx, task_id, store::now()?, &attempts)?;
         } else if !quit {
             crate::quit_stop::forget(&tx, task_id)?;
@@ -672,6 +707,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         writable(&tx, flow.task_id)?;
+        crate::quit_stop::save_held(&tx, flow.task_id)?;
         let quit = crate::quit_stop::recorded(&tx, flow.task_id)?;
         crate::messages::cancel_outstanding(&tx, flow.task_id, quit)?;
         let mut cancelled = flow.clone();
@@ -818,6 +854,9 @@ impl Store {
             *flow = next;
             return Ok(true);
         }
+        // A message sent now wakes the Lead, and the queued ones wait for its
+        // wake, so they go with it in the order they came.
+        crate::messages::release_held(&tx, task.id)?;
         let crew = crate::limits::effective_execution(&tx, task.id)?;
         let request = lead_request(
             &crew,
@@ -925,4 +964,18 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn quit_calls(db: &Connection, task_id: i64) -> Result<Option<Vec<i64>>> {
+    let state = store::task(db, task_id)?.state;
+    if matches!(
+        state,
+        TaskState::Stopping | TaskState::Interrupted | TaskState::Completed
+    ) || crate::quit_stop::recorded(db, task_id)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        store::holders(db, task_id)?.iter().map(|a| a.id).collect(),
+    ))
 }

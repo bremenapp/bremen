@@ -670,6 +670,37 @@ fn report_signal_error(
     result
 }
 
+/// End runs' process groups without saving anything, for a quit that could
+/// not save their stops: TERM to every group, then KILL to what is left. This
+/// skips "persist before cancel" on purpose: the records stay live, and the
+/// next launch reconciles them as after a crash. Each signal goes only while a
+/// member still matches the saved identity.
+pub(crate) fn end_groups(records: &[ProcessRecord]) -> Result<()> {
+    let ended = |record: &ProcessRecord| -> Result<bool> {
+        Ok(observe_group(record, None)?.iter().all(|p| p.zombie))
+    };
+    let mut left = records.to_vec();
+    for (signal, wait) in [(libc::SIGTERM, TERM_WAIT), (libc::SIGKILL, KILL_WAIT)] {
+        left.retain(|r| !ended(r).unwrap_or(false));
+        for record in &left {
+            signal_group(record, signal, None)?;
+        }
+        let deadline = Instant::now() + wait;
+        let mut poll = StopPoll::new();
+        while !left.is_empty() && Instant::now() < deadline {
+            left.retain(|r| !ended(r).unwrap_or(false));
+            poll.sleep();
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
+    }
+    for record in &left {
+        ensure!(ended(record)?, "The CLI's processes have not stopped");
+    }
+    Ok(())
+}
+
 /// A running attempt's live group members other than its leader. It reads
 /// from any connection and saves nothing: the record belongs to the run's
 /// supervisor, and a copy read here can be older than what that has saved.

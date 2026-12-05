@@ -124,14 +124,12 @@ impl Store {
             }
         }
         store::audit(&tx, task_id, None, "team_switched", &reference)?;
-        crate::timeline::append(
-            &tx,
-            task_id,
-            crate::timeline::entry(
-                crate::timeline::TimelineKind::Task,
-                format!("Switched to {}", config.config.name),
-            ),
-        )?;
+        let mut entry = crate::timeline::entry(
+            crate::timeline::TimelineKind::Task,
+            format!("Switched to {}", config.config.name),
+        );
+        entry.payload = Some(crate::timeline::TimelinePayload::TeamSwitched);
+        crate::timeline::append(&tx, task_id, entry)?;
         tx.commit()?;
         Ok(())
     }

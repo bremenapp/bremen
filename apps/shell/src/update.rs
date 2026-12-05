@@ -26,7 +26,9 @@ static MENU_ITEM: OnceLock<MenuItem<Wry>> = OnceLock::new();
 static CHECKING: AtomicBool = AtomicBool::new(false);
 // A newer build is installed in place of this running one.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
-// Set by Restart to Update; the exit then opens the installed bundle.
+// Restart to Update asked for the next quit request.
+static RESTART_ASKED: AtomicBool = AtomicBool::new(false);
+// The current quit request relaunches the installed bundle on exit.
 static RELAUNCH: AtomicBool = AtomicBool::new(false);
 
 pub fn plugin() -> tauri::plugin::TauriPlugin<Wry, tauri_plugin_updater::Config> {
@@ -57,7 +59,7 @@ pub fn start(app: &AppHandle) {
 /// The menu item: restart into an installed update, or check now.
 pub fn chosen(app: &AppHandle) {
     if INSTALLED.load(Ordering::Relaxed) {
-        RELAUNCH.store(true, Ordering::Relaxed);
+        RESTART_ASKED.store(true, Ordering::Relaxed);
         // The same quit as the menu's, so the page asks first while work runs.
         let _ = app.run_on_main_thread(|| {
             if let Some(main) = objc2_foundation::MainThreadMarker::new() {
@@ -68,6 +70,16 @@ pub fn chosen(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move { check(&app, true).await });
+}
+
+/// Each new quit request takes its own answer, so a plain Quit after a
+/// cancelled restart stays a quit. A confirmed retry of the same request
+/// does not come here and keeps it.
+pub fn quit_requested() {
+    RELAUNCH.store(
+        RESTART_ASKED.swap(false, Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
 }
 
 /// On exit after Restart to Update, opens the installed bundle once this

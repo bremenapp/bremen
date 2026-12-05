@@ -579,3 +579,267 @@ fn a_limit_answer_goes_to_the_tasks_stopped_by_the_same_cause() -> Result<()> {
     app.shutdown()?;
     Ok(())
 }
+
+/// Bremen's quit wakes each worker, and a woken worker stops its calls
+/// before the quit saves the task's cancellation. Its stop is still the
+/// quit's: the task shows the Resume card and keeps its queued message. A
+/// Stop the user gave before the quit stays a quiet stop.
+/// A working team task as the quit finds it: the Lead and one role call hold
+/// it, and a message waits queued for the Lead.
+struct Working {
+    f: crate::orchestration::tests::Fixture,
+    task: i64,
+    parent: crate::Attempt,
+    child: crate::Attempt,
+    app: TaskRuntime,
+}
+fn working() -> Result<Working> {
+    use crate::orchestration::tests::Fixture;
+    use crate::orchestration::RoleCall;
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    let child = f.child(parent.id)?;
+    f.reload()?;
+    f.flow.calls.push(RoleCall {
+        question_for: None,
+        role: "implementation".into(),
+        purpose: crate::Purpose::Work,
+        instructions: "Edit files".into(),
+        attempt_id: child.id,
+        report: None,
+        undelivered: false,
+    });
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(f
+        .store
+        .queue_message(task, "later", "Also check the prices")?);
+    let mut app = TaskRuntime::try_new(
+        &f.store.path,
+        RuntimeConfig {
+            catalog: Vec::new(),
+            clients: vec![],
+            policy: f.policy.clone(),
+        },
+    )?;
+    let view = app.open_task(task)?;
+    view.execution.shared.state.lock().unwrap().running = true;
+    Ok(Working {
+        f,
+        task,
+        parent,
+        child,
+        app,
+    })
+}
+
+/// Another connection holds the database's write lock until the returned
+/// sender sends or drops, as a long write would.
+fn hold_lock(
+    path: &std::path::Path,
+) -> Result<(std::sync::mpsc::Sender<()>, JoinHandle<Result<()>>)> {
+    let (held, wait) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let path = path.to_owned();
+    let writer = std::thread::spawn(move || -> Result<()> {
+        let mut db = rusqlite::Connection::open(path)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        held.send(())?;
+        let _ = released.recv();
+        tx.rollback()?;
+        Ok(())
+    });
+    wait.recv()?;
+    Ok((release, writer))
+}
+
+/// The woken worker ends its calls, then saves the task's stop.
+fn worker_stops(w: &mut Working) -> Result<()> {
+    use crate::orchestration::tests::stopped;
+    for id in [w.child.id, w.parent.id] {
+        w.f.store.request_stop(id, crate::Outcome::Cancelled)?;
+        w.f.store
+            .finish_attempt(id, crate::Outcome::Cancelled, stopped())?;
+    }
+    w.f.reload()?;
+    if w.f.store.task(w.task)?.state != TaskState::Interrupted {
+        w.f.store.cancel_workflow(&mut w.f.flow)?;
+    }
+    Ok(())
+}
+
+/// The quit's Resume card and the queued message the user sees.
+fn assert_quit_kept(store: &Store, task: i64, child: i64) -> Result<()> {
+    let card = store
+        .quit_stop(task)?
+        .context("the quit shows the Resume card")?;
+    assert!(card.lead);
+    assert_eq!(
+        card.roles.iter().map(|r| r.attempt_id).collect::<Vec<_>>(),
+        [child]
+    );
+    let queued = store.thread_open(task, 100)?.queued;
+    assert_eq!(
+        queued.iter().map(|m| m.text.as_deref()).collect::<Vec<_>>(),
+        [Some("Also check the prices")],
+        "the quit keeps the queued message"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_quit_stays_the_quits_when_the_worker_stops_its_calls_first() -> Result<()> {
+    for user_stopped in [false, true] {
+        let mut w = working()?;
+        if user_stopped {
+            // The user's Stop commits before it wakes the worker.
+            w.f.store.cancel_task(w.task)?;
+            let view = w.app.open_task(w.task)?;
+            view.execution.shared.state.lock().unwrap().cancelling = true;
+        }
+        // A working call's worker writes often; one write is under way
+        // when the quit comes.
+        let (release, writer) = hold_lock(&w.f.store.path)?;
+        let short = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(release);
+        });
+        w.app.request_stop();
+        short.join().unwrap();
+        writer.join().unwrap()?;
+        worker_stops(&mut w)?;
+        w.app.shutdown()?;
+        if user_stopped {
+            assert!(
+                w.f.store.quit_stop(w.task)?.is_none(),
+                "the user's Stop stays quiet"
+            );
+            assert!(
+                w.f.store.thread_open(w.task, 100)?.queued.is_empty(),
+                "the user's Stop cancels queued messages"
+            );
+            continue;
+        }
+        assert_quit_kept(&w.f.store, w.task, w.child.id)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_quit_the_lock_kept_from_saving_is_saved_with_the_workers_first_stop() -> Result<()> {
+    let log = crate::diagnostics::install_for_tests().to_owned();
+    let mut w = working()?;
+    // Past the half second the quit waits, short of a worker's usual wait.
+    let (release, writer) = hold_lock(&w.f.store.path)?;
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        drop(release);
+    });
+    w.app.request_stop();
+    later.join().unwrap();
+    writer.join().unwrap()?;
+    worker_stops(&mut w)?;
+    w.app.shutdown()?;
+    assert_quit_kept(&w.f.store, w.task, w.child.id)?;
+    crate::diagnostics::flush(std::time::Duration::from_secs(2));
+    let lines = std::fs::read_to_string(&log)?;
+    assert!(
+        lines.lines().any(|line| line.contains("quit")
+            && line.contains("could not save that the quit stopped task")),
+        "the failure is in the diagnostics log"
+    );
+    Ok(())
+}
+
+/// A `sleep` in its own process group, saved as `attempt`'s CLI. The guard
+/// kills the group on every exit path.
+fn cli(
+    store: &mut Store,
+    attempt: i64,
+) -> Result<(std::process::Child, crate::supervisor::tests::Group)> {
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()?;
+    let pid = child.id() as i32;
+    let identity = crate::supervisor::tests::identity(pid);
+    let mut record = store.prepare_process(attempt)?;
+    record.leader = Some(identity.clone());
+    record.members = vec![identity];
+    record.phase = crate::ProcessPhase::Running;
+    store.save_process(&record)?;
+    Ok((child, crate::supervisor::tests::Group(pid)))
+}
+/// The next launch: it stops what the previous run left, as after a crash.
+fn next_launch(store: &Store) -> Result<()> {
+    let mut app = TaskRuntime::try_new(
+        &store.path,
+        RuntimeConfig {
+            catalog: Vec::new(),
+            clients: vec![],
+            policy: crate::Policy {
+                revision: "fixture".into(),
+                models: vec![],
+            },
+        },
+    )?;
+    app.stop_left_running()?;
+    app.finish_left_running();
+    app.shutdown()
+}
+
+#[test]
+fn a_quit_that_can_save_nothing_ends_the_clis_and_the_next_launch_shows_the_card() -> Result<()> {
+    // `partial`: the worker's call stops save before the lock comes back.
+    for partial in [false, true] {
+        let mut w = working()?;
+        let mut clis = [
+            cli(&mut w.f.store, w.parent.id)?,
+            cli(&mut w.f.store, w.child.id)?,
+        ];
+        let (release, writer) = hold_lock(&w.f.store.path)?;
+        let (release, writer) = if partial {
+            w.app.request_stop();
+            drop(release);
+            writer.join().unwrap()?;
+            for id in [w.child.id, w.parent.id] {
+                w.f.store.request_stop(id, crate::Outcome::Cancelled)?;
+            }
+            hold_lock(&w.f.store.path)?
+        } else {
+            (release, writer)
+        };
+        let started = std::time::Instant::now();
+        w.app.shutdown()?;
+        assert!(
+            started.elapsed()
+                <= QUIT_LIMIT + crate::store::BUSY_WAIT + std::time::Duration::from_secs(2),
+            "the quit took {:?}",
+            started.elapsed()
+        );
+        for (child, _) in &mut clis {
+            crate::supervisor::tests::until(|| child.try_wait().is_ok_and(|e| e.is_some()));
+        }
+        // The host's drop and the runtime's drop quit again; neither waits.
+        let again = std::time::Instant::now();
+        w.app.shutdown()?;
+        assert!(
+            again.elapsed() < std::time::Duration::from_secs(1),
+            "the second quit took {:?}",
+            again.elapsed()
+        );
+        drop(release);
+        writer.join().unwrap()?;
+        // The task still reads as stopping, so look at the record itself.
+        assert_eq!(
+            crate::quit_stop::recorded(&w.f.store.db, w.task)?,
+            partial,
+            "only a saved call stop carried the quit"
+        );
+        assert_eq!(w.f.store.thread_open(w.task, 100)?.queued.len(), 1);
+        next_launch(&w.f.store)?;
+        assert_quit_kept(&w.f.store, w.task, w.child.id)?;
+    }
+    Ok(())
+}

@@ -48,7 +48,7 @@ DESKTOP_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents
 - 문서나 주석만 바꿔 빌드·테스트 결과가 바뀔 수 없으면, PR 직전에도 `--all` 대신 인자 없는 `./scripts/check.sh`를 돌린다.
 - main에서 합친 변경이 이 PR의 파일·모듈·빌드 설정과 겹치지 않고 서로의 동작이나 테스트에 영향을 줄 수 없으면, 합친 뒤의 확인을 생략한다.
 
-사용자의 Bremen과 디버그 빌드는 번들 ID가 같아서, 화면 조작 도구가 사용자의 창을 잡을 수 있다. 실제 앱은 `.app`을 복사해 `CFBundleIdentifier`를 바꾸고 `codesign --force --deep -s -`로 다시 서명한 사본을 별도 데이터로 띄워 점검한다. 실구독을 쓰는 실행은 테스트가 아니어도 승인받았을 때만 한다.
+소스 빌드는 모두 번들 ID가 같아서, 화면 조작 도구가 사용자가 빌드한 Bremen의 창을 잡을 수 있다. 릴리스와 소스 빌드는 같은 앱 데이터를 연다. 실제 앱은 `.app`을 복사해 `CFBundleIdentifier`를 바꾸고 `codesign --force --deep -s -`로 다시 서명한 사본을 별도 데이터로 띄워 점검한다. 실구독을 쓰는 실행은 테스트가 아니어도 승인받았을 때만 한다.
 
 ## 변경 검토
 
