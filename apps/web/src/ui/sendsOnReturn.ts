@@ -20,12 +20,14 @@ export function composing(field: HTMLElement): boolean {
 }
 
 // `send` decides whether anything goes out and reads the field's current value.
+// It learns whether Option was held, which the task's box reads as "send now".
 // A handler that already took the key (such as the @ list) prevents its
 // default, and the Return is left alone. While `held` says a list is open, a
 // Return that commits a syllable only commits it.
-export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void, held: () => boolean = () => false,
+export function sendsOnReturn(field: HTMLTextAreaElement, send: (option: boolean) => void, held: () => boolean = () => false,
   { optionSends = false }: { optionSends?: boolean } = {}): () => void {
   let pending = false;
+  let option = false;
   const keydown = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
     if (event.key !== "Enter" && !(event.keyCode === 229 && event.code === "Enter")) return;
@@ -34,10 +36,11 @@ export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void, held
     if (event.metaKey || event.ctrlKey) return;
     if (composingKey(event)) {
       pending = true;
+      option = event.altKey;
       return;
     }
     event.preventDefault();
-    send();
+    send(event.altKey);
   };
   const beforeinput = (event: InputEvent) => {
     if (pending && (event.inputType === "insertLineBreak" || event.inputType === "insertParagraph")) event.preventDefault();
@@ -51,7 +54,8 @@ export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void, held
     pending = false;
     if (held()) return;
     // Let the committed text reach the field before reading it.
-    setTimeout(send, 0);
+    const now = option;
+    setTimeout(() => send(now), 0);
   };
   field.addEventListener("keydown", keydown);
   field.addEventListener("beforeinput", beforeinput);

@@ -1057,6 +1057,84 @@ fn a_finish_after_the_user_wrote_again_is_noted_and_the_message_comes_next() -> 
 }
 
 #[test]
+fn a_queued_message_lets_the_lead_finish_its_turn_and_starts_the_next() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[{"name":"team_title","arguments":{"title":"Tiny shop"}},{"name":"team_finish","arguments":{}}],"text":"Done"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done with prices","record_input":true}
+                ]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.hold_for_lead = Some(p.db.clone());
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        // Unlike a message sent now, the queued one refuses no call: the
+        // turn runs to its end, and the message starts the next one.
+        let replies = results(&p, which)?;
+        assert_eq!(replies.len(), 3, "{which:?}: {replies:#?}");
+        for reply in &replies {
+            assert!(succeeded(which, reply), "{which:?}: {replies:#?}");
+        }
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Also mention the prices"),
+            "{which:?}: {inputs}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_message_queued_while_a_role_works_goes_with_its_report() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"verification","read_only")],"text":"Started"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done","record_input":true}
+                ],
+                "verification":[{"text":"Checked","delay":1.0}]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.hold_for_lead = Some(p.db.clone());
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        // The Lead does not wake for the message beside the working role; it
+        // wakes once, for the report and the message together.
+        let leads = p
+            .store
+            .report(p.task.id)?
+            .attempts
+            .iter()
+            .filter(|a| a.attempt.parent_attempt.is_none())
+            .count();
+        assert_eq!(leads, 2, "{which:?}");
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.contains("Also mention the prices") && inputs.contains("Checked"),
+            "{which:?}: {inputs}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_message_the_lead_already_handled_is_not_sent_again_with_the_next_one() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;

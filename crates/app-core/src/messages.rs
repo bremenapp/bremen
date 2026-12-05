@@ -2,6 +2,8 @@
 //! bounded display journal. Receiving input never proves an old writer stopped.
 //! Delivery to the CLI moves from pending to sending to delivered. Only a definite failure
 //! returns a message to pending; one left sending may have reached the CLI.
+//! A message the user queued while the task worked is held: it neither stops
+//! the Lead nor starts a turn until the Lead next wakes, which releases it.
 use crate::store;
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};
@@ -41,13 +43,14 @@ pub struct UserMessage {
 }
 
 pub(crate) fn install(db: &Connection) -> Result<()> {
-    crate::store::add_column_if_missing(db, "user_messages", "to_attempt", "INTEGER")
+    crate::store::add_column_if_missing(db, "user_messages", "to_attempt", "INTEGER")?;
+    crate::store::add_column_if_missing(db, "user_messages", "held", "INTEGER NOT NULL DEFAULT 0")
 }
 
 pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
     Ok(db
         .query_row(
-            "SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending'",
+            "SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending' AND held=0",
             [task_id],
             |r| r.get::<_, i64>(0),
         )?
@@ -87,7 +90,7 @@ pub(crate) fn ahead_of_lead(db: &Connection, task_id: i64) -> Result<usize> {
 fn pending_to_lead(db: &Connection, task_id: i64) -> Result<usize> {
     Ok(db
         .query_row(
-            "SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending' AND to_attempt IS NULL",
+            "SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending' AND held=0 AND to_attempt IS NULL",
             [task_id],
             |r| r.get::<_, i64>(0),
         )?
@@ -120,10 +123,35 @@ pub(crate) fn outstanding_after(db: &Connection, task_id: i64, consumed: i64) ->
     )?.try_into()?)
 }
 
-pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64) -> Result<()> {
-    let mut query = db.prepare("UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND (status='pending' OR (status='applied' AND context_bytes>0 AND id>?2)) RETURNING id")?;
+/// Queued messages go now: the Lead is waking, or nothing else will wake it.
+pub(crate) fn release_held(db: &Connection, task_id: i64) -> Result<bool> {
+    let ids = db
+        .prepare("UPDATE user_messages SET held=0 WHERE task_id=?1 AND held=1 AND status='pending' RETURNING id")?
+        .query_map([task_id], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    released(db, task_id, ids)?;
+    Ok(true)
+}
+
+/// The receipts show the messages as no longer queued.
+fn released(db: &Connection, task_id: i64, ids: Vec<i64>) -> Result<()> {
+    let mut entry = crate::timeline::entry(
+        crate::timeline::TimelineKind::Task,
+        "Queued message released".into(),
+    );
+    entry.payload = Some(crate::timeline::TimelinePayload::MessageDelivery { ids });
+    crate::timeline::append(db, task_id, entry)
+}
+
+/// Cancel the input not yet received. `keep_held` keeps queued messages, as
+/// Bremen's quit does; the user's Stop cancels them too.
+pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64, keep_held: bool) -> Result<()> {
+    let mut query = db.prepare("UPDATE user_messages SET status='cancelled' WHERE task_id=?1 AND (status='pending' OR (status='applied' AND context_bytes>0 AND id>?2)) AND NOT (?3 AND held=1) RETURNING id")?;
     let ids = query
-        .query_map(params![task_id, consumed(db, task_id)?], |r| {
+        .query_map(params![task_id, consumed(db, task_id)?, keep_held], |r| {
             r.get::<_, i64>(0)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -366,7 +394,46 @@ impl Store {
         text: &str,
         reply_to: Option<i64>,
     ) -> Result<bool> {
-        self.save_message(task_id, client_id, text, reply_to, None)
+        self.save_message(task_id, client_id, text, reply_to, None, false)
+    }
+
+    /// Save a message to the Lead that waits for it to wake: when its turn
+    /// ends, or with the reports of the roles it waits for.
+    pub fn queue_message(&mut self, task_id: i64, client_id: &str, text: &str) -> Result<bool> {
+        self.save_message(task_id, client_id, text, None, None, true)
+    }
+
+    /// Send a queued message now: it stops the Lead at its next safe
+    /// boundary, as a message sent while the task works does.
+    pub fn send_queued_now(
+        &mut self,
+        task_id: i64,
+        message_id: i64,
+        expected_text: &str,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::trash::ensure_active(&tx, task_id)?;
+        let text: String = tx
+            .query_row(
+                "SELECT text FROM user_messages WHERE task_id=?1 AND id=?2 AND held=1 AND status='pending' AND deleted=0",
+                params![task_id, message_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("This message is no longer queued. Reload the task.")?;
+        ensure!(
+            text == expected_text,
+            "The message changed. Reload it before sending."
+        );
+        tx.execute(
+            "UPDATE user_messages SET held=0 WHERE task_id=?1 AND id=?2",
+            params![task_id, message_id],
+        )?;
+        released(&tx, task_id, vec![message_id])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Save a message to one of the Lead's role calls. It waits like any other
@@ -378,7 +445,7 @@ impl Store {
         text: &str,
         to_attempt: i64,
     ) -> Result<bool> {
-        self.save_message(task_id, client_id, text, None, Some(to_attempt))
+        self.save_message(task_id, client_id, text, None, Some(to_attempt), false)
     }
 
     fn save_message(
@@ -388,6 +455,7 @@ impl Store {
         text: &str,
         reply_to: Option<i64>,
         to_attempt: Option<i64>,
+        held: bool,
     ) -> Result<bool> {
         ensure!(
             !client_id.is_empty() && client_id.len() <= 128,
@@ -401,8 +469,19 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let inserted = insert(&tx, task_id, client_id, text, reply_to, to_attempt)?;
+        if inserted && held {
+            tx.execute(
+                "UPDATE user_messages SET held=1 WHERE task_id=?1 AND client_id=?2",
+                params![task_id, client_id],
+            )?;
+        }
         tx.commit()?;
         Ok(inserted)
+    }
+
+    /// Queued messages go now; see `release_held`.
+    pub(crate) fn release_held_messages(&self, task_id: i64) -> Result<bool> {
+        release_held(&self.db, task_id)
     }
 
     pub fn pending_messages(&self, task_id: i64) -> Result<usize> {

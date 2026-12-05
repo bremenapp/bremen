@@ -2333,6 +2333,59 @@ fn a_quit_after_the_users_stop_keeps_the_stop() -> Result<()> {
     Ok(())
 }
 
+/// A queued message stops no one until it is sent now. Bremen's quit keeps
+/// it for Resume; the user's Stop cancels it like any unsent message.
+#[test]
+fn a_queued_message_waits_survives_the_quit_and_goes_with_the_users_stop() -> Result<()> {
+    let status = |f: &Fixture, client: &str| -> Result<(String, bool)> {
+        Ok(f.store.db.query_row(
+            "SELECT status,held FROM user_messages WHERE client_id=?1",
+            [client],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    };
+    for quit in [true, false] {
+        let mut f = Fixture::try_new()?;
+        let task = f.flow.task_id;
+        let parent = f.parent()?;
+        assert!(f.store.queue_message(task, "later", "And the prices")?);
+        assert_eq!(f.store.blocking_messages(&parent)?, 0);
+        assert_eq!(f.store.pending_messages(task)?, 0);
+        assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+        if quit {
+            f.store.cancel_task_on_quit(task)?;
+        } else {
+            f.store.cancel_task(task)?;
+        }
+        f.store
+            .finish_attempt(parent.id, Outcome::Cancelled, stopped())?;
+        f.reload()?;
+        if f.store.task(task)?.state != TaskState::Interrupted {
+            f.store.cancel_workflow(&mut f.flow)?;
+        }
+        let (state, held) = status(&f, "later")?;
+        assert_eq!(state, if quit { "pending" } else { "cancelled" });
+        assert!(held || !quit);
+    }
+
+    // Sending it now makes it ordinary input, which stops the Lead.
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    assert!(f.store.queue_message(task, "now", "Stop and look")?);
+    let id: i64 = f.store.db.query_row(
+        "SELECT id FROM user_messages WHERE client_id='now'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(f.store.send_queued_now(task, id, "Old text").is_err());
+    f.store.send_queued_now(task, id, "Stop and look")?;
+    assert_eq!(status(&f, "now")?, ("pending".into(), false));
+    assert_eq!(f.store.blocking_messages(&parent)?, 1);
+    assert!(f.store.send_queued_now(task, id, "Stop and look").is_err());
+    Ok(())
+}
+
 /// The user's Stop is not the quit, and leaves no record; nor does a quit
 /// record outlive the task leaving its stopped state.
 #[test]

@@ -37,6 +37,8 @@ export interface QueuedMessage {
   readonly to: number | null;
   // The core decides; a message about to be delivered can refuse changes.
   readonly editable: boolean;
+  // Waiting for the Lead to wake; it can be sent now instead.
+  readonly held: boolean;
 }
 export interface TaskAttachment {
   readonly id: string;

@@ -55,6 +55,11 @@ pub(crate) fn forget_on_state(db: &Connection, task_id: i64, next: TaskState) ->
     Ok(())
 }
 
+/// Whether Bremen's quit stopped the task and it has not been resumed.
+pub(crate) fn recorded(db: &Connection, task_id: i64) -> Result<bool> {
+    Ok(read(db, task_id)?.is_some())
+}
+
 fn read(db: &Connection, task_id: i64) -> Result<Option<(i64, Vec<i64>)>> {
     db.query_row(
         "SELECT at_ms,attempts FROM task_quit_stops WHERE task_id=?1",

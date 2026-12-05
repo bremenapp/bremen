@@ -257,7 +257,7 @@ pub(crate) fn answer_in(
             saved.stop();
             crate::quit_stop::forget(db, task_id)?;
             store::state(db, task_id, TaskState::Interrupted)?;
-            crate::messages::cancel_outstanding(db, task_id)?;
+            crate::messages::cancel_outstanding(db, task_id, false)?;
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
         LimitChoice::Switch { model, effort } => {

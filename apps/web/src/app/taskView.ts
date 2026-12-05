@@ -62,7 +62,8 @@ export interface TaskState {
   // Failed when the send did not reach the core; Retry sends the same text.
   // A message to the Lead shown before the core has it; `error` is why it
   // never reached the core, shown on the bubble instead of the error line.
-  readonly outgoing: { readonly text: string; readonly error: string | null } | null;
+  // `queue`: sent with ↩ to wait for the Lead, which a retry keeps.
+  readonly outgoing: { readonly text: string; readonly error: string | null; readonly queue?: boolean } | null;
   readonly chatSettings: ChatSettingsReply | null;
   readonly servers: TaskServersReply["servers"];
 }
@@ -345,10 +346,12 @@ export class TaskView {
   private applyThread(batch: ThreadBatch, fresh = false): void {
     const next = batch.queued.map((q) => ({
       id: q.message_id, text: q.text ?? "", editable: q.editable === true, to: q.to_attempt ?? null,
+      held: q.held === true,
     }));
     const same = next.length === this.s.queued.length && next.every((q, i) => {
       const old = this.s.queued[i]!;
-      return q.id === old.id && q.text === old.text && q.editable === old.editable && q.to === old.to;
+      return q.id === old.id && q.text === old.text && q.editable === old.editable && q.to === old.to
+        && q.held === old.held;
     });
     // A delivered message moves from the queue into the thread.
     const delivered = this.thread.items.length > 0 && this.s.queued.length > 0
@@ -781,6 +784,17 @@ export class TaskView {
       this.poll();
     });
   }
+  // A queued message goes now, as ⌥↩ sends: the Lead reads it at its next safe point.
+  sendQueuedNow(item: QueuedMessage): void {
+    const control = this.s.control;
+    if (!control || !item.held) return;
+    this.submit(requests.action(this.id, actions.sendQueuedNow({
+      session: control.session, id: item.id, expectedText: item.text,
+    })), {}, (value) => {
+      this.applyControl(value.control);
+      this.poll();
+    });
+  }
   deleteQueued(item: QueuedMessage): void {
     const control = this.s.control;
     if (!control || !item.editable) return;
@@ -801,30 +815,34 @@ export class TaskView {
   }
   // `to` is the role call the message goes to directly, from the role tab's
   // box; none is the Lead, from the box under the Lead conversation.
-  sendMessage(to?: number): void {
+  // `now` sends a message to the Lead at once while the task works (⌥↩);
+  // otherwise it waits for the Lead to wake.
+  sendMessage(to?: number, now = false): void {
     if (to !== undefined) {
       const text = this.s.roleDraft;
       return this.send(text, undefined, () => { if (this.s.roleDraft === text) this.set({ roleDraft: "" }); }, to);
     }
     const { draft, attachments } = this.s;
-    if (attachments.length === 0) return this.sendShown(draft, true);
+    const queue = !now;
+    if (attachments.length === 0) return this.sendShown(draft, true, queue);
     const epoch = this.generation;
     call(requests.attachmentInput(this.id, attachments.map((a) => a.id))).then(
-      (input) => { if (this.generation === epoch) this.send(draft + input.text, draft, undefined, to); },
+      (input) => { if (this.generation === epoch) this.send(draft + input.text, draft, undefined, to, false, queue); },
       (error) => { if (this.generation === epoch) this.failed(error); },
     );
   }
   // A message typed to the Lead shows at once and leaves the box; the saved
   // draft stays until the core has it, so a failed send survives a reopen.
   // A retry leaves newer typing in the box alone.
-  private sendShown(text: string, fromBox = false): void {
+  private sendShown(text: string, fromBox = false, queue = false): void {
     if (!this.canAct() || !this.s.control || text.trim() === "") return;
-    this.set(fromBox ? { outgoing: { text, error: null }, draft: "" } : { outgoing: { text, error: null } });
-    this.send(text, text, undefined, undefined, true);
+    const outgoing = { text, error: null, queue };
+    this.set(fromBox ? { outgoing, draft: "" } : { outgoing });
+    this.send(text, text, undefined, undefined, true, queue);
   }
   retryOutgoing(): void {
     const outgoing = this.s.outgoing;
-    if (outgoing?.error != null) this.sendShown(outgoing.text);
+    if (outgoing?.error != null) this.sendShown(outgoing.text, false, outgoing.queue === true);
   }
   // A chosen option answers exactly like typing its label; the draft stays as it is.
   answer(option: QuestionOption): void {
@@ -833,21 +851,21 @@ export class TaskView {
   answerText(text: string): void {
     this.send(text);
   }
-  // Diff comments go as an ordinary message: the core queues it while the task
-  // runs and starts a turn when it is idle. They never answer a sheet; a Lead
+  // Diff comments go as an ordinary message: queued for the Lead's next wake
+  // while the task runs, starting a turn when it is idle. They never answer a sheet; a Lead
   // reply without choices takes them as the answer, like the composer.
   canSendReview(state = this.s): boolean {
     return this.canAct(state) && state.control !== null && !this.asksInSheet(state);
   }
   sendReview(text: string, sent: () => void): void {
-    if (this.canSendReview()) this.send(text, undefined, sent);
+    if (this.canSendReview()) this.send(text, undefined, sent, undefined, false, true);
   }
   // Hands a direct conversation to the Lead as one fixed message; the core
   // adds the conversation itself to the Lead's input.
   sendToLead(role: string, sent?: () => void): void {
     this.send(`Continue with what I discussed with ${role}.`, undefined, sent);
   }
-  private send(text: string, composedDraft?: string, sent?: () => void, to?: number, shown = false): void {
+  private send(text: string, composedDraft?: string, sent?: () => void, to?: number, shown = false, queue = false): void {
     const control = this.s.control;
     if (!this.canAct() || !control || text.trim() === "") return;
     // A message to a role never answers the Lead's question.
@@ -857,7 +875,7 @@ export class TaskView {
     this.set({ busy: true });
     const epoch = this.generation;
     call(requests.action(this.id, actions.message({
-      session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined, to,
+      session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined, to, queue: queue || undefined,
     }))).then(
       (value) => {
         this.finished();
@@ -894,7 +912,7 @@ export class TaskView {
         if (mine && stale) this.set({ outgoing: null, draft: this.s.draft === "" ? text : this.s.draft });
         if (stale) this.app.messageDelivered(this.id);
         // A shown message that failed says so on its bubble, not the error line.
-        this.failed(error, mine && !stale ? (reason) => this.set({ outgoing: { text, error: reason } }) : undefined);
+        this.failed(error, mine && !stale ? (reason) => this.set({ outgoing: { text, error: reason, queue } }) : undefined);
         if (stale) this.poll();
         this.scheduleRefresh();
       },

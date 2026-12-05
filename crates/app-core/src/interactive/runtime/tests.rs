@@ -282,6 +282,7 @@ fn reopening_failed_close_retries_cancellation_and_replaces_closed_execution() -
             text: "Continue".into(),
             reply_to: None,
             to_attempt: None,
+            queue: false,
         })
         .is_err());
     Ok(())
