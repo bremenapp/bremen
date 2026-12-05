@@ -9,7 +9,10 @@ set -eu
 # validates every host reply.
 #
 # product.json supplies the display name and fixed installation IDs. Keep its
-# bundle/storage IDs and signing identity across future renames.
+# bundle/storage IDs and signing identity across future renames. Only a
+# release (BREMEN_RELEASE) carries product.json's bundle ID; a source build
+# adds ".development", so it keeps its own permissions and never stands in for
+# the installed release. Both open the same data, one at a time.
 #
 # macOS ties folder access to the code signature. The app is signed with the
 # APP_SIGN_IDENTITY identity (default "Bremen Dev") when the keychain has it,
@@ -45,16 +48,18 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 version=$(./scripts/app-version.sh)
 python3 -I - "$app/Contents/Info.plist" "$version" <<'PY'
 import json
+import os
 import plistlib
 import sys
 from pathlib import Path
 
 product = json.loads(Path("product.json").read_text())
 version = sys.argv[2]
+bundle_id = product["bundle_id"] + ("" if os.environ.get("BREMEN_RELEASE") else ".development")
 info = plistlib.loads(Path("apps/shell/Info.plist").read_bytes())
 info.update(CFBundleName=product["display_name"],
             CFBundleDisplayName=product["display_name"],
-            CFBundleIdentifier=product["bundle_id"],
+            CFBundleIdentifier=bundle_id,
             CFBundleShortVersionString=version,
             CFBundleVersion=version)
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info, sort_keys=False))
