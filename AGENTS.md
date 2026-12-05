@@ -17,7 +17,7 @@ PR·커밋, 문서·이슈·릴리스 노트, UI·오류·도움말 문구는 `$
 
 ## PR·커밋
 
-커밋 제목은 영어 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)다. PR 본문은 "이유와 변경"(문제와 결과)과 "검증"(확인 방법과 결과, 실패·미검증)을 문장으로 쓴다.
+커밋 제목은 영어 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)다. 릴리스 버전은 이 제목으로 정해지므로(`scripts/next-version.sh`), 업데이트한 사용자가 무언가를 잃거나 다시 해야 하는 변경(이전 작업 데이터를 열지 못하는 저장 형식, 지원 macOS나 CLI 최소 버전 상향)은 `feat!:`처럼 `!`를 붙인다. PR 본문은 "이유와 변경"(문제와 결과)과 "검증"(확인 방법과 결과, 실패·미검증)을 문장으로 쓴다.
 
 Bremen 실험 작업이 연 PR은 Bremen이 기록·rebase·리뷰·병합까지 마친다. 다른 에이전트는 그 PR을 읽고 진단만 하며, rebase·push·병합이나 대체 PR은 하지 않는다. Bremen이 끝내지 못하면 Bremen을 고친 뒤 앱에서 작업을 이어 간다.
 
