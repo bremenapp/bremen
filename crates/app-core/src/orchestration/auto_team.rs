@@ -689,11 +689,11 @@ impl Store {
             // A model or effort other than the role's stays the team's own,
             // so Save as Team keeps it.
             let custom = RoleOverride {
-                instructions: None,
                 run: Some(RoleRun {
                     model: item.model.clone(),
                     effort: item.effort.clone(),
                 }),
+                ..RoleOverride::default()
             }
             .relative_to(&role.definition);
             add_member(&mut config, role, custom, false);

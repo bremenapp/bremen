@@ -11,7 +11,7 @@ import type { JSONValue } from "../native/schema";
 import type {
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
-  ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
+  ProviderConnectionInfo, ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
   NotificationPreferences,
@@ -1316,6 +1316,10 @@ export class AppModel {
       this.set({ crews: value });
       this.refreshHome();
     });
+  }
+  // The repository files a saved team's roles read; none when unreadable.
+  teamRepoFiles(team: number): Promise<RepoFiles> {
+    return call(requests.teamRepoFiles(team)).catch(() => null);
   }
   setTeamRole(team: ExecutionSnapshot, role: number, custom: RoleOverride, formError: (m: string) => void): void {
     this.submit(requests.setTeamRole(team.reference, role, custom), { formError }, () => this.crewEdited());

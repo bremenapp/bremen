@@ -82,11 +82,14 @@ export const RoleRevision = obj({
 });
 export type RoleRevision = Infer<typeof RoleRevision>;
 
-// A saved team's own values for one role. Each set value replaces the shared
-// role's; the model and its effort change together as `run`. The host drops
-// values equal to the shared role's.
+// A saved team's own values for one role. `added` instructions follow the
+// shared role's; `instructions`, saved before `added` existed, replace them
+// until the user switches them to `added`. At most one of the two is set. The
+// model and its effort change together as `run`. The host drops values equal
+// to the shared role's and blank added instructions.
 export const RoleOverride = obj({
   instructions: optional(str),
+  added: optional(str),
   run: optional(obj({ model: ModelIdentity, effort: Effort })),
 });
 export type RoleOverride = Infer<typeof RoleOverride>;
@@ -189,6 +192,11 @@ export const RecordBook = obj({
   })),
 });
 export type RecordBook = Infer<typeof RecordBook>;
+
+// The AGENTS.md and CLAUDE.md at the root of the folder a saved team last ran
+// in, which the CLIs read themselves; null for a team that never ran in a folder.
+export const RepoFiles = nullable(obj({ folder: str, files: arr(str) }));
+export type RepoFiles = Infer<typeof RepoFiles>;
 
 // can_continue permits continue_to_100 only for a Bremen cap with a known,
 // unexpired reset. A provider limit cannot be bypassed. Continue-to-100 applies

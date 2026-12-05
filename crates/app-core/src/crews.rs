@@ -73,12 +73,17 @@ pub struct CrewRole {
     pub custom: RoleOverride,
 }
 
-/// A saved team's own instructions, model and effort for one role. Each set
-/// value replaces the shared role's and stays when the shared role changes.
+/// A saved team's own instructions, model and effort for one role. They stay
+/// when the shared role changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleOverride {
+    /// Instructions that replace the shared role's. Teams saved them before
+    /// `added` existed; they keep replacing until the user switches them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// Instructions sent after the shared role's, in this team only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RoleRun>,
 }
@@ -97,11 +102,19 @@ impl RoleOverride {
         *self == Self::default()
     }
 
-    /// Without the values equal to the shared role's: those are not the team's own.
+    /// Without the values equal to the shared role's: those are not the team's
+    /// own. Added instructions are the team's own unless they are blank.
     #[must_use]
     pub(crate) fn relative_to(mut self, role: &RoleDefinition) -> Self {
         if self.instructions.as_ref() == Some(&role.instructions) {
             self.instructions = None;
+        }
+        if self
+            .added
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            self.added = None;
         }
         if self.run.as_ref().is_some_and(|run| {
             role.model.as_ref() == Some(&run.model) && role.effort.as_ref() == Some(&run.effort)
@@ -112,6 +125,10 @@ impl RoleOverride {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.instructions.is_none() || self.added.is_none(),
+            "team instructions either replace or follow the role's"
+        );
         if let Some(run) = &self.run {
             model_identity(&run.model)?;
         }

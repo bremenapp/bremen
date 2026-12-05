@@ -1005,6 +1005,7 @@ fn a_team_override_replaces_shared_values_in_that_team_only_and_survives_shared_
     };
     let custom = RoleOverride {
         instructions: Some("Only for team A".into()),
+        added: None,
         run: Some(RoleRun {
             model: model("b"),
             effort: Effort::ModelDefined,
