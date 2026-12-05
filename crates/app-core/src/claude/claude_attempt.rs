@@ -1730,9 +1730,10 @@ impl ClaudeAttempt {
         }
         // On --resume the CLI closes its report of a task the previous process
         // left running (see `child_system`) with a result that ran no model
-        // turn. It belongs to no Bremen turn.
+        // turn. It can come before or after the first prompt, but it names no
+        // user message, so it belongs to no Bremen turn. A result that names
+        // the current turn is never skipped here.
         if self.state.resumed
-            && self.state.turns_started == 0
             && v.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification")
             && v.get("user_message_uuid").is_none()
             && v.get("num_turns").and_then(Value::as_u64) == Some(0)

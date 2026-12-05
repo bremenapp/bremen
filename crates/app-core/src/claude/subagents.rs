@@ -245,10 +245,17 @@ impl ClaudeAttempt {
                     );
                     return Ok(());
                 }
-                // On --resume the CLI reports, before the first turn, that a
-                // task the previous process left running did not finish. It is
-                // a report about a task this process never ran.
-                if self.state.resumed && self.state.turns_started == 0 && finished {
+                // On --resume the CLI reports that a task the previous process
+                // left running did not finish, before or after the first prompt.
+                // This process never ran that task: no tool of its own started
+                // it and it never listed it.
+                let unowned = !self.native.children.contains_key(id)
+                    && !self.native.unlinked_tasks.contains(id)
+                    && value
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .is_none_or(|tool| !self.native.tools.contains_key(tool));
+                if self.state.resumed && finished && unowned {
                     return Ok(());
                 }
                 let parent = self

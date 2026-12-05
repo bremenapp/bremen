@@ -114,7 +114,7 @@ def init():
  tools=['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__app__app_read_file','mcp__app__app_write_file']
  if mode().startswith('exposed-lead-tool-'):tools.append(mode().removeprefix('exposed-lead-tool-'))
  send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':permission_mode,'apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':tools,'capabilities':['interrupt_cancel_queued_v1']})
-def complete(error=False):
+def complete(error=False,extra={},out=None):
  global active
  active=False
  if persistent:saved.write_text(str(turn))
@@ -122,7 +122,7 @@ def complete(error=False):
  if mode()=='zero-error':
   usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
  if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
- send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':final_answer})
+ (out or send)({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':final_answer,**extra})
 def native_tool(name,args):
  global native_name,native_args
  native_name,native_args=name,args
@@ -284,6 +284,18 @@ for line in sys.stdin:
    args=json.loads((root/'child-input').read_text()) if (root/'child-input').exists() else {'subagent_type':'app-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'}
    native_tool('Agent',args);continue
   if mode()=='long-answer':final_answer='a'*(100*1024);complete();continue
+  if mode().startswith('resume-leftover-late'):
+   # Claude Code 2.1.325 on --resume can report a task the previous process
+   # left running after the new prompt is queued and before it reads it.
+   final_answer='Answered'
+   report=[{'type':'system','subtype':'task_notification','session_id':session,'task_id':'leftover','tool_use_id':'toolu_leftover','status':'stopped','output_file':'','summary':"Background shell command didn't finish before the previous session ended"},{'type':'result','uuid':'leftover-result','session_id':session,'subtype':'success','is_error':False,'num_turns':0,'origin':{'kind':'task-notification'},'modelUsage':{},'result':''}]
+   if mode() in ['resume-leftover-late','resume-leftover-late-own-turn']:
+    for v in report:send(v)
+    # The own-turn result also looks like the report but names this turn.
+    complete(extra={'num_turns':0,'origin':{'kind':'task-notification'}} if mode().endswith('-own-turn') else {});continue
+   own=[];complete(out=own.append)
+   lines=report+own if mode()=='resume-leftover-late-together' else own+report
+   os.write(sys.stdout.fileno(),''.join(json.dumps(v)+'\n' for v in lines).encode());continue
   if mode()=='api-retry':
    # Claude Code reports a failed request before it waits and sends it again;
    # a report without a usable delay is ignored.
