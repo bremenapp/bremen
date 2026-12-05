@@ -50,6 +50,9 @@ export interface ChoiceSection {
 }
 
 interface Open {
+  // Each list shown gets its own, so it starts without the search text, row
+  // or place of the list before it, as Pick a saved team after ⌘K's "team".
+  readonly serial: number;
   readonly anchor: DOMRect;
   readonly width: number;
   readonly sections: readonly ChoiceSection[];
@@ -63,7 +66,8 @@ interface Open {
   // closing the list, such as the Team tab's effort.
   readonly footer?: ComponentChildren;
 }
-const popover = new Store<{ open: Open | null }>({ open: null });
+export const popover = new Store<{ open: Open | null }>({ open: null });
+let opened = 0;
 // The control that had the keyboard when the chooser opened. Closing gives it
 // back, unless what was picked moved the keyboard (an opened task's message box).
 let returnTo: HTMLElement | null = null;
@@ -90,7 +94,7 @@ function show(anchor: DOMRect, o: Show): void {
   lastAnchor = { anchor, width: o.width ?? 260 };
   popover.set({
     open: {
-      anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter, palette: o.palette, footer: o.footer,
+      serial: ++opened, anchor, width: o.width ?? 260, sections: o.sections, filter: o.filter, palette: o.palette, footer: o.footer,
       filterPrompt: o.filterPrompt ?? "Filter", emptyMessage: o.emptyMessage ?? "No options available",
     },
   });
@@ -191,7 +195,7 @@ export function ChooserHost() {
   if (!open) return null;
   return (
     <div class="popover-layer" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-      <ChoiceList open={open} />
+      <ChoiceList key={open.serial} open={open} />
     </div>
   );
 }
