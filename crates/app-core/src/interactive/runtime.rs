@@ -554,9 +554,51 @@ impl TaskRuntime {
 
     /// Validate the controller action before ending a terminal for file restore.
     /// The restore's durable lease then excludes any later terminal admission.
+    /// A limit answer marked `same_cause` then goes to each other task
+    /// stopped by the same cause, through that task's own controller, so a
+    /// task whose worker waits for the reset takes it as its own answer would.
+    /// The asking task's answer stands even when another task's fails, for
+    /// example because its question changed meanwhile.
     pub fn apply(&mut self, controller: &mut TaskController, action: super::Action) -> Result<()> {
         let task_id = controller.task_id;
-        controller.apply_with_restore_cleanup(action, Some(&mut || self.close_terminal(task_id)))
+        let others = match &action {
+            super::Action::AnswerLimit {
+                choice,
+                same_cause: true,
+                ..
+            } => match controller.store.limit_question(task_id)? {
+                Some(question) => {
+                    crate::limits::same_cause(&controller.store.db, task_id, &question)?
+                        .into_iter()
+                        .filter_map(|other| {
+                            Some((other.task_id, other.answer(&question.model, choice)?))
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        controller
+            .apply_with_restore_cleanup(action, Some(&mut || self.close_terminal(task_id)))?;
+        for (other, choice) in others {
+            if let Err(error) = self.answer_limit(other, choice) {
+                crate::diagnostic!("limits", "task {other} kept its limit question: {error:#}");
+            }
+        }
+        Ok(())
+    }
+
+    fn answer_limit(&mut self, task_id: i64, choice: crate::LimitChoice) -> Result<()> {
+        let mut controller = self.open_task(task_id)?;
+        let current = controller.snapshot()?;
+        controller.apply(super::Action::AnswerLimit {
+            session: current.session,
+            revision: current.revision,
+            workflow_revision: current.workflow_revision,
+            choice,
+            same_cause: false,
+        })
     }
 
     /// Opening a view never starts a shell. The terminal is admitted only on

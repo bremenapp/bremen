@@ -13,6 +13,13 @@
 .limit-effort { padding: 0 0 10px 132px; display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .limit-effort-label { font-weight: 500; }
 .limit-effort-chip { height: 26px; padding: 0 9px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule); border-radius: var(--radius-s); }
+/* Product decision (E20): the switch that sends the answer to the other tasks
+   stopped by the same cause sits under the model rows, names them in one fog
+   line, and once a model is chosen says which of them switch and which wait. */
+.limit-others { margin: 10px 6px 0; font-size: 12px; }
+.limit-others-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.limit-others-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.limit-others-preview { padding: 4px 0 0 38px; }
 /* A usage window as a row of cells (ui/UsageCells.tsx). */
 .gauge-row { display: flex; gap: 2px; }
 .gauge-cell { flex: 1; border-radius: 1.5px; }

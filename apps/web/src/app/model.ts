@@ -1569,7 +1569,7 @@ export type TaskActionName =
   | { kind: "respondNative"; response: JSONValue; instructions?: string }
   | { kind: "stopRole"; attempt: number }
   | { kind: "respondElicitation"; decision: ElicitationDecision; content?: JSONValue | null }
-  | { kind: "answerLimit"; choice: LimitChoice }
+  | { kind: "answerLimit"; choice: LimitChoice; sameCause?: boolean }
   | { kind: "approveTeam"; team: TeamApproval };
 
 

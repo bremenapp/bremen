@@ -498,3 +498,84 @@ fn task_close_attempts_both_owners_when_cancellation_and_terminal_receipts_fail(
     assert!(!app.terminals.contains_key(&task_id));
     Ok(())
 }
+
+#[test]
+fn a_limit_answer_goes_to_the_tasks_stopped_by_the_same_cause() -> Result<()> {
+    let (_root, original, mut flow) = super::super::tests::fixture()?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+    let workspace = app.store.task(original.task_id)?.workspace;
+    let model = |account: &str, name: &str| json!({"provider":"fixture","account":account,"product":"fixture","model":name});
+    let instead = model("local", "instead");
+    // The asking task and another on the same model switch; one stopped on
+    // another model of the same account waits; another account's keeps its question.
+    let mut tasks = Vec::new();
+    for (account, stopped) in [
+        ("local", "stopped"),
+        ("local", "stopped"),
+        ("local", "other"),
+        ("elsewhere", "stopped"),
+    ] {
+        let id = if tasks.is_empty() {
+            original.task_id
+        } else {
+            app.store.create_task("Limit", &workspace)?.id
+        };
+        let mut request = flow["source"].clone();
+        request["model"] = model(account, stopped);
+        flow["task_id"] = json!(id);
+        flow["action"] = json!({"kind": "model", "request": request});
+        app.store.db.execute(
+            "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)
+             ON CONFLICT(task_id) DO UPDATE SET data=excluded.data",
+            rusqlite::params![id, flow.to_string()],
+        )?;
+        crate::store::state(&app.store.db, id, TaskState::Waiting)?;
+        let question = json!({
+            "window": "five_hour", "role": request["role"], "model": model(account, stopped),
+            "resets_ms": crate::store::now()? + 3_600_000, "reason": "Limit",
+            "models": [{"model": instead, "effort": {"kind": "model_defined"}}], "waiting": false,
+        });
+        app.store.db.execute(
+            "INSERT INTO task_limits VALUES(?1,?2)",
+            rusqlite::params![id, question.to_string()],
+        )?;
+        tasks.push(id);
+    }
+    let mut asking = app.open_task(tasks[0])?;
+    let current = asking.snapshot()?;
+    assert_eq!(
+        current
+            .same_cause_limits
+            .iter()
+            .map(|other| other.task_id)
+            .collect::<Vec<_>>(),
+        tasks[1..3]
+    );
+    let choice = crate::LimitChoice::Switch {
+        model: serde_json::from_value(instead)?,
+        effort: Some(crate::Effort::ModelDefined),
+    };
+    app.apply(
+        &mut asking,
+        Action::AnswerLimit {
+            session: current.session,
+            revision: current.revision,
+            workflow_revision: current.workflow_revision,
+            choice,
+            same_cause: true,
+        },
+    )?;
+    let switched = |id: i64| -> Result<bool> {
+        Ok(app
+            .store
+            .task_model_changes(id)?
+            .iter()
+            .any(|change| change.model.model == "instead"))
+    };
+    assert!(switched(tasks[0])? && switched(tasks[1])?);
+    assert!(!switched(tasks[2])? && !switched(tasks[3])?);
+    assert!(app.store.limit_question(tasks[2])?.unwrap().waiting);
+    assert!(!app.store.limit_question(tasks[3])?.unwrap().waiting);
+    app.shutdown()?;
+    Ok(())
+}

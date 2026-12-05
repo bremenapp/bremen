@@ -4,13 +4,16 @@
 // hit the limit; other models show an account's usage once, not on every model
 // of that account. The card also offers waiting for the reset, checking again
 // after usage falls, or continuing to 100% at a Bremen cap. The composer's stop
-// button stops the task.
+// button stops the task. When other tasks wait on the same cause (E20), a
+// switch, on by default, sends the switch or the wait to them too, and a line
+// says beforehand which of them switch and which wait.
 import { useState } from "preact/hooks";
 import {
-  effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, limitWindow, usageBelowLimit, usageFor,
-  type LimitFacts, type LimitPick,
+  effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, limitWindow, sameCausePreview,
+  usageBelowLimit, usageFor, type LimitFacts, type LimitPick,
 } from "../app/effort";
 import { effortTitle, modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
+import { providers } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useCanAct, useSheetDraft } from "./paneHooks";
 import { useStore, useStoreKeys } from "../app/store";
@@ -26,10 +29,12 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
   const model = task.app;
   const s = useStoreKeys(model.store, ["home"]);
   const waitingUntil = useStore(task.store, (state) => state.control?.waiting_until ?? null);
+  const sameCause = useStore(task.store, (state) => state.control?.same_cause_limits ?? []);
   const canAct = useCanAct(task);
-  const [{ pick, effort }, change] = useSheetDraft(task);
+  const [{ pick, effort, sameCause: alsoOthers }, change] = useSheetDraft(task);
   const setPick = (value: LimitPick) => change((d) => { d.pick = value; });
   const setEffort = (value: Effort | null) => change((d) => { d.effort = value; });
+  const toOthers = alsoOthers && sameCause.length > 0;
 
   const { provider, account } = question.model;
   const usage = usageFor(s.home?.usage ?? [], question.model);
@@ -59,7 +64,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
   const [confirming, setConfirming] = useState(false);
   const choose = (value: LimitPick) => {
     const reply = limitAnswer(facts, value, effort);
-    if (reply && canAct) task.action({ kind: "answerLimit", choice: reply });
+    if (reply && canAct) task.action({ kind: "answerLimit", choice: reply, sameCause: toOthers && value.kind === "wait" });
   };
   const switchAnswer = pick?.kind === "other" ? answer : null;
   const models = (): ChoiceSection[] => [{
@@ -125,6 +130,19 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
           ) : null}
         </div>
       ) : null}
+      {sameCause.length > 0 ? (
+        <div class="limit-others">
+          <label class="limit-others-line">
+            <input type="checkbox" class="settings-toggle" {...{ switch: true }} checked={alsoOthers} disabled={!canAct}
+              onChange={(event) => { const on = event.currentTarget.checked; change((d) => { d.sameCause = on; }); }} />
+            <span class="limit-others-text">
+              Same for {sameCause.length} other {sameCause.length === 1 ? "task" : "tasks"} waiting on {providers.name(provider)}
+              <span class="fog"> · {sameCause.map((other) => other.title).join(", ")}</span>
+            </span>
+          </label>
+          {toOthers && chosen ? <div class="limit-others-preview fog">{sameCausePreview(sameCause, question.model, chosen.model)}</div> : null}
+        </div>
+      ) : null}
       {confirming ? (
         <div class="card-actions limit-confirm">
           <span class="limit-confirm-text">Use up to 100% of {span ? `the ${span} window` : "this window"} until {stamped}?</span>
@@ -136,7 +154,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
       <div class="card-actions">
         {others.length > 0 ? (
           <Button tactile="solid" class="card-primary" disabled={switchAnswer === null || !canAct}
-            onClick={() => { if (switchAnswer && canAct) task.action({ kind: "answerLimit", choice: switchAnswer }); }}>
+            onClick={() => { if (switchAnswer && canAct) task.action({ kind: "answerLimit", choice: switchAnswer, sameCause: toOthers }); }}>
             {limitActionTitle(pick?.kind === "other" ? pick : { kind: "other", model: question.model }, below)}
           </Button>
         ) : null}

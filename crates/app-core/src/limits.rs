@@ -1,5 +1,7 @@
 //! Durable usage-limit questions. Only an explicit user decision authorizes a
 //! wait or a model change; runtime policy and stop evidence still gate execution.
+//! One answer may also go to the other tasks stopped by the same cause: the
+//! same provider, account and window (E20).
 use crate::store;
 use crate::store::Store;
 use crate::{
@@ -88,6 +90,85 @@ fn window_label(window: &str) -> String {
         "seven_day" => "7-day".into(),
         other => other.replace('_', " "),
     }
+}
+
+/// Another task waiting on a limit with the same cause as the asking task's:
+/// the same provider, account and window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SameCauseLimit {
+    pub task_id: i64,
+    pub title: String,
+    /// The model that stopped there.
+    pub model: ModelId,
+    /// The models its question offers instead.
+    pub models: Vec<ModelId>,
+    pub resets_ms: i64,
+    /// It already waits for the reset.
+    pub waiting: bool,
+}
+impl SameCauseLimit {
+    /// What this task takes from the asking task's answer. A switch maps the
+    /// asking task's stopped model to the chosen one, so a task stopped on
+    /// that model switches when its question offers the chosen model, and
+    /// any other waits. Only Wait and a switch carry over.
+    #[must_use]
+    pub fn answer(&self, stopped: &ModelId, choice: &LimitChoice) -> Option<LimitChoice> {
+        match choice {
+            LimitChoice::Switch { model, .. }
+                if &self.model == stopped && self.models.contains(model) =>
+            {
+                Some(choice.clone())
+            }
+            LimitChoice::Switch { .. } | LimitChoice::Wait if !self.waiting => {
+                Some(LimitChoice::Wait)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The other tasks waiting on a limit with the same cause, oldest first.
+pub(crate) fn same_cause(
+    db: &Connection,
+    task: i64,
+    question: &LimitQuestion,
+) -> Result<Vec<SameCauseLimit>> {
+    let Some(window) = &question.window else {
+        return Ok(Vec::new());
+    };
+    let mut query = db.prepare_cached(
+        "SELECT l.task_id,l.data,coalesce((SELECT title FROM task_details WHERE task_id=t.id),
+            (SELECT title FROM orchestration_facts WHERE task_id=t.id),substr(t.request,1,180))
+         FROM task_limits l JOIN tasks t ON t.id=l.task_id
+         WHERE l.task_id<>?1 AND NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id)
+         ORDER BY l.task_id",
+    )?;
+    let rows = query.query_map([task], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut same = Vec::new();
+    for row in rows {
+        let (task_id, data, title) = row?;
+        let other: LimitQuestion = store::decode(data)?;
+        if other.model.provider == question.model.provider
+            && other.model.account == question.model.account
+            && other.window.as_ref() == Some(window)
+        {
+            same.push(SameCauseLimit {
+                task_id,
+                title,
+                models: other.models.into_iter().map(|c| c.model).collect(),
+                model: other.model,
+                resets_ms: other.resets_ms,
+                waiting: other.waiting,
+            });
+        }
+    }
+    Ok(same)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -184,6 +265,11 @@ pub(crate) fn apply_grants(db: &Connection, task_id: i64, policy: &mut Policy) -
 impl Store {
     pub fn limit_question(&self, task: i64) -> Result<Option<LimitQuestion>> {
         read(&self.db, task)
+    }
+
+    /// The other tasks waiting on a limit with the same cause as this task's.
+    pub fn same_cause_limits(&self, task: i64) -> Result<Vec<SameCauseLimit>> {
+        read(&self.db, task)?.map_or_else(|| Ok(Vec::new()), |q| same_cause(&self.db, task, &q))
     }
 
     pub fn task_model_changes(&self, task: i64) -> Result<Vec<TaskModelChange>> {
@@ -502,6 +588,59 @@ mod tests {
     use crate::store;
     use crate::ModelPolicy;
     use crate::QuotaLimit;
+
+    #[test]
+    fn a_same_cause_task_takes_a_switch_of_its_own_model_and_otherwise_waits() {
+        let id = |model: &str| ModelId {
+            provider: "codex".into(),
+            account: "a".into(),
+            product: "subscription".into(),
+            model: model.into(),
+        };
+        let mut other = SameCauseLimit {
+            task_id: 2,
+            title: "Other".into(),
+            model: id("sol"),
+            models: vec![id("opus")],
+            resets_ms: 1,
+            waiting: false,
+        };
+        let switch = |model: &str| LimitChoice::Switch {
+            model: id(model),
+            effort: None,
+        };
+        let kind = |choice: Option<LimitChoice>| choice.map(|c| store::encode(&c).unwrap());
+        assert_eq!(
+            kind(other.answer(&id("sol"), &switch("opus"))),
+            kind(Some(switch("opus")))
+        );
+        // Another stopped model, or a model its question does not offer: wait.
+        assert_eq!(
+            kind(other.answer(&id("astra"), &switch("opus"))),
+            kind(Some(LimitChoice::Wait))
+        );
+        assert_eq!(
+            kind(other.answer(&id("sol"), &switch("fable"))),
+            kind(Some(LimitChoice::Wait))
+        );
+        assert_eq!(
+            kind(other.answer(&id("sol"), &LimitChoice::Wait)),
+            kind(Some(LimitChoice::Wait))
+        );
+        // The other answers stay with the asking task.
+        for choice in [
+            LimitChoice::Stop,
+            LimitChoice::Retry,
+            LimitChoice::ContinueTo100,
+        ] {
+            assert!(other.answer(&id("sol"), &choice).is_none());
+        }
+        // A task already waiting needs no second wait, but still switches.
+        other.waiting = true;
+        assert!(other.answer(&id("sol"), &LimitChoice::Wait).is_none());
+        assert!(other.answer(&id("astra"), &switch("opus")).is_none());
+        assert!(other.answer(&id("sol"), &switch("opus")).is_some());
+    }
 
     #[test]
     fn limit_sentence_names_the_role_and_window() {

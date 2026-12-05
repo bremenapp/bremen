@@ -208,6 +208,20 @@ export const LimitQuestion = obj({
 });
 export type LimitQuestion = Infer<typeof LimitQuestion>;
 
+// Another task waiting on a limit with the same cause (the same provider,
+// account and window), which the limit card's answer can also go to. A switch
+// reaches one stopped on the same model whose models include the chosen one;
+// every other waits for its reset, unless it already does.
+export const SameCauseLimit = obj({
+  task_id: int,
+  title: str,
+  model: ModelIdentity,
+  models: arr(ModelIdentity),
+  resets_ms: int,
+  waiting: bool,
+});
+export type SameCauseLimit = Infer<typeof SameCauseLimit>;
+
 export const ProcessOwner = obj({ attempt_id: int });
 export type ProcessOwner = Infer<typeof ProcessOwner>;
 
@@ -421,6 +435,8 @@ export const ControlSnapshot = obj({
   limit_question: nullable(LimitQuestion),
   // The limit a waiting task waits on, naming its model and window.
   waiting_limit: nullable(LimitQuestion),
+  // Other tasks stopped by the same cause as this task's limit.
+  same_cause_limits: arr(SameCauseLimit),
   waiting_until: nullable(int),
   pending_messages: int,
   // The role call whose direct conversation stopped the Lead's work. The task
