@@ -140,6 +140,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
               <span class="fog"> · {sameCause.map((other) => other.title).join(", ")}</span>
             </span>
           </label>
+          {alsoOthers ? <div class="limit-others-preview fog">Applies to a model switch and to Wait. Other choices change this task only.</div> : null}
           {toOthers && chosen ? <div class="limit-others-preview fog">{sameCausePreview(sameCause, question.model, chosen.model)}</div> : null}
         </div>
       ) : null}
