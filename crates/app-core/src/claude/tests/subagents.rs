@@ -558,6 +558,22 @@ fn foreground_shell_task_registration_retires_with_its_tool_result() {
 }
 
 #[test]
+fn a_task_under_a_tool_that_is_not_a_delegation_does_not_fail_the_call() {
+    let mut p = Project::new();
+    p.mode("native-monitor-task");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "wait, then answer").unwrap();
+    let approval = request(&mut s, &mut p.store);
+    assert_eq!(approval.params["tool_name"], "Monitor");
+    s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+        .unwrap();
+    super::completed(&mut s, &mut p.store);
+    assert!(s.native.children.is_empty());
+    settle(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
 fn an_unlinked_inventory_task_requires_terminal_evidence() {
     let mut p = Project::new();
     p.mode("native-child-stop-ack");
