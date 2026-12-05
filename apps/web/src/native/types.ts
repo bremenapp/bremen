@@ -756,7 +756,7 @@ export const TaskStatus = obj({
   kind: lit("running", "stopping", "response_needed", "waiting", "stopped", "done"),
   reason: optional(lit(
     "approval", "question", "role_paused", "limit", "stop_confirmation", "recovery", "reset", "workspace_changed", "queued",
-    "closed", "interrupted", "error", "completed", "pull_request_open",
+    "closed", "signed_out", "interrupted", "error", "completed", "pull_request_open",
   )),
   // What the worker's last status says happened; detail is then only the
   // underlying error. Set only while this runtime's worker wrote it.
