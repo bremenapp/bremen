@@ -1,8 +1,10 @@
 // Effort values as the wire carries them, and the limit card's rules, kept apart
 // from the card so tests reach them.
-import { sameModel, usageWindowLabel } from "./format";
+import { modelTitle, sameModel, stamp, usageWindowLabel } from "./format";
 import type { LimitChoice } from "../native/requests";
-import type { Effort, EffortSupport, LimitQuestion, ModelCapability, ModelIdentity, ProviderUsage } from "../native/types";
+import type {
+  Effort, EffortSupport, LimitQuestion, ModelCapability, ModelIdentity, ProviderUsage, SameCauseLimit,
+} from "../native/types";
 
 // The level an effort names; older records store a bare string, and a model's
 // own choice names none.
@@ -107,4 +109,20 @@ export function limitAnswer(facts: LimitFacts, pick: LimitPick | null, effort: E
     }
     default: return usageBelowLimit(facts) ? { choice: "retry" } : null;
   }
+}
+
+// What a switch to `to` does to the other tasks, as "2 tasks switch to Opus 5.5
+// · 1 waits until 14:20": a task stopped on the same model switches when its
+// question offers `to`; any other waits for its reset, unless it already does.
+export function sameCausePreview(others: readonly SameCauseLimit[], stopped: ModelIdentity, to: ModelIdentity): string {
+  const switching = others.filter((o) => sameModel(o.model, stopped) && o.models.some((m) => sameModel(m, to)));
+  const waiting = others.filter((o) => !switching.includes(o) && !o.waiting);
+  const tasks = (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`;
+  const parts = [];
+  if (switching.length > 0) parts.push(`${tasks(switching.length)} ${switching.length === 1 ? "switches" : "switch"} to ${modelTitle(to.model)}`);
+  if (waiting.length > 0) {
+    const until = stamp(Math.max(...waiting.map((o) => o.resets_ms)));
+    parts.push(`${tasks(waiting.length)} ${waiting.length === 1 ? "waits" : "wait"} until ${until}`);
+  }
+  return parts.join(" · ");
 }

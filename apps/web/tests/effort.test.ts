@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  effortForModel, effortLevel, keepEffort, limitActionTitle, limitAnswer, usageBelowLimit, usageFor, type LimitFacts,
+  effortForModel, effortLevel, keepEffort, limitActionTitle, limitAnswer, sameCausePreview, usageBelowLimit, usageFor,
+  type LimitFacts,
 } from "../src/app/effort";
 import type { LimitQuestion, ModelCapability, ProviderUsage } from "../src/native/types";
 
@@ -63,4 +64,19 @@ test("a model's usage keeps its product and its family's windows", () => {
   assert.deepEqual(usageFor(usage, opus)?.windows.map((w) => w.window), ["five_hour"]);
   assert.deepEqual(usageFor(usage, { ...opus, model: "claude-fable-5-1" })?.windows.map((w) => w.window), ["five_hour", "weekly_fable"]);
   assert.equal(usageFor(usage, gpt), null);
+});
+
+test("the same-cause line says which other tasks switch and which wait", () => {
+  const sol = { ...gpt, model: "gpt-6.1-sol" };
+  const astra = { ...gpt, model: "gpt-6-astra" };
+  const fable = { ...opus, model: "claude-fable-5-2" };
+  const other = (task_id: number, model: typeof gpt, patch: { waiting?: boolean; models?: (typeof gpt)[] } = {}) => ({
+    task_id, title: `Task ${task_id}`, model, models: patch.models ?? [fable], resets_ms: new Date(2026, 0, 1, 14, 20).getTime(),
+    waiting: patch.waiting ?? false,
+  });
+  const preview = (others: ReturnType<typeof other>[]) => sameCausePreview(others, sol, fable);
+  assert.match(preview([other(1, sol), other(2, sol), other(3, astra)]), /^2 tasks switch to .+ · 1 task waits until .*14:20$/);
+  // A question that does not offer the model waits; one already waiting is not counted.
+  assert.match(preview([other(1, sol, { models: [] }), other(2, astra, { waiting: true })]), /^1 task waits until/);
+  assert.match(preview([other(1, sol)]), /^1 task switches to /);
 });

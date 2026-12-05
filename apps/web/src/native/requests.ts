@@ -65,8 +65,11 @@ export const actions = {
     ({ action: "resume", session: a.session, revision: a.revision, workflow_revision: a.workflow, hand_back: a.handBack ?? false }),
   cancel: (a: Revisioned & { workflow?: number; owner?: ProcessOwner }): TaskAction =>
     ({ action: "cancel", session: a.session, revision: a.revision, workflow_revision: a.workflow, owner: a.owner }),
-  answerLimit: (a: Workflow & { choice: LimitChoice }): TaskAction =>
-    ({ action: "answer_limit", session: a.session, revision: a.revision, workflow_revision: a.workflow, choice: a.choice }),
+  answerLimit: (a: Workflow & { choice: LimitChoice; sameCause?: boolean }): TaskAction =>
+    ({
+      action: "answer_limit", session: a.session, revision: a.revision, workflow_revision: a.workflow, choice: a.choice,
+      same_cause: a.sameCause ?? false,
+    }),
   // Fix the edited team as the task's team and save its new roles to the
   // library. Allowed once, while the proposal is the pending question.
   approveTeam: (a: Workflow & { team: TeamApproval }): TaskAction =>
