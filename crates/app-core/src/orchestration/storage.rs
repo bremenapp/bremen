@@ -6,7 +6,7 @@ use super::{
     Result, RoleCall, Store, Task, TaskState, Workflow,
 };
 use crate::{store, ProcessOwner};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::HashMap;
 
 pub(crate) const WORKSPACE_CHANGED: &str =
@@ -471,6 +471,37 @@ impl Store {
     pub(crate) fn cancel_task_on_quit(&mut self, task_id: i64) -> Result<()> {
         self.cancel_task_inner(task_id, true, None, true)
     }
+    /// Before Bremen's quit wakes the workers: remember that the quit, not
+    /// the user, stops these tasks, since a woken worker stops its calls
+    /// before `cancel_task_on_quit` runs. A task the user already stopped
+    /// gets no record. A working task's worker writes often, so this waits
+    /// briefly for the database, but never long enough to hold up the stop.
+    /// If it gives up, the quit records what it still finds working.
+    pub(crate) fn record_quit(&self, task_ids: &[i64]) -> Result<()> {
+        if task_ids.is_empty() {
+            return Ok(());
+        }
+        // Its own connection, so the store's busy handling stays as it is.
+        let mut db = Connection::open(&self.path)?;
+        // Product decision: the quit waits at most half a second to save
+        // this before it stops the workers.
+        db.busy_timeout(std::time::Duration::from_millis(500))?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for &task_id in task_ids {
+            let state = store::task(&tx, task_id)?.state;
+            if matches!(
+                state,
+                TaskState::Stopping | TaskState::Interrupted | TaskState::Completed
+            ) || crate::quit_stop::recorded(&tx, task_id)?
+            {
+                continue;
+            }
+            let attempts: Vec<i64> = store::holders(&tx, task_id)?.iter().map(|a| a.id).collect();
+            crate::quit_stop::record(&tx, task_id, store::now()?, &attempts)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     /// After a crash, once the launch stopped the run's processes and found
     /// nothing else using the workspace: stop the task as Bremen's quit would
     /// have, so it shows the Resume card.
@@ -561,10 +592,12 @@ impl Store {
         );
         let attempts: Vec<i64> = store::holders(&tx, task_id)?.iter().map(|a| a.id).collect();
         // A Stop the user gave before quitting stays a quiet stop: the quit
-        // only waits for those calls to end.
-        let recorded =
-            quit && !matches!(current.state, TaskState::Stopping | TaskState::Interrupted);
-        if recorded {
+        // only waits for those calls to end. A record `record_quit` saved
+        // before the worker stopped its calls stands.
+        let kept = quit && crate::quit_stop::recorded(&tx, task_id)?;
+        let recorded = kept
+            || (quit && !matches!(current.state, TaskState::Stopping | TaskState::Interrupted));
+        if recorded && !kept {
             crate::quit_stop::record(&tx, task_id, store::now()?, &attempts)?;
         } else if !quit {
             crate::quit_stop::forget(&tx, task_id)?;

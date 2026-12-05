@@ -19,15 +19,15 @@ use crate::QuotaObservation;
 use crate::Speed;
 use tempfile::TempDir;
 
-struct Fixture {
+pub(crate) struct Fixture {
     _root: TempDir,
-    store: Store,
-    flow: Workflow,
-    policy: Policy,
+    pub(crate) store: Store,
+    pub(crate) flow: Workflow,
+    pub(crate) policy: Policy,
     quota: Vec<QuotaObservation>,
 }
 impl Fixture {
-    fn try_new() -> Result<Self> {
+    pub(crate) fn try_new() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
@@ -164,7 +164,7 @@ impl Fixture {
         )
     }
     /// A team Lead runs read-only, as `Runner::launch` admits it.
-    fn parent(&mut self) -> Result<Attempt> {
+    pub(crate) fn parent(&mut self) -> Result<Attempt> {
         self.store.claim_workflow(&mut self.flow)?;
         let mut lead = self.flow.source.clone();
         lead.purpose = Purpose::ReadOnly;
@@ -179,7 +179,7 @@ impl Fixture {
             }),
         )
     }
-    fn child(&mut self, parent: i64) -> Result<Attempt> {
+    pub(crate) fn child(&mut self, parent: i64) -> Result<Attempt> {
         self.role(parent, Purpose::Work)
     }
     /// The implementation role's work call, as the Lead's tool makes it.
@@ -205,7 +205,7 @@ impl Fixture {
         )
     }
     /// The saved workflow after the fixture's attempts changed it.
-    fn reload(&mut self) -> Result<()> {
+    pub(crate) fn reload(&mut self) -> Result<()> {
         self.flow = self.store.workflow(self.flow.task_id)?.unwrap();
         Ok(())
     }
@@ -232,7 +232,7 @@ impl Fixture {
         self.store.save_workflow(&mut self.flow)
     }
 }
-fn stopped() -> StopEvidence {
+pub(crate) fn stopped() -> StopEvidence {
     StopEvidence {
         scope: StopScope::AllWriters,
         provider_finished: true,
