@@ -868,6 +868,7 @@ fn followup_is_persisted_and_cancel_survives_restart() -> Result<()> {
             text: "Use the new direction".into(),
             reply_to: None,
             to_attempt: None,
+            queue: false,
         },
     )?;
     let s = snapshot(&host)?;
@@ -988,6 +989,7 @@ fn web_ui_fixture() -> Result<()> {
             text: "Run it once more".into(),
             reply_to: None,
             to_attempt: None,
+            queue: false,
         },
     )?;
     wait(&host, |s| s.pending.is_some())?;
@@ -1742,6 +1744,7 @@ fn a_new_limit_question_rejects_only_unreceived_unbound_messages() -> Result<()>
         text: "멈추기".into(),
         reply_to: None,
         to_attempt: None,
+        queue: false,
     };
     let db = rusqlite::Connection::open(&p.db)?;
     db.execute_batch("CREATE TRIGGER fail_message_receipt BEFORE INSERT ON user_messages BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;")?;
@@ -1770,6 +1773,7 @@ fn a_new_limit_question_rejects_only_unreceived_unbound_messages() -> Result<()>
             text: "멈추기".into(),
             reply_to: Some(question.workflow_revision),
             to_attempt: None,
+            queue: false,
         },
     )?;
     assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 2);
@@ -1840,6 +1844,7 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
             text: "기다리기".into(),
             reply_to: Some(question.workflow_revision),
             to_attempt: None,
+            queue: false,
         },
     )?;
     let completed = wait(&host, |s| !s.running)?;

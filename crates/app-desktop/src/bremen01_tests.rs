@@ -1435,6 +1435,7 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
                 .into(),
             reply_to: None,
             to_attempt: None,
+            queue: false,
         },
     )?;
     approve_fixture_file(&mut host)?;

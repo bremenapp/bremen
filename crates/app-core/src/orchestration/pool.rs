@@ -212,6 +212,10 @@ impl<'a, H: Host> Pool<'a, H> {
         if self.cancelled(store, flow)? {
             return Ok(());
         }
+        // The Lead wakes once no role works: queued messages go with it.
+        if self.top.is_none() && !self.busy(flow) {
+            store.release_held_messages(flow.task_id)?;
+        }
         let applied = match store.apply_pending_messages(flow) {
             Ok(applied) => applied,
             Err(error) if self.busy(flow) => {
@@ -595,7 +599,13 @@ impl<'a, H: Host> Pool<'a, H> {
         if result.terminal == Terminal::Completed || result.question.is_some() {
             flow.consumed_user_message = flow.user_message;
         }
-        if store.task(flow.task_id)?.state == TaskState::Interrupted {
+        let interrupted = store.task(flow.task_id)?.state == TaskState::Interrupted;
+        // The Lead's turn ended. With no role working, queued messages start
+        // its next turn now; otherwise they go with the roles' reports.
+        if !interrupted && self.error.is_none() && !self.busy(flow) {
+            store.release_held_messages(flow.task_id)?;
+        }
+        if interrupted {
             store.save_workflow(flow)?;
             self.status = Some(Status::Interrupted);
         } else if self.error.is_some() {

@@ -192,6 +192,16 @@ pub enum Action {
         /// A role call to write to directly instead of the Lead.
         #[serde(default)]
         to_attempt: Option<i64>,
+        /// Wait for the Lead to wake instead of stopping it at its next safe
+        /// boundary. Only a message to the Lead while the task works waits.
+        #[serde(default)]
+        queue: bool,
+    },
+    /// Send a queued message now, as if it had been sent without queueing.
+    SendQueuedNow {
+        session: String,
+        message_id: i64,
+        expected_text: String,
     },
     Run {
         session: String,
@@ -302,6 +312,7 @@ impl Action {
             Self::EditPendingMessage { session, .. }
             | Self::StopRole { session, .. }
             | Self::DeletePendingMessage { session, .. }
+            | Self::SendQueuedNow { session, .. }
             | Self::Message { session, .. }
             | Self::Run { session, .. }
             | Self::Resume { session, .. }
@@ -321,6 +332,7 @@ impl Action {
     pub(super) fn revision(&self) -> Option<u64> {
         match self {
             Self::Message { .. }
+            | Self::SendQueuedNow { .. }
             | Self::EditPendingMessage { .. }
             | Self::DeletePendingMessage { .. } => None,
             Self::StopRole { revision, .. }
@@ -674,7 +686,10 @@ impl TaskController {
         let store = &mut self.store;
         let mut state = self.execution.shared.lock();
         ensure!(!state.closed, "The app runtime has shut down");
-        let is_message = matches!(&action, Action::Message { .. });
+        let is_message = matches!(
+            &action,
+            Action::Message { .. } | Action::SendQueuedNow { .. }
+        );
         // Before the revision check: the session that asked is gone, whatever
         // the view shows now.
         ensure!(
@@ -714,16 +729,34 @@ impl TaskController {
             }
             _ => {}
         }
+        if let Action::SendQueuedNow {
+            message_id,
+            expected_text,
+            ..
+        } = &action
+        {
+            store.send_queued_now(self.task_id, *message_id, expected_text)?;
+            state.changed();
+            self.execution.shared.ready.notify_all();
+            if state.running || recovery::owner(store, self.task_id)?.is_some() {
+                return Ok(());
+            }
+        }
         if let Action::Message {
             message_id,
             text,
             reply_to,
             to_attempt,
+            queue,
             ..
         } = &action
         {
+            // Checked under the shared state, like the worker's last inbox
+            // check: a message queued as the worker ends goes with that check.
+            let queue = *queue && to_attempt.is_none() && reply_to.is_none() && state.running;
             let saved = match to_attempt {
                 Some(call) => store.send_message_to(self.task_id, message_id, text, *call)?,
+                None if queue => store.queue_message(self.task_id, message_id, text)?,
                 None => store.send_message_at(self.task_id, message_id, text, *reply_to)?,
             };
             if !saved {
@@ -1026,7 +1059,7 @@ impl TaskController {
                     .workflow(self.task_id)?
                     .context("The task execution record was not found")?;
             }
-            Action::Message { .. } => {}
+            Action::Message { .. } | Action::SendQueuedNow { .. } => {}
             Action::EditPendingMessage { .. } | Action::DeletePendingMessage { .. } => {
                 unreachable!()
             }
@@ -1239,6 +1272,11 @@ impl TaskController {
                     if !state.closed {
                         let next = prepared.and_then(|()| -> Result<Option<i64>> {
                             let mut store = Store::open(&path)?;
+                            // Nothing runs, so the Lead will not wake on its
+                            // own: queued messages start its next turn.
+                            if store.task(task_id)?.state != TaskState::Interrupted {
+                                store.release_held_messages(task_id)?;
+                            }
                             let mut saved = store.workflow(task_id)?.context("missing workflow")?;
                             Ok(store
                                 .apply_pending_messages(&mut saved)?

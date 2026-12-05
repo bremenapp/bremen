@@ -227,6 +227,9 @@ pub struct MessageDelivery {
     /// The role call the user wrote to directly; None is the Lead.
     #[serde(default)]
     pub to_attempt: Option<i64>,
+    /// Queued for the Lead's next wake; it can still be sent now.
+    #[serde(default)]
+    pub held: bool,
 }
 
 /// The instructions of the role call that this attempt runs. A Lead attempt
@@ -341,7 +344,7 @@ pub(crate) fn page_facts(
     }
     let mut receipts = Vec::new();
     for id in messages {
-        let (status, delivery, client_id, mut receipt): (String, Option<String>, String, MessageDelivery) = db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted,to_attempt,client_id FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?, r.get(1)?, r.get(7)?, MessageDelivery {
+        let (status, delivery, client_id, mut receipt): (String, Option<String>, String, MessageDelivery) = db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted,to_attempt,client_id,held FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?, r.get(1)?, r.get(7)?, MessageDelivery {
             text: r.get(4)?,
             editable: false,
             deleted: r.get(5)?,
@@ -350,6 +353,7 @@ pub(crate) fn page_facts(
             delivered_ms: r.get(2)?,
             attempt_id: r.get(3)?,
             to_attempt: r.get(6)?,
+            held: r.get(8)?,
         })))?;
         // Stopping the workflow cannot undo a provider's delivery receipt.
         // Unknown delivery remains unknown, even after cancellation.
@@ -360,6 +364,7 @@ pub(crate) fn page_facts(
             Some("pending") => Some(MessageDeliveryState::Pending),
             _ => None,
         };
+        receipt.held &= status == "pending";
         receipt.editable = matches!(status.as_str(), "pending" | "applied")
             && delivery.as_deref() == Some("pending")
             && !receipt.deleted

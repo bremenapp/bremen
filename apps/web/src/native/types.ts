@@ -699,6 +699,9 @@ export const MessageDelivery = obj({
   attempt_id: optional(int),
   // The role call the user wrote to directly; nil is the Lead.
   to_attempt: optional(int),
+  // Queued for the Lead's next wake (its turn ends, or its roles report);
+  // send_queued_now sends it at once instead.
+  held: optional(bool),
 });
 export type MessageDelivery = Infer<typeof MessageDelivery>;
 

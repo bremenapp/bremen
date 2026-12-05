@@ -128,3 +128,16 @@ test("the box is no longer composing when the message is read, so it can be empt
   await wait();
   assert.deepEqual(seen, [undefined]);
 });
+
+test("the task's box tells Option-Return from Return, also after a syllable composes", async () => {
+  const box = field();
+  const sent: boolean[] = [];
+  sendsOnReturn(box as never, (option) => sent.push(option), () => false, { optionSends: true });
+  box.dispatchEvent(key({}));
+  box.dispatchEvent(key({ altKey: true }));
+  box.dispatchEvent(new Event("compositionstart"));
+  box.dispatchEvent(key({ isComposing: true, keyCode: 229, altKey: true }));
+  box.dispatchEvent(Object.assign(new Event("compositionend"), { data: "한" }));
+  await wait();
+  assert.deepEqual(sent, [false, true, true]);
+});

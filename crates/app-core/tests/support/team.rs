@@ -42,6 +42,8 @@ pub struct Host {
     pub queue_lead_first: bool,
     /// Sends the Lead a message once, while its first turn runs.
     pub queue_to_lead: Option<std::path::PathBuf>,
+    /// Queues a message for the Lead's next wake once, while its first turn runs.
+    pub hold_for_lead: Option<std::path::PathBuf>,
     /// Sends the Lead a message once, after its run is prepared and before it starts.
     pub queue_before_lead: Option<std::path::PathBuf>,
     /// Sends the Lead a message once, after its attempt is saved and before its first turn.
@@ -68,6 +70,7 @@ impl Host {
             queue_to_role: None,
             queue_lead_first: false,
             queue_to_lead: None,
+            hold_for_lead: None,
             queue_before_lead: None,
             queue_before_turn: None,
             queue_before_direct: None,
@@ -152,6 +155,12 @@ impl flow::Host for Host {
         if let (Some(task_id), Activity::Provider { .. }) = (lead, &activity) {
             if let Some(path) = self.queue_to_lead.take() {
                 queue_lead_message(&path, task_id, "lead-mid-turn");
+            }
+            if let Some(path) = self.hold_for_lead.take() {
+                let mut store = app_core::Store::open(&path).unwrap();
+                assert!(store
+                    .queue_message(task_id, "lead-queued", "Also mention the prices")
+                    .unwrap());
             }
         }
         if let (Some((path, original)), Activity::Assigned(attempt)) =

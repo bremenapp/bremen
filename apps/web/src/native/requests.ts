@@ -105,8 +105,11 @@ export const actions = {
   deletePendingMessage: (a: { session: string; id: number; expectedText: string }): TaskAction =>
     ({ action: "delete_pending_message", session: a.session, message_id: a.id, expected_text: a.expectedText }),
   // `to` writes to one of the Lead's role calls directly instead of the Lead.
-  message: (a: { session: string; id: string; text: string; reply?: number; to?: number }): TaskAction =>
-    ({ action: "message", session: a.session, message_id: a.id, text: a.text, reply_to: a.reply, to_attempt: a.to }),
+  // `queue` waits for the Lead to wake; the core sends at once when nothing runs.
+  message: (a: { session: string; id: string; text: string; reply?: number; to?: number; queue?: boolean }): TaskAction =>
+    ({ action: "message", session: a.session, message_id: a.id, text: a.text, reply_to: a.reply, to_attempt: a.to, queue: a.queue }),
+  sendQueuedNow: (a: { session: string; id: number; expectedText: string }): TaskAction =>
+    ({ action: "send_queued_now", session: a.session, message_id: a.id, expected_text: a.expectedText }),
 };
 
 export const requests = {

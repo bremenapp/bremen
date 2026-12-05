@@ -97,6 +97,7 @@ fn message(view: &mut TaskController, id: &str, text: &str) -> Result<()> {
         text: text.into(),
         reply_to: None,
         to_attempt: None,
+        queue: false,
     })
 }
 

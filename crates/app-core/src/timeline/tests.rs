@@ -680,7 +680,7 @@ fn screen_message_receipts_distinguish_queue_transfer_failure_delivery_and_cance
         store.timeline(task.id, None, 200).unwrap().cursor,
         delivered.cursor
     );
-    crate::messages::cancel_outstanding(&store.db, task.id).unwrap();
+    crate::messages::cancel_outstanding(&store.db, task.id, false).unwrap();
     let cancelled = store
         .timeline(task.id, Some(&delivered.cursor), 200)
         .unwrap();
@@ -898,7 +898,7 @@ fn screen_initial_request_receipt_survives_retry_and_reopen_without_backfilling_
             .state,
         Some(MessageDeliveryState::Pending)
     );
-    crate::messages::cancel_outstanding(&store.db, task.id).unwrap();
+    crate::messages::cancel_outstanding(&store.db, task.id, false).unwrap();
     assert_eq!(
         store
             .timeline(task.id, None, 100)
@@ -1072,7 +1072,7 @@ fn stopping_preserves_unknown_and_handled_message_receipts() {
         .unwrap();
     }
     store.db.execute("UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state',NULL) WHERE id=?1", [task.id]).unwrap();
-    crate::messages::cancel_outstanding(&store.db, task.id).unwrap();
+    crate::messages::cancel_outstanding(&store.db, task.id, false).unwrap();
     let stopped = store.timeline(task.id, None, 200).unwrap();
     assert_eq!(stopped.task.initial_delivery.unwrap().state, None);
     assert_eq!(stopped.messages[0].state, None);

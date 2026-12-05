@@ -266,7 +266,15 @@ fn poisoned_policy_finishes_the_worker_without_admitting_execution() -> Result<(
         text: "Continue".into(),
         reply_to: None,
         to_attempt: None,
+        // Nothing runs, so a queued message is sent now.
+        queue: true,
     })?;
+    let held: bool = controller.store.db.query_row(
+        "SELECT held FROM user_messages WHERE client_id='poisoned-policy'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(!held);
     let worker = controller.execution.worker.lock().unwrap().take().unwrap();
     assert!(worker.join().is_ok(), "the worker must record its failure");
     let snapshot = controller.snapshot()?;

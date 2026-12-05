@@ -559,17 +559,18 @@ impl Store {
                 || read(&tx, task_id)?.is_some_and(|flow| flow.workspace_conflict.is_some()),
             "completed task cannot be cancelled"
         );
-        crate::messages::cancel_outstanding(&tx, task_id)?;
         let attempts: Vec<i64> = store::holders(&tx, task_id)?.iter().map(|a| a.id).collect();
-        if quit {
-            // A Stop the user gave before quitting stays a quiet stop: the
-            // quit only waits for those calls to end.
-            if !matches!(current.state, TaskState::Stopping | TaskState::Interrupted) {
-                crate::quit_stop::record(&tx, task_id, store::now()?, &attempts)?;
-            }
-        } else {
+        // A Stop the user gave before quitting stays a quiet stop: the quit
+        // only waits for those calls to end.
+        let recorded =
+            quit && !matches!(current.state, TaskState::Stopping | TaskState::Interrupted);
+        if recorded {
+            crate::quit_stop::record(&tx, task_id, store::now()?, &attempts)?;
+        } else if !quit {
             crate::quit_stop::forget(&tx, task_id)?;
         }
+        // The quit keeps queued messages for Resume or Hand back to Lead.
+        crate::messages::cancel_outstanding(&tx, task_id, recorded)?;
         if let Some((_, ProcessOwner { attempt_id })) = expected {
             ensure!(
                 attempts.contains(&attempt_id),
@@ -671,7 +672,8 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         writable(&tx, flow.task_id)?;
-        crate::messages::cancel_outstanding(&tx, flow.task_id)?;
+        let quit = crate::quit_stop::recorded(&tx, flow.task_id)?;
+        crate::messages::cancel_outstanding(&tx, flow.task_id, quit)?;
         let mut cancelled = flow.clone();
         cancelled.stop();
         update(&tx, &mut cancelled)?;
@@ -781,7 +783,7 @@ impl Store {
         // Messages run in order. A message to a role call becomes that role's
         // direct turn; the Lead's messages before it go to the Lead first.
         let (first, to_attempt, text): (i64, Option<i64>, String) = tx.query_row(
-            "SELECT id,to_attempt,text FROM user_messages WHERE task_id=?1 AND status='pending' ORDER BY id LIMIT 1",
+            "SELECT id,to_attempt,text FROM user_messages WHERE task_id=?1 AND status='pending' AND held=0 ORDER BY id LIMIT 1",
             [task.id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
@@ -823,12 +825,12 @@ impl Store {
             "Continue with the new user messages and saved work.",
         )?;
         let next_direct: Option<i64> = tx.query_row(
-            "SELECT min(id) FROM user_messages WHERE task_id=?1 AND status='pending' AND to_attempt IS NOT NULL",
+            "SELECT min(id) FROM user_messages WHERE task_id=?1 AND status='pending' AND held=0 AND to_attempt IS NOT NULL",
             [task.id],
             |r| r.get(0),
         )?;
         let last: i64 = tx.query_row(
-            "SELECT max(id) FROM user_messages WHERE task_id=?1 AND status='pending' AND to_attempt IS NULL AND id<?2",
+            "SELECT max(id) FROM user_messages WHERE task_id=?1 AND status='pending' AND held=0 AND to_attempt IS NULL AND id<?2",
             params![task.id, next_direct.unwrap_or(i64::MAX)],
             |r| r.get(0),
         )?;
@@ -850,7 +852,7 @@ impl Store {
         // Lead reads the reply, and Auto's Lead proposes again.
         let replied = next.team_proposal.is_some()
             && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM user_messages WHERE task_id=?1 AND status='pending' AND substr(client_id,1,length(?2))!=?2)",
+                "SELECT EXISTS(SELECT 1 FROM user_messages WHERE task_id=?1 AND status='pending' AND held=0 AND substr(client_id,1,length(?2))!=?2)",
                 rusqlite::params![task.id, super::auto_team::APPROVAL_RECEIPT],
                 |r| r.get::<_, bool>(0),
             )?;
@@ -867,7 +869,7 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE user_messages SET status='applied' WHERE task_id=?1 AND status='pending' AND to_attempt IS NULL AND id<=?2",
+            "UPDATE user_messages SET status='applied' WHERE task_id=?1 AND status='pending' AND held=0 AND to_attempt IS NULL AND id<=?2",
             params![task.id, last],
         )?;
         next.awaiting_roles = false;

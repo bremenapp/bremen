@@ -120,17 +120,18 @@ function MessageField({ task, to, openCall }: {
   const mentionsNow = useRef(mentions);
   mentionsNow.current = mentions;
 
-  // Return and Option-Return send, Shift-Return adds a line, with a Hangul
-  // syllable still being composed committed first.
+  // Return queues a message for the Lead while the task works and Option-Return
+  // sends it now; Shift-Return adds a line, with a Hangul syllable still being
+  // composed committed first.
   useEffect(() => {
     const element = field.current;
     if (!element) return;
-    return sendsOnReturn(element, () => {
+    return sendsOnReturn(element, (now) => {
       setDraft(element.value);
       const state = task.store.state;
       const role = toNow.current;
       if (task.canAct() && (role ? state.roleDraft.trim() !== "" : state.draft.trim() !== "" || state.attachments.length > 0)) {
-        task.sendMessage(role?.attempt);
+        task.sendMessage(role?.attempt, now);
       }
     }, () => mentionsNow.current.open(), { optionSends: true });
   }, []);
@@ -215,9 +216,12 @@ function MessageField({ task, to, openCall }: {
       {mentions.pills(draft)}
     </div>
   );
-  // Product decision: Send is always there; while work can be stopped, Stop
-  // sits beside it. A message sent during work goes the one way the core
-  // takes it: the Lead reads it at its next safe point and roles keep working.
+  // Product decision (E16): Send is always there; while work can be stopped,
+  // Stop sits beside it. While the task works, the Lead's box offers two
+  // ways: Queue (↩) holds the message until the Lead wakes, and the send
+  // button (⌥↩) has the Lead read it at its next safe point. Roles keep working
+  // either way.
+  const queues = !to && s.control?.running === true;
   const button = (
     <>
       {to ? null : <ContextMeter task={task} />}
@@ -227,10 +231,24 @@ function MessageField({ task, to, openCall }: {
           <span class="stop-square" />
         </Button>
       ) : null}
-      <Button tactile="solid" class="send" disabled={!sendable} tip="↩ to send, ⇧↩ for a new line"
-        aria-label={to ? `Send to ${to.role}` : "Send"} onClick={() => task.sendMessage(to?.attempt)}>
-        <SendButton on={sendable} />
-      </Button>
+      {queues ? (
+        <>
+          <Button tactile="ghost" class="queue-send" disabled={!sendable} tip="Lead reads it when its turn ends"
+            onClick={() => task.sendMessage(undefined, false)}>
+            <Icon name="queue" size={12} />Queue<span class="key">↩</span>
+          </Button>
+          <Button tactile="solid" class={`send-now${sendable ? " on" : ""}`} disabled={!sendable}
+            tip="Send now: Lead reads it at its next step" aria-label="Send now"
+            onClick={() => task.sendMessage(undefined, true)}>
+            <Icon name="arrowUp" size={12} /><span class="key">⌥↩</span>
+          </Button>
+        </>
+      ) : (
+        <Button tactile="solid" class="send" disabled={!sendable} tip="↩ to send, ⇧↩ for a new line"
+          aria-label={to ? `Send to ${to.role}` : "Send"} onClick={() => task.sendMessage(to?.attempt)}>
+          <SendButton on={sendable} />
+        </Button>
+      )}
     </>
   );
   return (
@@ -254,8 +272,9 @@ function MessageField({ task, to, openCall }: {
 }
 
 // Messages sent during work, stacked on the message box in send order, with
-// no heading. The Lead reads them at its next turn; then they move into the
-// thread. Until the core delivers one, it can be edited in place or dropped.
+// no heading. The Lead reads them when it wakes, or at its next safe point
+// for one sent now; then they move into the thread. Until the core delivers
+// one, it can be edited in place or dropped, and a queued one sent now.
 // A message still on its way to the core is the last row, quiet, or red with
 // Retry when the send failed.
 function QueueTray({ task, queued, outgoing }: {
@@ -284,6 +303,10 @@ function QueueTray({ task, queued, outgoing }: {
               <span class="queue-text">{item.text}</span>
               {item.editable ? (
                 <span class="queue-actions">
+                  {item.held ? (
+                    <Button tactile="ghost" tip="Send now" aria-label="Send queued message now" disabled={busy}
+                      onClick={() => task.sendQueuedNow(item)}><Icon name="arrowUp" size={11} /></Button>
+                  ) : null}
                   <Button tactile="ghost" tip="Edit" aria-label="Edit queued message" disabled={busy}
                     onClick={() => setEditing(item.id)}><Icon name="pencil" size={11} /></Button>
                   <Button tactile="ghost" tip="Remove from queue" aria-label="Remove queued message" disabled={busy}
