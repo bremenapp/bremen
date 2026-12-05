@@ -24,5 +24,13 @@
   },
   "bundle": {
     "active": false
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQzQzQ4NDRFNTc0RUNENDYKUldSR3pVNVhUb1RFMCs5aGJCbElpb2RkVFFlNXR5Y25mL3NVMVBQSmNGVjBSTStVaTdjVzREL3QK",
+      "endpoints": [
+        "https://github.com/bremenapp/bremen/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

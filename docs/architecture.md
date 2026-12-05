@@ -8,7 +8,7 @@
 - 의존은 껍데기 → 호스트 → 코어 한 방향이다. 코어는 다른 작업공간 크레이트에 의존하지 않고, `tools/rust-style`이 이 방향을 검사한다.
 - 제공사 차이는 코어의 `providers`와 각 어댑터(`claude`, `codex`) 안에 두고, 그 밖의 코어 모듈과 다른 어댑터는 어댑터 모듈을 직접 부르지 않는다. `tools/rust-style`이 이를 검사한다.
 - 화면과 호스트는 Native 계약 하나로 만난다. 호스트 쪽은 `crates/app-desktop/src/bridge.rs`, 페이지 쪽은 `apps/web/src/native/types.ts`의 스키마와 `apps/web/src/native/requests.ts`의 요청 함수이고, `scripts/check-contract.sh`가 양쪽을 맞춰 본다.
-- 껍데기에는 창, 메뉴, 종료 확인, 알림처럼 운영체제와 닿는 일만 둔다. 페이지 권한은 `apps/shell/capabilities/main.json`으로 메인 webview에만 두고 같은 창의 브라우저 webview에는 주지 않으며, 플러그인은 Rust에서만 부른다.
+- 껍데기에는 창, 메뉴, 종료 확인, 알림, 릴리스 빌드의 자체 업데이트처럼 운영체제와 닿는 일만 둔다. 페이지 권한은 `apps/shell/capabilities/main.json`으로 메인 webview에만 두고 같은 창의 브라우저 webview에는 주지 않으며, 플러그인은 Rust에서만 부른다.
 - 웹 화면은 계약(`apps/web/src/native`), 화면 상태와 계산(`apps/web/src/app`), 함께 쓰는 부품과 토큰(`apps/web/src/ui`), 화면(`apps/web/src/screens`)의 네 층이다. 아래 층은 위 층을 가져오지 않고, 한 화면에서만 쓰는 부품은 그 화면 곁에 둔다.
 
 ## 구조 불변 규칙

@@ -23,6 +23,29 @@ Bremen 0.1은 Lead와 팀 작업, 혼자 일하는 역할 하나에 하나의 �
 2. Lead에게 지시한다. Lead가 역할에 일을 맡기고 결과를 받는 동안 역할 대화를 읽고, 저장된 Plan과 파일 변경을 확인한다.
 3. 실행 중 추가한 지시는 다음 안전한 입력 경계에서 전달한다. 필요하면 중단하거나 재개하며, 혼자 일하는 역할 하나는 메시지와 이력을 유지한 채 모델을 바꾸거나 팀에 넘길 수 있다.
 
+## 설치
+
+Apple silicon Mac과 macOS 26이 필요하다. Bremen은 사용자의 구독으로 공식 Claude Code·Codex CLI를 실행하며, CLI 설치와 로그인은 앱 안에서 한다. Bremen은 Anthropic·OpenAI와 관계가 없다.
+
+터미널에서 설치한다.
+
+```sh
+curl -fsSL https://github.com/bremenapp/bremen/releases/latest/download/install.sh | sh
+```
+
+스크립트는 Bremen을 응용 프로그램 폴더에 설치하고 연다. 그 뒤에는 Bremen이 스스로 업데이트한다.
+
+[Releases](https://github.com/bremenapp/bremen/releases/latest)에서 `Bremen.dmg`를 받아 Bremen을 응용 프로그램 폴더로 끌어 설치할 수도 있다. Bremen은 Apple 공증을 받지 않아, 내려받은 사본의 첫 실행을 macOS가 막는다.
+
+1. Bremen을 연다. macOS가 Bremen을 확인할 수 없다고 하면 완료를 누른다.
+2. 시스템 설정의 개인정보 보호 및 보안을 연다. 다음 명령으로 열 수 있다.
+
+   ```sh
+   open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+   ```
+
+3. 보안 항목에서 그래도 열기를 누르고 확인한다. 이 버튼은 막힌 뒤 한 시간쯤 남는다.
+
 ## 빌드와 실행
 
 macOS 26, Xcode 26 또는 그 Command Line Tools, [고정한 Rust 툴체인](rust-toolchain.toml), 웹 화면을 빌드할 Node.js 20 이상과 npm이 필요하다.

@@ -23,6 +23,29 @@ Bremen 0.1 uses one task execution path for Lead and team work and for one role 
 2. Send instructions to the Lead. Read role conversations as the Lead delegates work and collects results; follow the saved Plan and file changes.
 3. Add instructions during execution for delivery at the next safe input boundary, or stop and resume the work. One role working alone can change models or hand the task to a team while keeping its messages and history.
 
+## Install
+
+Bremen needs a Mac with Apple silicon and macOS 26. It runs the official Claude Code and Codex CLIs with your own subscriptions; Bremen installs them and signs you in from the app. Bremen is not affiliated with Anthropic or OpenAI.
+
+Install it from Terminal:
+
+```sh
+curl -fsSL https://github.com/bremenapp/bremen/releases/latest/download/install.sh | sh
+```
+
+The script installs Bremen in Applications and opens it. Bremen then updates itself.
+
+You can also download `Bremen.dmg` from [Releases](https://github.com/bremenapp/bremen/releases/latest) and drag Bremen to Applications. Bremen is not notarized by Apple, so macOS blocks the first launch of a downloaded copy:
+
+1. Open Bremen. When macOS says it cannot verify Bremen, click Done.
+2. Open Privacy & Security in System Settings. This command opens it:
+
+   ```sh
+   open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+   ```
+
+3. Under Security, click Open Anyway, then confirm. The button stays for about an hour after the block.
+
 ## Build and run
 
 Requires macOS 26, Xcode 26 or its Command Line Tools, the [pinned Rust toolchain](rust-toolchain.toml), and Node.js 20 or later with npm for the web screens.
