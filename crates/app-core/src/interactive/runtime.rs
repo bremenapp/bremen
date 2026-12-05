@@ -517,7 +517,7 @@ impl TaskRuntime {
         // No state locks remain held, and every worker has received the signal.
         for (&task_id, task) in &mut self.tasks {
             if task.cancel_pending {
-                match self.store.cancel_task_on_shutdown(task_id) {
+                match self.store.cancel_task_on_quit(task_id) {
                     Ok(()) => task.cancel_pending = false,
                     Err(error) => {
                         errors.push(format!("Saving cancellation for task {task_id}: {error:#}"))

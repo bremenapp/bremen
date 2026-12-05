@@ -387,6 +387,17 @@ impl Store {
     /// Explicitly resume a stopped task without manufacturing a user message.
     /// Admission still compares the files with the latest checkpoint.
     pub fn resume_workflow(&mut self, task_id: i64, expected: i64) -> Result<()> {
+        self.resume_workflow_as(task_id, expected, true)
+    }
+    /// Resume a task Bremen's quit stopped without starting its role calls
+    /// again: the Lead decides how to continue (Hand back to Lead).
+    pub fn hand_back_workflow(&mut self, task_id: i64, expected: i64) -> Result<()> {
+        self.resume_workflow_as(task_id, expected, false)
+    }
+    /// `restart` starts again the role calls Bremen's quit stopped, as new
+    /// calls with the same instructions, and the Lead waits for their reports
+    /// unless the quit cut its own turn too.
+    fn resume_workflow_as(&mut self, task_id: i64, expected: i64, restart: bool) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -413,6 +424,32 @@ impl Store {
         flow.action = Action::Model { request };
         flow.active = None;
         flow.feedback = "The user resumed the stopped task.".into();
+        if let Some((calls, lead)) = crate::quit_stop::restarts(&tx, &crew, &flow)? {
+            let names = calls
+                .iter()
+                .map(|call| {
+                    crew.config
+                        .role(&call.request.role)
+                        .map_or_else(|_| call.request.role.clone(), |role| role.name.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            flow.feedback = match (calls.is_empty(), restart) {
+                (true, _) => "Bremen closed during your turn. The user resumed the task.".into(),
+                (false, true) => format!(
+                    "Bremen closed while {names} worked. The user resumed: {names} started again with the same instructions, from the files as they were left."
+                ),
+                (false, false) => format!(
+                    "Bremen closed while {names} worked, and those calls stopped. Files they changed are kept. The user handed the task back to you to decide how to continue."
+                ),
+            };
+            if restart && !calls.is_empty() {
+                flow.awaiting_roles = !lead;
+                let mut queued = calls;
+                queued.append(&mut flow.queued);
+                flow.queued = queued;
+            }
+        }
         store::state(&tx, task_id, TaskState::Waiting)?;
         update(&tx, &mut flow)?;
         store::audit(&tx, task_id, None, "user_resumed", &())?;
@@ -423,10 +460,48 @@ impl Store {
     /// Persist user cancellation for the current owner, or invalidate an idle
     /// proposal atomically. It never supplies evidence that a writer stopped.
     pub fn cancel_task(&mut self, task_id: i64) -> Result<()> {
-        self.cancel_task_inner(task_id, false, None)
+        self.cancel_task_inner(task_id, false, None, false)
     }
+    /// Stop a task's execution for a handoff, an archive or a setting.
     pub(crate) fn cancel_task_on_shutdown(&mut self, task_id: i64) -> Result<()> {
-        self.cancel_task_inner(task_id, true, None)
+        self.cancel_task_inner(task_id, true, None, false)
+    }
+    /// Stop a working task because Bremen quits, and remember that the quit,
+    /// not the user, stopped it (`quit_stop`).
+    pub(crate) fn cancel_task_on_quit(&mut self, task_id: i64) -> Result<()> {
+        self.cancel_task_inner(task_id, true, None, true)
+    }
+    /// After a crash, once the launch stopped the run's processes and found
+    /// nothing else using the workspace: stop the task as Bremen's quit would
+    /// have, so it shows the Resume card.
+    pub(crate) fn stop_after_crash(
+        &mut self,
+        task_id: i64,
+        at_ms: i64,
+        attempts: &[i64],
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = store::task(&tx, task_id)?;
+        if matches!(current.state, TaskState::Completed | TaskState::Interrupted)
+            || !store::holders(&tx, task_id)?.is_empty()
+        {
+            return Ok(());
+        }
+        let Some(mut flow) = read(&tx, task_id)? else {
+            return Ok(());
+        };
+        flow.stop();
+        update(&tx, &mut flow)?;
+        // Stopping means the user's Stop or the quit came first; a quit
+        // already kept its own record.
+        if current.state != TaskState::Stopping {
+            crate::quit_stop::record(&tx, task_id, at_ms, attempts)?;
+        }
+        store::state(&tx, task_id, TaskState::Interrupted)?;
+        tx.commit()?;
+        Ok(())
     }
     pub(crate) fn cancel_recovered_task(
         &mut self,
@@ -434,13 +509,14 @@ impl Store {
         revision: i64,
         owner: ProcessOwner,
     ) -> Result<()> {
-        self.cancel_task_inner(task_id, false, Some((revision, owner)))
+        self.cancel_task_inner(task_id, false, Some((revision, owner)), false)
     }
     fn cancel_task_inner(
         &mut self,
         task_id: i64,
         allow_completed: bool,
         expected: Option<(i64, ProcessOwner)>,
+        quit: bool,
     ) -> Result<()> {
         let tx = self
             .db
@@ -485,6 +561,15 @@ impl Store {
         );
         crate::messages::cancel_outstanding(&tx, task_id)?;
         let attempts: Vec<i64> = store::holders(&tx, task_id)?.iter().map(|a| a.id).collect();
+        if quit {
+            // A Stop the user gave before quitting stays a quiet stop: the
+            // quit only waits for those calls to end.
+            if !matches!(current.state, TaskState::Stopping | TaskState::Interrupted) {
+                crate::quit_stop::record(&tx, task_id, store::now()?, &attempts)?;
+            }
+        } else {
+            crate::quit_stop::forget(&tx, task_id)?;
+        }
         if let Some((_, ProcessOwner { attempt_id })) = expected {
             ensure!(
                 attempts.contains(&attempt_id),

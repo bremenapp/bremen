@@ -33,6 +33,8 @@ pub enum TaskStatusReason {
     Queued,
     Recovery,
     Reset,
+    /// Bremen closed while the task worked; its Resume card waits for the user.
+    Closed,
     Interrupted,
     Error,
     Completed,
@@ -137,6 +139,8 @@ struct Saved {
     workspace_conflict: bool,
     queued: bool,
     paused: bool,
+    /// Stopped because Bremen closed (`quit_stop`), not by the user.
+    closed: bool,
 }
 fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     use TaskStatusKind as K;
@@ -183,6 +187,8 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
             Some(R::WorkspaceChanged),
             Some("Review the changed files and choose Use current files".into()),
         )
+    } else if saved.closed && saved.state == TaskState::Interrupted {
+        (K::ResponseNeeded, Some(R::Closed), None)
     } else if saved.limit {
         (K::ResponseNeeded, Some(R::Limit), None)
     } else if saved.queued {
@@ -416,7 +422,8 @@ impl TaskRuntime {
             1,
             coalesce((SELECT title FROM task_details WHERE task_id=t.id),f.title),coalesce(f.workspace_conflict,0),
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending'),
-            coalesce(f.paused,0)
+            coalesce(f.paused,0),
+            EXISTS(SELECT 1 FROM task_quit_stops WHERE task_id=t.id)
             FROM tasks t LEFT JOIN orchestration_facts f ON f.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND {filter}
             AND t.id NOT IN ({}) ORDER BY t.id DESC", self.store.legacy_conversation_tasks())
@@ -479,6 +486,7 @@ fn saved_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SavedRow> {
             workspace_conflict: r.get(13)?,
             queued: r.get(14)?,
             paused: r.get(15)?,
+            closed: r.get(16)?,
         },
         r.get::<_, Option<String>>(9)?,
         r.get::<_, String>(10)?,
@@ -685,6 +693,7 @@ mod tests {
             workspace_conflict: false,
             queued: false,
             paused: false,
+            closed: false,
         };
         assert!(super::status(&saved, None).is_none());
         let mut live = Live {

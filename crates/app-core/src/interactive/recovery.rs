@@ -49,6 +49,13 @@ pub(super) fn stop_left_running(path: &Path, tasks: &[i64], cancel: &AtomicBool)
 }
 
 fn stop_left_by_restart(store: &mut Store, task_id: i64) -> Result<()> {
+    // When the crash happened, as near as Bremen knows: the last thing saved
+    // before this launch touched the task.
+    let crashed_ms: i64 = store.db.query_row(
+        "SELECT coalesce(max(at_ms),0) FROM events WHERE task_id=?1",
+        [task_id],
+        |r| r.get(0),
+    )?;
     // owner() names one execution at a time, so stop every group that ran
     // together first; a survivor of one must not leave the others running.
     let mut targets = Vec::new();
@@ -92,6 +99,10 @@ fn stop_left_by_restart(store: &mut Store, task_id: i64) -> Result<()> {
             break false;
         }
     };
+    if released {
+        let ids: Vec<i64> = targets.iter().map(|t| t.attempt_id).collect();
+        store.stop_after_crash(task_id, crashed_ms, &ids)?;
+    }
     // The note joins the first attempt's chapter, beside the stop it explains.
     crate::store::audit(
         &store.db,

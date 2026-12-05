@@ -3,7 +3,7 @@
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
-import { activeMs, clock, countdown, counted, duration, modelTitle, serverEndpoints, tokenCount } from "../app/format";
+import { activeMs, clock, countdown, counted, dayTime, duration, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { limitWindow } from "../app/effort";
 import { recall, rowTitle, STATUS_LABEL } from "../app/text";
@@ -18,7 +18,9 @@ import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/me
 import { useMentions } from "../ui/Mentions";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
-import type { LeadStopReason, RoleIdentity, TaskStatus } from "../native/types";
+import type { ControlSnapshot, LeadStopReason, RoleIdentity, TaskStatus } from "../native/types";
+import { canRewind } from "../app/attemptFiles";
+import { useAttemptFiles } from "./thread/RoleConversation";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
 import { askSaveTeam } from "./thread/Result";
@@ -509,6 +511,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     );
   }
   if (control?.running || waits) return null;
+  if (control?.quit_stop) return <QuitCard task={view} stop={control.quit_stop} />;
   if (control?.lead_stop_reason === "signed_out") {
     const info = provider ? providers.info(provider) : undefined;
     // Bremen never signs in for the user: the card names the command to run,
@@ -537,6 +540,61 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     return <StopRow line={<><Icon name="pause" size={9} /><b>Stopped</b></>} action={resume("Resume")} />;
   }
   return null;
+}
+// E23: Bremen closed (a quit or a crash) while the task worked. Resume starts
+// the stopped role calls again with the same instructions; Hand back to Lead
+// lets the Lead re-plan instead, and needs a role call to hand back. Rewind
+// its changes puts the files back to before the first stopped call, when that
+// call has a start snapshot. The body says the changes are kept only when the
+// first stopped call changed files.
+function QuitCard({ task, stop }: { task: TaskView; stop: NonNullable<ControlSnapshot["quit_stop"]> }) {
+  const s = useStoreKeys(task.store, ["control", "connected", "busy", "workspace", "workspaceRestore"]);
+  const canAct = useCanAct(task);
+  const first = stop.roles[0] ?? null;
+  const files = useAttemptFiles(task, first?.attempt_id ?? -1);
+  const names = stop.roles.map((role) => role.role?.name ?? "A role");
+  const who = names.length === 0 ? "Lead"
+    : names.length === 1 ? names[0]
+    : names.length === 2 ? `${names[0]} and ${names[1]}`
+    : `${names[0]} and ${names.length - 1} more`;
+  const changed = first ? (files.diff?.files.length ?? 0) > 0 : false;
+  const checkpoint = first && files.snapshots?.attempt_id === first.attempt_id ? files.snapshots.checkpoint_id : null;
+  const rewindable = first !== null && task.canRestoreFiles(s) && canRewind(files) && checkpoint != null;
+  const one = names.length === 1;
+  // Until the call's files are read, the body would say the wrong thing.
+  const reading = first !== null && (files.loading || (files.snapshots === null && files.error === null));
+  const text = names.length === 0 ? "Resuming continues Lead from where it stopped."
+    : reading ? undefined
+    : changed
+      ? one
+        ? `Its changes so far are kept in the worktree. Resuming starts a new ${names[0]} call that picks up from them; Lead can also re-plan the rest.`
+        : "Their changes so far are kept in the worktree. Resuming starts new calls that pick up from them; Lead can also re-plan the rest."
+      : one
+        ? `Resuming starts a new ${names[0]} call with the same instructions; Lead can also re-plan the rest.`
+        : "Resuming starts the calls again with the same instructions; Lead can also re-plan the rest.";
+  const resume = (handBack: boolean) => {
+    task.action({ kind: "resume", handBack });
+    const pane = task.app.store.state.panes.findIndex((shown) => shown.id === task.id);
+    if (pane >= 0) focusMessageBox(pane);
+  };
+  return (
+    <StopCard head={<><Icon name="power" size={11} /><span class="card-who"><b>Bremen closed while {who} {names.length > 1 ? "were" : "was"} working</b></span></>}
+      meta={dayTime(stop.at_ms)} text={text}>
+      <Button tactile="solid" class="card-primary" disabled={!canAct} onClick={() => resume(false)}>
+        Resume<Icon name="return" size={11} />
+      </Button>
+      {names.length > 0 ? (
+        <Button tactile="ghost" class="card-secondary" disabled={!canAct} onClick={() => resume(true)}>Hand back to Lead</Button>
+      ) : null}
+      {rewindable ? (
+        <span class="card-quiet">
+          <Button tactile="ghost" class="card-tertiary" disabled={!task.canAct()}
+            tip="Puts the task's files back to just before this call, with later calls and your edits."
+            onClick={() => task.rewindFiles(first!.attempt_id, first!.role?.name ?? "", checkpoint!)}>Rewind its changes</Button>
+        </span>
+      ) : null}
+    </StopCard>
+  );
 }
 // A stop the connection retry waits out: a lost network connection, or a CLI
 // that never answered while starting its session, with the network fine. The

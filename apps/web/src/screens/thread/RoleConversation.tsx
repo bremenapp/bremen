@@ -382,7 +382,7 @@ export function commandState(record: CommandRecord): "running" | "failed" | "uno
 }
 
 // The call's files load again when its run, the task's session or the workflow moves on.
-function useAttemptFiles(task: TaskView, attempt: number): AttemptFiles {
+export function useAttemptFiles(task: TaskView, attempt: number): AttemptFiles {
   const [files, setFiles] = useState<AttemptFiles>(noAttemptFiles);
   const latest = useRef(files);
   latest.current = files;

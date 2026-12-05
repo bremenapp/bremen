@@ -511,6 +511,16 @@ fn app_launch_stops_a_group_the_previous_run_left_and_releases_a_clean_workspace
     let notes = shown_notes(&p.store, p.task.id)?;
     assert_eq!(notes.len(), 1, "one note for one stop: {notes:?}");
     assert!(notes[0].contains("found nothing else using the workspace"));
+    // The task shows the Resume card, as after a quit.
+    assert_eq!(
+        p.store.task(p.task.id)?.state,
+        crate::TaskState::Interrupted
+    );
+    let stop = p
+        .store
+        .quit_stop(p.task.id)?
+        .context("the crash stopped it")?;
+    assert!(stop.lead && stop.roles.is_empty(), "{stop:?}");
 
     // A later launch finds nothing left and adds no note.
     launch(&p.store)?;
@@ -539,6 +549,8 @@ fn app_launch_keeps_the_workspace_while_the_run_left_a_process_in_it() -> Result
     let notes = shown_notes(&p.store, p.task.id)?;
     assert_eq!(notes.len(), 1, "one note for one stop: {notes:?}");
     assert!(notes[0].contains("Confirm that file writes stopped"));
+    // Confirming that writes stopped comes first.
+    assert!(p.store.quit_stop(p.task.id)?.is_none());
     Ok(())
 }
 

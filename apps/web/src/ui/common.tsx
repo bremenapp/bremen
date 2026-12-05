@@ -62,6 +62,8 @@ const ICONS = {
   // A counterclockwise turn back: rewinding files to before a turn.
   rewind: "M3.5 6.2h6.2a3.1 3.1 0 0 1 0 6.2H6.5M6 3.5 3.3 6.2 6 8.9",
   refresh: "M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5",
+  // A power symbol: Bremen closed.
+  power: "M8 2.2v5.3M4.9 4.3a5 5 0 1 0 6.2 0",
   square: "M3.5 3.5h9v9h-9z",
   checkSquare: "M3.5 3.5h9v9h-9zM5.6 8.1l1.7 1.7 3.1-3.3",
   minusCircle: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM5 8h6",

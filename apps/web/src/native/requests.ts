@@ -60,8 +60,9 @@ export const actions = {
   run: (a: Workflow): TaskAction =>
     ({ action: "run", session: a.session, revision: a.revision, workflow_revision: a.workflow }),
   // Resume is an explicit cancellation reset; Run alone keeps a stopped task stopped.
-  resume: (a: Workflow): TaskAction =>
-    ({ action: "resume", session: a.session, revision: a.revision, workflow_revision: a.workflow }),
+  // hand_back: for a task Bremen's quit stopped, the Lead alone continues.
+  resume: (a: Workflow & { handBack?: boolean }): TaskAction =>
+    ({ action: "resume", session: a.session, revision: a.revision, workflow_revision: a.workflow, hand_back: a.handBack ?? false }),
   cancel: (a: Revisioned & { workflow?: number; owner?: ProcessOwner }): TaskAction =>
     ({ action: "cancel", session: a.session, revision: a.revision, workflow_revision: a.workflow, owner: a.owner }),
   answerLimit: (a: Workflow & { choice: LimitChoice }): TaskAction =>
