@@ -1,7 +1,7 @@
 name: Release
 
-# Run workflow publishes a release of the newest main commit that passed the
-# Core checks: scripts/next-version.sh picks its version, then the job builds,
+# Run workflow publishes a release of main's tip once it has passed the Core
+# checks: scripts/next-version.sh picks its version, then the job builds,
 # signs, tags and publishes it, and release builds update from its
 # latest.json. scripts/release-macos.sh describes the keys it needs.
 on:
@@ -30,18 +30,21 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '26.0'
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Find the newest main commit that passed the Core checks
-        id: commit
-        run: |
-          sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow core.yml --branch main --event push --status success --limit 1 --json headSha --jq '.[0].headSha')
-          [ -n "$sha" ] || { echo '::error::No main commit has passed the Core checks yet.'; exit 1; }
-          echo "::notice::Releasing $sha, the newest main commit that passed the Core checks."
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # The tip, the commit this workflow and its scripts come from.
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ steps.commit.outputs.sha }}
           # The version counts the commits since the last release tag.
           fetch-depth: 0
+      - name: Check that main's tip passed the Core checks
+        run: |
+          # The Core checks skip documents (core.yml paths-ignore), so the tip
+          # may follow the newest passing commit with documents only.
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow core.yml --branch main --event push --status success --limit 1 --json headSha --jq '.[0].headSha')
+          if [ -z "$passed" ] || ! git merge-base --is-ancestor "$passed" HEAD ||
+            git diff --name-only "$passed" HEAD | grep -Evq '^[^/]+\.md$|^docs/.+\.md$'; then
+            echo "::error::The Core checks have not passed on main's tip $GITHUB_SHA yet. Run this again once they pass."
+            exit 1
+          fi
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Pick the release version
@@ -76,8 +79,7 @@ jobs:
       - name: Tag and publish the release
         env:
           TAG: v${{ steps.version.outputs.version }}
-          SHA: ${{ steps.commit.outputs.sha }}
         run: |
           cd "$RUNNER_TEMP/release"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Bremen ${TAG#v}" --generate-notes \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Bremen ${TAG#v}" --generate-notes \
             Bremen.app.tar.gz Bremen.app.tar.gz.sig Bremen.dmg latest.json install.sh SHA256SUMS
