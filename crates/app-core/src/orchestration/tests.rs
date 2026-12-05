@@ -2447,6 +2447,30 @@ fn the_users_stop_and_a_restart_forget_the_quit() -> Result<()> {
     Ok(())
 }
 
+/// The conversation shows a team switch as one quiet line, as it shows
+/// "Task resumed".
+#[test]
+fn a_team_switch_shows_one_quiet_line_in_the_conversation() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let mut config = f.store.crew_revision(f.flow.crew)?.config;
+    config.name = "Helpers".into();
+    let helpers = f.store.create_crew(config)?;
+    f.store
+        .switch_task_team(f.flow.task_id, helpers.reference, false)?;
+    let lines: Vec<String> = f
+        .store
+        .thread_open(f.flow.task_id, 100)?
+        .items
+        .into_iter()
+        .filter_map(|item| match item.value {
+            crate::thread::Item::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["Switched to Helpers"]);
+    Ok(())
+}
+
 #[test]
 fn a_team_switched_while_the_lead_works_takes_its_next_calls() -> Result<()> {
     let mut f = Fixture::try_new()?;
