@@ -4,7 +4,7 @@
 // app.js imports on first use, and licenses.txt), which apps/shell
 // embeds when it builds. --debug keeps names
 // readable and validates every host reply against the Native schemas. --tests
-// bundles tests/*.test.ts into target/web-tests for `node --test`, and
+// bundles tests/*.test.ts(x) into target/web-tests for `node --test`, and
 // --contract bundles the Native contract checker into target/web-contract.
 // Every npm package that ends up in the page needs its license text in
 // licenses/<package>.txt; the build fails otherwise.
@@ -36,6 +36,12 @@ if (args.has("--tests")) {
     outdir: out,
     outExtension: { ".js": ".mjs" },
     loader: { ".css": "empty" },
+    // Screen tests load happy-dom from apps/web/node_modules as it is, since
+    // the tests are written outside apps/web and it does not bundle.
+    plugins: [{
+      name: "happy-dom",
+      setup: (b) => b.onResolve({ filter: /^happy-dom$/ }, () => ({ path: import.meta.resolve("happy-dom"), external: true })),
+    }],
   });
 } else if (args.has("--contract")) {
   const out = join(root, "target/web-contract");

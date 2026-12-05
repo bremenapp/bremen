@@ -1,6 +1,7 @@
 // A fake shell for page tests: commands go to handlers the test sets, and core
 // requests to a fake host, through the same @tauri-apps/api calls the page uses.
-// Tests run the real AppModel against it; drawing is checked in the real app.
+// Tests run the real AppModel against it; screen tests (support/dom) also draw
+// the components it feeds.
 type Handler = (args: Record<string, unknown>) => unknown;
 
 export interface FakeShell {
@@ -48,7 +49,11 @@ export function installShell(): FakeShell {
     },
     convertFileSrc: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
   };
-  (globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: internals, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} } };
+  // Joins a screen test's window (support/dom) when there is one.
+  const globals = globalThis as Record<string, unknown>;
+  globals.window = Object.assign(globals.window ?? {}, {
+    __TAURI_INTERNALS__: internals, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+  });
   return shell;
 }
 
