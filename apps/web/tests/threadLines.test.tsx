@@ -1,15 +1,23 @@
 // System lines in the conversation, drawn from what the host sends.
-import { all, draw, text } from "./support/dom";
+import { all, draw, roughLayout, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
 import { userItem, view } from "./support/shell";
 import { Thread } from "../src/screens/thread/Thread";
 
+roughLayout();
+
 const lead = (id: string, ordinal: number, words: string, started: number, ended: number) => ({
   id, ordinal, revision: 1, summary_text: null,
   value: { lead: { _0: { attemptID: ordinal, model: "m", provider: "claude", kind: "conversation", startedMs: started,
     endedMs: ended, segmentID: id, live: false, blocks: [{ prose: { id: `${id}p`, text: words, streaming: false, interrupted: false } }] } } },
+  render: { activity: [], work: {}, files: [], streaming: false },
+});
+// The Lead's last words in a turn, while the task waits for the user: the core
+// keeps this open question at the end of the conversation.
+const question = (id: string, words: string) => ({
+  id, ordinal: Number.MAX_SAFE_INTEGER, revision: 1, summary_text: null, value: { question: { id, text: words, author: null } },
   render: { activity: [], work: {}, files: [], streaming: false },
 });
 const notice = (id: string, ordinal: number, words: string) => ({
@@ -28,4 +36,52 @@ test("a team switch shows one quiet line in the conversation", async () => {
   ]));
   const screen = await draw(<Thread task={pane(model)} alone={null} openRole={() => {}} />);
   assert.deepEqual(all(screen, ".notice-line").map(text), ["Switched to Helpers"]);
+});
+
+// What the conversation shows, top to bottom: bubbles, replies, footers and system lines.
+const order = (screen: HTMLElement) => all(screen, ".user-text, p, .turn-footer, .notice-line").map((e) =>
+  e.classList.contains("turn-footer") ? "footer" : e.classList.contains("notice-line") ? `line: ${text(e)}` : text(e));
+
+test("a line that came after a finished turn sits under the turn's footer", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([
+    userItem("u1", 1, "Fix the totals"),
+    lead("l1", 2, "Fixed.", 1_000, 4_000),
+    notice("n1", 3, "Switched to Helpers"),
+  ]));
+  const screen = await draw(<Thread task={pane(model)} alone={null} openRole={() => {}} />);
+  assert.deepEqual(order(screen), ["Fix the totals", "Fixed.", "footer", "line: Switched to Helpers"]);
+});
+
+test("Task resumed keeps its place between the cut run and the run that went on", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([
+    userItem("u1", 1, "Fix the totals"),
+    lead("l1", 2, "Looking.", 1_000, 4_000),
+    notice("n1", 3, "Task resumed"),
+    lead("l2", 4, "Fixed.", 5_000, 9_000),
+    notice("n2", 5, "Switched to Helpers"),
+  ]));
+  const screen = await draw(<Thread task={pane(model)} alone={null} openRole={() => {}} />);
+  assert.deepEqual(order(screen),
+    ["Fix the totals", "Looking.", "line: Task resumed", "Fixed.", "footer", "line: Switched to Helpers"]);
+});
+
+test("a team switch while the Lead's question waits sits under that turn's footer", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([
+    userItem("u1", 1, "Say hello"),
+    lead("l1", 2, "Looking.", 1_000, 4_000),
+    notice("n1", 3, "Switched to Helpers"),
+    question("question-lead-1", "Hello! Anything else?"),
+  ]));
+  const screen = await draw(<Thread task={pane(model)} alone={null} openRole={() => {}} />);
+  assert.deepEqual(order(screen),
+    ["Say hello", "Looking.", "Hello! Anything else?", "footer", "line: Switched to Helpers"]);
 });

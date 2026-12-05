@@ -255,9 +255,23 @@ function runOf(value: TrunkItem): { attemptID: number; startedMs?: number | null
   return "lead" in value ? value.lead._0 : "branch" in value ? value.branch._0 : null;
 }
 
+// The order the conversation shows. The core keeps the open question (the
+// Lead's last words while the task waits for the user) at the end; it shows
+// right after its turn's last work instead, so system lines that came while it
+// waited, such as a team switch, sit under that turn in the order they happened.
+export function shownOrder(items: readonly TrunkEntry[]): readonly TrunkEntry[] {
+  const last = items[items.length - 1];
+  if (!last || !("question" in last.value)) return items;
+  let at = items.length - 1;
+  while (at > 0 && "notice" in items[at - 1]!.value) at--;
+  if (at === items.length - 1) return items;
+  return [...items.slice(0, at), last, ...items.slice(at, -1)];
+}
+
 // What sits under a finished Lead turn: its first run, how long it took, its
 // words as Markdown, the files it changed, and how many of its changed files a
-// rewind took back. A turn runs from a user message to the next. Only facts the core
+// rewind took back. A turn runs from a user message to the next; its facts are
+// keyed by its last entry that is not a system line. Only facts the core
 // recorded are used: the time is null unless every Lead and role run in the
 // turn has both its start and its end.
 export interface TurnFacts {
@@ -286,7 +300,9 @@ export function turnFacts(
   const earlier = new Set<number>();
   let known = !partial;
   const close = (finished: boolean) => {
-    const last = turn[turn.length - 1];
+    // The footer goes under the turn's last work. System lines after it, such
+    // as a team switch, sit under the footer, where they happened.
+    const last = turn.findLast((entry) => !("notice" in entry.value));
     const words: string[] = [];
     let start = Infinity;
     let end = -Infinity;
