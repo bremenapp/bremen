@@ -321,12 +321,15 @@ fn finished_reports(
 
 pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Result<String> {
     let role = crew.role(&assignment.role)?;
-    let mut parts = vec![crew.instructions.clone(), role.instructions.clone()];
+    // The role's instructions, then the team's (its own for this role are
+    // already after the role's), as the Teams sheet lists them.
+    let mut parts = vec![role.instructions.clone()];
     if let Some(function) = assignment.crew.as_ref().and_then(|c| c.function.as_deref()) {
         if let Some(function) = crew.functions.iter().find(|f| f.id == function) {
             parts.push(function.instructions.clone());
         }
     }
+    parts.push(crew.instructions.clone());
     if crew.orchestrator.as_deref() == Some(assignment.role.as_str()) {
         parts.push("Delegate implementation, builds and tests to roles called with purpose=work. You are read-only and run no commands: verify a role's work with the commands and file changes Bremen records after its report, or with team_history when that record is absent or lacks the evidence. Call another role to verify only for an independent review or when the record lacks the evidence.".into());
         parts.push(CITE_CALLS.into());
