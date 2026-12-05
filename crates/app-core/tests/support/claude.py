@@ -140,10 +140,18 @@ def native_tool(name,args):
  elif plan.get('approval_event')=='disconnect':
   os.close(sys.stdout.fileno());(state/'approval-event-ready').touch();sys.exit(0)
  if plan.get('approval_event'):(state/'approval-event-ready').touch()
+background_shell=None
 def native_result(allowed):
  import subprocess
+ global background_shell
  failed=not allowed;output='denied';structured={}
- if allowed:
+ if allowed and native_name=='Bash' and native_args.get('run_in_background'):
+  # Claude Code starts the command as a task and answers at once; the model
+  # may then end its turn without waiting for it.
+  background_shell='shell-'+str(turn)
+  send({'type':'system','subtype':'task_started','session_id':session,'task_id':background_shell,'tool_use_id':'tool-'+str(turn),'task_type':'local_bash','description':native_args['command'],'is_backgrounded':True})
+  output='Command running in background with ID: '+background_shell;structured={'backgroundTaskId':background_shell}
+ elif allowed:
   if native_name=='Write':
    Path(native_args['file_path']).write_text(native_args['content']);output='written';structured={'filePath':native_args['file_path']}
   elif native_name=='Bash':
@@ -326,6 +334,7 @@ for line in sys.stdin:
     else:next_crew_call()
    elif plan.get('write'):native_tool('Write',{'file_path':str(Path(plan['write']['path']).absolute()),'content':plan['write']['content']})
    elif plan.get('command'):native_tool('Bash',{'command':plan['command']})
+   elif plan.get('background_command'):native_tool('Bash',{'command':plan['background_command'],'run_in_background':True})
    # The model keeps the turn open, as while it waits for an answer.
    elif plan.get('sleep'):(root/'sleeping').touch()
    else:complete()
@@ -430,6 +439,9 @@ for line in sys.stdin:
   else:marker.touch();(state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
+  if r.get('task_id')==background_shell:
+   send({'type':'system','subtype':'task_notification','session_id':session,'task_id':background_shell,'tool_use_id':'tool-'+background_shell.split('-')[1],'status':'killed','output_file':'','summary':'Background command stopped'})
+   background_shell=None
   if mode()=='native-child-background-late-ask':
    send({'type':'control_request','request_id':'child-request-late','request':{'subtype':'can_use_tool','tool_name':'Write','tool_use_id':'late-write','input':late_write,'agent_id':'child-'+str(turn)}})
   elif mode()=='native-child-background-late-tool':

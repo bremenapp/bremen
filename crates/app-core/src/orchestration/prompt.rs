@@ -189,14 +189,25 @@ fn finished_call(store: &Store, call: &RoleCall, budget: usize) -> Result<String
 // team_history keeps the full records.
 const RECORDED_COMMANDS: usize = 12;
 const RECORDED_LINE: usize = 120;
+/// A command still running when its call finished was left in the background;
+/// the call's cleanup stopped it, so the Lead decides whether to ask again.
+const STOPPED_AT_CALL_END: &str = "Bremen stopped this when the call ended · result unknown";
+/// Every role but the Lead runs commands.
+pub(super) const WAIT_FOR_COMMANDS: &str = "Wait for a command whose result you need to finish before you end your turn. Bremen stops commands left running in the background when your call ends.";
 
 /// The commands, each with its exit code or status and last output line, and
 /// the changed paths the provider reported for one call, as a data block.
 fn recorded_work(store: &Store, attempt: i64) -> Result<Option<String>> {
     use crate::agent_tools::{AgentTool, AgentToolStatus};
+    let tools = store.attempt_tools(attempt)?;
+    // Only a call that finished on its own ends with commands still running.
+    let finished = tools
+        .iter()
+        .any(|run| run.status == AgentToolStatus::Interrupted)
+        && store.attempt(attempt)?.outcome == Some(crate::Outcome::Succeeded);
     let mut commands = Vec::new();
     let mut paths: Vec<String> = Vec::new();
-    for run in store.attempt_tools(attempt)? {
+    for run in tools {
         if run.status == AgentToolStatus::Declined {
             continue;
         }
@@ -209,6 +220,9 @@ fn recorded_work(store: &Store, attempt: i64) -> Result<Option<String>> {
             } => {
                 let result = match exit_code {
                     Some(code) => format!("exit {code}"),
+                    None if finished && run.status == AgentToolStatus::Interrupted => {
+                        STOPPED_AT_CALL_END.into()
+                    }
                     None => format!("{:?}, no exit code", run.status).to_lowercase(),
                 };
                 let last = output
@@ -336,6 +350,8 @@ pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Resul
         parts.push("team_call starts a role and returns at once. Call roles whose work is independent in the same turn so they work in parallel; work calls that change files run one at a time, in call order. Then end your turn without team_finish, telling the user briefly what is under way; the reports come as data together in one later input. Do not wait, sleep or poll for reports.".into());
         parts.push("Task completion protocol: when the requested work is complete and the evidence is checked, call team_finish before your final report. A prose report alone does not complete the task; it leaves the task waiting for the user. Do not ask for another user turn just to close completed work. Use team_ask only for a decision that blocks further work. After team_finish succeeds, give the final report without starting more work.".into());
         parts.push("Talk to the user only about their work and its results. Never mention tools, tool results, role or call ids, queued input, task state or any other way the app runs you; name roles by their names. If a tool result says a call did not run, carry on without reporting it.".into());
+    } else {
+        parts.push(WAIT_FOR_COMMANDS.into());
     }
     Ok(parts
         .into_iter()

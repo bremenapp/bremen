@@ -2032,6 +2032,93 @@ fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() ->
 }
 
 #[test]
+fn a_command_left_running_when_a_call_ends_reads_as_stopped_by_bremen() -> Result<()> {
+    // `stopped_call`: the user's Stop ended the call, not the call's own end.
+    for stopped_call in [false, true] {
+        let mut f = Fixture::try_new()?;
+        let parent = f.parent()?;
+        let child = f.child(parent.id)?;
+        f.command(
+            child.id,
+            "test",
+            AgentToolStatus::Completed,
+            "pytest",
+            Some(0),
+            "3 passed\n",
+        )?;
+        // Left in the background: still running when the call ends.
+        f.command(
+            child.id,
+            "server",
+            AgentToolStatus::Running,
+            "python3 -m http.server",
+            None,
+            "Serving HTTP on port 8000\n",
+        )?;
+        let outcome = if stopped_call {
+            f.store.request_stop(child.id, Outcome::Cancelled)?;
+            Outcome::Cancelled
+        } else {
+            Outcome::Succeeded
+        };
+        f.store.finish_attempt(child.id, outcome, stopped())?;
+        f.flow.calls.push(RoleCall {
+            question_for: None,
+            role: "implementation".into(),
+            purpose: Purpose::Work,
+            instructions: "Start the server and check the page".into(),
+            attempt_id: child.id,
+            report: Some("I'll check the page once the server is up".into()),
+            undelivered: true,
+        });
+        let (lead, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+        let block = &lead.text[lead.text.find("</report>").unwrap()..];
+        assert!(block.contains("- pytest -> exit 0: 3 passed\n"), "{block}");
+        let stopped = "- python3 -m http.server -> Bremen stopped this when the call ended · result unknown: Serving HTTP on port 8000\n";
+        assert_eq!(block.contains(stopped), !stopped_call, "{block}");
+        assert_eq!(
+            block.contains("- python3 -m http.server -> interrupted, no exit code"),
+            stopped_call,
+            "{block}"
+        );
+        // The call itself still reads as finished.
+        assert_eq!(f.store.attempt(child.id)?.outcome, Some(outcome),);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_role_is_told_to_wait_for_commands_it_needs() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let mut assignment = f.flow.source.assignment(f.flow.crew);
+    let rule = "Wait for a command whose result you need to finish before you end your turn. Bremen stops commands left running in the background when your call ends.";
+    // The Lead runs no commands.
+    assert!(!prompt::session_rules(&assignment, &crew.config)?.contains(rule));
+    for role in &crew.config.roles {
+        if Some(role.id.as_str()) == crew.config.orchestrator.as_deref() {
+            continue;
+        }
+        assignment.role = role.id.clone();
+        assert!(
+            prompt::session_rules(&assignment, &crew.config)?.ends_with(rule),
+            "{}",
+            role.name
+        );
+    }
+    // A role working alone gets the same line; the Lead alone runs no command.
+    f.store.db.execute(
+        "INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1",
+        [f.flow.task_id],
+    )?;
+    let mut attempt = f.parent()?;
+    assert!(!session_instructions(&f.store, &attempt)?.contains(rule));
+    attempt.assignment.role = assignment.role;
+    assert!(session_instructions(&f.store, &attempt)?.contains(rule));
+    Ok(())
+}
+
+#[test]
 fn a_new_session_and_a_direct_turn_carry_recorded_work_newest_first() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
