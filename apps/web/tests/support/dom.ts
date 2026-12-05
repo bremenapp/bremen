@@ -61,3 +61,22 @@ export function text(element: Element | null | undefined): string {
 export function all(root: ParentNode, selector: string): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(selector)];
 }
+
+// happy-dom lays nothing out, so every box is empty and a thread that draws
+// only the rows near its view never settles. This gives a rough layout
+// instead: each element one 20pt line below the one before it in the page,
+// and every element as tall as a window tall enough for the whole thread.
+// Call it before drawing a thread.
+export function roughLayout(): void {
+  const line = 20;
+  Object.defineProperty(globals, "innerHeight", { configurable: true, writable: true, value: 100_000 });
+  const element = window.HTMLElement.prototype as unknown as HTMLElement;
+  Object.defineProperty(element, "getBoundingClientRect", {
+    configurable: true,
+    value(this: HTMLElement) {
+      const top = [...document.querySelectorAll("*")].indexOf(this) * line;
+      return new DOMRect(0, top, 600, line);
+    },
+  });
+  Object.defineProperty(element, "clientHeight", { configurable: true, get: () => innerHeight });
+}

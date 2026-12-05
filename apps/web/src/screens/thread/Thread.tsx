@@ -7,7 +7,7 @@ import { catches, drawsItem, LOOP, matchRows, type Catch, type MatchRow } from "
 import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
-import { appliedRewind, byLead, FOLLOWING, rewound, replyAttempts, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
+import { appliedRewind, byLead, FOLLOWING, rewound, replyAttempts, shownOrder, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
 import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
 import { controlsIn, editable } from "../../ui/focus";
 import { RoleTile } from "../../ui/RoleTile";
@@ -53,7 +53,7 @@ export function Thread({ task, alone, openRole, result }: {
   // A Lead run that ended before it wrote anything has only its name to show,
   // and a failure right after a failed call repeats that call's red line.
   const all = useMemo(
-    () => thread.items.filter((e, index) => drawsItem(e, thread.items[index - 1])),
+    () => shownOrder(thread.items.filter((e, index) => drawsItem(e, thread.items[index - 1]))),
     [version],
   );
   // The task card lists the finished task's files; a turn that changed the same leaves them to it.
@@ -80,7 +80,8 @@ export function Thread({ task, alone, openRole, result }: {
   }, [all, caught, loops]);
   const turns = useMemo(() => turnFacts(items, running, rewind, thread.hasEarlier), [items, running, rewind, thread.hasEarlier]);
   const cards = useMemo(() => cardParts(items, queued.length, turns), [items, queued.length, turns]);
-  const lastTurn = items[items.length - 1]?.id;
+  // The last turn's footer sits under its last entry that is not a system line.
+  const lastTurn = items.findLast((e) => !("notice" in e.value))?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
   const live = useMemo(() => livePart(items), [items]);
   // Roles work beside the Lead, so its mark moves only while its own turn runs.
