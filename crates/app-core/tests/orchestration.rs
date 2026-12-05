@@ -299,7 +299,7 @@ fn live_claude_team_override_reaches_only_that_team_and_deploy_runs() -> Result<
                     instructions: Some(format!(
                         "Your codeword is {CODEWORD}. When asked for your codeword, reply with only that word. Do not use tools."
                     )),
-                    run: None,
+                    ..app_core::RoleOverride::default()
                 },
                 &catalog,
             )?;

@@ -582,7 +582,7 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
             value.effort = saved.definition.effort.clone();
             value.speed = saved.definition.speed;
             value.description = saved.definition.description.clone();
-            if role.custom.instructions.is_some() {
+            if role.custom.instructions.is_some() || role.custom.added.is_some() {
                 value.instructions = saved.definition.instructions.clone();
             }
             ensure!(
@@ -660,14 +660,17 @@ fn member_execution(role: &RoleRevision, custom: &RoleOverride) -> ExecutionOver
     overrides(execution)
 }
 
-/// Set a member's instructions and execution from the shared role, replaced
-/// by the team's own values in `member.custom`.
+/// Set a member's instructions and execution from the shared role and the
+/// team's own values in `member.custom`: replacing instructions take the
+/// role's place, added ones follow it.
 pub(crate) fn customize(member: &mut CrewRole, role: &RoleRevision) {
-    member.instructions = member
-        .custom
-        .instructions
-        .clone()
-        .unwrap_or_else(|| role.definition.instructions.clone());
+    let shared = &role.definition.instructions;
+    member.instructions = match (&member.custom.instructions, &member.custom.added) {
+        (Some(own), _) => own.clone(),
+        (None, Some(added)) if shared.trim().is_empty() => added.clone(),
+        (None, Some(added)) => format!("{shared}\n\n{added}"),
+        (None, None) => shared.clone(),
+    };
     member.execution = member_execution(role, &member.custom);
 }
 

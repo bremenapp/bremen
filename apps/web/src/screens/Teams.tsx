@@ -13,7 +13,7 @@ import { type AppModel, bindingsOf } from "../app/model";
 import { editNote, roleEdits, type RoleFieldEdit } from "../app/roleEdits";
 import { useStoreKeys } from "../app/store";
 import type {
-  CallTotals, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, RecordBook, RoleDefinition, RoleOverride, RoleRevision,
+  CallTotals, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, RecordBook, RepoFiles, RoleDefinition, RoleOverride, RoleRevision,
 } from "../native/types";
 import { Chooser } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
@@ -247,7 +247,7 @@ function TeamRow({ model, team, custom, role, capabilities, on, open }: {
         <Button tactile="plain" class="team-cell-role team-role-open" aria-expanded={on} onClick={open}>
           <RoleTile symbol={role.definition.symbol} size={16} bare />
           <span class="team-role-name" {...described(role)}>{role.definition.name}</span>
-          {custom?.instructions != null ? (
+          {custom?.instructions != null || custom?.added != null ? (
             <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
           ) : null}
         </Button>
@@ -257,7 +257,7 @@ function TeamRow({ model, team, custom, role, capabilities, on, open }: {
             const nextEffort = change.effort ?? (change.model ? null : run.effort);
             setError(null);
             model.setTeamRole(team, role.reference.id, {
-              instructions: custom?.instructions,
+              ...custom,
               run: nextModel && nextEffort ? { model: nextModel, effort: nextEffort } : undefined,
             }, setError);
           }} />
@@ -296,8 +296,10 @@ function RunCells({ capabilities, model, effort, choose, plain = false }: {
   );
 }
 
-// One role in one team: the team's own instructions, which replace the role's
-// here, beside the role's for reference.
+// One role in one team: the team's own instructions, sent after the role's,
+// beside the role's for reference and the repository files the CLIs read.
+// Instructions saved before adding existed still replace the role's; one
+// action switches them to adding and keeps the text for the user to trim.
 function TeamRoleSheet({ model, team, roleID, close, open }: {
   model: AppModel; team: ExecutionSnapshot; roleID: number; close: () => void; open: (next: Selection) => void;
 }) {
@@ -305,13 +307,19 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
   const role = model.roleList(s).find((r) => r.reference.id === roleID) ?? null;
   const member = team.config.roles.find((m) => m.definition?.id === roleID) ?? null;
   const custom = member?.custom ?? null;
-  const [draft, setDraft] = useState(custom?.instructions ?? "");
-  const saved = custom?.instructions ?? "";
+  const replaces = custom?.instructions != null;
+  const saved = custom?.instructions ?? custom?.added ?? "";
+  const [draft, setDraft] = useState(saved);
   const lead = model.leadRoleReference(s)?.id === roleID;
-  const { error, setError } = useAutosave(draft, draft !== saved, (failed) => model.setTeamRole(team, roleID, {
-    instructions: draft.trim() === "" ? undefined : draft,
-    run: custom?.run,
-  }, failed));
+  const own = draft.trim() === "" ? undefined : draft;
+  const { error, setError } = useAutosave(draft, draft !== saved, (failed) => model.setTeamRole(team, roleID,
+    replaces ? { ...custom, instructions: own } : { ...custom, added: own }, failed));
+  const [repo, setRepo] = useState<RepoFiles>(null);
+  useEffect(() => {
+    let live = true;
+    model.teamRepoFiles(team.reference.id).then((files) => { if (live) setRepo(files); });
+    return () => { live = false; };
+  }, [team.reference.id]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
     addEventListener("keydown", key);
@@ -326,18 +334,45 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
         <span class="spacer" />
         <Button tactile="ghost" class="page-head-icon" aria-label="Close" onClick={close}><Icon name="xmark" size={11} /></Button>
       </div>
-      <div class="team-sheet-label"><b>In this team</b><span>replaces the role's instructions</span></div>
+      <div class="team-sheet-label">
+        <b>This team only</b>
+        <span>{replaces ? "replaces the role's instructions" : "added after the role's instructions"}</span>
+      </div>
       <textarea class="role-instructions" aria-label="Instructions in this team" value={draft}
-        placeholder="Empty: the role's instructions apply" onInput={(event) => setDraft(event.currentTarget.value)} />
+        placeholder={replaces ? "Empty: the role's instructions apply" : "Empty: only the role's instructions apply"}
+        onInput={(event) => setDraft(event.currentTarget.value)} />
+      {replaces ? (
+        <div class="team-sheet-actions">
+          <Button tactile="ghost" class="settings-quiet-action" onClick={() => {
+            model.setTeamRole(team, roleID, { ...custom, instructions: undefined, added: draft }, setError);
+          }}>Add after the role's instead</Button>
+        </div>
+      ) : null}
       {error ? <SaveError error={error} close={() => setError(null)} /> : null}
       <div class="team-sheet-label">
-        <b>The role's instructions</b>
+        <b>Every team</b>
         <span class="spacer" />
         <Button tactile="ghost" class="settings-quiet-action" onClick={() => open({ kind: "role", id: roleID })}>
           Edit role <Icon name="arrowRight" size={10} />
         </Button>
       </div>
       <div class="team-sheet-shared selectable">{role.definition.instructions || "No instructions"}</div>
+      {repo && repo.files.length > 0 ? (
+        <>
+          <div class="team-sheet-label"><b>From the repo</b></div>
+          <ul class="team-sheet-files">
+            {repo.files.map((file, index) => (
+              <li key={file}>
+                <Icon name="doc" size={11} /><code>{file}</code>
+                <span>
+                  {file === "AGENTS.md" ? "read by Codex itself" : `used when ${role.definition.name} runs on Claude`}
+                  {index === 0 ? ` · ${model.projectName(repo.folder)}` : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
       <div class="team-sheet-actions">
         {custom ? (
           <Button tactile="ghost" class="settings-quiet-action" onClick={() => {
@@ -353,6 +388,9 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
           }}>Remove from team</Button>
         ) : null}
       </div>
+      {!replaces ? (
+        <p class="team-sheet-order">Order: the repo's files, then the role, then this team, then what you say in the task. When they disagree, the later one wins.</p>
+      ) : null}
     </aside>
   );
 }
@@ -439,9 +477,10 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
   const builtIn = role.built_in != null;
   const usedIn = model.savedTeams(s).flatMap((team) => {
     const member = team.config.roles.find((m) => m.definition?.id === role.reference.id);
-    return member ? [{ team, own: member.custom?.instructions != null }] : [];
+    return member ? [{ team, replaces: member.custom?.instructions != null, adds: member.custom?.added != null }] : [];
   });
-  const replacing = usedIn.filter((u) => u.own).map((u) => u.team.config.name);
+  const replacing = usedIn.filter((u) => u.replaces).map((u) => u.team.config.name);
+  const adding = usedIn.filter((u) => u.adds).map((u) => u.team.config.name);
   const saved = useMemo(() => JSON.stringify(role.definition), [role.definition]);
   const unsaved = draft !== role.definition && JSON.stringify(draft) !== saved && draft.name.trim() !== "";
   const { error, setError } = useAutosave(draft, unsaved, (failed) => model.updateRole(role, draft, failed));
@@ -479,7 +518,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
         maxLength={DESCRIPTION_CHARS} value={draft.description ?? ""}
         onInput={(event) => edit({ description: event.currentTarget.value })}
         onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
-      <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes, unless a team replaces them</span></div>
+      <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes</span></div>
       <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
         onInput={(event) => edit({ instructions: event.currentTarget.value })} />
       {builtIn ? (
@@ -519,7 +558,8 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
                 {team.config.name}
               </Button>
             ))}
-            {replacing.length > 0 ? <span>· {replacing.join(", ")} {replacing.length > 1 ? "use their" : "uses its"} own instructions</span> : null}
+            {replacing.length > 0 ? <span>· {replacing.join(", ")} {replacing.length > 1 ? "replace" : "replaces"} these instructions</span> : null}
+            {adding.length > 0 ? <span>· {adding.join(", ")} {adding.length > 1 ? "add their" : "adds its"} own after them</span> : null}
           </div>
         </>
       ) : null}

@@ -269,6 +269,10 @@ pub(crate) enum Request {
     Crews {},
     /// What saved roles and teams have done, counted from saved calls.
     RecordBook {},
+    /// The AGENTS.md and CLAUDE.md of the folder a saved team last ran in.
+    TeamRepoFiles {
+        team: i64,
+    },
     CreateRole {
         definition: RoleDefinition,
     },
@@ -2392,6 +2396,9 @@ impl AppHost {
             }
             Request::Crews {} => self.crews(),
             Request::RecordBook {} => Ok(serde_json::to_value(self.store.record_book()?)?),
+            Request::TeamRepoFiles { team } => {
+                Ok(serde_json::to_value(self.store.team_repo_files(team)?)?)
+            }
             Request::CreateRole { definition } => Ok(serde_json::to_value(
                 self.store
                     .create_role(definition, &self.settings.runtime.catalog)?,

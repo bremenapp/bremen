@@ -2463,3 +2463,114 @@ fn a_team_switched_while_the_lead_works_takes_its_next_calls() -> Result<()> {
     );
     Ok(())
 }
+
+/// A store the release before added instructions made: the saved team
+/// Payments whose Coding role has instructions that replace the role's.
+fn previous_team_store(root: &std::path::Path) -> Store {
+    let path = root.join("tasks.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../../tests/fixtures/store-team-replaces.sql"))
+        .unwrap();
+    db.pragma_update(None, "application_id", 1_094_993_201)
+        .unwrap();
+    db.pragma_update(None, "user_version", 3).unwrap();
+    drop(db);
+    Store::open(&path).unwrap()
+}
+
+#[test]
+fn saved_team_instructions_keep_replacing_until_switched_to_follow_the_role() -> Result<()> {
+    const TEAM: &str = "Run cargo test and npm test before handing over.";
+    let root = TempDir::new()?;
+    let mut store = previous_team_store(root.path());
+    let payments = store.saved_crews()?.remove(0);
+    assert_eq!(payments.config.name, "Payments");
+    let coding = payments
+        .config
+        .roles
+        .iter()
+        .find(|r| r.name == "Coding")
+        .unwrap()
+        .clone();
+    let shared = store
+        .roles()?
+        .into_iter()
+        .find(|r| Some(r.reference) == coding.definition)
+        .unwrap();
+    let role_text = shared.definition.instructions.clone();
+    assert!(!role_text.is_empty());
+    let assignment: crate::Assignment = serde_json::from_value(serde_json::json!({
+        "model": {"provider":"fixture","account":"a","product":"p","model":"m"},
+        "role": coding.id, "billing": "Subscription", "writes_workspace": true,
+    }))?;
+    // What a Coding call in the task is sent.
+    let sent = |store: &Store, task: i64| -> Result<String> {
+        let crew = store.task_crew_revision(task)?;
+        crate::orchestration::session_instructions_in(store, task, &assignment, &crew.config)
+    };
+    let task = |store: &mut Store, name: &str| -> Result<i64> {
+        let workspace = root.path().join(name);
+        std::fs::create_dir(&workspace)?;
+        Ok(store
+            .create_task_with_saved_crew(name, &workspace, Some(payments.reference.id))?
+            .id)
+    };
+
+    let earlier = task(&mut store, "before")?;
+    let before = sent(&store, earlier)?;
+    assert!(before.contains(TEAM));
+    assert!(
+        !before.contains(&role_text),
+        "saved instructions still replace the role's"
+    );
+
+    let switched = store.set_crew_role_override(
+        store.saved_crews()?.remove(0).reference,
+        shared.reference.id,
+        crate::RoleOverride {
+            added: Some(TEAM.into()),
+            ..crate::RoleOverride::default()
+        },
+        &[],
+    )?;
+    let member = switched
+        .config
+        .roles
+        .iter()
+        .find(|r| r.id == coding.id)
+        .unwrap();
+    assert_eq!(member.custom.instructions, None);
+    assert_eq!(member.custom.added.as_deref(), Some(TEAM));
+    let later = task(&mut store, "after")?;
+    let after = sent(&store, later)?;
+    let (role_at, team_at) = (after.find(&role_text).unwrap(), after.find(TEAM).unwrap());
+    assert!(
+        role_at < team_at,
+        "the team's instructions follow the role's"
+    );
+    assert_eq!(after.matches(TEAM).count(), 1);
+    assert_eq!(
+        sent(&store, earlier)?,
+        before,
+        "a task keeps the team revision it started with"
+    );
+
+    // A later edit of the shared role reaches the team, still followed by its own.
+    let mut edited = shared.definition.clone();
+    edited.instructions = "Write the change and the tests that prove it.".into();
+    let current = store
+        .roles()?
+        .into_iter()
+        .find(|r| r.reference.id == shared.reference.id)
+        .unwrap();
+    store.update_role(current.reference, edited.clone(), &[])?;
+    let last = task(&mut store, "edited")?;
+    let edited_sent = sent(&store, last)?;
+    assert!(!edited_sent.contains(&role_text));
+    let (role_at, team_at) = (
+        edited_sent.find(&edited.instructions).unwrap(),
+        edited_sent.find(TEAM).unwrap(),
+    );
+    assert!(role_at < team_at);
+    Ok(())
+}

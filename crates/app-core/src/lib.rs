@@ -86,6 +86,8 @@ pub mod recommendations;
 pub use blocking_problem::BlockingProblem;
 mod record_book;
 pub use record_book::RecordBook;
+mod repo_files;
+pub use repo_files::RepoFiles;
 mod report;
 #[cfg(target_os = "macos")]
 mod role_tools;
