@@ -2574,3 +2574,63 @@ fn saved_team_instructions_keep_replacing_until_switched_to_follow_the_role() ->
     assert!(role_at < team_at);
     Ok(())
 }
+
+#[test]
+fn a_saved_teams_own_instructions_now_follow_the_roles() -> Result<()> {
+    // Payments, saved by an earlier release, carries team-wide instructions
+    // that used to go before Coding's. They now follow Coding's, and Coding's
+    // instructions for this team follow the shared role's after the switch.
+    const TEAM_WIDE: &str =
+        "Use the roles needed for the request. Preserve progress and verify the result.";
+    const OWN: &str = "Run cargo test and npm test before handing over.";
+    let root = TempDir::new()?;
+    let mut store = previous_team_store(root.path());
+    let payments = store.saved_crews()?.remove(0);
+    assert_eq!(payments.config.instructions, TEAM_WIDE);
+    let coding = payments
+        .config
+        .roles
+        .iter()
+        .find(|r| r.name == "Coding")
+        .unwrap()
+        .clone();
+    let assignment: crate::Assignment = serde_json::from_value(serde_json::json!({
+        "model": {"provider":"fixture","account":"a","product":"p","model":"m"},
+        "role": coding.id, "billing": "Subscription", "writes_workspace": true,
+    }))?;
+    let sent = |store: &mut Store, name: &str| -> Result<String> {
+        let workspace = root.path().join(name);
+        std::fs::create_dir(&workspace)?;
+        let task =
+            store.create_task_with_saved_crew(name, &workspace, Some(payments.reference.id))?;
+        let crew = store.task_crew_revision(task.id)?;
+        crate::orchestration::session_instructions_in(store, task.id, &assignment, &crew.config)
+    };
+    let at = |text: &str, part: &str| text.find(part).unwrap();
+
+    let replacing = sent(&mut store, "replacing")?;
+    assert!(at(&replacing, OWN) < at(&replacing, TEAM_WIDE));
+
+    let role = coding.definition.unwrap();
+    let role_text = store
+        .roles()?
+        .into_iter()
+        .find(|r| r.reference == role)
+        .unwrap()
+        .definition
+        .instructions;
+    store.set_crew_role_override(
+        store.saved_crews()?.remove(0).reference,
+        role.id,
+        crate::RoleOverride {
+            added: Some(OWN.into()),
+            ..crate::RoleOverride::default()
+        },
+        &[],
+    )?;
+    let added = sent(&mut store, "added")?;
+    assert!(at(&added, &role_text) < at(&added, OWN));
+    assert!(at(&added, OWN) < at(&added, TEAM_WIDE));
+    assert_eq!(added.matches(TEAM_WIDE).count(), 1);
+    Ok(())
+}
