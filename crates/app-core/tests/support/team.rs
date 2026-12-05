@@ -44,6 +44,9 @@ pub struct Host {
     pub queue_to_lead: Option<std::path::PathBuf>,
     /// Queues a message for the Lead's next wake once, while its first turn runs.
     pub hold_for_lead: Option<std::path::PathBuf>,
+    /// Sends the Lead a message now (⌥⏎) once, while a role call runs and
+    /// after `hold_for_lead` queued its message.
+    pub send_now_beside_role: Option<std::path::PathBuf>,
     /// Sends the Lead a message once, after its run is prepared and before it starts.
     pub queue_before_lead: Option<std::path::PathBuf>,
     /// Sends the Lead a message once, after its attempt is saved and before its first turn.
@@ -71,6 +74,7 @@ impl Host {
             queue_lead_first: false,
             queue_to_lead: None,
             hold_for_lead: None,
+            send_now_beside_role: None,
             queue_before_lead: None,
             queue_before_turn: None,
             queue_before_direct: None,
@@ -161,6 +165,17 @@ impl flow::Host for Host {
                 assert!(store
                     .queue_message(task_id, "lead-queued", "Also mention the prices")
                     .unwrap());
+            }
+        }
+        // After the queued message, so the one sent now comes second.
+        if let Activity::Provider { attempt, .. } = &activity {
+            if attempt.parent_attempt.is_some() && self.hold_for_lead.is_none() {
+                if let Some(path) = self.send_now_beside_role.take() {
+                    let mut store = app_core::Store::open(&path).unwrap();
+                    assert!(store
+                        .send_message(attempt.task_id, "send-now", "Use euros")
+                        .unwrap());
+                }
             }
         }
         if let (Some((path, original)), Activity::Assigned(attempt)) =
