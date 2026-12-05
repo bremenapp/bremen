@@ -454,6 +454,15 @@ fn resolve(
         })
 }
 pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Result<PathBuf> {
+    // Tests never search this machine, so a check whose fixture CLI is gone
+    // finds it missing whether or not the developer has that CLI installed.
+    if cfg!(test) && explicit.is_none() {
+        return Err(CliMissing {
+            provider,
+            chosen: None,
+        }
+        .into());
+    }
     resolve(
         provider,
         explicit,
