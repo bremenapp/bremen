@@ -85,13 +85,19 @@ fn cli_checks_run_once_at_start_and_preserve_results() -> Result<()> {
         .as_deref()
         .unwrap()
         .contains("explicit model selection on thread resume"));
+    // A CLI found nowhere fails the check, so Settings says to install it;
+    // the account and version it last reported stay.
     fs::remove_file(&executable)?;
     let before_missing = host.settings.runtime.clients[0].clone();
     checked(&mut host)?;
+    let missing = &host.settings.runtime.clients[0];
     assert_eq!(
-        serde_json::to_value(&host.settings.runtime.clients[0])?,
-        serde_json::to_value(before_missing)?
+        missing.connection_error.as_deref(),
+        Some("Could not find Codex. Install it.")
     );
+    assert_eq!(missing.account, before_missing.account);
+    assert_eq!(missing.cli_version, before_missing.cli_version);
+    assert_eq!(missing.executable, before_missing.executable);
     Ok(())
 }
 
