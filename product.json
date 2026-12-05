@@ -1,6 +1,6 @@
 {
   "display_name": "Bremen",
-  "bundle_id": "io.github.bremenapp.desktop.development",
+  "bundle_id": "io.github.bremenapp.desktop",
   "storage_id": "io.github.bremenapp.desktop",
   "signing_identity": "Bremen Dev"
 }
