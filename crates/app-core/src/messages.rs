@@ -468,13 +468,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let inserted = insert(&tx, task_id, client_id, text, reply_to, to_attempt)?;
-        if inserted && held {
-            tx.execute(
-                "UPDATE user_messages SET held=1 WHERE task_id=?1 AND client_id=?2",
-                params![task_id, client_id],
-            )?;
-        }
+        let inserted = insert(&tx, task_id, client_id, text, reply_to, to_attempt, held)?;
         tx.commit()?;
         Ok(inserted)
     }
@@ -496,6 +490,8 @@ impl Store {
 
 /// Save one user message inside the caller's transaction. A reply carries the
 /// displayed question revision and is checked against the saved workflow.
+/// A `held` message waits in the queue for the Lead; it is saved held, so
+/// the thread's first record of it already shows it queued.
 pub(crate) fn insert(
     tx: &Connection,
     task_id: i64,
@@ -503,6 +499,7 @@ pub(crate) fn insert(
     text: &str,
     reply_to: Option<i64>,
     to_attempt: Option<i64>,
+    held: bool,
 ) -> Result<bool> {
     crate::trash::ensure_active(tx, task_id)?;
     let previous: Option<(String, Option<i64>, Option<i64>)> = tx
@@ -603,7 +600,7 @@ pub(crate) fn insert(
     } else {
         ("pending", "pending")
     };
-    tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery,to_attempt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64,status,delivery,to_attempt])?;
+    tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery,to_attempt,held) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64,status,delivery,to_attempt,held])?;
     let id = tx.last_insert_rowid();
     store::audit(
         tx,
