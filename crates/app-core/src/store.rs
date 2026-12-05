@@ -829,8 +829,13 @@ pub struct Store {
     #[cfg(target_os = "macos")]
     pub(crate) notifications: Box<crate::changes::DatabaseNotifications>,
 }
+/// How long a write waits for another connection's write to finish.
+pub(crate) const BUSY_WAIT: Duration = Duration::from_secs(3);
+
 pub(crate) fn stop_attempt(db: &rusqlite::Connection, id: i64, outcome: Outcome) -> Result<()> {
     let mut value = attempt(db, id)?;
+    // A stop the quit could not save first carries it.
+    crate::quit_stop::save_held(db, value.task_id)?;
     ensure!(
         value.ended_ms.is_none() || outcome == Outcome::Cancelled,
         "attempt already ended"
@@ -880,7 +885,7 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let mut db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_secs(3))?;
+        db.busy_timeout(BUSY_WAIT)?;
         db.pragma_update(None, "foreign_keys", true)?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let app_id: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;

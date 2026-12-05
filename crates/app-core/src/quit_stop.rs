@@ -5,15 +5,17 @@
 //! instructions and continues the Lead if its turn was cut. Hand back to Lead
 //! resumes the Lead alone. A Stop the user gave before the quit stays a quiet
 //! stop and gets no record. The quit saves the record before it wakes the
-//! workers, whose own stop would otherwise look like the user's. The record
-//! goes when the task leaves its stopped state, completes, or the user stops
-//! it.
+//! workers, whose own stop would otherwise look like the user's. When the
+//! database is too busy for that, the quit holds the record in memory and the
+//! first stop saved for the task saves it too. The record goes when the task
+//! leaves its stopped state, completes, or the user stops it.
 use crate::orchestration::{ModelRequest, QueuedCall, Workflow};
 use crate::store::{self, Store};
 use crate::{CrewRevision, RunningRole, TaskState};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// What Bremen's quit stopped in one task.
 #[derive(Clone, Debug, Serialize)]
@@ -58,6 +60,62 @@ pub(crate) fn forget_on_state(db: &Connection, task_id: i64, next: TaskState) ->
         )?;
     }
     Ok(())
+}
+
+/// A quit Bremen could not save before it woke the workers: the database
+/// file, the task, when, and which calls were working.
+struct Held {
+    database: String,
+    task_id: i64,
+    at_ms: i64,
+    attempts: Vec<i64>,
+}
+static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
+
+/// The quit uses this while it stops; a panic elsewhere must not keep it from
+/// saving what it stopped.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The quit must still reach its held records after a panic."
+)]
+fn held() -> MutexGuard<'static, Vec<Held>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn database(db: &Connection) -> String {
+    db.path().unwrap_or_default().to_owned()
+}
+
+/// Keep the quit's record of `task_id` until a stop saved for it saves it.
+pub(crate) fn hold(db: &Connection, task_id: i64, at_ms: i64, attempts: Vec<i64>) {
+    held().push(Held {
+        database: database(db),
+        task_id,
+        at_ms,
+        attempts,
+    });
+}
+
+/// Save the quit's held record of `task_id` with a stop being saved in `db`,
+/// so the stop never reads as the user's.
+pub(crate) fn save_held(db: &Connection, task_id: i64) -> Result<()> {
+    let name = database(db);
+    let quit = held()
+        .iter()
+        .find(|h| h.task_id == task_id && h.database == name)
+        .map(|h| (h.at_ms, h.attempts.clone()));
+    if let Some((at_ms, attempts)) = quit {
+        if !recorded(db, task_id)? {
+            record(db, task_id, at_ms, &attempts)?;
+        }
+    }
+    Ok(())
+}
+
+/// Drop what the quit held for `db` once it has stopped.
+pub(crate) fn release(db: &Connection) {
+    let name = database(db);
+    held().retain(|h| h.database != name);
 }
 
 /// Whether Bremen's quit stopped the task and it has not been resumed.
