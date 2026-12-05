@@ -177,6 +177,8 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
   // The call whose conversation the panel's role tab shows reads as the open one.
   const task = useContext(PaneContext);
   const open = useStore(task!.panel, (p) => p.open && p.tab === "role" && p.role === id);
+  // Bremen's quit stopped this call; the Resume card above the composer says what next.
+  const quit = useStore(task!.store, (state) => state.control?.quit_stop?.roles.some((r) => r.attempt_id === branch.attemptID) ?? false);
   return (
     <div class={`relay copy-host${rewound ? " rewound" : ""}${open ? " selected" : ""}`}>
       <div class="relay-head">
@@ -187,9 +189,12 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
         </button>
         {branch.state !== "now" && branch.startedMs != null && branch.endedMs != null
           ? <span class="relay-time">{duration(branch.endedMs - branch.startedMs)}</span> : null}
+        {quit ? <span class="relay-paused"><Icon name="pause" size={9} /></span> : null}
       </div>
       <div class="relay-body">
         {rewound ? <div class="relay-rewound">Files rewound</div> : null}
+        {quit ? <div class="relay-quit">{render.files.length > 0
+          ? `stopped when Bremen quit · ${counted(render.files.length, "file")} changed so far` : "stopped when Bremen quit"}</div> : null}
         {caught ? <div class="catches">{caught.problems.map((p) => <CaughtLine key={p.id} problem={p} />)}</div> : null}
         {branch.state === "now" ? (
           <div class="relay-live">

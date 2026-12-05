@@ -22,6 +22,18 @@ export function countdown(ms: number, now = Date.now()): string {
   return minutes > 0 ? `${minutes}m` : "<1m";
 }
 
+// "23:52" today, "yesterday 23:52", otherwise "Dec 3 23:52": when something
+// happened, in local time.
+export function dayTime(ms: number, now = Date.now()): string {
+  const at = new Date(ms), today = new Date(now);
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((midnight(today) - midnight(at)) / 86_400_000);
+  if (days <= 0) return time;
+  if (days === 1) return `yesterday ${time}`;
+  return `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
+}
+
 export function seconds(value: number): string {
   return value < 60 ? `${value}s` : twoUnits(value, 60, "m", "s");
 }

@@ -132,6 +132,8 @@ pub struct Snapshot {
     pub lead_account: Option<String>,
     pub can_run: bool,
     pub can_resume: bool,
+    /// Set while the task is stopped because Bremen closed, not by the user.
+    pub quit_stop: Option<crate::QuitStop>,
     pub can_cancel: bool,
     /// The role call whose direct conversation stopped the Lead; the task
     /// waits for the user until a Lead message carries it.
@@ -200,6 +202,10 @@ pub enum Action {
         session: String,
         revision: u64,
         workflow_revision: i64,
+        /// For a task Bremen's quit stopped: resume the Lead alone instead of
+        /// starting the stopped role calls again (Hand back to Lead).
+        #[serde(default)]
+        hand_back: bool,
     },
     Answer {
         session: String,
@@ -581,6 +587,11 @@ impl TaskController {
                     TaskState::Completed => Some("Task completed".into()),
                     _ => None,
                 }
+            },
+            quit_stop: if state.closed || state.running {
+                None
+            } else {
+                store.quit_stop(self.task_id)?
             },
             can_resume: !state.closed
                 && !state.running
@@ -1002,9 +1013,15 @@ impl TaskController {
         }
         match action {
             Action::Resume {
-                workflow_revision, ..
+                workflow_revision,
+                hand_back,
+                ..
             } => {
-                store.resume_workflow(self.task_id, workflow_revision)?;
+                if hand_back {
+                    store.hand_back_workflow(self.task_id, workflow_revision)?;
+                } else {
+                    store.resume_workflow(self.task_id, workflow_revision)?;
+                }
                 saved = store
                     .workflow(self.task_id)?
                     .context("The task execution record was not found")?;

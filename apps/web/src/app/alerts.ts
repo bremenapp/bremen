@@ -73,6 +73,7 @@ export class TaskAlerts {
         case "role_paused": return "Paused while you talk with a role";
         case "approval": return "Waiting for your approval";
         case "limit": return "Hit a usage limit";
+        case "closed": return "Stopped when Bremen quit";
         case "workspace_changed": return "Files changed outside this task";
         case "queued": return "Queued messages are waiting";
         default: return "Confirm the previous run stopped";

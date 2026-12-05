@@ -1560,6 +1560,7 @@ impl Store {
                 flow.active.is_none(),
                 "Finish or stop the chat turn before making it a task"
             );
+            crate::quit_stop::forget(&tx, id)?;
             tx.execute(
                 "UPDATE tasks SET workspace=?2,state=?3 WHERE id=?1",
                 params![id, directory.to_str(), store::encode(&TaskState::Blocked)?],

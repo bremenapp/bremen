@@ -192,6 +192,7 @@ fn stopped_task_resumes_without_adding_or_replaying_a_user_message() -> Result<(
             session: stopped.session.clone(),
             revision: stopped.revision,
             workflow_revision: stopped.workflow_revision,
+            hand_back: false,
         },
     )?;
     approve_fixture_file(&mut host)?;
@@ -203,7 +204,8 @@ fn stopped_task_resumes_without_adding_or_replaying_a_user_message() -> Result<(
         Action::Resume {
             session: stopped.session,
             revision: stopped.revision,
-            workflow_revision: stopped.workflow_revision
+            workflow_revision: stopped.workflow_revision,
+            hand_back: false,
         }
     )
     .is_err());

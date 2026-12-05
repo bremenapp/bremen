@@ -138,6 +138,8 @@ pub use role_identity::RoleIdentity;
 mod running_command;
 pub use running_command::RunningCommand;
 mod lead_stop_reason;
+mod quit_stop;
+pub use quit_stop::QuitStop;
 mod role_stop;
 pub use lead_stop_reason::LeadStopReason;
 pub use role_stop::{QueuedRole, RunningRole};

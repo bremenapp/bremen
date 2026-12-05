@@ -120,6 +120,7 @@ export function statusLabel(status: TaskStatus | null): string {
         case "question": return "Question";
         case "role_paused": return "Paused for you";
         case "limit": return "Limit choice";
+        case "closed": return "Bremen closed";
         case "workspace_changed": return "Files changed";
         case "queued": return "Ready to run";
         case "stop_confirmation": case "recovery": return "Stop check";

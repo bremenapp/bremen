@@ -231,6 +231,7 @@ impl Store {
             |r| r.get(0),
         )?;
         keep_previous(&tx, &old)?;
+        crate::quit_stop::forget(&tx, task_id)?;
         tx.execute(
             "UPDATE tasks SET workspace=?2,state=?3 WHERE id=?1",
             params![

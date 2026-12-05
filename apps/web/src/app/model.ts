@@ -1561,7 +1561,7 @@ export class AppModel {
 }
 
 export type TaskActionName =
-  | { kind: "run" } | { kind: "resume" } | { kind: "cancel" } | { kind: "recover" } | { kind: "reconcileWorkspace" }
+  | { kind: "run" } | { kind: "resume"; handBack?: boolean } | { kind: "cancel" } | { kind: "recover" } | { kind: "reconcileWorkspace" }
   | { kind: "respond"; accept: boolean }
   // A platform choice, echoed as the host gave it, with the user's words on a decline.
   | { kind: "respondNative"; response: JSONValue; instructions?: string }

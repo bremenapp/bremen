@@ -727,7 +727,7 @@ export class TaskView {
     let action: TaskAction;
     switch (name.kind) {
       case "run": action = actions.run(workflow); break;
-      case "resume": action = actions.resume(workflow); break;
+      case "resume": action = actions.resume({ ...workflow, handBack: name.handBack }); break;
       case "reconcileWorkspace":
         if (control.workspace_conflict === null) return;
         action = actions.reconcileWorkspace({ ...workflow, checkpoint: control.workspace_conflict });

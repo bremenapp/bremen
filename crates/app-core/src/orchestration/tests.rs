@@ -2238,3 +2238,130 @@ fn a_lead_joining_a_role_that_ends_during_its_scan_reads_the_folder_again() -> R
     assert!(error.is::<store::WorkspaceReadChanged>(), "{error:#}");
     Ok(())
 }
+
+/// Bremen's quit, unlike the user's Stop, is remembered with the calls that
+/// were working. Resume starts those role calls again with the same
+/// instructions; the Lead waits for them unless the quit cut its turn too.
+/// Hand back to Lead starts none of them. Either way the record goes.
+#[test]
+fn a_quit_keeps_what_was_working_for_resume_or_hand_back() -> Result<()> {
+    for (lead_working, hand_back) in [(true, false), (false, false), (true, true)] {
+        let mut f = Fixture::try_new()?;
+        let task = f.flow.task_id;
+        let parent = f.parent()?;
+        let child = f.child(parent.id)?;
+        f.reload()?;
+        f.flow.calls.push(RoleCall {
+            question_for: None,
+            role: "implementation".into(),
+            purpose: Purpose::Work,
+            instructions: "Edit files".into(),
+            attempt_id: child.id,
+            report: None,
+            undelivered: false,
+        });
+        f.store.save_workflow(&mut f.flow)?;
+        if !lead_working {
+            f.store
+                .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
+        }
+        f.store.cancel_task_on_quit(task)?;
+        // The worker then ends what ran and saves the stop.
+        f.store
+            .finish_attempt(child.id, Outcome::Cancelled, stopped())?;
+        if lead_working {
+            f.store
+                .finish_attempt(parent.id, Outcome::Cancelled, stopped())?;
+        }
+        f.reload()?;
+        if f.store.task(task)?.state != TaskState::Interrupted {
+            f.store.cancel_workflow(&mut f.flow)?;
+        }
+        let stop = f.store.quit_stop(task)?.context("the quit is remembered")?;
+        assert_eq!(stop.lead, lead_working);
+        assert_eq!(
+            stop.roles.iter().map(|r| r.attempt_id).collect::<Vec<_>>(),
+            [child.id]
+        );
+        let revision = f.store.workflow(task)?.unwrap().revision;
+        if hand_back {
+            f.store.hand_back_workflow(task, revision)?;
+        } else {
+            f.store.resume_workflow(task, revision)?;
+        }
+        f.reload()?;
+        let left: i64 = f.store.db.query_row(
+            "SELECT COUNT(*) FROM task_quit_stops WHERE task_id=?1",
+            [task],
+            |r| r.get(0),
+        )?;
+        assert_eq!(left, 0, "the quit record goes with the stopped state");
+        if hand_back {
+            assert!(f.flow.queued.is_empty());
+            assert!(f.flow.feedback.contains("handed the task back"));
+            continue;
+        }
+        let [queued] = f.flow.queued.as_slice() else {
+            panic!("one call starts again: {:?}", f.flow.queued);
+        };
+        assert_eq!(queued.request.role, "implementation");
+        assert_eq!(queued.request.instructions, "Edit files");
+        assert_eq!(queued.request.purpose, Purpose::Work);
+        assert_eq!(queued.parent, parent.id);
+        assert_eq!(f.flow.awaiting_roles, !lead_working);
+    }
+    Ok(())
+}
+
+/// Quitting while the user's Stop is still ending the calls keeps that Stop
+/// quiet: the quit saves no record over it.
+#[test]
+fn a_quit_after_the_users_stop_keeps_the_stop() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    f.store.cancel_task(task)?;
+    assert_eq!(f.store.task(task)?.state, TaskState::Stopping);
+    f.store.cancel_task_on_quit(task)?;
+    f.store
+        .finish_attempt(parent.id, Outcome::Cancelled, stopped())?;
+    f.reload()?;
+    if f.store.task(task)?.state != TaskState::Interrupted {
+        f.store.cancel_workflow(&mut f.flow)?;
+    }
+    assert!(f.store.quit_stop(task)?.is_none());
+    Ok(())
+}
+
+/// The user's Stop is not the quit, and leaves no record; nor does a quit
+/// record outlive the task leaving its stopped state.
+#[test]
+fn the_users_stop_and_a_restart_forget_the_quit() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let parent = f.parent()?;
+    f.store.cancel_task(task)?;
+    f.store
+        .finish_attempt(parent.id, Outcome::Cancelled, stopped())?;
+    f.reload()?;
+    if f.store.task(task)?.state != TaskState::Interrupted {
+        f.store.cancel_workflow(&mut f.flow)?;
+    }
+    assert!(f.store.quit_stop(task)?.is_none());
+
+    crate::quit_stop::record(&f.store.db, task, 1, &[parent.id])?;
+    assert!(f.store.quit_stop(task)?.is_some());
+    f.store.send_message(task, "again", "Go on")?;
+    f.reload()?;
+    f.store.apply_pending_messages(&mut f.flow)?;
+    if f.store.task(task)?.state == TaskState::Interrupted {
+        store::state(&f.store.db, task, TaskState::Waiting)?;
+    }
+    let left: i64 = f.store.db.query_row(
+        "SELECT COUNT(*) FROM task_quit_stops WHERE task_id=?1",
+        [task],
+        |r| r.get(0),
+    )?;
+    assert_eq!(left, 0);
+    Ok(())
+}

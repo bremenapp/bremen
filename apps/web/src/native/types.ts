@@ -388,6 +388,12 @@ export const ControlSnapshot = obj({
   can_run: bool,
   // Enable the resume action for a user-stopped task; Run does not reset cancellation.
   can_resume: optional(bool),
+  // Set while the task is stopped because Bremen closed (quit or crash), not
+  // by the user. lead: the Lead's turn was under way (or only the Lead was
+  // starting). roles: the role calls that were working, oldest first. Resume
+  // starts those calls again with the same instructions; Resume with
+  // hand_back resumes the Lead alone.
+  quit_stop: optional(nullable(obj({ at_ms: int, lead: bool, roles: arr(RunningRoleData) }))),
   // Stop also cleans up the saved owner after a crash; send its owner and workflow revision.
   can_cancel: bool,
   question: nullable(str),
@@ -747,7 +753,7 @@ export const TaskStatus = obj({
   kind: lit("running", "stopping", "response_needed", "waiting", "stopped", "done"),
   reason: optional(lit(
     "approval", "question", "role_paused", "limit", "stop_confirmation", "recovery", "reset", "workspace_changed", "queued",
-    "interrupted", "error", "completed", "pull_request_open",
+    "closed", "interrupted", "error", "completed", "pull_request_open",
   )),
   // What the worker's last status says happened; detail is then only the
   // underlying error. Set only while this runtime's worker wrote it.

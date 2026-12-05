@@ -246,6 +246,7 @@ fn save_attempt(db: &Connection, value: &Attempt) -> Result<()> {
     Ok(())
 }
 pub(crate) fn state(db: &Connection, id: i64, value: TaskState) -> Result<()> {
+    crate::quit_stop::forget_on_state(db, id, value)?;
     db.execute(
         "UPDATE tasks SET state=?2 WHERE id=?1",
         params![id, encode(&value)?],
@@ -929,6 +930,7 @@ impl Store {
         crate::running_command::install(&db)?;
         crate::role_stop::install(&db)?;
         crate::lead_stop_reason::install(&db)?;
+        crate::quit_stop::install(&db)?;
         crate::messages::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::git_workspace::install_retries(&db)?;
