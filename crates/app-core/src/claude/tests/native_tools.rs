@@ -311,6 +311,59 @@ fn leftover_task_reports_are_rejected_outside_their_resumed_form() {
     }
 }
 
+/// Runs one turn of a resumed role whose CLI reports a task the previous
+/// process left running, and checks what the user sees: the turn's answer
+/// once, the turn completed, and its usage counted.
+fn resumed_turn_survives_a_late_leftover_report(mode: &str) {
+    let mut p = role_attempt(true);
+    p.mode(mode);
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "answer").unwrap();
+    let mut answers = Vec::new();
+    let mut ends = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut quiet_after = None;
+    while quiet_after.is_none_or(|t| Instant::now() < t) {
+        assert!(Instant::now() < deadline, "{mode}: the turn must end");
+        match s.next_event(&mut p.store, Duration::from_millis(20)) {
+            Ok(Some(ClaudeEvent::FinalAnswer { text })) => answers.push(text),
+            Ok(Some(ClaudeEvent::Turn { status, .. })) if status != TurnStatus::Running => {
+                ends.push(status);
+                // Read on so a report written after the result is handled too.
+                quiet_after = Some(Instant::now() + Duration::from_millis(300));
+            }
+            Ok(_) => {}
+            Err(error) => panic!("{mode}: {error:#}"),
+        }
+    }
+    assert_eq!(answers, ["Answered"], "{mode}");
+    assert_eq!(ends, [TurnStatus::Completed], "{mode}");
+    assert!(!s.state.protocol_failed, "{mode}");
+    assert_eq!(s.state.usage_turn_id, s.state.turn_id, "{mode}");
+    settle(&mut s, &mut p.store);
+    assert!(s.close(&mut p.store).unwrap().confirmed(), "{mode}");
+}
+
+#[test]
+fn a_late_report_of_the_previous_process_task_is_ignored() {
+    resumed_turn_survives_a_late_leftover_report("resume-leftover-late");
+}
+
+#[test]
+fn the_current_turns_result_is_kept_even_when_it_looks_like_the_report() {
+    resumed_turn_survives_a_late_leftover_report("resume-leftover-late-own-turn");
+}
+
+#[test]
+fn a_late_report_written_together_with_the_current_result_is_ignored_in_either_order() {
+    for mode in [
+        "resume-leftover-late-together",
+        "resume-leftover-late-together-after",
+    ] {
+        resumed_turn_survives_a_late_leftover_report(mode);
+    }
+}
+
 #[test]
 fn task_roles_init_tool_mismatch_fails_the_protocol_including_on_resume() {
     for resumed in [false, true] {
