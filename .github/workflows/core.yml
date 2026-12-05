@@ -39,7 +39,8 @@ jobs:
   core:
     needs: quick
     runs-on: macos-26
-    timeout-minutes: 20
+    # A run without the Rust cache builds everything first, about 25 minutes.
+    timeout-minutes: 40
     env:
       MACOSX_DEPLOYMENT_TARGET: '26.0'
     steps:
