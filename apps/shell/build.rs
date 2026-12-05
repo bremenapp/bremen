@@ -14,8 +14,8 @@ macro_rules! names {
 const COMMANDS: &[&str] = app_commands!(names);
 
 fn main() {
-    // macOS ties folder access to the bundle ID and signature, so the shell
-    // keeps product.json's ID; Tauri reads its own copy from tauri.conf.json.
+    // Tauri reads its own copy of product.json's bundle ID; source builds add
+    // ".development" to the bundle's (scripts/build-macos.sh).
     let product =
         std::fs::read_to_string("../../product.json").expect("product.json must be readable");
     let config =

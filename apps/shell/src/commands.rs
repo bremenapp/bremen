@@ -505,7 +505,7 @@ pub fn open_privacy_settings(app: AppHandle, pane: Option<String>) -> Result<(),
     let url = match pane.as_deref() {
         Some("notifications") => format!(
             "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={}",
-            app.config().identifier
+            native::bundle_id().unwrap_or_else(|| app.config().identifier.clone())
         ),
         _ => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders".into()

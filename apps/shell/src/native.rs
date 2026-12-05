@@ -136,6 +136,14 @@ pub mod pasteboard {
 /// dark one. The bundle has one AppIcon.icns, the ink tile, so Finder and a quit
 /// app's Dock tile keep it; a running Bremen follows its window. Tauri also sets
 /// the Dock icon from icons/icon.png when the app is ready, so call this after.
+/// The running bundle's ID, which a source build changes from Tauri's
+/// config; none for a bare executable.
+pub fn bundle_id() -> Option<String> {
+    objc2_foundation::NSBundle::mainBundle()
+        .bundleIdentifier()
+        .map(|id| id.to_string())
+}
+
 pub fn dock_icon(theme: tauri::Theme) {
     use objc2::AnyThread;
     use objc2_app_kit::{NSApplication, NSImage};
@@ -290,7 +298,7 @@ pub mod notifications {
 
     // A bare executable has no bundle, and the center refuses to exist without one.
     fn center() -> Option<Retained<UNUserNotificationCenter>> {
-        objc2_foundation::NSBundle::mainBundle().bundleIdentifier()?;
+        super::bundle_id()?;
         Some(UNUserNotificationCenter::currentNotificationCenter())
     }
 
@@ -536,6 +544,7 @@ pub mod terminate {
             return NOW;
         }
         WAITING.store(true, Ordering::Relaxed);
+        crate::update::quit_requested();
         // The page shows the window only if it has something to ask.
         if let Some(app) = APP.get() {
             let _ = app.emit_to(MAIN, "command", "quit");
