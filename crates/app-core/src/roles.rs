@@ -246,13 +246,42 @@ pub fn default_description(name: &str) -> Option<&'static str> {
     })
 }
 
+/// What Bremen wrote for a default role, by its default name: what Teams
+/// compares the role's text with and what Reset to default brings back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RoleText {
+    pub name: String,
+    pub description: Option<String>,
+    pub instructions: String,
+}
+
+fn default_text(name: &str) -> Option<&'static RoleText> {
+    static DEFAULTS: std::sync::OnceLock<Vec<RoleText>> = std::sync::OnceLock::new();
+    DEFAULTS
+        .get_or_init(|| {
+            // The starter team is built in, so it cannot fail to build.
+            RoleDefinition::defaults()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|role| RoleText {
+                    name: role.name,
+                    description: role.description,
+                    instructions: role.instructions,
+                })
+                .collect()
+        })
+        .iter()
+        .find(|role| role.name == name)
+}
+
 impl Serialize for RoleRevision {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut value = serializer.serialize_struct("RoleRevision", 4)?;
+        let mut value = serializer.serialize_struct("RoleRevision", 5)?;
         value.serialize_field("reference", &self.reference)?;
         value.serialize_field("definition", &self.definition)?;
         value.serialize_field("built_in", &self.built_in)?;
+        value.serialize_field("default", &self.built_in.as_deref().and_then(default_text))?;
         value.serialize_field(
             "tool_unavailability",
             &role_tool_unavailability(self.definition.requires_computer_use),

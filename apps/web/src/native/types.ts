@@ -71,11 +71,14 @@ export const RoleDefinition = obj({
 export type RoleDefinition = Infer<typeof RoleDefinition>;
 
 // `built_in` is the default name of a role seeded as a default role, kept
-// when the user renames it; null for a role the user made.
+// when the user renames it; null for a role the user made. `default` is what
+// Bremen wrote for that default role, which Teams compares the role with and
+// Reset to default brings back; null for a role the user made.
 export const RoleRevision = obj({
   reference: RoleReference,
   definition: RoleDefinition,
   built_in: optional(str),
+  default: optional(obj({ name: str, description: nullable(str), instructions: str })),
 });
 export type RoleRevision = Infer<typeof RoleRevision>;
 

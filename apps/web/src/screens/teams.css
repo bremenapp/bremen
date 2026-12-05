@@ -79,6 +79,8 @@
   background: var(--card);
   border-left: 1px solid var(--rule);
   box-shadow: -8px 0 24px rgba(0, 0, 0, 0.06);
+  /* Over the page, whose later rows (a role's effort and record) are drawn after it. */
+  z-index: 2;
 }
 .team-sheet-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .team-sheet-title { min-width: 0; font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -123,6 +125,10 @@
 }
 .role-under { margin-top: 8px; display: flex; gap: 16px; }
 .role-under .settings-quiet-action { font-size: 12px; }
+.role-edited { font-size: 12px; color: var(--fog); }
+/* The comparison's lines wrap in the sheet, in the text font the role's instructions use. */
+.diff.role-compare { --diff-gutter: 0; padding: 4px 0; border-radius: var(--radius-m); overflow: hidden; font: 12px/1.6 var(--text); }
+.diff.role-compare .diff-line { padding-left: 8px; }
 .role-error { margin-top: 12px; }
 .role-fields { margin-top: 18px; border-top: 1px solid var(--rule); }
 .role-field { min-height: 48px; display: flex; align-items: center; border-bottom: 1px solid var(--rule); }

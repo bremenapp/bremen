@@ -356,6 +356,18 @@ fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Resul
         serde_json::to_value(&edited)?["definition"]["description"],
         "My own summary"
     );
+    // The page compares the edit with what Bremen wrote, which the edit
+    // leaves as it was.
+    let shown = serde_json::to_value(&edited)?;
+    assert_eq!(shown["default"]["name"], "Coding");
+    assert_eq!(
+        shown["default"]["description"],
+        "Writes code and runs tests"
+    );
+    assert_eq!(
+        shown["default"]["instructions"],
+        serde_json::to_value(&role.definition.instructions)?
+    );
     let restored: RoleRevision = serde_json::from_value(host.dispatch(Request::ResetRole {
         expected: edited.reference,
     })?)?;
