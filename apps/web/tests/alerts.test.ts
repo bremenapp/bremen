@@ -54,6 +54,12 @@ test("changed files and ready queued messages get short notices", () => {
     "Queued messages are waiting");
 });
 
+test("a Lead signed out waits for the user with its own words", () => {
+  const status = { kind: "response_needed", reason: "signed_out", detail: null, resets_ms: null } as const;
+  assert.equal(TaskAlerts.body(status), "Sign in again to continue");
+  assert.equal(statusLabel(status), "Signed out");
+});
+
 test("an error alert names a labelled stop by its label", () => {
   assert.equal(TaskAlerts.body(failed), "Stopped on an error");
   assert.equal(TaskAlerts.body({ ...failed, label: "message_not_started", detail: "disk I/O error" }),

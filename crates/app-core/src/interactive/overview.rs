@@ -35,6 +35,9 @@ pub enum TaskStatusReason {
     Reset,
     /// Bremen closed while the task worked; its Resume card waits for the user.
     Closed,
+    /// The Lead's CLI sign-in ended and the account has not been checked
+    /// again since; the sign-in card waits for the user.
+    SignedOut,
     Interrupted,
     Error,
     Completed,
@@ -141,6 +144,9 @@ struct Saved {
     paused: bool,
     /// Stopped because Bremen closed (`quit_stop`), not by the user.
     closed: bool,
+    /// The Lead stopped signed out: `Some(true)` until a later check of the
+    /// same account passes, then `Some(false)`.
+    signed_out: Option<bool>,
 }
 fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     use TaskStatusKind as K;
@@ -154,6 +160,11 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
         label = line.label;
         line.text
     };
+    // As the task screen's sign-in card: only a task that stopped on its own,
+    // not one the user stopped, finished, or that waits on a limit.
+    let signed_out = saved.signed_out.filter(|_| {
+        !saved.limit && !matches!(saved.state, TaskState::Interrupted | TaskState::Completed)
+    });
     let (kind, reason, detail) = if let Some(prompt) = &live.pending {
         let cleanup = matches!(prompt.kind, "agent_cleanup" | "recovery_cleanup");
         (
@@ -189,6 +200,8 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
         )
     } else if saved.closed && saved.state == TaskState::Interrupted {
         (K::ResponseNeeded, Some(R::Closed), None)
+    } else if signed_out == Some(true) {
+        (K::ResponseNeeded, Some(R::SignedOut), None)
     } else if saved.limit {
         (K::ResponseNeeded, Some(R::Limit), None)
     } else if saved.queued {
@@ -219,6 +232,9 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
         )
     } else if saved.state == TaskState::Interrupted {
         (K::Stopped, Some(R::Interrupted), shown())
+    } else if signed_out == Some(false) {
+        // Signed in again: the task waits for Resume like one the user stopped.
+        (K::Stopped, Some(R::Interrupted), None)
     } else if saved.active || live.result_reason.is_some() {
         (K::Stopped, live.result_reason.or(Some(R::Error)), shown())
     } else if matches!(saved.state, TaskState::Running | TaskState::Stopping) {
@@ -280,6 +296,7 @@ impl TaskRuntime {
         for row in rows {
             let (id, state, mut saved, pull_requests, request, _matches, title) = row?;
             saved.state = crate::store::decode(state)?;
+            self.check_sign_in(id, &mut saved)?;
             let status = status(&saved, live.get(&id));
             // Tasks waiting for the user's answer, including one stopped on an
             // error (its failure card asks what to do); one the user stopped is not.
@@ -330,6 +347,18 @@ impl TaskRuntime {
             response_needed,
             notification_tasks,
         })
+    }
+
+    /// Whether a Lead's sign-out still holds: Bremen's account checks are in
+    /// memory, so only signed-out rows pay one query for their last Lead.
+    fn check_sign_in(&self, id: i64, saved: &mut Saved) -> Result<()> {
+        if saved.signed_out.is_some() {
+            let (still, _) = self
+                .store
+                .sign_out(id, Some(crate::LeadStopReason::SignedOut))?;
+            saved.signed_out = Some(still);
+        }
+        Ok(())
     }
 
     /// One sidebar or Archive row from its saved facts; reads the task's
@@ -423,7 +452,8 @@ impl TaskRuntime {
             coalesce((SELECT title FROM task_details WHERE task_id=t.id),f.title),coalesce(f.workspace_conflict,0),
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending'),
             coalesce(f.paused,0),
-            EXISTS(SELECT 1 FROM task_quit_stops WHERE task_id=t.id)
+            EXISTS(SELECT 1 FROM task_quit_stops WHERE task_id=t.id),
+            EXISTS(SELECT 1 FROM task_stop_reasons WHERE task_id=t.id AND data='\"signed_out\"')
             FROM tasks t LEFT JOIN orchestration_facts f ON f.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND {filter}
             AND t.id NOT IN ({}) ORDER BY t.id DESC", self.store.legacy_conversation_tasks())
@@ -443,6 +473,7 @@ impl TaskRuntime {
         for row in rows {
             let (id, state, mut saved, pull_requests, _request, _matches, title) = row?;
             saved.state = crate::store::decode(state)?;
+            self.check_sign_in(id, &mut saved)?;
             let status = status(&saved, None);
             tasks.push(self.list_item(
                 &tx,
@@ -487,6 +518,7 @@ fn saved_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SavedRow> {
             queued: r.get(14)?,
             paused: r.get(15)?,
             closed: r.get(16)?,
+            signed_out: r.get::<_, bool>(17)?.then_some(true),
         },
         r.get::<_, Option<String>>(9)?,
         r.get::<_, String>(10)?,
@@ -596,6 +628,42 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn a_lead_signed_out_shows_the_amber_dot_until_the_user_stops_it() -> Result<()> {
+        let (_root, mut original, mut flow) = super::super::tests::fixture()?;
+        // A saved step with no worker left, as a stopped Lead leaves it.
+        flow["active"] = json!("Dispatching");
+        original.store.db.execute(
+            "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
+            rusqlite::params![original.task_id, flow.to_string()],
+        )?;
+        let reason = |overview: &TaskOverview| overview.tasks[0].status.as_ref().unwrap().reason;
+        // Another stop reason keeps the error.
+        original
+            .store
+            .record_lead_error(original.task_id, &anyhow::anyhow!("boom"))?;
+        let app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+        assert_eq!(
+            reason(&app.overview(None, 1)?),
+            Some(TaskStatusReason::Error)
+        );
+        original
+            .store
+            .record_lead_error(original.task_id, &crate::LeadStopReason::SignedOut.into())?;
+        let overview = app.overview(None, 1)?;
+        assert_eq!(
+            overview.tasks[0].status.as_ref().unwrap().kind,
+            TaskStatusKind::ResponseNeeded
+        );
+        assert_eq!(reason(&overview), Some(TaskStatusReason::SignedOut));
+        assert_eq!(overview.response_needed, 1);
+        // A Stop after the sign-out is the user's: the pause, not counted.
+        original.store.cancel_task(original.task_id)?;
+        let overview = app.overview(None, 1)?;
+        assert_eq!(reason(&overview), Some(TaskStatusReason::Interrupted));
+        assert_eq!(overview.response_needed, 0);
+        Ok(())
+    }
+    #[test]
     fn screen_global_badge_includes_other_projects_pages_and_detached_tasks() -> Result<()> {
         let (root, original, mut flow) = super::super::tests::fixture()?;
         let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
@@ -694,6 +762,7 @@ mod tests {
             queued: false,
             paused: false,
             closed: false,
+            signed_out: None,
         };
         assert!(super::status(&saved, None).is_none());
         let mut live = Live {
@@ -749,6 +818,18 @@ mod tests {
         saved.state = TaskState::Ready;
         saved.active = true;
         assert_eq!(super::status(&saved, None).unwrap().reason, Some(R::Error));
+        // A Lead that stopped signed out waits for the user, not as an error;
+        // once the account checks again it waits for Resume.
+        saved.signed_out = Some(true);
+        let signed_out = super::status(&saved, None).unwrap();
+        assert_eq!(
+            (signed_out.kind, signed_out.reason),
+            (K::ResponseNeeded, Some(R::SignedOut))
+        );
+        saved.signed_out = Some(false);
+        let back = super::status(&saved, None).unwrap();
+        assert_eq!((back.kind, back.reason), (K::Stopped, Some(R::Interrupted)));
+        saved.signed_out = None;
         saved.active = false;
         saved.state = TaskState::Completed;
         assert_eq!(
