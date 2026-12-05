@@ -264,7 +264,9 @@ impl<'a, H: Host> Pool<'a, H> {
         let request = storage::lead_request(&crew, flow, &flow.feedback)?;
         // An addition approved while roles worked may not have reached the
         // workflow, if its message was stopped first. The Lead starts under
-        // the task's team either way.
+        // the task's team either way, and a team the user switched to while
+        // the task ran drops the old team's proposal.
+        crate::task_team::seat_team(flow, &crew);
         flow.crew = crew.reference;
         flow.source = request.clone();
         flow.orchestration_request = Some(request.clone());
@@ -345,8 +347,20 @@ impl<'a, H: Host> Pool<'a, H> {
             flow.discard_queued();
             return store.save_workflow(flow);
         }
+        // A call queued before the user changed a model or the team starts
+        // as the task's team runs now; a role the team lost does not start.
+        let crew = store.task_crew_revision(flow.task_id)?;
+        crate::task_team::seat_team(flow, &crew);
+        let request = match next.request.reconfigured(&crew) {
+            Ok(request) => request,
+            Err(error) => {
+                flow.start_failures
+                    .push(format!("{} could not start: {error:#}", next.request.role));
+                return store.save_workflow(flow);
+            }
+        };
         let before = flow.calls.len();
-        if let Err(report) = self.start_role(store, flow, next.request, next.parent)? {
+        if let Err(report) = self.start_role(store, flow, request, next.parent)? {
             // The Lead reads the failure with the other reports.
             match flow.calls.get_mut(before) {
                 Some(call) => call.undelivered = true,
@@ -894,6 +908,8 @@ impl<'a, H: Host> Pool<'a, H> {
                 live.finished = false;
                 flow.next_instruction = None;
                 let crew = store.task_crew_revision(flow.task_id)?;
+                // A team the user switched to mid-turn takes the Lead's calls.
+                crate::task_team::seat_team(flow, &crew);
                 let request = match role_request(&crew, flow, &call) {
                     Ok(request) => request,
                     Err(error) => {

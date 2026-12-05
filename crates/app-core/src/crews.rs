@@ -611,7 +611,7 @@ pub(crate) fn attach(db: &Connection, task: i64, crew: CrewRef) -> Result<()> {
         config.roles.iter().all(|r| !r.effort_requires_selection),
         "choose a supported effort for each role before creating a task"
     );
-    db.execute("INSERT INTO task_teams VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET team_id=excluded.team_id,revision=excluded.revision", params![task, crew.id, crew.revision])?;
+    db.execute("INSERT INTO task_teams(task_id,team_id,revision) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET team_id=excluded.team_id,revision=excluded.revision", params![task, crew.id, crew.revision])?;
     Ok(())
 }
 

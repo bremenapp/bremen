@@ -425,6 +425,12 @@ export const ControlSnapshot = obj({
   team_proposal: optional(TeamProposal),
   // The task's pinned team copy; a new id or revision means the team changed.
   crew: obj({ id: int, revision: int }),
+  // The team the task's next calls run under. After a switch made while the
+  // task ran it differs from crew until the Lead's next turn. With
+  // model_change, the latest model changed for this task only, it tells when
+  // the Team tab reads the roles' models again.
+  team: nullable(obj({ id: int, revision: int })),
+  model_change: int,
   // Auto's Lead has no approved team yet, so its work is choosing one.
   awaiting_team: bool,
   // Optional one-line team_finish suggestion, exposed only after completion

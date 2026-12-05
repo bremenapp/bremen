@@ -1,0 +1,425 @@
+//! A task's team while it runs: a role's model and effort changed for this
+//! task only, and moving the task to a saved team. Both reach the calls that
+//! start afterwards; a call already working keeps what it started with.
+//! A team switch drops the task-only model changes made before it, so the
+//! new team's models apply, the Lead's included.
+use crate::{
+    store, CrewRef, CrewSelection, Effort, ExecutionPreferences, ExecutionSelection,
+    ModelCapabilities, ModelId, Preference, Store, TaskModelChange,
+};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, TransactionBehavior};
+
+const LIMIT_FIRST: &str = "Answer the usage limit question first; it can switch the model";
+
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    // Task-only model changes up to this id belong to an earlier team.
+    store::add_column_if_missing(
+        db,
+        "task_teams",
+        "models_after",
+        "INTEGER NOT NULL DEFAULT 0",
+    )
+}
+
+impl Store {
+    /// Run `role` on `model` and `effort` in this task from its next call.
+    /// The team's saved settings stay as they are.
+    pub fn set_task_role_model(
+        &mut self,
+        task_id: i64,
+        role: &str,
+        model: ModelId,
+        effort: Effort,
+        catalog: &[ModelCapabilities],
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            !crate::task_plan::is_chat(&tx, task_id)?,
+            "Change this chat's model from the composer"
+        );
+        // The question answers the request it stopped; a new model would
+        // leave no answer that matches it.
+        ensure!(crate::limits::read(&tx, task_id)?.is_none(), LIMIT_FIRST);
+        let crew = crate::limits::effective_execution(&tx, task_id)?;
+        let (previous, _) = crew.config.configured_execution(role, None)?;
+        let speed = crew.config.execution_preferences(role, None)?.speed;
+        let selection = ExecutionSelection::resolve(
+            ExecutionPreferences {
+                model: Preference::Fixed(model.clone()),
+                effort: Preference::Fixed(effort.clone()),
+                speed,
+            },
+            &model,
+            effort,
+            "The user changed this role's model for this task".into(),
+            catalog,
+        )?;
+        let change = TaskModelChange {
+            function: None,
+            speed,
+            role: role.into(),
+            previous,
+            model,
+            effort: selection.effort,
+            at_ms: store::now()?,
+            reason: selection.reason,
+        };
+        tx.execute(
+            "INSERT INTO task_model_changes(task_id,role,data) VALUES(?1,?2,?3)",
+            params![task_id, role, store::encode(&change)?],
+        )?;
+        store::audit(&tx, task_id, None, "task_role_model_changed", &change)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Move the task to the saved team `crew`. While the task runs only the
+    /// task's team changes; the Lead's next turn starts under the new team,
+    /// and a working call of a role the new team lacks finishes. `idle` also
+    /// seats the new team on the saved workflow now. A limit question or a
+    /// team proposal belongs to the old team, so it goes, and the task waits
+    /// for the user's next message to the Lead.
+    pub(crate) fn switch_task_team(
+        &mut self,
+        task_id: i64,
+        crew: CrewRef,
+        idle: bool,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = store::task(&tx, task_id)?;
+        ensure!(
+            !crate::task_plan::is_chat(&tx, task_id)?,
+            "Hand this chat to a team instead"
+        );
+        ensure!(task.crew != Some(crew), "This task already uses that team");
+        let reference = crate::crews::select(&tx, &CrewSelection::Saved { crew })?;
+        crate::crews::attach(&tx, task_id, reference)?;
+        let config = crate::crews::revision(&tx, reference)?;
+        crate::accounts::capture_labels(&tx, task_id, &config.config)?;
+        tx.execute(
+            "UPDATE task_teams SET models_after=(SELECT coalesce(max(id),0) FROM task_model_changes WHERE task_id=?1) WHERE task_id=?1",
+            [task_id],
+        )?;
+        tx.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
+        if idle {
+            let mut flow = crate::orchestration::storage::read_state(&tx, task_id)?
+                .context("The task is not prepared")?;
+            if flow.active.is_none() {
+                let proposed = flow.team_proposal.is_some()
+                    && matches!(flow.action, crate::orchestration::Action::Ask { .. });
+                seat_team(&mut flow, &config);
+                if proposed {
+                    let crew = crate::limits::effective_execution(&tx, task_id)?;
+                    let request = crate::orchestration::storage::lead_request(&crew, &flow, "")?;
+                    flow.question_options.clear();
+                    flow.asked = None;
+                    flow.action = crate::orchestration::Action::Model { request };
+                }
+                crate::orchestration::storage::update(&tx, &mut flow)?;
+            }
+        }
+        store::audit(&tx, task_id, None, "team_switched", &reference)?;
+        crate::timeline::append(
+            &tx,
+            task_id,
+            crate::timeline::entry(
+                crate::timeline::TimelineKind::Task,
+                format!("Switched to {}", config.config.name),
+            ),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Seat a team the task switched to on its saved workflow: no proposal of
+/// the old team stays, and an Auto team's Lead proposes its roles again.
+pub(crate) fn seat_team(flow: &mut crate::orchestration::Workflow, crew: &crate::CrewRevision) {
+    if flow.crew == crew.reference {
+        return;
+    }
+    flow.crew = crew.reference;
+    flow.team_proposal = None;
+    flow.auto_team =
+        (crew.config.composition == crate::CompositionKind::Auto).then(Default::default);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::orchestration::{Action, ModelRequest, TeamProposal};
+    use crate::{CrewRevision, EffortSupport, ExecutionOverrides, Speed, TaskState};
+    use tempfile::TempDir;
+
+    fn model(name: &str) -> ModelId {
+        ModelId {
+            provider: "fixture".into(),
+            account: "local".into(),
+            product: "fixture".into(),
+            model: name.into(),
+        }
+    }
+
+    fn catalog() -> Vec<ModelCapabilities> {
+        ["one", "two", "three"]
+            .into_iter()
+            .map(|name| ModelCapabilities {
+                model: model(name),
+                effort: EffortSupport::ModelDefined,
+                default_effort: None,
+                unavailable_efforts: Vec::new(),
+                speeds: Vec::new(),
+                unavailable_speeds: Vec::new(),
+            })
+            .collect()
+    }
+
+    struct Fixture {
+        _root: TempDir,
+        store: Store,
+        task: i64,
+        first: CrewRevision,
+        second: CrewRevision,
+    }
+
+    /// A task on the team "First", whose roles run model "one", and a saved
+    /// team "Second" whose roles run "two" and which lacks the first team's
+    /// last role.
+    fn fixture() -> Result<Fixture> {
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let saved = store.default_crew()?;
+        let team = |mut config: crate::CrewConfig, name: &str| {
+            config.name = name.into();
+            config.preferences = ExecutionPreferences {
+                speed: Speed::Standard,
+                model: Preference::Fixed(model(name_model(name))),
+                effort: Preference::Fixed(Effort::ModelDefined),
+            };
+            for role in &mut config.roles {
+                role.definition = None;
+                role.execution = ExecutionOverrides::default();
+            }
+            config
+        };
+        let first = store.update_crew(saved.reference, team(saved.config, "First"))?;
+        let lead = first
+            .config
+            .orchestrator
+            .clone()
+            .context("the team has a Lead")?;
+        let mut config = team(first.config.clone(), "Second");
+        let last = config
+            .roles
+            .iter()
+            .rposition(|role| role.id != lead)
+            .context("the team has a role besides the Lead")?;
+        config.roles.remove(last);
+        let second = store.create_crew(config)?;
+        let task =
+            store.create_task_with_saved_crew("Inspect", &workspace, Some(first.reference.id))?;
+        let request =
+            ModelRequest::configured(&first, &lead, None, "Inspect".into(), "User request".into())?;
+        store.start_workflow(task.id, request)?;
+        Ok(Fixture {
+            _root: root,
+            store,
+            task: task.id,
+            first,
+            second,
+        })
+    }
+
+    fn name_model(team: &str) -> &'static str {
+        if team == "First" {
+            "one"
+        } else {
+            "two"
+        }
+    }
+
+    fn lead(f: &Fixture) -> String {
+        f.first
+            .config
+            .orchestrator
+            .clone()
+            .expect("the team has a Lead")
+    }
+
+    /// The model the task's next call of `role` runs on.
+    fn next_model(f: &Fixture, role: &str) -> Result<String> {
+        let crew = f.store.task_crew_revision(f.task)?;
+        Ok(crew.config.configured_execution(role, None)?.0.model)
+    }
+
+    #[test]
+    fn a_role_model_change_reaches_the_next_call_of_this_task_only() -> Result<()> {
+        let mut f = fixture()?;
+        let lead = lead(&f);
+        let other = f
+            .second
+            .config
+            .roles
+            .iter()
+            .find(|r| r.id != lead)
+            .unwrap()
+            .id
+            .clone();
+        f.store.set_task_role_model(
+            f.task,
+            &lead,
+            model("three"),
+            Effort::ModelDefined,
+            &catalog(),
+        )?;
+        assert_eq!(next_model(&f, &lead)?, "three");
+        assert_eq!(next_model(&f, &other)?, "one");
+        // The saved team keeps its model.
+        let saved = f.store.crew_revision(f.first.reference)?;
+        assert_eq!(
+            saved.config.configured_execution(&lead, None)?.0.model,
+            "one"
+        );
+        // A model the catalog does not offer is refused.
+        assert!(f
+            .store
+            .set_task_role_model(
+                f.task,
+                &lead,
+                model("absent"),
+                Effort::ModelDefined,
+                &catalog()
+            )
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_switch_runs_the_new_teams_models_and_drops_earlier_changes() -> Result<()> {
+        let mut f = fixture()?;
+        let lead = lead(&f);
+        let removed = f
+            .first
+            .config
+            .roles
+            .iter()
+            .rev()
+            .find(|r| r.id != lead)
+            .unwrap()
+            .id
+            .clone();
+        f.store.set_task_role_model(
+            f.task,
+            &lead,
+            model("three"),
+            Effort::ModelDefined,
+            &catalog(),
+        )?;
+        f.store.switch_task_team(f.task, f.second.reference, true)?;
+        assert_eq!(f.store.task(f.task)?.crew, Some(f.second.reference));
+        assert_eq!(next_model(&f, &lead)?, "two");
+        // A role the new team lacks is not called again.
+        assert!(next_model(&f, &removed).is_err());
+        assert!(f
+            .store
+            .set_task_role_model(
+                f.task,
+                &removed,
+                model("one"),
+                Effort::ModelDefined,
+                &catalog()
+            )
+            .is_err());
+        // A change made after the switch applies again.
+        f.store.set_task_role_model(
+            f.task,
+            &lead,
+            model("three"),
+            Effort::ModelDefined,
+            &catalog(),
+        )?;
+        assert_eq!(next_model(&f, &lead)?, "three");
+        let timeline = f.store.timeline(f.task, None, 50)?;
+        assert!(store::encode(&timeline)?.contains("Switched to Second"));
+        let again = f.store.switch_task_team(f.task, f.second.reference, true);
+        assert!(again
+            .unwrap_err()
+            .to_string()
+            .contains("already uses that team"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_idle_switch_seats_the_team_and_drops_the_old_proposal_and_limit() -> Result<()> {
+        let mut f = fixture()?;
+        let mut flow = f.store.workflow(f.task)?.unwrap();
+        // As the Lead leaves an Auto proposal: a question waiting for approval.
+        flow.team_proposal = Some(TeamProposal { roles: Vec::new() });
+        flow.action = Action::Ask {
+            question: flow.proposal_question().into(),
+        };
+        f.store.save_workflow(&mut flow)?;
+        let question = serde_json::json!({
+            "role": lead(&f), "model": model("one"), "resets_ms": 0,
+            "reason": "limit", "models": [], "waiting": false
+        });
+        f.store.db.execute(
+            "INSERT INTO task_limits VALUES(?1,?2)",
+            params![f.task, question.to_string()],
+        )?;
+        store::state(&f.store.db, f.task, TaskState::Waiting)?;
+        f.store.switch_task_team(f.task, f.second.reference, true)?;
+        let flow = f.store.workflow(f.task)?.unwrap();
+        assert_eq!(flow.crew, f.second.reference);
+        assert!(flow.team_proposal.is_none());
+        // The task no longer asks about the old team; the user's next
+        // message goes to the Lead under the new one.
+        let Action::Model { request } = &flow.action else {
+            panic!("the proposal's question stayed: {:?}", flow.action);
+        };
+        assert_eq!(request.model.model, "two");
+        assert!(crate::limits::read(&f.store.db, f.task)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_switch_while_the_task_runs_waits_for_the_leads_next_turn() -> Result<()> {
+        let mut f = fixture()?;
+        f.store
+            .switch_task_team(f.task, f.second.reference, false)?;
+        let mut flow = f.store.workflow(f.task)?.unwrap();
+        assert_eq!(flow.crew, f.first.reference);
+        // The Lead's next turn seats the task's team.
+        let crew = f.store.task_crew_revision(f.task)?;
+        seat_team(&mut flow, &crew);
+        assert_eq!(flow.crew, f.second.reference);
+        Ok(())
+    }
+
+    #[test]
+    fn a_store_from_before_team_switches_gains_the_cutoff() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("tasks.sqlite");
+        {
+            let store = Store::open(&path)?;
+            store
+                .db
+                .execute_batch("ALTER TABLE task_teams DROP COLUMN models_after")?;
+        }
+        let store = Store::open(&path)?;
+        let cutoff: i64 = store.db.query_row(
+            "SELECT count(*) FROM pragma_table_info('task_teams') WHERE name='models_after'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(cutoff, 1);
+        Ok(())
+    }
+}

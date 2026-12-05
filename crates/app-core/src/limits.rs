@@ -216,7 +216,8 @@ pub(crate) fn read(db: &Connection, task: i64) -> Result<Option<LimitQuestion>> 
 pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<CrewRevision> {
     let task = store::task_including_trash(db, task_id)?;
     let mut crew = crate::crews::revision(db, task.crew.context("task has no configuration")?)?;
-    let mut query = db.prepare("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 GROUP BY role,json_extract(data,'$.function'))")?;
+    // Changes made before the task switched teams belong to the old team.
+    let mut query = db.prepare("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 AND id>coalesce((SELECT models_after FROM task_teams WHERE task_id=?1),0) GROUP BY role,json_extract(data,'$.function'))")?;
     for data in query.query_map([task_id], |r| r.get::<_, String>(0))? {
         let change: TaskModelChange = store::decode(data?)?;
         crew.config.runtime_models.insert(

@@ -74,6 +74,10 @@ export const actions = {
   // library. Allowed once, while the proposal is the pending question.
   approveTeam: (a: Workflow & { team: TeamApproval }): TaskAction =>
     ({ action: "approve_team", session: a.session, revision: a.revision, workflow_revision: a.workflow, team: a.team }),
+  // Move the task to a saved team. While the task works, the Lead's next
+  // turn starts under it; idle, it takes over now.
+  switchTeam: (a: Revisioned & { team: { id: number; revision: number } }): TaskAction =>
+    ({ action: "switch_team", session: a.session, team: a.team }),
   recover: (a: Workflow & { owner: ProcessOwner }): TaskAction =>
     ({ action: "recover", session: a.session, revision: a.revision, workflow_revision: a.workflow, owner: a.owner }),
   restoreAttempt: (a: Workflow & { checkpoint: number; attempt: number }): TaskAction => ({
@@ -236,6 +240,13 @@ export const requests = {
   setChatModel: (a: { taskID: number; session: string; revision: number; model: ModelIdentity; effort?: Effort }) =>
     request("set_chat_model", ChatSettingsReply, {
       task_id: a.taskID, session: a.session, revision: a.revision, model: a.model, effort: a.effort,
+    }),
+  // Runs one role of a team task on another model and effort from its next
+  // call, for this task only; the saved team stays as it is. Omit effort for
+  // the CLI's default when the current effort does not carry over.
+  setTaskRoleModel: (a: { taskID: number; session: string; role: string; model: ModelIdentity; effort?: Effort }) =>
+    request("set_task_role_model", json, {
+      task_id: a.taskID, session: a.session, role: a.role, model: a.model, effort: a.effort,
     }),
   // Hands a task where one role works alone to the Auto team. Without a
   // project it stays where it works; a project moves a no-folder task there.

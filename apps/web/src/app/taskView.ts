@@ -19,7 +19,7 @@ import {
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
 import { browsers } from "./browser";
-import { closePaneRole, newPanel, showPaneRole, type Panel, type PanelState } from "./pane";
+import { closePaneRole, newPanel, showPaneRole, showPaneTab, type Panel, type PanelState } from "./pane";
 import { sameJSON, Store } from "./store";
 import { appliedRewind, FOLLOWING, ThreadStore, type ReadingPlace } from "./thread";
 
@@ -53,6 +53,8 @@ export interface TaskState {
   readonly changesError: string | null;
   // The task's crew and Lead model.
   readonly taskCrew: TaskCrew | null;
+  // The role whose model chip ⌘K asked the Team tab to open.
+  readonly roleChip: string | null;
   readonly taskPlan: TaskPlanData | null;
   readonly draft: string;
   readonly attachments: readonly TaskAttachment[];
@@ -122,7 +124,7 @@ export class TaskView {
     });
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
-      workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, taskPlan: null,
+      workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
       draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [],
     });
   }
@@ -429,8 +431,10 @@ export class TaskView {
     ).finally(() => this.scheduleRefresh());
   }
   private loadExecution(session: string): void {
-    const crew = this.s.control?.crew;
-    const key = `${crew?.id}:${crew?.revision}`;
+    // A team switch or a model changed for this task changes the roles'
+    // models without a new pinned crew.
+    const control = this.s.control;
+    const key = `${control?.crew.id}:${control?.crew.revision}:${control?.team?.id}:${control?.team?.revision}:${control?.model_change}`;
     if (this.executionLoaded === key) {
       this.executionRefresh.needed = false;
       return;
@@ -1045,6 +1049,32 @@ export class TaskView {
     const effort = effortForModel(chosen, this.s.chatSettings?.effort) ?? undefined;
     this.submit(requests.setChatModel({ taskID: this.id, session: control.session, revision: control.workflow_revision, model: chosen.model, effort }), {},
       (value) => this.set({ chatSettings: value }));
+  }
+  // From the role's next call, in this task only; the saved team keeps its models.
+  setRoleModel(role: string, model: ModelIdentity, effort?: Effort): void {
+    const control = this.s.control;
+    if (!control) return;
+    this.submit(requests.setTaskRoleModel({ taskID: this.id, session: control.session, role, model, effort }), {},
+      () => this.poll());
+  }
+  // Any time: while the task works, the Lead's next turn starts under the new team.
+  switchTeam(team: { id: number; revision: number }): void {
+    const control = this.s.control;
+    if (!control) return;
+    this.submit(requests.action(this.id, actions.switchTeam({ session: control.session, revision: control.revision, team })), {},
+      (value) => {
+        this.applyControl(value.control);
+        this.poll();
+        this.app.refreshHome();
+      });
+  }
+  // ⌘K's "Change <role>'s model": the Team tab with that role's chip open.
+  openRoleChip(role: string): void {
+    showPaneTab(this.panel, "team");
+    this.set({ roleChip: role });
+  }
+  closeRoleChip(): void {
+    if (this.s.roleChip !== null) this.set({ roleChip: null });
   }
   // Without a project the team works where the role worked.
   promoteChat(project?: string): void {

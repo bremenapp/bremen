@@ -66,6 +66,16 @@ pub(crate) enum Request {
         model: app_core::ModelId,
         effort: Option<app_core::Effort>,
     },
+    /// Runs one role of a team task on another model and effort from its
+    /// next call, for this task only. Without an effort the CLI's default
+    /// for the model applies.
+    SetTaskRoleModel {
+        task_id: i64,
+        session: String,
+        role: String,
+        model: app_core::ModelId,
+        effort: Option<app_core::Effort>,
+    },
     /// Hands a task where one role works alone to the Auto team. Without a
     /// project it stays in its folder; a project moves a no-folder task into
     /// a new worktree there.
@@ -1939,6 +1949,33 @@ impl AppHost {
                     effort,
                     &self.settings.runtime.catalog,
                 )?)?)
+            }
+            Request::SetTaskRoleModel {
+                task_id,
+                session,
+                role,
+                model,
+                effort,
+            } => {
+                self.check_view(task_id, &session)?;
+                let effort = effort
+                    .or_else(|| {
+                        self.settings
+                            .runtime
+                            .catalog
+                            .iter()
+                            .find(|c| c.model == model)
+                            .and_then(app_core::recommendations::default_effort)
+                    })
+                    .context("The CLI did not provide a supported default effort for this model")?;
+                self.store.set_task_role_model(
+                    task_id,
+                    &role,
+                    model,
+                    effort,
+                    &self.settings.runtime.catalog,
+                )?;
+                Ok(serde_json::Value::Null)
             }
             Request::PromoteChat {
                 task_id,

@@ -94,6 +94,7 @@ mod selection;
 mod store;
 #[cfg(target_os = "macos")]
 mod task_chat;
+mod task_team;
 #[cfg(target_os = "macos")]
 pub use task_chat::ChatSettings;
 mod task_settings;

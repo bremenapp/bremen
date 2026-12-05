@@ -11,7 +11,8 @@ import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
-import { openChooser, type Choice, type ChoiceSection } from "../ui/Chooser";
+import { openChooser, openNext, type Choice, type ChoiceSection } from "../ui/Chooser";
+import { RoleTile } from "../ui/RoleTile";
 import { followRowDrag, type Side } from "./rowDrag";
 import { SETTINGS_SECTION_INFO } from "./settingsSections";
 import { composingKey } from "../ui/sendsOnReturn";
@@ -104,6 +105,8 @@ export function nextTaskNeedingYou(model: AppModel): void {
 // ⌘K: tasks by name, the ones that need the user first, then each folder's in
 // the sidebar's order, with the folder at the end; ⌘↩ opens one in Split View.
 // Under them the menu's actions with their shortcuts, and Settings' sections.
+// A team task adds a model change for each of its roles and Pick a saved team;
+// a chat changes both from its message box.
 export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = state.screen === "work" ? state.selected : null;
@@ -131,6 +134,7 @@ export function goToTask(model: AppModel): void {
       action("toggleTerminal", "Terminal", "terminal", "⌃`", () => runCommand("toggleTerminal")),
       action("openBrowser", "Browser", "globe", "⇧⌘B", () => runCommand("openBrowser")),
     );
+    actions.push(...teamActions(model));
   }
   actions.push(action("teams", "Teams", "people", undefined, () => model.setScreen("teams")));
   const settings = SETTINGS_SECTIONS.map((section) => ({
@@ -146,6 +150,36 @@ export function goToTask(model: AppModel): void {
       { title: "Settings", choices: settings },
     ],
   });
+}
+
+// The open team task's commands: one model change per role of its team, as
+// the Team tab's chips, and moving the task to another saved team.
+function teamActions(model: AppModel): Choice[] {
+  const view = model.focused();
+  const crew = view?.store.state.taskCrew;
+  if (!view || !crew || model.isAlone(view.id)) return [];
+  if (model.store.state.crews === null) model.loadCrews();
+  const roles: Choice[] = crew.members.map((role) => ({
+    id: `roleModel ${role.id}`, title: `Change ${role.name}'s model · this task`,
+    leading: <span class="palette-mark"><RoleTile symbol={role.symbol ?? "nodes"} size={12} bare /></span>,
+    pick: () => view.openRoleChip(role.id),
+  }));
+  const pickTeam: Choice = {
+    id: "pickTeam", title: "Pick a saved team", leading: <span class="palette-mark"><Glyph kind="people" /></span>,
+    pick: () => {
+      const current = view.store.state.control?.team?.id;
+      openNext({
+        filterPrompt: "Filter teams", emptyMessage: "No saved teams",
+        sections: [{
+          choices: model.savedTeams().map((team) => ({
+            id: `team ${team.reference.id}`, title: team.config.name, selected: team.reference.id === current,
+            pick: () => { if (team.reference.id !== current) view.switchTeam(team.reference); },
+          })),
+        }],
+      });
+    },
+  };
+  return [...roles, pickTeam];
 }
 
 // A group's name: its folder's, or No folder.
