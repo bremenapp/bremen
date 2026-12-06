@@ -490,6 +490,9 @@ fn sequential_turns_share_process_and_persist_owned_files_and_cumulative_usage()
 }
 #[test]
 fn a_first_turn_without_init_ends_as_an_unresponsive_cli() {
+    // The turn never starts, so this test waits the short time.
+    crate::shorten_deadlines();
+    let start_wait = crate::provider_io::deadline(super::claude_attempt::FIRST_TURN_START);
     let mut p = Project::new();
     let mut s = p.connect();
     p.mode("turn-start-stall");
@@ -497,11 +500,11 @@ fn a_first_turn_without_init_ends_as_an_unresponsive_cli() {
     let sent = Instant::now();
     let error = loop {
         match s.next_event(&mut p.store, Duration::from_millis(200)) {
-            Ok(_) => assert!(sent.elapsed() < super::claude_attempt::FIRST_TURN_START * 2),
+            Ok(_) => assert!(sent.elapsed() < start_wait * 2),
             Err(error) => break error,
         }
     };
-    assert!(sent.elapsed() >= super::claude_attempt::FIRST_TURN_START);
+    assert!(sent.elapsed() >= start_wait);
     assert!(crate::LeadStopReason::retryable_error(&error), "{error:#}");
     assert_eq!(
         crate::LeadStopReason::from_error(&error),

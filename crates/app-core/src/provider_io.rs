@@ -12,29 +12,32 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_QUEUED: usize = 1024;
 /// Product decision: the CLI has 20 seconds to answer one request.
 const RPC_WAIT: Duration = Duration::from_secs(20);
-/// What a test of a CLI that never answers waits instead.
 #[cfg(any(test, feature = "short-waits"))]
-const SHORT_RPC_WAIT: Duration = Duration::from_secs(4);
-#[cfg(any(test, feature = "short-waits"))]
-static SHORT_RPC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SHORT_DEADLINES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// How long the CLI has to answer one request. Tests keep the full time, so a
-/// fixture that starts late on a loaded Mac still answers in time; only a test
-/// whose CLI never answers shortens it with `shorten_rpc_wait`.
+/// How long the CLI has to answer one request.
 pub(crate) fn rpc_wait() -> Duration {
-    #[cfg(any(test, feature = "short-waits"))]
-    if SHORT_RPC.load(std::sync::atomic::Ordering::Relaxed) {
-        return SHORT_RPC_WAIT;
-    }
-    RPC_WAIT
+    deadline(RPC_WAIT)
 }
 
-/// For a test whose CLI never answers: every later request in this process
-/// waits 4 seconds. `scripts/run-tests.py` runs each test in its own process;
-/// under plain `cargo test` the binary's other tests wait 4 seconds too.
+/// A deadline a working CLI must beat. Tests keep the full time, so a fixture
+/// that starts late on a loaded Mac still finishes in time; only a test whose
+/// CLI never finishes shortens it with `shorten_deadlines`.
+pub(crate) fn deadline(production: Duration) -> Duration {
+    #[cfg(any(test, feature = "short-waits"))]
+    if SHORT_DEADLINES.load(std::sync::atomic::Ordering::Relaxed) {
+        return production / 5;
+    }
+    production
+}
+
+/// For a test whose CLI never answers, starts its turn or ends it after Stop:
+/// every later deadline in this process is a fifth. `scripts/run-tests.py`
+/// runs each test in its own process; under plain `cargo test` the binary's
+/// other tests get the short deadlines too.
 #[cfg(any(test, feature = "short-waits"))]
-pub fn shorten_rpc_wait() {
-    SHORT_RPC.store(true, std::sync::atomic::Ordering::Relaxed);
+pub fn shorten_deadlines() {
+    SHORT_DEADLINES.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 /// The CLI's latest stderr bytes kept for one diagnostics line when it stops
 /// answering or exits. Nothing else reads them.
@@ -42,9 +45,8 @@ const STDERR_TAIL: usize = 2 * 1024;
 /// The longest stderr excerpt one diagnostics line carries.
 const STDERR_NOTE: usize = 300;
 
-/// Cuts a deadline that tests sit out in full whenever a fixture never
-/// answers. Test builds use a fifth; fixtures that answer do so within
-/// milliseconds, so every deadline keeps its order and its outcome.
+/// Cuts a delay tests sit out, such as a retry backoff. Test builds use a
+/// fifth; a shorter delay changes no outcome. A deadline uses `deadline`.
 pub(crate) const fn test_scaled(wait: Duration) -> Duration {
     if cfg!(any(test, feature = "short-waits")) {
         Duration::from_millis(wait.as_millis() as u64 / 5)

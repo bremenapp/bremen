@@ -235,8 +235,8 @@ fn cancelling_an_unapproved_spawn_does_not_start_a_child() {
 
 #[test]
 fn a_stop_acknowledgment_alone_does_not_release_a_child() {
-    // One request here is never answered, so this test waits the short time.
-    crate::shorten_rpc_wait();
+    // One deadline here is never met, so this test waits the short time.
+    crate::shorten_deadlines();
     let mut p = Project::new();
     p.mode("native-child-stop-ack");
     let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
@@ -577,8 +577,8 @@ fn a_task_under_a_tool_that_is_not_a_delegation_does_not_fail_the_call() {
 
 #[test]
 fn an_unlinked_inventory_task_requires_terminal_evidence() {
-    // One request here is never answered, so this test waits the short time.
-    crate::shorten_rpc_wait();
+    // One deadline here is never met, so this test waits the short time.
+    crate::shorten_deadlines();
     let mut p = Project::new();
     p.mode("native-child-stop-ack");
     let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
@@ -607,8 +607,8 @@ fn an_unlinked_inventory_task_requires_terminal_evidence() {
 
 #[test]
 fn terminal_parent_stops_and_drains_its_background_child() {
-    // One request here is never answered, so this test waits the short time.
-    crate::shorten_rpc_wait();
+    // One deadline here is never met, so this test waits the short time.
+    crate::shorten_deadlines();
     for mode in [
         "native-child-background-late",
         "native-child-background-late-ack",

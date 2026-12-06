@@ -26,6 +26,8 @@ use anyhow::{ensure, Context, Result};
 pub(crate) use auto_team::{is_approval_receipt, Propose, MOST_PROPOSED_ROLES};
 pub use auto_team::{ApprovedRole, AutoTeam, ProposedRole, TeamApproval, TeamProposal};
 pub use direct::{direct_exchanges, DirectExchange};
+#[cfg(any(test, feature = "short-waits"))]
+pub use pool::lengthen_parked_sleep;
 pub use pool::QueuedCall;
 use serde_json::json;
 use std::time::Duration;

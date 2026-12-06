@@ -2103,6 +2103,8 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
 /// ignores the interrupt, the run's stop deadline stops the process group.
 #[test]
 fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> Result<()> {
+    // One deadline here is never met, so this test waits the short time.
+    app_core::shorten_deadlines();
     use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
     use std::time::{Duration, Instant};
     let cases = [
@@ -2213,6 +2215,9 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
 /// rather than when the sleep ends a second later.
 #[test]
 fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
+    // The quiet worker sleeps 4 seconds here, so a change that reaches it
+    // within 2.5 woke it, even on a loaded machine.
+    app_core::orchestration::lengthen_parked_sleep();
     use std::time::{Duration, Instant};
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
@@ -2272,10 +2277,9 @@ fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
         let (read, stopped) = user.join().unwrap()?;
         status?;
         eprintln!("{which:?}: message read in {read:?}, role stopped in {stopped:?}");
-        // The worker sleeps a second at most; a change ends that sleep.
-        assert!(read < Duration::from_millis(300), "{which:?}: {read:?}");
+        assert!(read < Duration::from_millis(2500), "{which:?}: {read:?}");
         assert!(
-            stopped < Duration::from_millis(600),
+            stopped < Duration::from_millis(2500),
             "{which:?}: {stopped:?}"
         );
     }
@@ -2288,6 +2292,9 @@ fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
 /// while two are, and the last role's output alone.
 #[test]
 fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()> {
+    // The quiet worker sleeps 4 seconds here, so a change that reaches it
+    // within 2.5 woke it, even on a loaded machine.
+    app_core::orchestration::lengthen_parked_sleep();
     use std::time::{Duration, Instant};
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
@@ -2363,9 +2370,8 @@ fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()
             until("The Lead did not end its turn", &mut || {
                 lead_waits(&mut store, 2)
             })?;
-            // Each later change lands early in a full second's sleep, after
-            // the timeline flush that ends the sleep before it, so a sleep the
-            // change does not end shows.
+            // Each later change lands after the timeline flush that ends the
+            // sleep before it, so a sleep the change does not end shows.
             let mut timed =
                 |what: &str, id: i64, act: &mut dyn FnMut(&mut app_core::Store) -> Result<()>| {
                     std::thread::sleep(Duration::from_millis(300));
@@ -2396,11 +2402,11 @@ fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()
             "{which:?}: message read in {read:?}, first output in {first:?}, \
              role stopped in {stopped:?}, last output in {last:?}"
         );
-        // The worker sleeps a second at most; a change or any output ends it.
-        assert!(read < Duration::from_millis(300), "{which:?}: {read:?}");
+        // The worker sleeps 4 seconds here; a change or any output ends it.
+        assert!(read < Duration::from_millis(2500), "{which:?}: {read:?}");
         for latency in [first, stopped, last] {
             assert!(
-                latency < Duration::from_millis(400),
+                latency < Duration::from_millis(2500),
                 "{which:?}: {latency:?}"
             );
         }

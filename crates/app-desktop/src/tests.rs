@@ -791,6 +791,8 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
 
 #[test]
 fn shutdown_ends_a_turn_the_provider_never_stops() -> Result<()> {
+    // One deadline here is never met, so this test waits the short time.
+    app_core::shorten_deadlines();
     let (p, mut host) = fixture()?;
     response(&p, &host, flow::Action::Complete)?;
     let plan = p.root.path().join("codex/workflow.json");
@@ -4402,6 +4404,8 @@ fn existing_accounts_get_email_from_their_existing_usage_read() -> Result<()> {
 
 #[test]
 fn claude_email_survives_usage_failure_and_timeout_without_delaying_shutdown() -> Result<()> {
+    // One deadline here is never met, so this test waits the short time.
+    app_core::shorten_deadlines();
     for timeout in [false, true] {
         let (p, mut host) = fixture()?;
         let fixture = p.fixture(FixtureProvider::Claude)?;
