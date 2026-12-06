@@ -101,9 +101,9 @@ const PR_PATHS: Record<"open" | "merged" | "closed", string> = {
 };
 // Three rings: a merge's third sits beside the line, the others' at its foot.
 const prRings = (merged: boolean): [number, number][] => [[2.8, 2.3], [2.8, 8.7], [8.2, merged ? 6.2 : 8.7]];
-export function PullRequestGlyph({ state, size = 11, quietMerged = false }: { state: TaskPullRequest["state"]; size?: number; quietMerged?: boolean }) {
+export function PullRequestGlyph({ state, size = 11 }: { state: TaskPullRequest["state"]; size?: number }) {
   const kind = state ?? "open";
-  const tone = state === "merged" ? (quietMerged ? "var(--fog)" : "var(--merged)") : state === "closed" ? "var(--red)" : "var(--ink)";
+  const tone = state === "merged" ? "var(--merged)" : state === "closed" ? "var(--red)" : "var(--ink)";
   return (
     <svg width={size} height={size} viewBox="0 0 11 11" aria-hidden="true" fill="none" stroke={tone}
       stroke-width={lineWidth(size, 11)} stroke-linecap="round" stroke-linejoin="round">

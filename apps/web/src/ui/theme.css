@@ -45,9 +45,9 @@
   /* A text field's edge, darker than the rule so the field reads as a field. */
   --field-edge: color-mix(in srgb, var(--ink) 30%, transparent);
   /* Keyboard focus: a 2pt ring 2pt outside the control, so the ground shows
-     between them. Product decision: the ink at 38% in light (E82) and 50% in
-     dark (E83), about 2.5 and 3.4 to 1 on the sheet, as the boards draw it. */
-  --focus-ring: color-mix(in srgb, var(--ink) 38%, transparent);
+     between them. Product decision: the ink at 55% in light (E82) and 50% in
+     dark (E83), at least 3 to 1 on the sheet in both appearances. */
+  --focus-ring: color-mix(in srgb, var(--ink) 55%, transparent);
   /* Raised: a soft ring and a 1pt shadow. Only what holds something takes it:
      the result card, the message box, settings groups, menus and the chosen
      task in the sidebar. Inputs, chips and buttons keep a 1pt border. */
@@ -189,7 +189,7 @@
     --rule: #2D2C29;
     --hair: #252422;
     --soft: #272623;
-    --group: #1F1E1C;
+    --group: #1E1D1B;
     --bubble: #272623;
     --lift: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.45);
     --hover: rgba(255, 255, 255, 0.07);
