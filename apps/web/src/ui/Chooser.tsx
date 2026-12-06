@@ -9,7 +9,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "pr
 import { modelTitle, sameModel } from "../app/format";
 import { providers } from "../app/model";
 import { Store, useStore } from "../app/store";
-import type { ModelCapability } from "../native/types";
+import type { ModelCapability, ModelIdentity } from "../native/types";
 import { Button, Icon, ProviderMark, type Tactile } from "./common";
 import { composingKey } from "./sendsOnReturn";
 
@@ -28,6 +28,9 @@ export interface Choice {
   readonly recommended?: boolean;
   // A row shown but not pickable; the detail says why.
   readonly enabled?: boolean;
+  // Greyed like a row that can't be picked, yet picking it still runs `pick`:
+  // a model waiting for a newer CLI, whose pick asks for the update.
+  readonly dimmed?: boolean;
   // A mark before the title: a role tile or the team glyph.
   readonly leading?: ComponentChildren;
   // Quiet text right after the title, cut off with an ellipsis when long.
@@ -153,17 +156,28 @@ export function folderChoice(path: string, title: string, missing: boolean, pick
   return { id: path, title, ...(missing ? { detail: "Locate…", pick: locate } : { pick }) };
 }
 
+// A model only a newer CLI copy offers (E61): listed greyed with why, and
+// `update` when picking it should ask Bremen to install that copy now.
+export interface WaitingModel {
+  readonly model: ModelIdentity;
+  readonly reason: string;
+  readonly update?: () => void;
+}
+
 // Models grouped by provider and account, in the order every model list uses.
 // `problem` names what keeps an account from running, as "Signed out"; its
 // models stay listed but greyed, with that name at the end of each row.
+// `waiting` models follow their account's models, greyed, with their reason
+// under the title.
 export function modelSections(
   capabilities: readonly ModelCapability[], checked: ModelCapability["model"] | null | undefined,
   choose: (capability: ModelCapability) => void,
   problem: (provider: string, account: string) => string | null = () => null,
+  waiting: readonly WaitingModel[] = [],
 ): ChoiceSection[] {
   const keys: [string, string][] = [];
-  for (const c of capabilities) {
-    if (!keys.some(([p, a]) => p === c.model.provider && a === c.model.account)) keys.push([c.model.provider, c.model.account]);
+  for (const m of [...capabilities.map((c) => c.model), ...waiting.map((w) => w.model)]) {
+    if (!keys.some(([p, a]) => p === m.provider && a === m.account)) keys.push([m.provider, m.account]);
   }
   keys.sort((x, y) => providers.order(x[0]) - providers.order(y[0]) || x[1].localeCompare(y[1]));
   return keys.map(([provider, account]) => {
@@ -173,14 +187,23 @@ export function modelSections(
     const broken = problem(provider, account);
     return {
       title: several ? `${name} · ${items[0]?.account_label ?? "Default"}` : name,
-      choices: items.map((capability) => ({
+      choices: items.map((capability): Choice => ({
         id: `${provider}/${account}/${capability.model.model}`,
         title: modelTitle(capability.model.model),
         provider,
         selected: sameModel(checked, capability.model),
         ...(broken ? { enabled: false, detail: broken } : {}),
         pick: () => choose(capability),
-      })),
+      })).concat(waiting
+        .filter((w) => w.model.provider === provider && w.model.account === account
+          && !items.some((c) => c.model.model === w.model.model))
+        .map((w): Choice => ({
+          id: `${provider}/${account}/${w.model.model}/waiting`,
+          title: modelTitle(w.model.model),
+          provider,
+          description: w.reason,
+          ...(w.update ? { dimmed: true, trailing: <span class="chooser-update">Update</span>, pick: w.update } : { enabled: false, pick: () => {} }),
+        }))),
     };
   });
 }
@@ -303,7 +326,7 @@ function ChoiceList({ open }: { open: Open }) {
           <div key={section.title ?? index}>
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
             {section.choices.map((choice) => {
-              const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}${choice.description ? " described" : ""}`;
+              const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}${choice.description ? " described" : ""}${choice.dimmed ? " dimmed" : ""}`;
               const check = <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} /></span>;
               const body = choice.plate ? (
                 <>

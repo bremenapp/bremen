@@ -65,14 +65,6 @@ impl Provider {
         )
     }
 
-    /// What the user runs in a terminal to update the CLI to its latest release.
-    pub(crate) fn update_command(self) -> &'static str {
-        match self {
-            Self::Codex => "codex update",
-            Self::Claude => "claude update",
-        }
-    }
-
     /// The subscription Bremen runs this CLI with.
     pub(crate) fn subscription_name(self) -> &'static str {
         match self {

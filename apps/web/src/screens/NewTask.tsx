@@ -357,7 +357,7 @@ function ConnectLines({ model }: { model: AppModel }) {
               <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={connect}
                 signIn={() => model.signIn(info.provider, client?.account ?? undefined)} disabled={s.busy} />
             ) : (
-              <Button tactile="ghost" class="settings-action" disabled={s.busy} onClick={connect}>Connect</Button>
+              <Button tactile="ghost" class="settings-action" disabled={s.busy || !info.cli?.version} onClick={connect}>{info.cli?.version ? "Connect" : "Installing…"}</Button>
             )}
           </div>
         );

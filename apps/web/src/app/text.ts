@@ -1,5 +1,5 @@
-import { day } from "./format";
-import type { CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
+import { capitalized, day } from "./format";
+import type { CliCopy, CliLogin, CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -145,6 +145,59 @@ export function statusLabel(status: TaskStatus | null): string {
     case "done": return status.reason === "pull_request_open" ? "Done, PR open" : "Done";
     default: return "Unknown status";
   }
+}
+
+// "15:00": a time later today, in local time.
+function hourMinute(ms: number): string {
+  const at = new Date(ms);
+  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+}
+
+// The line under a CLI's name in Subscriptions: the copy tasks run and what
+// happens to it next. Empty before the first download starts.
+export function cliCopyLine(copy: CliCopy | null | undefined, cli: string, automatic: boolean): string {
+  if (!copy) return "";
+  const megabytes = (bytes: number) => String(Math.round(bytes / 1_000_000));
+  if (copy.installing) {
+    const { version, received, total } = copy.installing;
+    return total ? `Installing ${version} · ${megabytes(received)} of ${megabytes(total)} MB` : `Installing ${version}`;
+  }
+  const parts = copy.version ? [copy.version] : [];
+  if (copy.failure) {
+    const { version, retry_at_ms } = copy.failure;
+    parts.push(retry_at_ms == null ? "Download cancelled"
+      : `Couldn't download${version ? ` ${version}` : ""} · tries again at ${hourMinute(retry_at_ms)}`);
+  } else if (copy.ready) {
+    parts.push(automatic || copy.requested ? `${copy.ready} is ready · installs when no ${cli} role is working` : `${copy.ready} is ready`);
+  } else if (copy.unverified) {
+    parts.push(`Bremen hasn't verified ${cli} ${copy.unverified} yet`);
+  } else if (copy.version && automatic) {
+    parts.push("updates itself");
+  } else if (!copy.version) {
+    // Bremen downloads one CLI at a time; the other waits its turn.
+    parts.push("Waiting to install");
+  }
+  return parts.join(" · ");
+}
+
+// The copy is installed and nothing is downloading, failing or waiting for it.
+export function cliCopySettled(copy: CliCopy | null | undefined): boolean {
+  return Boolean(copy?.version && !copy.installing && !copy.failure);
+}
+
+// E84: whether the copy finds a sign-in on this Mac, from the CLI's own status
+// command. Codex's names no account or plan, so its line has neither.
+export function cliLoginLine(login: CliLogin): string {
+  if (!login.signed_in) return "Not signed in · you sign in once in your browser";
+  return ["Signed in on this Mac", login.account, login.plan ? capitalized(login.plan) : null]
+    .filter((part) => part).join(" · ");
+}
+
+// Why a model only a newer CLI copy offers is not selectable yet.
+export function newerCliReason(copy: CliCopy, cli: string, automatic: boolean): string {
+  if (!copy.ready && copy.unverified) return `Bremen hasn't verified ${cli} ${copy.unverified} yet`;
+  const waiting = automatic || copy.requested;
+  return `Needs ${cli} ${copy.ready ?? ""} · ${waiting ? `installs when no ${cli} role is working` : "automatic updates are off"}`;
 }
 
 // A finished task's result as its records say it, for Since you left and its

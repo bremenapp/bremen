@@ -406,13 +406,21 @@
 - 사이드바 접기·지원 범위 안내(연결 확인 실패 문구가 테스트한 버전과 할 일을 알리는 것은 제외)·Files 탭·작업별 사용량 카드·Trust·행동마다 승인 설정·복사 파일 설정·dirty 변경 가져오기·플랜 밖 크레딧 사용은 0.1 범위에 넣지 않는다. 프로젝트 이름 변경·숨기기·워크트리 생략·추천 역할 추가도 제공하지 않는다.
 - Bremen은 GitHub 릴리스로 배포하고, 릴리스 빌드는 바뀌지 않는 자체 서명 인증서로 서명해 업데이트 뒤에도 폴더 접근 허용을 유지한다.
 - 릴리스 빌드는 실행 중 GitHub 릴리스를 확인해 스스로 업데이트하고 앱 메뉴의 Restart to Update로 새 버전을 연다. 소스에서 빌드한 앱은 업데이트하지 않는다.
-- 연결한 CLI의 설치·로그인·업데이트도 앱 안에서 하며, CLI 업데이트는 그 CLI를 쓰는 작업이 돌지 않는 사이에 한다.
-- 저장된 계정 없이 열면 첫 실행으로 Settings의 Subscriptions를 연다. 머리글 Connect one to start 아래 연결하지 않은 CLI마다 상자 하나에 Connect를 두며, 계정 하나가 동작하기 전까지 사이드바의 New task는 흐리다.
+- Bremen은 Claude Code·Codex를 앱 데이터에 사본으로 설치해 그 사본으로만 실행하고, 사용자가 설치한 `claude`·`codex`는 실행하지도 바꾸지도 않는다. 연결과 로그인은 첫 사본이 설치된 뒤에 할 수 있다.
+- 첫 사본은 Bremen이 테스트한 버전이고, 내려받은 파일은 제공사가 공개한 SHA-256과 맞춰 본다.
+- 새 버전은 Bremen이 내려받아 모델 호출 없이 기능을 검사한다. 검사를 통과하면 그 CLI를 쓰는 역할이 일하지 않는 사이에 사본을 바꾸고, 보관하거나 휴지통에 넣지 않은 작업 중 그 CLI로 이미 호출한 작업의 타임라인에 바뀐 버전을 한 줄로 남긴다.
+- 새 버전을 내려받지 못하면 지금 사본을 그대로 쓰고 점점 길게 기다리며 다시 시도한다. 로그인도 앱 안에서 사본으로 한다.
+- 저장된 계정 없이 열면 첫 실행으로 Settings의 Subscriptions를 연다. 머리글 Connect one to start와 Bremen이 각 CLI의 사본을 쓰고 사용자가 설치한 것은 그대로 둔다는 문장 아래 연결하지 않은 CLI마다 상자 하나에 Connect를 두며, 계정 하나가 동작하기 전까지 사이드바의 New task는 흐리다.
+- 그 상자의 줄은 사본의 로그인 상태 명령으로 읽은 Signed in on this Mac · 계정 · 플랜이나 Not signed in · you sign in once in your browser이고, 모델은 호출하지 않는다. 로그인한 CLI의 Connect는 채워 그린다.
 - 이 Mac에서 이미 로그인한 CLI는 Connect 한 번으로 붙고, 로그아웃된 CLI는 Connect가 브라우저 로그인을 시작한다.
 - 계정 하나가 동작하면 Subscriptions 아래에 그 CLI가 준비됐다는 상자와 Choose a folder(⏎)를 두고, 연결하지 않은 CLI는 언제든 여기서 더한다고 알린다.
 - Choose a folder는 Bremen이 아는 폴더와 Open another folder…(⌘O)를 보이고, Use this folder(⏎)는 그 폴더로 New task를 연다. 누가는 Auto라 첫 작업에서 Lead가 팀을 제안하며, 환영이나 첫 팀 만들기 단계는 없다.
 - New task를 열거나 폴더 단계에서 다른 화면으로 가면 첫 실행은 끝난다.
 - Settings는 왼쪽 목록의 General(모양·메뉴 막대·로그인 시 열기), Subscriptions, Notifications, Archive, Advanced(작업 사본 위치·정리, 진단)다. Subscriptions는 연결한 구독마다 상자 하나에 계정·플랜과 가장 짧은 창의 사용량을 보이고, 계정의 ⋯ 메뉴로 다시 확인하거나 연결을 끊으며, 연결하지 않은 구독은 Add a subscription 아래 한 줄의 Connect로 더한다.
+- Subscriptions의 제공사 상자는 계정 위에 CLI 사본의 버전과 상태를 한 줄로 보인다. 설치 중에는 받은 크기와 진행 막대, 내려받기를 멈추고 받던 파일을 지우는 Cancel을 두고, 내려받지 못하면 다시 시도할 시각과 Try again을 둔다.
+- 새 버전이 준비되면 그 상자는 그 CLI 역할이 일하지 않을 때 설치한다고 알리고, 자동 업데이트가 꺼져 있으면 Update를 둔다.
+- 제공사 상자 아래 Update automatically 스위치 하나가 검사를 통과한 새 버전으로 바꿀지 정하며, 기본은 켬이다. 첫 실행 중에는 두지 않는다.
+- 새 버전에만 있는 모델은 모델 메뉴에 흐리게 남기고 이유 한 줄을 단다. 자동 업데이트가 꺼져 있으면 그 줄을 고르는 것이 Update이고, Bremen의 검사를 통과하지 못한 버전의 모델에는 Update가 없다.
 - Notifications는 macOS가 Bremen의 알림을 허용했는지 한 줄로 보이고, 꺼져 있으면 System Settings의 Bremen 알림을 여는 버튼을, 아직 묻지 않았으면 지금 묻는 버튼을 둔다. Advanced는 작업 사본 폴더와 진단 로그를 Finder에서 연다.
 - Notifications의 Notify me when은 내 차례, 작업 완료, 실패 알림을 종류마다 끄고 켠다. 다시 켜면 그 종류의 기본 전달로 돌아간다.
 - Settings의 Archive는 Archived와 Trash를 세그먼트로 나누고 제목으로 거른다. 보관한 작업은 최근에 보관한 것부터 두고, 행에는 폴더, 상태(마지막 PR이 병합됐으면 Merged), 보관한 날(보관한 날을 기록하기 전에 보관한 작업은 마지막 활동 날짜)과 복원·휴지통 기호를, Trash 행에는 폴더·옮긴 날·지워질 날, 복원, Delete…를 두고, Trash 머리에 Empty Trash…를 둔다.
@@ -422,9 +430,9 @@
 **한계**
 
 - 손상된 작업 데이터베이스는 복구하지 않고 열기를 멈춘다. 빈 목록으로 시작하면 데이터베이스와 작업이 쓰던 첨부·Git hook·Antigravity 대화 폴더를 지우지 않고 옆의 새 폴더로 옮기며, 옮긴 작업의 워크트리와 브랜치는 기록 없이 남는다.
-- Subscriptions는 CLI 버전과 기본 계정을 보이지 않고, 두 번째 계정을 더하는 길이 없다.
+- Subscriptions는 기본 계정을 보이지 않고, 두 번째 계정을 더하는 길이 없다.
 - Advanced는 작업 사본 크기, 쓰지 않는 사본 정리, 진단 복사를 아직 두지 않는다.
-- 앱은 CLI를 설치·업데이트하지 않는다. 오래된 CLI는 연결을 거절하고 터미널의 `claude update`를 안내한다.
 - 브라우저 창을 닫아도 CLI가 알리지 않아, 로그인 줄은 Cancel을 누르거나 10분이 지날 때까지 기다리고 실패 이유를 말하지 못한다.
+- Codex의 로그인 상태 명령은 계정과 플랜을 알리지 않아, 첫 실행의 Codex 줄은 Signed in on this Mac만 보인다.
 - Apple 공증을 받지 않아, 브라우저로 내려받은 DMG는 첫 실행에 System Settings의 Open Anyway가 필요하다. 릴리스는 Apple silicon용만 있다.
 - 원본 저장소를 옮기거나 지운 뒤 영구 삭제하면 기록만 지운다. 옮긴 저장소에는 그 작업의 `refs/bremen/` 스냅숏 ref와 잠긴 워크트리 등록이 남고, 앱 데이터에는 확인할 수 없는 워크트리 폴더가 남는다.

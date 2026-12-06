@@ -18,8 +18,19 @@ fn request(body: Value) -> Value {
 
 #[test]
 fn failed_requests_and_connection_checks_are_recorded_without_their_payloads() {
+    // SAFETY: this binary runs one test, before any other thread starts.
+    unsafe { std::env::set_var("DESKTOP_CLI_DOWNLOADS", "off") };
     let root = tempfile::tempdir().unwrap();
-    let missing = root.path().join("missing-codex");
+    // A Codex copy that does not run, so its connection check fails.
+    let copy = root.path().join("clis/codex/0.173.0/bin/codex");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&copy, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(
+        root.path().join("clis/state.json"),
+        json!({"current": {"codex": "0.173.0"}}).to_string(),
+    )
+    .unwrap();
     assert_eq!(
         request(json!({"op": "open", "directory": root.path()}))["ok"],
         true
@@ -27,7 +38,7 @@ fn failed_requests_and_connection_checks_are_recorded_without_their_payloads() {
     assert_eq!(
         request(
             json!({"op": "begin_connection", "provider": "codex", "account": null,
-            "executable": missing, "workspace": null, "max_percent": 90.0})
+            "executable": null, "workspace": null, "max_percent": 90.0})
         )["ok"],
         true
     );
@@ -48,7 +59,7 @@ fn failed_requests_and_connection_checks_are_recorded_without_their_payloads() {
     let text = fs::read_to_string(root.path().join("diagnostics.log")).unwrap();
     for expected in [
         " host opened\n",
-        " connection Codex check failed at FindingExecutable: ",
+        " connection Codex check failed at ",
         " host request project_info failed: ",
         " host closed\n",
     ] {

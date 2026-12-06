@@ -3541,6 +3541,43 @@ fn sign_in_runs_the_clis_own_login_then_checks_the_account_again() -> Result<()>
 }
 
 #[test]
+fn a_cli_with_no_saved_account_signs_in_through_bremens_copy() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (_p, mut host) = fixture()?;
+    host.settings.runtime.clients.clear();
+    let sign_in = |host: &mut AppHost| {
+        host.dispatch(Request::SignIn {
+            provider: Provider::Codex,
+            account: None,
+        })
+    };
+    let error = sign_in(&mut host).expect_err("no copy yet").to_string();
+    assert!(error.contains("still installing Codex"), "{error}");
+
+    let copies = host.directory.join("clis");
+    let copy = copies.join("codex/0.173.0/bin/codex");
+    let ran = host.directory.join("copy-signed-in");
+    fs::create_dir_all(copy.parent().unwrap())?;
+    fs::write(
+        &copy,
+        format!("#!/bin/sh\n[ \"$1\" = login ] && : > '{}'\n", ran.display()),
+    )?;
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o755))?;
+    fs::write(
+        copies.join("state.json"),
+        r#"{"current":{"codex":"0.173.0"}}"#,
+    )?;
+    host.cli_copies = crate::cli_copies::CliCopies::open(
+        &host.directory,
+        crate::cli_release::Sources::official(),
+    );
+    sign_in(&mut host)?;
+    until(&mut host, |_, home| home["sign_in"]["running"] != true)?;
+    assert!(ran.exists(), "the sign-in ran Bremen's copy");
+    Ok(())
+}
+
+#[test]
 fn a_failed_connection_names_its_kind_and_the_command_that_fixes_it() -> Result<()> {
     let (_p, mut host) = fixture()?;
     let client = host.settings.runtime.clients[0].clone();

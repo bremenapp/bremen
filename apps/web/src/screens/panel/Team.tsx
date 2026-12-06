@@ -118,7 +118,7 @@ function ModelChip({ view, role }: { view: TaskView; role: TeamRole }) {
       width: 260, filterPrompt: "Search models",
       sections: modelSections(view.app.modelChoices(), role.model,
         (chosen) => view.setRoleModel(role.id, chosen.model, effortForModel(chosen, role.effort) ?? undefined),
-        view.app.accountProblemTitle),
+        view.app.accountProblemTitle, view.app.waitingModels()),
       footer: <ChipEffort view={view} role={role.id} />,
     });
   };

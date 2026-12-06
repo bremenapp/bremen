@@ -26,6 +26,8 @@ pub enum TimelinePayload {
     TaskModelChanged,
     /// The task moved to a saved team; the entry's text names it.
     TeamSwitched,
+    /// Bremen replaced a CLI copy between this task's calls; the text says which.
+    CliUpdated,
     Assignment {
         instructions: Option<String>,
     },

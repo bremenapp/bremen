@@ -3,6 +3,10 @@ import json,sys,time,sqlite3,hashlib,os
 from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
+# Bremen runs its copy from the user's real HOME, where Claude Code's updater
+# would replace the user's own install. Every spawn must turn it off.
+if os.environ.get('DISABLE_AUTOUPDATER') != '1':
+ sys.stderr.write('DISABLE_AUTOUPDATER is not set for this Claude Code run\n');sys.exit(97)
 if os.environ.get('BREMEN_PORT'):
  with (root/'ports').open('a') as log: log.write(os.environ['BREMEN_PORT']+'\n')
 if (root/"trace-metadata").exists():

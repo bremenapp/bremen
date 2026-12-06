@@ -4,7 +4,7 @@ import { useState } from "preact/hooks";
 import { effortForModel, effortLevel, effortLevels, level } from "../app/effort";
 import { effortTitle, modelTitle, sameModel } from "../app/format";
 import type { Effort, ModelCapability, ModelIdentity } from "../native/types";
-import { modelSections, openUnder } from "./Chooser";
+import { modelSections, openUnder, type WaitingModel } from "./Chooser";
 import { Button, Icon, ProviderMark } from "./common";
 
 // `plain` drops the platform mark where no list of platforms is shown, as a
@@ -41,15 +41,16 @@ export function ModelEffort({ model, effort }: { model: string | null | undefine
 // offers, and picking one keeps the list open. A picked model brings its
 // default effort, or keeps the current one when it fits. `note` is one quiet
 // line under the Effort row, such as when a change applies.
-export function ModelEffortChip({ capabilities, model, effort, label, choose, problem, note, disabled, why }: {
+export function ModelEffortChip({ capabilities, model, effort, label, choose, problem, waiting, note, disabled, why }: {
   capabilities: readonly ModelCapability[]; model: ModelIdentity | null; effort: Effort | null | undefined;
   label: string; choose: (model: ModelIdentity, effort: Effort | null) => void;
-  problem?: (provider: string, account: string) => string | null; note?: string; disabled?: boolean; why?: string;
+  problem?: (provider: string, account: string) => string | null; waiting?: readonly WaitingModel[];
+  note?: string; disabled?: boolean; why?: string;
 }) {
   const value = effortLevel(effort);
   const open = (button: HTMLElement) => openUnder(button, {
     width: 300, filterPrompt: "Search models",
-    sections: modelSections(capabilities, model, (chosen) => choose(chosen.model, effortForModel(chosen, effort)), problem),
+    sections: modelSections(capabilities, model, (chosen) => choose(chosen.model, effortForModel(chosen, effort)), problem, waiting),
     footer: <EffortRow levels={effortLevelsFor(capabilities, model)} value={value} note={note}
       choose={model ? (picked) => choose(model, level(picked)) : undefined} />,
   });

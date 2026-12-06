@@ -20,7 +20,8 @@ import type {
 import { menuBarTasks, TaskAlerts, type Alert } from "./alerts";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { basename, observedAt, usageFresh, usageOver } from "./format";
-import { connectionProblemTitle, creationNews, rowTitle } from "./text";
+import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
+import type { WaitingModel } from "../ui/Chooser";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
@@ -570,6 +571,20 @@ export class AppModel {
     const cli = providers.info(client.provider)?.cli_name ?? providers.name(usageProvider);
     return { client, problem, title: connectionProblemTitle(problem.failure, cli) };
   }
+  // Models a newer CLI copy adds, for the model choosers (E61). Picking one
+  // asks for the update while automatic updates are off; otherwise it waits
+  // for no role of that CLI to be working. A release that failed Bremen's
+  // check offers no Update.
+  waitingModels(state = this.s): WaitingModel[] {
+    const automatic = state.home?.cli_auto_update ?? true;
+    return providers.connections.flatMap((info) => {
+      const copy = info.cli;
+      if (!copy || (!copy.ready && !copy.unverified)) return [];
+      const reason = newerCliReason(copy, info.cli_name, automatic);
+      const update = !copy.ready || automatic || copy.requested ? undefined : () => this.updateCli(info.provider);
+      return copy.new_models.map(({ model }) => ({ model, reason, ...(update ? { update } : {}) }));
+    });
+  }
   // That short name alone, for a model chooser's greyed rows.
   readonly accountProblemTitle = (usageProvider: string, account: string): string | null =>
     this.accountProblem(usageProvider, account)?.title ?? null;
@@ -667,14 +682,17 @@ export class AppModel {
   }
   // Tasks null: every pane reads its task again.
   private requestRefresh(scopes: number, tasks: readonly number[] | null = null): void {
-    if (!this.s.opened || this.s.closing) return;
+    if (this.s.closing) return;
+    // A hint that arrives while Open is answering may postdate its reply, so
+    // it is kept and read once the app opens.
+    if (scopes & Scope.home) this.homeRefresh.needed = true;
+    if (scopes & Scope.storage) this.storageRefresh.needed = true;
+    if (!this.s.opened) return;
     if (scopes & Scope.task) {
       // A task being created has no pane yet.
       this.pollCreation();
       for (const pane of this.s.panes) if (tasks === null || tasks.includes(pane.id)) pane.requestRefresh();
     }
-    if (scopes & Scope.home) this.homeRefresh.needed = true;
-    if (scopes & Scope.storage) this.storageRefresh.needed = true;
     this.scheduleRefresh();
   }
   private scheduleRefresh(): void {
@@ -1161,6 +1179,18 @@ export class AppModel {
   }
   setNotifications(notifications: NotificationPreferences): void {
     this.submit(requests.setNotifications(notifications), {}, (home) => this.updateHome(home));
+  }
+  setCliAutoUpdate(enabled: boolean): void {
+    this.submit(requests.setCliAutoUpdate(enabled), {}, (home) => this.updateHome(home));
+  }
+  cancelCliDownload(provider: string): void {
+    this.submit(requests.cancelCliDownload(provider), {}, (home) => this.updateHome(home));
+  }
+  retryCliDownload(provider: string): void {
+    this.submit(requests.retryCliDownload(provider), {}, (home) => this.updateHome(home));
+  }
+  updateCli(provider: string): void {
+    this.submit(requests.updateCli(provider), {}, (home) => this.updateHome(home));
   }
   setTaskExtensions(enabled: boolean): void {
     this.submit(requests.setTaskExtensions(enabled), {}, (home) => this.updateHome(home));

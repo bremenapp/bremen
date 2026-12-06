@@ -644,6 +644,7 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
             <span class="proposal-side">
               <ModelEffortChip capabilities={capabilities} model={row.model} effort={row.effort}
                 label={`Model and effort for ${row.name}`} problem={model.accountProblemTitle}
+                waiting={model.waitingModels()}
                 choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })} />
             </span>
           </div>
