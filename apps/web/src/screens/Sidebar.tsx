@@ -469,8 +469,8 @@ function urgent(members: readonly TaskRow[]): TaskStatus | null {
 // No folder a folder glyph; the fold chevron shows only while the header is
 // hovered or focused. A folder that is gone says "missing" in place of the add
 // button, since no task can start there, and its folded mark stays beside it.
-// That word and a right-click on the header open Locate Folder… and, while New
-// task lists the folder, Remove from Folder List. Its tasks stay under it.
+// That word and a right-click on the header open Locate folder… and, while New
+// task lists the folder, Remove from folder list. Its tasks stay under it.
 function GroupHeader({ name, tile, folded, mark, newLabel, add, fold, missing }: {
   name: string; tile: string | null; folded: boolean; mark: TaskStatus | null; newLabel: string; add: () => void; fold: () => void;
   missing: { locate: () => void; remove: (() => void) | null } | null;
@@ -478,8 +478,8 @@ function GroupHeader({ name, tile, folded, mark, newLabel, add, fold, missing }:
   const menu = missing ? (event: MouseEvent) => {
     event.stopPropagation();
     showMenu(event, [
-      { title: "Locate Folder…", run: missing.locate },
-      ...(missing.remove ? [{ title: "Remove from Folder List", run: missing.remove }] : []),
+      { title: "Locate folder…", run: missing.locate },
+      ...(missing.remove ? [{ title: "Remove from folder list", run: missing.remove }] : []),
     ]);
   } : undefined;
   return (

@@ -203,7 +203,7 @@ function TeamDetail({ model, team, remove, sheet, setSheet, newRole }: {
           <Icon name="copy" size={13} />
         </Button>
         <Button tactile="ghost" class="page-head-icon" aria-label="More" {...tipped("More")}
-          onClick={(event: MouseEvent) => showMenu(event, [{ title: "Delete Team…", run: () => remove(team) }])}>
+          onClick={(event: MouseEvent) => showMenu(event, [{ title: "Delete team…", run: () => remove(team) }])}>
           <Icon name="ellipsis" size={13} />
         </Button>
       </div>
@@ -496,7 +496,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
         {!lead ? (
           <Button tactile="ghost" class="page-head-icon" aria-label="More" {...tipped("More")}
             onClick={(event: MouseEvent) => showMenu(event, [{
-              title: "Delete Role…",
+              title: "Delete role…",
               run: () => confirm(`Delete ${role.definition.name}?`, "Tasks that used it keep their settings.", "Delete", () => {
                 model.deleteRole(role);
                 open({ kind: "auto" });

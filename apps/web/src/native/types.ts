@@ -145,6 +145,9 @@ export const ExecutionSnapshot = obj({
   // A task snapshot only: the saved team this task's team was saved as, while
   // the task's team has not changed since.
   saved_as: optional(nullable(obj({ team_id: int, name: str }))),
+  // When the saved team was first saved, with any of its revisions. Absent for
+  // a task's private team and for teams saved before Bremen recorded it.
+  saved_ms: optional(int),
   // A task snapshot only, by role id: where the role's model comes from.
   // task: changed in this task or given when its team was approved; team:
   // the saved team's own; role: the role's own.

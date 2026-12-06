@@ -62,7 +62,7 @@ test("a task without a remote asks to merge into main instead of the message box
   await update(() => pane(model).poll());
   await waitFor(() => /merged into main/.test(text(card.querySelector(".result-branch"))), "merged head");
   assert.match(text(card.querySelector(".result-rebased")), /Rebased onto main\s*tests ran before the rebase/);
-  assert.match(text(card.querySelector(".result-foot")), /Merged\s*Archive/);
+  assert.match(text(card.querySelector(".result-foot")), /Merged into main · (just now|\d+[mhd] ago)\s*Archive/);
   assert.equal(card.querySelector(".decision-card"), null);
 });
 

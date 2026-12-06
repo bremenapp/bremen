@@ -34,6 +34,15 @@ export function dayTime(ms: number, now = Date.now()): string {
   return `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
 }
 
+// "just now", "2m ago", "3h ago", "4d ago": how long since something happened.
+export function ago(ms: number, now = Date.now()): string {
+  const minutes = Math.floor((now - ms) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
+}
+
 export function seconds(value: number): string {
   return value < 60 ? `${value}s` : twoUnits(value, 60, "m", "s");
 }

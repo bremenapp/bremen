@@ -7,7 +7,7 @@
 import { callModel } from "../../app/callLinks";
 import { lineCounts } from "../../app/diff";
 import { effortLevel } from "../../app/effort";
-import { counted, effortTitle, modelTitle } from "../../app/format";
+import { ago, counted, effortTitle, modelTitle } from "../../app/format";
 import { restoreAction, restoreFailed, restoreText, type TaskCrew } from "../../app/model";
 import { rowTitle } from "../../app/text";
 import type { TaskView } from "../../app/taskView";
@@ -15,8 +15,8 @@ import { useCanAct } from "../paneHooks";
 import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
-import type { FileChange, PushResult, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
-import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner } from "../../ui/common";
+import type { FileChange, LocalMerge, PushResult, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, useNow } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { MarkLine } from "../../ui/MarkLine";
@@ -90,15 +90,17 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
       <CheckRows task={task} changed={changed.length > 0} />
       {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile}
         checked={checks !== null} /> : null}
-      <ResultFooter task={task} merged={local !== null || prs.some((pr) => pr.state === "merged")} opens={opens} />
+      <ResultFooter task={task} merged={local !== null || prs.some((pr) => pr.state === "merged")} local={local} opens={opens} />
     </div>
   );
 }
 
 // Product decision: the card's last row. "Merged" with the merge glyph once a
-// PR merged; at the right, Save team for an Auto team or for a saved team this
+// PR merged, or "Merged into main · 2m ago" after Merge into, whose time Bremen
+// records (E13; GitHub's merge time is not read); at the right, Save team for an Auto team or for a saved team this
 // task ran on other models, and Archive once merged. Archiving leaves the same Undo line as the sidebar.
-function ResultFooter({ task, merged, opens }: { task: TaskView; merged: boolean; opens: boolean }) {
+function ResultFooter({ task, merged, local, opens }: { task: TaskView; merged: boolean; local: LocalMerge | null; opens: boolean }) {
+  const now = useNow(60_000, local !== null);
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const crew = useStore(task.store, (s) => s.taskCrew);
   const busy = useStore(task.app.store, (s) => s.busy);
@@ -113,7 +115,8 @@ function ResultFooter({ task, merged, opens }: { task: TaskView; merged: boolean
   };
   return (
     <div class="result-foot">
-      {merged ? <span class="result-merged"><PullRequestGlyph state="merged" size={11} />Merged</span> : null}
+      {merged ? <span class="result-merged"><PullRequestGlyph state="merged" size={11} />
+        {local ? `Merged into ${local.base} · ${ago(local.merged_ms, now)}` : "Merged"}</span> : null}
       <span class="spacer" />
       {saving ? <SaveTeam task={task} crew={saving} name={rowTitle(row)} class="result-save" disabled={busy} /> : null}
       {opens ? (
@@ -179,19 +182,22 @@ export function SaveTeam({ task, crew, name, class: className, disabled }: {
 // Product decision: saving a task's team names it after the task and lists the
 // roles with the models and effort the new team keeps, this task's changes
 // included, marked as the Team tab marks them. A saved team the task changed
-// is saved as a new team.
+// is saved as a new team. The first save says where team instructions go (E57).
 export function askSaveTeam(task: TaskView, crew: TaskCrew, name: string): void {
   const body = (
-    <div class="save-team-roles">
-      {crew.members.map((member) => (
-        <div key={member.id} class="save-team-role">
-          <RoleTile symbol={member.symbol} size={12} bare />
-          <span class="save-team-name">{member.name}</span>
-          <span class="save-team-model">{member.model ? modelTitle(member.model.model) : ""}</span>
-          <span class="save-team-effort">{effortTitle(effortLevel(member.effort) ?? "")}</span>
-        </div>
-      ))}
-    </div>
+    <>
+      <div class="save-team-roles">
+        {crew.members.map((member) => (
+          <div key={member.id} class="save-team-role">
+            <RoleTile symbol={member.symbol} size={12} bare />
+            <span class="save-team-name">{member.name}</span>
+            <span class="save-team-model">{member.model ? modelTitle(member.model.model) : ""}</span>
+            <span class="save-team-effort">{effortTitle(effortLevel(member.effort) ?? "")}</span>
+          </div>
+        ))}
+      </div>
+      {task.app.firstTeamSave() ? <p class="save-team-later">Add team instructions later in Teams.</p> : null}
+    </>
   );
   askName("Save this team", "Save", (value) => task.app.saveTaskTeam(task.id, value), { initial: name, body });
 }

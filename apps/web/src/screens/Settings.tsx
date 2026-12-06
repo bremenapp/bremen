@@ -305,7 +305,7 @@ function AccountLine({ model, info, client, many, running }: {
               </span>
             ) : null}
             <Button tactile="ghost" class="icon-action" tip="More" aria-label={`${title} actions`} disabled={s.busy}
-              onClick={(event) => showMenu(event, [{ title: "Check Again", run: check }, "separator", { title: "Disconnect…", run: disconnect }])}>
+              onClick={(event) => showMenu(event, [{ title: "Check again", run: check }, "separator", { title: "Disconnect…", run: disconnect }])}>
               <Icon name="ellipsis" size={12} />
             </Button>
           </>
