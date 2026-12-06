@@ -223,16 +223,16 @@ const SHOWN_FILES = 5;
 // Tests not run. Nothing here comes from a model's words.
 function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   const checks = useStore(task.store, (s) => s.resultChecks);
-  const crew = useStore(task.store, (s) => s.taskCrew);
+  const report = useStore(task.store, (s) => s.report);
   const alone = useStore(task.app.store, (s) => task.app.isAlone(task.id, s));
   if (!checks) return null;
   const open = (attempt: number) => (alone ? null : () => task.openCall(attempt));
-  // The call's own model; the task's team setting for a call the thread has
-  // not loaded.
+  // The model the call ran on, from its thread item or the task's call
+  // records. Never the team setting, which may differ: unknown shows the role alone.
   const signer = (attempt: number, role: RoleIdentity | null): Signer | null => {
     if (!role) return null;
     const model = callModel(task.thread.items, attempt)
-      ?? crew?.members.find((m) => m.id === role.id || m.name === role.name)?.model?.model ?? null;
+      ?? report?.attempts.find((a) => a.attempt.id === attempt)?.attempt.assignment.model.model ?? null;
     return { symbol: role.symbol, name: role.name, model: model ? modelTitle(model) : null };
   };
   const { tests, review } = checks;

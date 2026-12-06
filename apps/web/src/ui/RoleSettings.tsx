@@ -69,17 +69,30 @@ export function EffortRow({ levels, value, choose, note }: {
   levels: readonly string[]; value: string | null; choose?: (value: string) => void; note?: string;
 }) {
   const [chosen, setChosen] = useState(value);
+  const pick = (name: string) => { if (name === chosen || !choose) return; setChosen(name); choose(name); };
   if (levels.length < 2 && !note) return null;
   return (
     <>
       {levels.length > 1 ? (
         <div class="effort-row">
           <span class="effort-row-label">Effort</span>
-          <span class="effort-levels" role="radiogroup" aria-label="Effort">
+          <span class="effort-levels" role="radiogroup" aria-label="Effort" onKeyDown={(event) => {
+            // A radio group: ←→ move the choice a step, Home and End to the ends.
+            const at = chosen === null ? -1 : levels.indexOf(chosen);
+            const next = event.key === "ArrowLeft" ? Math.max(0, at - 1)
+              : event.key === "ArrowRight" ? Math.min(levels.length - 1, at + 1)
+                : event.key === "Home" ? 0 : event.key === "End" ? levels.length - 1 : null;
+            if (next === null) return;
+            event.preventDefault();
+            event.stopPropagation();
+            pick(levels[next]!);
+            (event.currentTarget.children[next] as HTMLElement | undefined)?.focus();
+          }}>
             {levels.map((name) => (
               <button key={name} type="button" role="radio" aria-checked={name === chosen} disabled={!choose}
+                tabIndex={name === chosen || (chosen === null && name === levels[0]) ? 0 : -1}
                 class={`effort-level${name === chosen ? " on" : ""}`}
-                onClick={() => { if (name === chosen || !choose) return; setChosen(name); choose(name); }}>
+                onClick={() => pick(name)}>
                 {effortTitle(name)}
               </button>
             ))}
