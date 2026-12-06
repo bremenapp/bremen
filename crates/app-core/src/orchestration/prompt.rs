@@ -366,6 +366,7 @@ pub(super) fn build(
     request: &ModelRequest,
     lead: bool,
     resumed: bool,
+    catalog: &[crate::ModelCapabilities],
 ) -> Result<(Prompt, Vec<i64>)> {
     let mut parts = Vec::new();
     let mut pieces = std::collections::BTreeMap::new();
@@ -451,7 +452,7 @@ pub(super) fn build(
         // a new session and again whenever the task's team changes.
         if !resumed || flow.roster != Some(flow.crew) {
             let roster = if awaiting_team {
-                super::auto_team::library_roster(&store.roles()?)
+                super::auto_team::library_roster(&store.roles()?, catalog)
             } else {
                 let team = store.task_crew_revision(flow.task_id)?.config;
                 let roster = super::auto_team::team_roster(&team);
