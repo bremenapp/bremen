@@ -89,3 +89,11 @@ test("a saved task team says Saved as the team and opens it in Teams", async () 
   assert.equal(model.store.state.screen, "teams");
   assert.equal(model.store.state.teamsOpen, 42);
 });
+
+test("where each role's model comes from is the core's word, a model the Lead set at approval being this task's", async () => {
+  // The core says the Lead's model was given when the team was approved, which
+  // the snapshot alone cannot tell; it says nothing about Coding.
+  const { model } = await card({ ...team("auto", null), model_sources: { lead: "task" } });
+  const scopes = pane(model).store.state.taskCrew?.members.map((m) => [m.id, m.scope]);
+  assert.deepEqual(scopes, [["lead", "this task"], ["coding", null]]);
+});

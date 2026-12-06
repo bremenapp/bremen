@@ -483,7 +483,7 @@ export class TaskView {
             members: config.roles.map((role) => ({
               id: role.id, symbol: role.symbol, name: role.name, model: memberModel(snapshot, role), effort: memberEffort(snapshot, role),
               lead: role.id === config.orchestrator,
-              scope: config.runtime_models?.[role.id] ? "this task" as const : role.custom?.run ? "team" as const : "role" as const,
+              scope: scopeTitle(snapshot.model_sources?.[role.id]),
             })),
           },
         });
@@ -1266,4 +1266,10 @@ function memberEffort(snapshot: ExecutionSnapshot, member: Member): Effort | nul
   const config = snapshot.config;
   const preference = config.runtime_models?.[member.id]?.effort ?? member.execution?.effort ?? config.preferences?.effort;
   return preference?.mode === "fixed" ? preference.value : null;
+}
+
+// Where the core says a role's model comes from, in the panel's words; none
+// when the core did not say.
+function scopeTitle(source: "role" | "team" | "task" | undefined): "role" | "team" | "this task" | null {
+  return source === "task" ? "this task" : source ?? null;
 }
