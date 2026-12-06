@@ -33,7 +33,7 @@
 }
 /* Product decision (E82): the open tab is raised on the card and stays so
    under the pointer; another takes the soft fill, deeper while pressed. */
-.panel-tab { transition: background-color var(--quick) ease-out; }
+.panel-tab:not(.on):is(:hover, :active) { transition: background-color var(--quick) ease-out; }
 .panel-tab:not(.on):hover { color: var(--ink); background: var(--hover); }
 .panel-tab:not(.on):active { color: var(--ink); background: var(--pressed); }
 .panel-tab.on { color: var(--ink); font-weight: 500; background: var(--card); box-shadow: var(--lift); }

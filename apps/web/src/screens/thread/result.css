@@ -72,3 +72,5 @@
 .result-check-mark { flex: none; width: 12px; display: inline-flex; justify-content: center; }
 .result-check-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .result-check-signer { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--fog); white-space: nowrap; }
+/* The role reads before its model (E13). */
+.result-check-role { color: var(--quiet); }

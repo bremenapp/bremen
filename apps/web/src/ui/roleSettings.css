@@ -16,7 +16,8 @@
 .effort-row-label { flex: 1; font-size: 12px; color: var(--fog); }
 .effort-levels { display: inline-flex; padding: 2px; gap: 1px; border-radius: var(--radius-s); background: var(--soft); }
 .effort-level { height: 24px; padding: 0 8px; border: 0; border-radius: calc(var(--radius-s) - 2px); background: none; font: inherit; font-size: 12px;
-  color: var(--quiet); transition: background-color var(--quick) ease-out; }
+  color: var(--quiet); }
+.effort-level:not(.on):is(:hover, :active) { transition: background-color var(--quick) ease-out; }
 .effort-level:not(.on):hover { background: var(--hover); }
 .effort-level:not(.on):active { background: var(--pressed); }
 .effort-level.on { background: var(--card); color: var(--ink); box-shadow: var(--lift); }

@@ -275,7 +275,8 @@ function CheckRow({ open, signer, state, text }: {
       {signer ? (
         <span class="result-check-signer">
           <RoleMark symbol={signer.symbol} size={12} />
-          {signer.model ? `${signer.name} · ${signer.model}` : signer.name}
+          <span class="result-check-role">{signer.name}</span>
+          {signer.model ? <span>{signer.model}</span> : null}
         </span>
       ) : null}
     </>

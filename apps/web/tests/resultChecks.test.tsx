@@ -41,7 +41,7 @@ test("passing tests and a passed review each take a row that opens the role's ca
   const rows = [...all(screen, ".result-check")];
   assert.deepEqual(rows.map((r) => text(r.querySelector(".result-check-text"))), ["Tests pass · cargo test 14, npm test 212", "Review passed · 2 blocks fixed"]);
   // Each row is signed with its role and the model and effort its call ran on (G1).
-  assert.equal(text(rows[0]?.querySelector(".result-check-signer")), "Code · GPT-6.1 Sol · high");
+  assert.equal(text(rows[0]?.querySelector(".result-check-signer")), "CodeGPT-6.1 Sol · high");
   assert.ok(rows.every((r) => r.classList.contains("passed")));
   await click(rows[0]);
   await click(rows[1]);
@@ -55,7 +55,7 @@ test("a row signs with the run the core recorded for its call, never the team se
   });
   const rows = [...all(screen, ".result-check")];
   // A call recorded before its effort was kept names the model alone.
-  assert.equal(text(rows[1]?.querySelector(".result-check-signer")), "Review · Opus 5.5");
+  assert.equal(text(rows[1]?.querySelector(".result-check-signer")), "ReviewOpus 5.5");
   // No recorded run: the role alone.
   assert.equal(text(rows[0]?.querySelector(".result-check-signer")), "Code");
 });
