@@ -1,8 +1,10 @@
 //! The result card's test and review rows, from what happened rather than from
 //! what a model said. Tests are the commands roles ran with a known test
 //! runner as one of their steps: the latest run of each runner, passing when
-//! its command exited 0, with the count of passed tests when the runner's own
-//! summary line is in the kept output. Review is the latest finished Review
+//! its command finished without an error exit (Claude's command tool reports
+//! no exit code, and a failed command comes back failed) and the runner's own
+//! summary, when kept, counts no failure, which a pipe like `| tail` would
+//! otherwise hide; with the count of passed tests from that summary. Review is the latest finished Review
 //! call with the blocking problems Review recorded and later marked fixed.
 use crate::{store, AgentTool, AgentToolRun, AgentToolStatus, Purpose, RoleIdentity, Store};
 use anyhow::Result;
@@ -67,17 +69,17 @@ impl Store {
             ) {
                 continue;
             }
-            let passed = run.status == AgentToolStatus::Completed && exit_code == Some(0);
+            let finished =
+                run.status == AgentToolStatus::Completed && exit_code.is_none_or(|code| code == 0);
+            let text = output.as_deref().unwrap_or("");
             for label in crate::orchestration::command_steps(&command)
                 .iter()
                 .filter_map(|step| test_label(step))
             {
                 let value = TestRun {
-                    count: output
-                        .as_deref()
-                        .and_then(|text| passed_count(&label, text)),
+                    count: passed_count(&label, text),
+                    passed: finished && failed_count(&label, text).unwrap_or(0) == 0,
                     label,
-                    passed,
                     attempt_id: run.attempt_id,
                     role: None,
                 };
@@ -177,21 +179,34 @@ fn is_test_script(name: &str) -> bool {
 
 /// Tests passed, from the runner's own summary line in its output.
 fn passed_count(label: &str, output: &str) -> Option<u64> {
+    summary_count(label, output, "pass", "passed")
+}
+
+/// Tests failed, from the same summary line.
+fn failed_count(label: &str, output: &str) -> Option<u64> {
+    summary_count(label, output, "fail", "failed")
+}
+
+/// The number the runner's summary gives for `word` (`passed` or `failed`);
+/// `node --test` writes `ℹ <short> N`.
+fn summary_count(label: &str, output: &str, short: &str, word: &str) -> Option<u64> {
     let lines = output.lines().map(str::trim);
     match label {
         // `test result: ok. 14 passed; 0 failed; …`, one per test binary.
         "cargo test" => {
             let counts: Vec<u64> = lines
                 .filter(|l| l.starts_with("test result:"))
-                .filter_map(|l| number_before(l, "passed"))
+                .filter_map(|l| number_before(l, word))
                 .collect();
             (!counts.is_empty()).then(|| counts.iter().sum())
         }
         // `ℹ pass 9` or `# pass 9`.
         "node --test" => lines
             .filter_map(|l| {
-                l.strip_prefix("ℹ pass ")
-                    .or_else(|| l.strip_prefix("# pass "))
+                l.strip_prefix("ℹ ")
+                    .or_else(|| l.strip_prefix("# "))
+                    .and_then(|l| l.strip_prefix(short))
+                    .and_then(|l| l.strip_prefix(' '))
             })
             .filter_map(|n| n.trim().parse().ok())
             .next_back(),
@@ -199,9 +214,9 @@ fn passed_count(label: &str, output: &str) -> Option<u64> {
         // total`, vitest's `Tests  212 passed (212)`, and npm scripts running
         // one of them.
         _ => lines
-            .filter(|l| l.contains(" passed"))
+            .filter(|l| l.contains(" passed") || l.contains(" failed"))
             .filter(|l| l.starts_with("Tests") || l.starts_with('=') || label == "pytest")
-            .filter_map(|l| number_before(l, "passed"))
+            .filter_map(|l| number_before(l, word))
             .next_back(),
     }
 }

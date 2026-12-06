@@ -88,7 +88,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
       ) : null}
       <CheckRows task={task} changed={changed.length > 0} />
       {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile}
-        checked={checks !== null && (checks.tests.length > 0 || checks.review !== null)} /> : null}
+        checked={checks !== null} /> : null}
       <ResultFooter task={task} merged={local !== null || prs.some((pr) => pr.state === "merged")} opens={opens} />
     </div>
   );

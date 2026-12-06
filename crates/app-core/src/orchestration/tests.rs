@@ -2806,7 +2806,33 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         "test result: ok. 4 passed; 0 failed\ntest result: ok. 10 passed; 0 failed",
     )?;
     f.command(work.id, "d", done.clone(), "git status", Some(0), "")?;
-    f.command(work.id, "e", done, "go test ./...", Some(1), "FAIL\tpkg")?;
+    f.command(
+        work.id,
+        "e",
+        done.clone(),
+        "go test ./...",
+        Some(1),
+        "FAIL\tpkg",
+    )?;
+    // Claude's command tool reports no exit code; a command that failed
+    // comes back Failed instead.
+    f.command(
+        work.id,
+        "f",
+        done.clone(),
+        "node --test 2>&1 | tail -n 12",
+        None,
+        "ℹ tests 1\nℹ pass 1\nℹ fail 0",
+    )?;
+    // A pipe hides the runner's exit code; its own summary still says it failed.
+    f.command(
+        work.id,
+        "g",
+        done,
+        "pytest -q | tail -3",
+        Some(0),
+        "==== 1 failed, 3 passed in 0.2s ====",
+    )?;
     let checks = f.store.result_checks(f.flow.task_id)?;
     let shown: Vec<_> = checks
         .tests
@@ -2818,7 +2844,9 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         [
             ("cargo test", true, Some(14)),
             ("npm test", true, Some(212)),
-            ("go test", false, None)
+            ("go test", false, None),
+            ("node --test", true, Some(1)),
+            ("pytest", false, Some(3))
         ]
     );
     assert_eq!(checks.review, None);
