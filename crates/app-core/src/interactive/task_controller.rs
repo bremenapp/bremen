@@ -294,6 +294,9 @@ pub enum Action {
         response: Value,
         #[serde(default)]
         instructions: Option<String>,
+        /// Allow this push or PR request and the task's later ones.
+        #[serde(default)]
+        for_task: bool,
     },
     RespondElicitation {
         session: String,
@@ -879,6 +882,7 @@ impl TaskController {
                 request_id,
                 response,
                 instructions,
+                for_task,
                 ..
             } => {
                 let prompt = state
@@ -893,11 +897,19 @@ impl TaskController {
                     !state.cancelling,
                     "A cancelled execution cannot be approved"
                 );
-                let response = prompt
+                let approval = prompt
                     .approval
                     .as_ref()
-                    .context("Choose a native approval option for this request")?
-                    .choice_response(&response)?;
+                    .context("Choose a native approval option for this request")?;
+                let response = if for_task {
+                    let allowed = approval
+                        .allowed_for_task()
+                        .context("Allow for this task covers only a push or a PR request")?;
+                    crate::push_permission::allow(&store.db, self.task_id)?;
+                    allowed
+                } else {
+                    approval.choice_response(&response)?
+                };
                 if let Some(text) = instructions.filter(|text| !text.trim().is_empty()) {
                     ensure!(
                         response.decision == ApprovalDecision::Decline,

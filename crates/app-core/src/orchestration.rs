@@ -8,7 +8,7 @@ mod pool;
 mod prompt;
 pub(crate) use prompt::fenced;
 mod recorded_command;
-pub(crate) use recorded_command::command_steps;
+pub(crate) use recorded_command::{command_steps, unwrap_shell};
 mod session;
 pub(crate) mod storage;
 #[cfg(test)]
