@@ -20,7 +20,7 @@ import { modelSections, openUnder } from "../../ui/Chooser";
 import { EffortControl, effortLevelsFor } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Glyph, Icon, providerLetter } from "../../ui/common";
-import { askSaveTeam } from "../thread/Result";
+import { SaveTeam, saveState } from "../thread/Result";
 
 export function TeamPanel({ view }: { view: TaskView }) {
   const report = useStore(view.store, (s) => s.report);
@@ -30,9 +30,8 @@ export function TeamPanel({ view }: { view: TaskView }) {
   const working = useStore(view.store, (s) => workingAttempts(s.control, s.report), sameAttempts);
   const roles = useMemo(() => teamRoles(report, crew, working, (id) => view.roleLabel(id)), [report, crew, working]);
   const accounts = useMemo(() => usedAccounts(roles, report?.account_labels ?? []), [roles, report]);
-  // Product decision: Save team as on the result card: an Auto team, or a
-  // saved team this task ran on other models.
-  const saveable = !row?.alone && crew !== null && (crew.name === null || crew.changed);
+  // Product decision: Save team as on the result card.
+  const saving = saveState(row ?? null, crew);
   // A chat changes its model in the composer; a role the task's team lost has none to change.
   const changeable = (role: TeamRole) => !row?.alone && role.model !== null && (crew?.members.some((m) => m.id === role.id) ?? false);
   const open = (role: TeamRole) => {
@@ -45,11 +44,7 @@ export function TeamPanel({ view }: { view: TaskView }) {
       <div class="team-head">
         <span>This task's team</span>
         <span class="spacer" />
-        {saveable ? (
-          <Button tactile="ghost" class="team-save" disabled={busy} onClick={() => askSaveTeam(view, crew, row ? rowTitle(row) : "")}>
-            <Icon name="plus" size={10} />Save team
-          </Button>
-        ) : null}
+        {saving ? <SaveTeam task={view} crew={saving} name={row ? rowTitle(row) : ""} class="team-save" disabled={busy} /> : null}
       </div>
       {roles.map((role) => {
         const opens = !role.lead && role.calls.length > 0;

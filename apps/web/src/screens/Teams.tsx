@@ -11,7 +11,7 @@ import { counted, day, duration, modelTitle, tokenCount } from "../app/format";
 import { wordRuns } from "../app/diff";
 import { type AppModel, bindingsOf } from "../app/model";
 import { editNote, roleEdits, type RoleFieldEdit } from "../app/roleEdits";
-import { useStoreKeys } from "../app/store";
+import { useStore, useStoreKeys } from "../app/store";
 import type {
   CallTotals, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, RecordBook, RepoFiles, RoleDefinition, RoleOverride, RoleRevision,
 } from "../native/types";
@@ -38,11 +38,18 @@ type Selection = { kind: "auto" } | { kind: "team"; id: number } | { kind: "role
 
 export function TeamsScreen({ model }: { model: AppModel }) {
   const [selection, select] = useState<Selection>({ kind: "auto" });
+  const opening = useStore(model.store, (state) => state.teamsOpen);
   const [sheet, setSheet] = useState<number | null>(null);
   const s = useStoreKeys(model.store, ["crews", "home"]);
   const teams = model.savedTeams(s);
   const roles = model.roleList(s);
   const lead = model.leadRoleReference(s);
+  // A task's "Saved as" opens its team.
+  useEffect(() => {
+    if (opening === null) return;
+    open({ kind: "team", id: opening });
+    model.teamOpened();
+  }, [opening]);
   useEffect(() => {
     model.loadCrews();
     model.loadRecords();

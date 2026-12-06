@@ -472,6 +472,7 @@ export class TaskView {
             name: config.composition === "saved_team" ? config.name : null,
             changed: config.roles.some((role) => !sameJSON(memberModel(snapshot, role), teamModel(snapshot, role))
               || !sameJSON(memberEffort(snapshot, role), teamEffort(snapshot, role))),
+            savedAs: snapshot.saved_as ? { teamId: snapshot.saved_as.team_id, name: snapshot.saved_as.name } : null,
             lead: lead ? memberModel(snapshot, lead) : null,
             members: config.roles.map((role) => ({
               id: role.id, symbol: role.symbol, name: role.name, model: memberModel(snapshot, role), effort: memberEffort(snapshot, role),
@@ -1133,6 +1134,12 @@ export class TaskView {
     ).finally(() => { this.chatSettingsLoading = false; });
   }
   // Home lists a new task only after it opens; its role's model is read once it does.
+  // The task's team was saved: read it again for "Saved as".
+  teamSaved(): void {
+    const session = this.s.control?.session;
+    this.executionLoaded = null;
+    if (session) this.loadExecution(session);
+  }
   homeChanged(): void {
     if (this.app.isAlone(this.id) && this.s.chatSettings?.task_id !== this.id) this.loadChatSettings();
   }
