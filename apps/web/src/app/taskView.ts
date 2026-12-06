@@ -483,6 +483,7 @@ export class TaskView {
             members: config.roles.map((role) => ({
               id: role.id, symbol: role.symbol, name: role.name, model: memberModel(snapshot, role), effort: memberEffort(snapshot, role),
               lead: role.id === config.orchestrator,
+              scope: config.runtime_models?.[role.id] ? "this task" as const : role.custom?.run ? "team" as const : "role" as const,
             })),
           },
         });

@@ -10,7 +10,7 @@ import { previewKind } from "../../app/preview";
 import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL, native } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
-import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
+import type { BlockingProblem, Effort, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
 import { Button, Chevron, Copyable, CopyButton, Icon, IconAction, TurnDot } from "../../ui/common";
 import { MarkLine } from "../../ui/MarkLine";
 import { PaneContext, useClock } from "../paneHooks";
@@ -22,6 +22,7 @@ import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
 import { dismiss, present } from "../../ui/Modal";
 import { focusMessageBox } from "../../ui/dropTarget";
+import { ModelEffort } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
 import { BlockList, leadsIn, shownBlocks } from "./blocks";
 import { RowContext, type RowState } from "./context";
@@ -115,8 +116,8 @@ function content({ entry, continues, joined, alone, leadWorking, choosingTeam, o
 }
 
 // A message: the tile, the name beside it, and the words under the name.
-export function AuthorRow({ symbol, name, accessory, pulled, working, children }: {
-  symbol?: RoleSymbol; name: string; accessory?: ComponentChildren; pulled?: boolean;
+export function AuthorRow({ symbol, name, model, accessory, pulled, working, children }: {
+  symbol?: RoleSymbol; name: string; model?: ComponentChildren; accessory?: ComponentChildren; pulled?: boolean;
   working?: boolean; children: ComponentChildren;
 }) {
   return (
@@ -124,6 +125,8 @@ export function AuthorRow({ symbol, name, accessory, pulled, working, children }
       <div class="author-head">
         <span class="author-tile"><RoleTile symbol={symbol ?? "compass"} size={14} working={working} bare /></span>
         <span class="author-name">{name}</span>
+        {/* The model and effort this call ran with (M1). */}
+        {model}
         {/* A short line beside the name, such as how long the author thought. */}
         {accessory}
       </div>
@@ -147,17 +150,19 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
   // A turn with no words under its name keeps what joins it at the name-to-text gap.
   const pulled = joined && shownBlocks(lead.blocks, below, lead.live, row.opened, row.render, row.doneShown).length === 0;
   const accessory = leadIn ? list("leadIn") : null;
+  const model = <ModelEffort model={lead.model} effort={lead.effort} />;
   if (alone) {
     // One role working alone signs its own replies; there is no Lead.
-    return <AuthorRow symbol={alone.symbol} name={alone.name} accessory={accessory} pulled={pulled} working={working}>{list(below)}{quiet}</AuthorRow>;
+    return <AuthorRow symbol={alone.symbol} name={alone.name} model={model} accessory={accessory} pulled={pulled} working={working}>{list(below)}{quiet}</AuthorRow>;
   }
-  return <AuthorRow symbol="compass" name="Lead" accessory={accessory} pulled={pulled} working={working}>{list(below)}{quiet}</AuthorRow>;
+  return <AuthorRow symbol="compass" name="Lead" model={model} accessory={accessory} pulled={pulled} working={working}>{list(below)}{quiet}</AuthorRow>;
 }
 
 // Work the Lead handed to a role: back-to-back calls share one card, a row
-// each, at the column's full width. The role's bare mark and name run into
-// what it was asked, wrapping rather than cut; a finished call ends in how long
-// it took. Below come what it is doing with a clock counting up, its report quietly,
+// each, at the column's full width. A row's columns line up across the card
+// (T1): the role's bare mark and name, what it was asked (wrapping rather than
+// cut), the model and effort the call ran with, how long a finished call took
+// and its status. Below come what it is doing with a clock counting up, its report quietly,
 // or Failed with the CLI's words. The name opens the role's conversation.
 // A call whose file changes a rewind took back steps back and says so.
 // Product decision: the request shows its first line, up to three lines wrapped;
@@ -185,11 +190,12 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
         <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={14} working={branch.state === "now"} bare /></span>
         <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-current={open ? "true" : undefined} aria-description={`Opens ${branch.role}'s conversation`}>
           <span class="relay-role">{branch.role}</span>
-          {ask ? <span class="relay-question">{`  ${ask}`}</span> : null}
+          <span class="relay-question">{ask ?? ""}</span>
         </button>
-        {branch.state !== "now" && branch.startedMs != null && branch.endedMs != null
-          ? <span class="relay-time">{duration(branch.endedMs - branch.startedMs)}</span> : null}
-        {quit ? <span class="relay-paused"><Icon name="pause" size={9} /></span> : null}
+        <span class="relay-model"><ModelEffort model={branch.model} effort={branch.effort} /></span>
+        <span class="relay-time">{branch.state !== "now" && branch.startedMs != null && branch.endedMs != null
+          ? duration(branch.endedMs - branch.startedMs) : null}</span>
+        <span class="relay-status">{quit ? <Icon name="pause" size={9} /> : null}</span>
       </div>
       <div class="relay-body">
         {rewound ? <div class="relay-rewound">Files rewound</div> : null}
@@ -286,7 +292,11 @@ function firstLine(text: string): string | undefined {
 // A work call that starts when the role changing files finishes: the next row
 // of the card, dimmed whole. It has no conversation yet, so nothing opens; its
 // tip says when it starts.
-export function QueuedView({ call, card }: { call: QueuedRoleData; card: string }) {
+// A role call Lead asked for that has not started. It has no call record yet,
+// so its model and effort are the task's team setting, drawn as faint as the row.
+export function QueuedView({ call, card, model, effort }: {
+  call: QueuedRoleData; card: string; model?: string | null; effort?: Effort | null;
+}) {
   const name = call.role?.name ?? "Role";
   const first = firstLine(call.instructions);
   return (
@@ -295,8 +305,11 @@ export function QueuedView({ call, card }: { call: QueuedRoleData; card: string 
         <span class="relay-tile"><RoleTile symbol={call.role?.symbol ?? "sparkles"} size={14} bare /></span>
         <div class="relay-ask">
           <span class="relay-role">{name}</span>
-          {first ? <span class="relay-question">{`  ${first}`}</span> : null}
+          <span class="relay-question">{first ?? ""}</span>
         </div>
+        <span class="relay-model"><ModelEffort model={model} effort={effort} /></span>
+        <span class="relay-time" />
+        <span class="relay-status" />
       </div>
     </div></div>
   );

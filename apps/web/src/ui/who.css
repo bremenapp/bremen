@@ -1,52 +1,18 @@
-/* Who works: Auto's rubbed brass plate, the team glyph and the one-role chip.
-   Product decision: the plate is restrained metal, not gold. Light is a white
-   chip with a brass hairline and the word struck in brass, like a hallmark;
-   dark is a blackened plate with bright brass letters. Only the letters and a
-   thin edge are brass. */
-:root {
-  /* Light is a hallmark, not a painted plate: the chip's own white, one brass
-     hairline and the word struck in brass, at 4.5:1 or more. */
-  --plate-face: var(--card);
-  --plate-grain: transparent;
-  --plate-edge: inset 0 0 0 1px #C8A468, 0 1px 1.5px rgba(120, 88, 30, 0.10);
-  --plate-letters: linear-gradient(180deg, #94692A, #6B4A16);
-  --plate-quiet: #8A6A35;
-  --plate-glyph: #94692A;
-  --plate-glint: rgba(214, 178, 107, 0.22);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --plate-face: linear-gradient(180deg, #2B2C30 0%, #1A1B1E 100%);
-    --plate-grain: rgba(255, 255, 255, 0.025);
-    --plate-edge: inset 0 1px 0 rgba(243, 217, 154, 0.22), inset 0 0 0 1px rgba(201, 154, 78, 0.38), 0 1px 2px rgba(0, 0, 0, 0.5);
-    --plate-letters: linear-gradient(180deg, #F6DFA5, #C9974A);
-    --plate-quiet: #A88F63;
-    --plate-glyph: #C9974A;
-    --plate-glint: rgba(243, 217, 154, 0.28);
-  }
-}
-
-:root { --plate: repeating-linear-gradient(90deg, var(--plate-grain) 0 1px, transparent 1px 3px), var(--plate-face); }
-.brass-plate {
+/* Who works: Auto's plate, the team glyph and the one-role chip.
+   Product decision (D3): Auto is an ink chip like every other Who chip, the
+   word in 500 weight; brass and amber are kept for state. */
+.auto-plate {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: var(--plate);
-  box-shadow: var(--plate-edge);
-  color: var(--plate-quiet);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  color: var(--quiet);
 }
-.plate-word {
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  background: var(--plate-letters);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.brass-plate .icon, .brass-plate .chooser-check { color: var(--plate-quiet); }
-.brass-plate .team-glyph rect { stroke: var(--plate-glyph); }
+.plate-word { font-weight: 500; color: var(--ink); }
+.auto-plate .icon, .auto-plate .chooser-check { color: var(--quiet); }
 /* The glint passes once when Auto is chosen or its team is approved; never as an idle loop. */
-.brass-plate.glint::after {
+.auto-plate.glint::after, .task-team.glint::after {
   content: "";
   position: absolute;
   z-index: -1;
@@ -54,32 +20,31 @@
   bottom: -50%;
   left: -40%;
   width: 28%;
-  background: linear-gradient(100deg, transparent, var(--plate-glint), transparent);
+  background: linear-gradient(100deg, transparent, color-mix(in srgb, var(--ink) 7%, transparent), transparent);
   transform: skewX(-20deg);
   animation: plate-glint 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 @keyframes plate-glint { from { left: -40%; } to { left: 120%; } }
 @media (prefers-reduced-motion: reduce) {
-  .brass-plate.glint::after { animation: none; display: none; }
+  .auto-plate.glint::after, .task-team.glint::after { animation: none; display: none; }
 }
 
 .team-glyph { flex: none; display: block; }
 .team-glyph rect { fill: none; stroke: var(--quiet); stroke-width: 1.3; }
 
 /* Chips: the plate, the glyph and team name, and one plain role. */
-/* Chip and chooser fills would cover the plate's face; it keeps its own. */
-.chip.brass-plate, .chooser-row.brass-plate { background: var(--plate); }
-.chip.brass-plate { padding: 0 11px; }
+.chip.auto-plate { padding: 0 11px; }
 .chip.role-chip { background: transparent; padding-left: 2px; gap: 8px; }
 .chip.team-chip { max-width: 240px; }
 
 /* Chooser rows: Auto's plate on top, then teams with their members, then roles. */
 .chooser-row.plate { height: 52px; margin: 2px 0 4px; padding: 0 12px; border-radius: var(--radius-s); }
-/* The keyboard's row keeps the plate's face, so a brass ring marks it. */
-.chooser-row.plate.active { background: var(--plate); box-shadow: var(--plate-edge), inset 0 0 0 1.5px var(--plate-glyph); }
+/* In the list the plate is a row like the others: the keyboard's row fills. */
+.chooser-row.auto-plate { box-shadow: none; background: none; }
+.chooser-row.auto-plate.active { background: var(--hover); }
 .chooser-row.plate .chooser-title { font-size: 14px; }
 .chooser-stack { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.plate-note { font-size: 12px; color: var(--plate-quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plate-note { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chooser-title:has(+ .chooser-note) { flex: none; }
 .chooser-note { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
 .chooser-note + .chooser-tag, .chooser-note + .spacer { flex: 0 0 0; }
@@ -88,4 +53,10 @@
 /* Under the message box: who works, then how long the task worked. */
 .who-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .who-row .chip { height: 28px; font-size: 12px; }
-.who-row .chip.brass-plate, .who-row .chip.team-chip { padding: 0 10px; }
+.who-row .chip.auto-plate, .who-row .chip.team-chip { padding: 0 10px; }
+/* Product decision (E09): the task's team under the message box has no
+   border: its roles' marks and the team's name, filled only under the pointer. */
+.who-row .task-team-button { height: 28px; padding: 0 8px; border: 0; background-color: transparent; }
+.task-team { position: relative; overflow: hidden; isolation: isolate; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); white-space: nowrap; }
+.task-team-marks { display: inline-flex; align-items: center; gap: 3px; color: var(--quiet); }
+.task-team .chip-title { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
