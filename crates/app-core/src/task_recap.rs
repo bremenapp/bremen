@@ -1,7 +1,8 @@
-//! What Home's Since you left says about a task beside its status: the roles
-//! that ran calls, the result card's test and review checks, and the role of
-//! the latest call that failed. Read for the few listed tasks only, so the
-//! Home overview stays a scan of compact task facts.
+//! What Home's Since you left and a task's notification say about a task
+//! beside its status: the roles that ran calls, the role working alone, the
+//! latest PR, the result card's test and review checks, and the role of the
+//! latest call that failed. Read for the few listed or alerting tasks only, so
+//! the Home overview stays a scan of compact task facts.
 use crate::{ResultChecks, RoleIdentity, Store};
 use anyhow::Result;
 use rusqlite::OptionalExtension;
@@ -12,6 +13,10 @@ pub struct TaskRecap {
     pub task_id: i64,
     /// Each role that ran a call, in the order it first worked.
     pub roles: Vec<RoleIdentity>,
+    /// The role when one role works alone; none when a team (Lead) works.
+    pub alone: Option<RoleIdentity>,
+    /// The number of the latest PR the task opened.
+    pub pull_request: Option<u64>,
     pub checks: ResultChecks,
     /// The role of the latest call that failed, if any did.
     pub failed: Option<RoleIdentity>,
@@ -47,11 +52,40 @@ impl Store {
         Ok(TaskRecap {
             task_id,
             roles,
+            alone: self.alone_role(task_id, self.task(task_id)?.crew)?,
+            pull_request: self
+                .workflow(task_id)?
+                .and_then(|flow| flow.pull_requests.last().map(|o| o.pr.number)),
             checks: self.result_checks(task_id)?,
             failed: failed
                 .map(|role| self.task_role_identity(task_id, &role))
                 .transpose()?
                 .flatten(),
         })
+    }
+}
+
+impl Store {
+    /// The role working alone in a one-role task of `crew`: the team's
+    /// orchestrator. None for a team task.
+    pub(crate) fn alone_role(
+        &self,
+        task_id: i64,
+        crew: Option<crate::CrewRef>,
+    ) -> Result<Option<RoleIdentity>> {
+        let Some(crew) = crew else { return Ok(None) };
+        if !self.is_standalone_chat(task_id)? {
+            return Ok(None);
+        }
+        let config = self.crew_revision(crew)?.config;
+        Ok(config
+            .roles
+            .iter()
+            .find(|r| config.orchestrator.as_deref() == Some(r.id.as_str()))
+            .map(|r| RoleIdentity {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                symbol: r.symbol,
+            }))
     }
 }

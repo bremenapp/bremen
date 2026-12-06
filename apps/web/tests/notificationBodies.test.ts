@@ -1,0 +1,39 @@
+// A notification says what the task's card says first (E65): the model reads
+// the task's records before posting, and posts the plain line if it cannot.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { opened, setup, shell } from "./support/app";
+import { home, waitFor } from "./support/shell";
+
+const row = (status: Record<string, unknown> | null) =>
+  home({ notification_tasks: [{ id: 5, request: "Show worktree steps", title: null, status, limit: null }] });
+const running = { kind: "running", reason: null, label: null, detail: null, resets_ms: null };
+const done = { kind: "done", reason: "pull_request_open", label: null, detail: null, resets_ms: null };
+const recap = {
+  task_id: 5, roles: [], failed: null, alone: null, pull_request: 631,
+  checks: { tests: [{ label: "npm test", passed: true, count: 3, attempt_id: 1, role: null }], review: null },
+};
+const posted = () => shell.calls.filter((c) => c.cmd === "notify").map((c) => [c.args.title, c.args.body]);
+
+test("a finished task's notification names its PR and tests from its records", async () => {
+  const host = setup();
+  const model = await opened(host, row(running));
+  shell.calls.length = 0;
+  model.refreshHome();
+  await host.reply("home", row(done));
+  assert.deepEqual(host.request("task_recaps").task_ids, [5]);
+  await host.reply("task_recaps", [recap]);
+  await waitFor(() => posted().length === 1, "notify");
+  assert.deepEqual(posted(), [["Show worktree steps", "Done · PR #631 · tests pass"]]);
+});
+
+test("without the records the notification still posts its plain line", async () => {
+  const host = setup();
+  const model = await opened(host, row(running));
+  shell.calls.length = 0;
+  model.refreshHome();
+  await host.reply("home", row(done));
+  await host.fail("task_recaps", "cannot read");
+  await waitFor(() => posted().length === 1, "notify");
+  assert.deepEqual(posted(), [["Show worktree steps", "Done · Pull request open"]]);
+});
