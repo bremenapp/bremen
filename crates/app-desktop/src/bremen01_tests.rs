@@ -966,8 +966,8 @@ fn overloaded_lead_turn_shows_its_retry_then_runs_in_the_same_attempt() -> Resul
 
 #[test]
 fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<()> {
-    // One request here is never answered, so this test waits the short time.
-    app_core::shorten_rpc_wait();
+    // One deadline here is never met, so this test waits the short time.
+    app_core::shorten_deadlines();
     let (p, mut host) = fixture()?;
     let db = rusqlite::Connection::open(&p.db)?;
     db.execute(
@@ -1003,6 +1003,8 @@ fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<(
 
 #[test]
 fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Result<()> {
+    // One deadline here is never met, so this test waits the short time.
+    app_core::shorten_deadlines();
     let mut p = Project::try_new()?;
     let client = p.fixture(FixtureProvider::Claude)?;
     let mut host = AppHost::open(p.root.path())?;

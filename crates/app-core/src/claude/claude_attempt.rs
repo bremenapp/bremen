@@ -32,14 +32,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 // Product decision: give screen usage reads a 45s budget. Recovery and execution
 // RPCs keep their existing budget; shutdown never joins screen reads.
-const SCREEN_USAGE_WAIT: Duration = crate::provider_io::test_scaled(Duration::from_secs(45));
+const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
 // Product decision: a process's first turn must report system/init within 90s.
 // Claude Code 2.1.325 sometimes accepted the turn and then sat idle for minutes
 // without starting it. The CLI reports init only after the user's
 // UserPromptSubmit hooks finish, so the limit outlasts their documented 60s
 // default timeout.
-pub(super) const FIRST_TURN_START: Duration =
-    crate::provider_io::test_scaled(Duration::from_secs(90));
+pub(super) const FIRST_TURN_START: Duration = Duration::from_secs(90);
 
 /// The initial control handshake identifies the account without a model turn.
 pub(crate) fn read_usage(
@@ -67,7 +66,7 @@ pub(crate) fn read_usage(
         "get_usage",
         json!({}),
         if for_screen {
-            SCREEN_USAGE_WAIT
+            crate::provider_io::deadline(SCREEN_USAGE_WAIT)
         } else {
             rpc_wait()
         },
@@ -1209,7 +1208,8 @@ impl ClaudeAttempt {
         }
         result?;
         if self.state.turns_started == 1 {
-            self.first_turn_start = Some(Instant::now() + FIRST_TURN_START);
+            self.first_turn_start =
+                Some(Instant::now() + crate::provider_io::deadline(FIRST_TURN_START));
         }
         Ok(id)
     }
@@ -1282,7 +1282,7 @@ impl ClaudeAttempt {
                 // same input again.
                 let error = crate::provider_io::session_start(self.wire.no_answer(
                     "first turn start",
-                    FIRST_TURN_START,
+                    crate::provider_io::deadline(FIRST_TURN_START),
                     "Claude did not start the turn",
                 ));
                 self.state.protocol_failed = true;

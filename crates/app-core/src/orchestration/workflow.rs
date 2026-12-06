@@ -27,7 +27,7 @@ pub(super) const POLL: Duration = Duration::from_millis(50);
 /// How long a provider may take to end its turn after Stop. Past it the run
 /// fails, so its process group is stopped and the stop is checked as for any
 /// run that ended without the provider's report.
-const STOP_WAIT: Duration = crate::provider_io::test_scaled(Duration::from_secs(20));
+const STOP_WAIT: Duration = Duration::from_secs(20);
 
 pub(super) fn observe(
     store: &mut Store,
@@ -824,10 +824,11 @@ impl<H: Host> Runner<'_, H> {
         let (update, terminal) =
             live.session
                 .poll(store, wait, &live.attempt, self.host, approvals)?;
+        let stop_wait = crate::provider_io::deadline(STOP_WAIT);
         ensure!(
-            terminal.is_some() || live.cancelled_at.is_none_or(|at| at.elapsed() < STOP_WAIT),
+            terminal.is_some() || live.cancelled_at.is_none_or(|at| at.elapsed() < stop_wait),
             "The provider did not stop within {} seconds",
-            STOP_WAIT.as_secs()
+            stop_wait.as_secs()
         );
         if let Some(update) = update {
             live.text = update;

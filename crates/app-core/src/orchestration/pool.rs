@@ -27,6 +27,25 @@ use std::time::Duration;
 /// this late. Answers, stops, messages and any CLI's output wake the worker at
 /// once.
 const PARKED: Duration = Duration::from_secs(1);
+#[cfg(any(test, feature = "short-waits"))]
+static LONG_PARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn parked() -> Duration {
+    #[cfg(any(test, feature = "short-waits"))]
+    if LONG_PARK.load(std::sync::atomic::Ordering::Relaxed) {
+        return Duration::from_secs(4);
+    }
+    PARKED
+}
+
+/// For a test that checks a change wakes a quiet worker: the worker in this
+/// process sleeps up to 4 seconds instead of one, so a wake stays apart from
+/// the sleep's end on a loaded machine. `scripts/run-tests.py` runs each test
+/// in its own process.
+#[cfg(any(test, feature = "short-waits"))]
+pub fn lengthen_parked_sleep() {
+    LONG_PARK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// A work call waiting for the running writer to finish.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -462,7 +481,7 @@ impl<'a, H: Host> Pool<'a, H> {
         // streamed text keeps its batching and is not held for `PARKED`.
         let timeout = store
             .timeline_due_in()
-            .map_or(PARKED, |due| due.min(PARKED));
+            .map_or(parked(), |due| due.min(parked()));
         let slept = output.wait(timeout);
         // Take the trigger after the sleep and before the checks, so the next
         // sleep ends only on a change those checks have not seen.
