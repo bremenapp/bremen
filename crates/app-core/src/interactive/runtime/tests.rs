@@ -758,14 +758,11 @@ fn a_quit_stays_the_quits_when_the_worker_stops_its_calls_first() -> Result<()> 
 fn a_quit_the_lock_kept_from_saving_is_saved_with_the_workers_first_stop() -> Result<()> {
     let log = crate::diagnostics::install_for_tests().to_owned();
     let mut w = working()?;
-    // Past the half second the quit waits, short of a worker's usual wait.
+    // The lock outlasts the quit's own wait: it is released only once the
+    // quit has given up, however slowly the machine runs.
     let (release, writer) = hold_lock(&w.f.store.path)?;
-    let later = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        drop(release);
-    });
     w.app.request_stop();
-    later.join().unwrap();
+    drop(release);
     writer.join().unwrap()?;
     worker_stops(&mut w)?;
     w.app.shutdown()?;

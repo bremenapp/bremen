@@ -10,9 +10,32 @@ use std::time::{Duration, Instant};
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_QUEUED: usize = 1024;
-/// How long the CLI has to answer one request. Test builds scale it like every
-/// other fixture deadline.
-pub(crate) const RPC_WAIT: Duration = test_scaled(Duration::from_secs(20));
+/// Product decision: the CLI has 20 seconds to answer one request.
+const RPC_WAIT: Duration = Duration::from_secs(20);
+/// What a test of a CLI that never answers waits instead.
+#[cfg(any(test, feature = "short-waits"))]
+const SHORT_RPC_WAIT: Duration = Duration::from_secs(4);
+#[cfg(any(test, feature = "short-waits"))]
+static SHORT_RPC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long the CLI has to answer one request. Tests keep the full time, so a
+/// fixture that starts late on a loaded Mac still answers in time; only a test
+/// whose CLI never answers shortens it with `shorten_rpc_wait`.
+pub(crate) fn rpc_wait() -> Duration {
+    #[cfg(any(test, feature = "short-waits"))]
+    if SHORT_RPC.load(std::sync::atomic::Ordering::Relaxed) {
+        return SHORT_RPC_WAIT;
+    }
+    RPC_WAIT
+}
+
+/// For a test whose CLI never answers: every later request in this process
+/// waits 4 seconds. `scripts/run-tests.py` runs each test in its own process;
+/// under plain `cargo test` the binary's other tests wait 4 seconds too.
+#[cfg(any(test, feature = "short-waits"))]
+pub fn shorten_rpc_wait() {
+    SHORT_RPC.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 /// The CLI's latest stderr bytes kept for one diagnostics line when it stops
 /// answering or exits. Nothing else reads them.
 const STDERR_TAIL: usize = 2 * 1024;
@@ -378,13 +401,13 @@ impl JsonLines {
     pub fn send(&mut self, value: &Value) -> Result<()> {
         let mut bytes = Self::request_bytes(value)?;
         bytes.push(b'\n');
-        let deadline = Instant::now() + RPC_WAIT;
+        let deadline = Instant::now() + rpc_wait();
         let mut offset = 0;
         while offset < bytes.len() {
             if Instant::now() >= deadline {
                 return Err(self.no_answer(
                     "request write",
-                    RPC_WAIT,
+                    rpc_wait(),
                     "provider request write timed out",
                 ));
             }

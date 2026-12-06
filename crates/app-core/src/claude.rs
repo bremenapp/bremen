@@ -25,7 +25,7 @@ pub use protocol::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
-use wire::RPC_WAIT;
+use wire::rpc_wait;
 mod claude_attempt;
 #[cfg(test)]
 mod tests;
