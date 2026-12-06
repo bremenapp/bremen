@@ -96,6 +96,8 @@
 .nav-row { height: 28px; flex: none; margin-bottom: 3px; padding: 0 12px; display: flex; align-items: center; gap: 10px; border-radius: var(--radius-s); }
 .nav-row.selected { background-color: var(--card); box-shadow: var(--lift); }
 .nav-row.selected .nav-title { font-weight: 500; }
+/* E84: a row that cannot open yet (New task before the first subscription) reads quiet. */
+.nav-row:disabled, .nav-row:disabled .nav-glyph { color: var(--fog); }
 .nav-glyph { display: inline-flex; color: var(--quiet); }
 /* Needs you's dot sits in a glyph's 14pt square, so its title lines up with the others. */
 .needs-you .nav-glyph { width: 14px; justify-content: center; }
@@ -853,3 +855,17 @@
 .sidebar-note-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-note-name { color: var(--ink); }
 .sidebar-note-button { font-size: 12px; font-weight: 500; color: var(--ink); padding: 0 8px; height: 24px; }
+/* Product decision (E87): the first run's folder step sits where New task's
+   question does, left aligned in a 470pt column. Folders share one soft
+   well; the chosen one lifts onto a card. */
+.first-folder { height: 100%; overflow-y: auto; display: flex; justify-content: center; }
+.first-folder-body { width: 470px; max-width: calc(100% - 56px); padding: 104px 0 40px; display: flex; flex-direction: column; align-items: flex-start; }
+.first-folder-title { margin: 0; font-size: 20px; font-weight: 600; }
+.first-folder-lead { margin: 6px 0 22px; font-size: 13px; color: var(--quiet); }
+.first-folder-list { align-self: stretch; padding: 3px; border-radius: var(--radius-l); background: var(--soft); display: flex; flex-direction: column; gap: 2px; }
+.first-folder-row { min-height: 46px; padding: 0 12px; display: flex; align-items: center; gap: 12px; border: 1px solid transparent; border-radius: var(--radius-m); background-color: transparent; color: var(--quiet); text-align: left; }
+.first-folder-row.chosen { border-color: var(--rule); background-color: var(--card); color: var(--text); }
+.first-folder-path { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.first-folder-other .first-folder-path { font-family: inherit; color: var(--quiet); }
+.first-folder-key { flex: none; font-size: 11px; color: var(--quiet); }
+.first-folder-use { margin-top: 18px; display: inline-flex; align-items: center; gap: 8px; }
