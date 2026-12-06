@@ -311,6 +311,12 @@ pub(crate) enum Request {
         source: CrewRef,
         name: String,
     },
+    /// Saves a task's team as it runs, the models and effort changed in the
+    /// task included, as a new saved team.
+    SaveTaskTeam {
+        task_id: i64,
+        name: String,
+    },
     /// A saved team's own instructions, model and effort for one role; an
     /// empty `custom` resets the role to its shared values.
     #[serde(rename = "set_team_role")]
@@ -2532,6 +2538,11 @@ impl AppHost {
             Request::CopyCrew { source, name } => {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store.copy_crew(source, name)?;
+                self.home(None)
+            }
+            Request::SaveTaskTeam { task_id, name } => {
+                ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
+                self.store.save_task_team(task_id, name)?;
                 self.home(None)
             }
             Request::SetCrewRole {

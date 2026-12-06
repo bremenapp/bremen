@@ -198,6 +198,8 @@ export const requests = {
     request("task_execution", ExecutionSnapshot, { task_id: taskID, session }),
   // Saves a copy of a saved team, or of an Auto task's approved team.
   copyTeam: (source: ExecutionReference, name: string) => request("copy_team", HomeReply, { source, name }),
+  // A task's team as it runs, the models changed in the task included.
+  saveTaskTeam: (taskID: number, name: string) => request("save_task_team", HomeReply, { task_id: taskID, name }),
   // An empty override returns the role to its shared values in this team.
   setTeamRole: (expected: ExecutionReference, role: number, custom: RoleOverride) =>
     request("set_team_role", ExecutionSnapshot, { expected, role, custom }),

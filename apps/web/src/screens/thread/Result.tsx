@@ -95,8 +95,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
 }
 
 // Product decision: the card's last row. "Merged" with the merge glyph once a
-// PR merged; at the right, Save team for an Auto team the user has not saved,
-// and Archive once merged. Archiving leaves the same Undo line as the sidebar.
+// PR merged; at the right, Save team for an Auto team or for a saved team this
+// task ran on other models, and Archive once merged. Archiving leaves the same Undo line as the sidebar.
 function ResultFooter({ task, merged, opens }: { task: TaskView; merged: boolean; opens: boolean }) {
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const crew = useStore(task.store, (s) => s.taskCrew);
@@ -104,7 +104,7 @@ function ResultFooter({ task, merged, opens }: { task: TaskView; merged: boolean
   const canAct = useCanAct(task);
   const pushing = useStore(task.app.store, (s) => s.home?.pull_request_jobs?.some((j) => j.task_id === task.id && j.working) === true);
   const asking = useStore(task.store, (s) => s.pullRequest !== null);
-  const saveable = !row?.alone && crew !== null && crew.name === null;
+  const saveable = !row?.alone && crew !== null && (crew.name === null || crew.changed);
   if (!row || (!merged && !saveable && !opens)) return null;
   const archive = () => {
     task.app.archiveTasks([row.id]);
@@ -154,7 +154,8 @@ function BranchHead({ task, branch, where }: { task: TaskView; branch: string; w
 }
 
 // Product decision: saving a task's team names it after the task and lists the
-// roles with the models and effort the team keeps.
+// roles with the models and effort the new team keeps, this task's changes
+// included. A saved team the task changed is saved as a new team.
 export function askSaveTeam(task: TaskView, crew: TaskCrew, name: string): void {
   const body = (
     <div class="save-team-roles">
@@ -168,7 +169,7 @@ export function askSaveTeam(task: TaskView, crew: TaskCrew, name: string): void 
       ))}
     </div>
   );
-  askName("Save this team", "Save", (value) => task.app.saveTeam(crew.reference, value), { initial: name, body });
+  askName("Save this team", "Save", (value) => task.app.saveTaskTeam(task.id, value), { initial: name, body });
 }
 
 // Product decision: a push that failed is a Mark Line under the pull requests,
