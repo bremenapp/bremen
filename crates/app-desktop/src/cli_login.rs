@@ -13,9 +13,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Product decision: a status command that has not answered in 10 seconds
-/// is stopped, and the line stays as it was.
-const STATUS_WAIT: Duration = Duration::from_secs(10);
+/// Product decision: a status command that has not answered in 30 seconds
+/// is stopped. A copy's first launch alone can take several seconds while
+/// macOS checks the new file.
+const STATUS_WAIT: Duration = Duration::from_secs(30);
+/// Product decision: a copy whose status cannot be read is tried three times,
+/// then its line keeps the copy's version.
+const STATUS_TRIES: u32 = 3;
 
 /// What the copy's status command says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -30,6 +34,8 @@ pub(crate) struct Login {
 struct Entry {
     executable: PathBuf,
     login: Option<Login>,
+    running: bool,
+    failures: u32,
 }
 
 #[derive(Default)]
@@ -53,19 +59,24 @@ impl CliLogins {
     pub fn read(&self, provider: Provider, executable: &Path) {
         {
             let mut entries = self.lock();
-            if entries
-                .get(&provider)
-                .is_some_and(|e| e.executable == executable)
-            {
-                return;
-            }
-            entries.insert(
-                provider,
-                Entry {
+            let entry = entries.entry(provider).or_insert_with(|| Entry {
+                executable: executable.to_path_buf(),
+                login: None,
+                running: false,
+                failures: 0,
+            });
+            if entry.executable != executable {
+                *entry = Entry {
                     executable: executable.to_path_buf(),
                     login: None,
-                },
-            );
+                    running: false,
+                    failures: 0,
+                };
+            }
+            if entry.running || entry.login.is_some() || entry.failures >= STATUS_TRIES {
+                return;
+            }
+            entry.running = true;
         }
         let entries = self.entries.clone();
         let executable = executable.to_path_buf();
@@ -77,7 +88,11 @@ impl CliLogins {
                 .get_mut(&provider)
                 .filter(|e| e.executable == executable)
             {
-                entry.login = login;
+                entry.running = false;
+                match login {
+                    Some(login) => entry.login = Some(login),
+                    None => entry.failures += 1,
+                }
             }
             crate::bridge::changed();
         });
@@ -99,7 +114,7 @@ fn status(provider: Provider, executable: &Path) -> Option<Login> {
         .env(app_core::providers::AUTOUPDATER, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .ok()?;
     let deadline = Instant::now() + STATUS_WAIT;
@@ -114,9 +129,16 @@ fn status(provider: Provider, executable: &Path) -> Option<Login> {
             }
         }
     };
-    let mut stdout = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut stdout).ok()?;
-    let login = parse(provider, exit.success(), &stdout);
+    // Codex writes its status to stderr, Claude Code to stdout.
+    let mut output = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut output).ok()?;
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take()?, &mut stderr).ok()?;
+    let text = match provider {
+        Provider::Claude => output,
+        Provider::Codex => output + &stderr,
+    };
+    let login = parse(provider, exit.success(), &text);
     app_core::diagnostic!(
         "cli login",
         "{provider:?} status: signed in {:?}",
@@ -147,30 +169,52 @@ fn parse(provider: Provider, success: bool, stdout: &str) -> Option<Login> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A CLI whose status command prints `script`'s output.
+    fn cli(dir: &Path, script: &str) -> PathBuf {
+        let path = dir.join("cli");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
 
     #[test]
-    fn each_clis_status_reads_as_a_sign_in_line() {
-        let claude = r#"{"loggedIn":true,"authMethod":"claude.ai","email":"a@b.c","subscriptionType":"max"}"#;
+    fn each_clis_own_status_command_reads_as_a_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = cli(
+            dir.path(),
+            r#"[ "$1 $2" = "auth status" ] && echo '{"loggedIn":true,"email":"a@b.c","subscriptionType":"max"}'"#,
+        );
         assert_eq!(
-            parse(Provider::Claude, true, claude),
+            status(Provider::Claude, &claude),
             Some(Login {
                 signed_in: true,
                 account: Some("a@b.c".into()),
                 plan: Some("max".into()),
             })
         );
-        assert_eq!(
-            parse(Provider::Claude, false, r#"{"loggedIn":false}"#).map(|l| l.signed_in),
-            Some(false)
+        // Codex answers on stderr and names no account.
+        let codex = cli(
+            dir.path(),
+            r#"[ "$1 $2" = "login status" ] && echo 'Logged in using ChatGPT' >&2"#,
         );
-        assert_eq!(parse(Provider::Claude, true, "not json"), None);
         assert_eq!(
-            parse(Provider::Codex, true, "Logged in using ChatGPT\n").map(|l| l.signed_in),
+            status(Provider::Codex, &codex).map(|l| l.signed_in),
             Some(true)
         );
+        let codex = cli(dir.path(), "echo 'Not logged in' >&2; exit 1");
         assert_eq!(
-            parse(Provider::Codex, false, "Not logged in\n").map(|l| l.signed_in),
+            status(Provider::Codex, &codex).map(|l| l.signed_in),
             Some(false)
         );
+        let claude = cli(dir.path(), r#"echo '{"loggedIn":false}'; exit 1"#);
+        assert_eq!(
+            status(Provider::Claude, &claude).map(|l| l.signed_in),
+            Some(false)
+        );
+        // Output Bremen cannot read leaves the line as it was.
+        let claude = cli(dir.path(), "echo oops");
+        assert_eq!(status(Provider::Claude, &claude), None);
     }
 }

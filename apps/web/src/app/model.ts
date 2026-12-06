@@ -658,14 +658,17 @@ export class AppModel {
   }
   // Tasks null: every pane reads its task again.
   private requestRefresh(scopes: number, tasks: readonly number[] | null = null): void {
-    if (!this.s.opened || this.s.closing) return;
+    if (this.s.closing) return;
+    // A hint that arrives while Open is answering may postdate its reply, so
+    // it is kept and read once the app opens.
+    if (scopes & Scope.home) this.homeRefresh.needed = true;
+    if (scopes & Scope.storage) this.storageRefresh.needed = true;
+    if (!this.s.opened) return;
     if (scopes & Scope.task) {
       // A task being created has no pane yet.
       this.pollCreation();
       for (const pane of this.s.panes) if (tasks === null || tasks.includes(pane.id)) pane.requestRefresh();
     }
-    if (scopes & Scope.home) this.homeRefresh.needed = true;
-    if (scopes & Scope.storage) this.storageRefresh.needed = true;
     this.scheduleRefresh();
   }
   private scheduleRefresh(): void {
