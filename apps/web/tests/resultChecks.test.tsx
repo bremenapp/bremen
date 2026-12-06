@@ -12,15 +12,15 @@ const done = { kind: "done", reason: "completed", label: null, detail: null, res
 const code = { id: "role-2", name: "Code", symbol: "code" };
 const review = { id: "role-3", name: "Review", symbol: "shield_check" };
 
-async function card(checks: Record<string, unknown> | null, file = "README.md") {
+async function card(checks: Record<string, unknown> | null, file = "README.md", row: Record<string, unknown> = {}) {
   const host = setup();
   const shown = view([], { result_checks: checks });
   Object.assign(host.auto, {
-    home: () => home({ tasks: [task(1, { status: done, title: "Add a greeting" })] }),
+    home: () => home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }),
     storage: () => storage(), task_execution: () => execution(), diff: () => changes(file),
     merge_plan: () => null, pull_request_plan: () => null, poll: () => shown,
   });
-  const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Add a greeting" })] }));
+  const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }));
   model.openTask(1);
   await host.reply("open_task", shown);
   if (file) await waitFor(() => (pane(model).store.state.changes?.files.length ?? 0) > 0, "changes");
@@ -67,4 +67,14 @@ test("changed files with no test run say Tests not run, and no review adds no ro
 test("a task that changed nothing and ran nothing shows no check rows", async () => {
   const { screen } = await card({ tests: [], review: null }, "");
   assert.equal(all(screen, ".result-check").length, 0);
+});
+
+test("a role working alone shows the rows without opening a call, since its turns are the conversation", async () => {
+  const quick = { id: "role-1", name: "Quick", symbol: "cursor" };
+  const { screen } = await card({
+    tests: [{ label: "node --test", passed: true, count: 1, attempt_id: 4, role: quick }],
+    review: null,
+  }, "README.md", { alone: quick });
+  const rows = [...all(screen, ".result-check")];
+  assert.deepEqual(rows.map((r) => [text(r), r.tagName]), [["Tests pass · node --test 1", "DIV"]]);
 });

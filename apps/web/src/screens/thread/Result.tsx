@@ -192,11 +192,14 @@ function PushLine({ outcome, text }: { outcome: keyof typeof PUSH_FAILED; text: 
 const SHOWN_FILES = 5;
 // Product decision (E06): the tests roles ran and Review's result each take a
 // row above the files, with the check on them; each row opens the role call
-// it comes from. Without a test run, a task that changed files says Tests not
-// run. Nothing here comes from a model's words.
+// it comes from, except for a role working alone, whose turns are the
+// conversation itself. Without a test run, a task that changed files says
+// Tests not run. Nothing here comes from a model's words.
 function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   const checks = useStore(task.store, (s) => s.resultChecks);
+  const alone = useStore(task.app.store, (s) => task.app.isAlone(task.id, s));
   if (!checks) return null;
+  const open = (attempt: number) => (alone ? null : () => task.openCall(attempt));
   const { tests, review } = checks;
   const failed = tests.filter((t) => !t.passed);
   const runs = [...failed, ...tests.filter((t) => t.passed)]
@@ -206,13 +209,13 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   return (
     <div class="result-checks">
       {latest ? (
-        <CheckRow task={task} attempt={latest.attempt_id} symbol={latest.role?.symbol ?? null}
+        <CheckRow open={open(latest.attempt_id)} symbol={latest.role?.symbol ?? null}
           state={failed.length > 0 ? "failed" : "passed"} text={`${failed.length > 0 ? "Tests fail" : "Tests pass"} · ${runs}`} />
       ) : changed ? (
         <div class="row result-check"><span class="result-check-mark fog">—</span><span>Tests not run</span></div>
       ) : null}
       {review ? (
-        <CheckRow task={task} attempt={review.attempt_id} symbol={review.role?.symbol ?? null}
+        <CheckRow open={open(review.attempt_id)} symbol={review.role?.symbol ?? null}
           state={review.open > 0 ? "failed" : "passed"}
           text={review.open > 0 ? `Review: ${blocks(review.open)} open` : `Review passed${review.fixed > 0 ? ` · ${blocks(review.fixed)} fixed` : ""}`} />
       ) : null}
@@ -220,18 +223,20 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   );
 }
 
-function CheckRow({ task, attempt, symbol, state, text }: {
-  task: TaskView; attempt: number; symbol: RoleSymbol | null; state: "passed" | "failed"; text: string;
+function CheckRow({ open, symbol, state, text }: {
+  open: (() => void) | null; symbol: RoleSymbol | null; state: "passed" | "failed"; text: string;
 }) {
-  return (
-    <button type="button" class={`tactile row result-check ${state}`} onClick={() => task.openCall(attempt)}
-      aria-description="Opens the role call">
+  const body = (
+    <>
       <span class="result-check-mark">{state === "passed" ? <Icon name="checkmark" size={10} /> : <ProblemMark />}</span>
       <span class="result-check-text">{text}</span>
       <span class="spacer" />
       {symbol ? <span class="fog"><RoleMark symbol={symbol} size={12} /></span> : null}
-    </button>
+    </>
   );
+  return open ? (
+    <button type="button" class={`tactile row result-check ${state}`} onClick={open} aria-description="Opens the role call">{body}</button>
+  ) : <div class={`row result-check ${state}`}>{body}</div>;
 }
 
 function ChangedFiles({ files, branch, shown, open, checked }: {
