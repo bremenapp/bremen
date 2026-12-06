@@ -163,11 +163,13 @@ fn open_pr_commits_what_git_does_not_ignore_then_pushes_and_shows_the_pr() {
         files.contains("greeting.txt") && !files.contains("build.log"),
         "{files}"
     );
-    // The PR goes into the starting branch, titled by the task, its body the commit messages.
+    // The PR goes into the starting branch, titled by the task, its body the
+    // task's whole first message.
     let log = fs::read_to_string(f.log()).unwrap();
+    let request = f.p.store.task(f.task.id).unwrap().request;
     assert!(
         log.contains(&format!(
-            "pr create --base main --head {branch} --title Add a greeting --body Add a greeting"
+            "pr create --base main --head {branch} --title Add a greeting --body {request}"
         )),
         "{log}"
     );

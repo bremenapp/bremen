@@ -741,24 +741,41 @@ fn restored_reports_bound_each_call_and_the_total_with_newest_calls_first() -> R
 }
 
 #[test]
-fn standalone_chat_has_no_report_contract_or_coordination_tools() -> Result<()> {
+fn standalone_chat_has_no_report_contract_or_coordination_tools_but_names_itself() -> Result<()> {
     let mut f = Fixture::try_new()?;
     f.store.db.execute(
         "INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1",
         [f.flow.task_id],
     )?;
     let attempt = f.parent()?;
-    assert!(
-        crate::role_tools::Tools::for_attempt(&f.store, &attempt, true)?
-            .specs
-            .is_empty()
-    );
-    assert_eq!(
-        session_instructions(&f.store, &attempt)?,
-        format!(
-            "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.\n{}",
-            crate::task_port::instruction(attempt.task_id)
+    // A role alone only names its task, and only when its CLI takes tools.
+    let names = |host_tools| -> Result<Vec<serde_json::Value>> {
+        Ok(
+            crate::role_tools::Tools::for_attempt(&f.store, &attempt, host_tools)?
+                .specs
+                .into_iter()
+                .map(|spec| spec["name"].clone())
+                .collect(),
         )
+    };
+    assert_eq!(names(true)?, [json!(crate::role_tools::TITLE)]);
+    assert!(names(false)?.is_empty());
+    let rules = format!(
+        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.\n{}",
+        crate::task_port::instruction(attempt.task_id)
+    );
+    let alone = |host_tools| {
+        session_instructions(
+            &f.store,
+            &attempt,
+            &crate::role_tools::Tools::for_attempt(&f.store, &attempt, host_tools)?,
+        )
+    };
+    assert_eq!(alone(false)?, rules);
+    // With the tool, the role names the task before its first reply.
+    assert_eq!(
+        alone(true)?,
+        format!("Before your first reply in this task, call team_title once to name the task in a few words.\n{rules}")
     );
     for resumed in [false, true] {
         let (input, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, resumed)?;
@@ -2112,9 +2129,9 @@ fn a_role_is_told_to_wait_for_commands_it_needs() -> Result<()> {
         [f.flow.task_id],
     )?;
     let mut attempt = f.parent()?;
-    assert!(!session_instructions(&f.store, &attempt)?.contains(rule));
+    assert!(!session_instructions(&f.store, &attempt, &Default::default())?.contains(rule));
     attempt.assignment.role = assignment.role;
-    assert!(session_instructions(&f.store, &attempt)?.contains(rule));
+    assert!(session_instructions(&f.store, &attempt, &Default::default())?.contains(rule));
     Ok(())
 }
 

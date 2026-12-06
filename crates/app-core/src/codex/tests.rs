@@ -218,7 +218,11 @@ fn native_resume_preserves_history_when_source_metadata_is_missing() -> Result<(
         // front of the app's task rules.
         let rules = format!(
             "{}\n\n{}",
-            crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?,
+            crate::orchestration::session_instructions(
+                &p.store,
+                &p.store.attempt(p.attempt.id)?,
+                &Default::default()
+            )?,
             isolation::PERMISSION_INSTRUCTIONS
         );
         assert!(rules.contains(

@@ -45,7 +45,17 @@ impl Tools {
     /// role without them runs without the browser.
     pub fn for_attempt(store: &Store, attempt: &Attempt, host_tools: bool) -> Result<Self> {
         if store.is_standalone_chat(attempt.task_id)? {
-            return Ok(Self::default());
+            // A role working alone coordinates no one; it only names its task
+            // so the sidebar and its commit and PR titles stay short. A CLI
+            // without the app's tools keeps the request's first line instead.
+            return Ok(Self {
+                specs: if host_tools {
+                    vec![title_spec()]
+                } else {
+                    Vec::new()
+                },
+                ..Self::default()
+            });
         }
         let lead = is_lead(store, attempt)?;
         ensure!(host_tools || !lead, "This CLI cannot lead");
@@ -66,6 +76,15 @@ impl Tools {
     /// steps; the browser acts where the user watches, so its steps show.
     pub fn hides(&self, name: &str) -> bool {
         name != crate::browser::TOOL && self.contains(name)
+    }
+
+    /// The session rule for a role working alone with the title tool: the
+    /// description alone does not get it called, and the sidebar shows the
+    /// title while the role works.
+    pub fn session_rule(&self) -> Option<&'static str> {
+        (!self.lead && self.contains(TITLE)).then_some(
+            "Before your first reply in this task, call team_title once to name the task in a few words.",
+        )
     }
 
     pub fn enabled(&self) -> bool {
@@ -117,9 +136,7 @@ pub(crate) fn specs() -> Vec<Value> {
             "attempt_id":{"type":"integer"},"offset":{"type":"integer","minimum":0},
             "max_bytes":{"type":"integer","minimum":4096,"maximum":49152},
             "report_offset":{"type":"integer","minimum":0,"description":"With attempt_id, read a full saved report in pages: start at byte offset 0, then follow next_report_offset; omit offset."}},"additionalProperties":false}}));
-    specs.push(json!({"name":TITLE,"description":"Name the task once in the request's language, a few words, before other tool calls.",
-        "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},
-            "required":["title"],"additionalProperties":false}}));
+    specs.push(title_spec());
     specs.push(json!({"name":ASK,"description":"End this turn to ask the user a question with two to four choices, optionally recommending one by its zero-based index. Ask, here or in prose when choices do not fit, only when material ambiguity blocks the work or the choice depends on the user's taste or priorities, such as visual design, naming or a hard-to-reverse direction; otherwise decide from the evidence and continue.",
         "inputSchema":{"type":"object","properties":{
             "question":{"type":"string","minLength":1},
@@ -138,6 +155,13 @@ pub(crate) fn specs() -> Vec<Value> {
     specs.push(json!({"name":FINISH,"description":"Required before the final report when the requested task is complete. Call this after checking the work, then give your final response. Prose alone leaves the task open and waiting for the user. Optionally suggest one line for the user's next instruction.",
         "inputSchema":{"type":"object","properties":{"suggestion":{"type":"string","pattern":"^[^\\r\\n\\u2028\\u2029]*$"}},"additionalProperties":false}}));
     specs
+}
+
+/// Names the task. The Lead and a role working alone call it first.
+fn title_spec() -> Value {
+    json!({"name":TITLE,"description":"Name the task once in the request's language, a few words, before other tool calls.",
+        "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},
+            "required":["title"],"additionalProperties":false}})
 }
 
 /// A Review call's one team tool. Each Review starts a fresh session, so the
