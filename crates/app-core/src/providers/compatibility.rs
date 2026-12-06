@@ -215,18 +215,16 @@ impl std::fmt::Display for CompatibilityError {
                 self.feature
             ),
             FailureCause::Unverified => {
-                // The remedy depends on which side is behind: an older CLI
-                // updates. A newer one needs a Bremen update: installing the
-                // tested release would not last, as Claude Code updates
-                // itself. Bremen keeps no minimum version.
+                // Tasks run Bremen's own copy, which Bremen moves to its
+                // tested release itself. A newer release that fails the check
+                // needs a Bremen update.
                 let tested = self.provider.tested_versions();
                 let latest = tested.last().copied().unwrap_or_default();
                 let version = &self.version;
                 match self.version_gap() {
                     Some(false) => write!(
                         f,
-                        "{name} {version} is older than Bremen's tested {latest}. Run \"{}\" in Terminal.",
-                        self.provider.update_command()
+                        "{name} {version} is older than Bremen's tested {latest}. Bremen installs {latest} instead."
                     )?,
                     Some(true) => write!(
                         f,
@@ -353,7 +351,6 @@ impl ConnectionFailure {
                     found: Some(checked.version.clone()),
                     required: provider.tested_versions().last().map(|v| (*v).into()),
                     cli_newer: newer,
-                    command: (!newer).then(|| provider.update_command().into()),
                     ..Self::new(Kind::VersionUnsupported)
                 },
                 None => Self::new(Kind::CheckFailed),
@@ -684,7 +681,7 @@ mod tests {
             assert_eq!(
                 message(Provider::Claude, "2.1.305", error),
                 format!(
-                    "Claude Code 2.1.305 is older than Bremen's tested {tested}. Run \"claude update\" in Terminal. \
+                    "Claude Code 2.1.305 is older than Bremen's tested {tested}. Bremen installs {tested} instead. \
                      Failed check: account identity."
                 )
             );
@@ -759,7 +756,8 @@ mod tests {
             (Kind::VersionUnsupported, Some("2.1.305"), Some(tested))
         );
         assert!(!older.cli_newer);
-        assert_eq!(older.command.as_deref(), Some("claude update"));
+        // Bremen updates its own copy; no Terminal command applies.
+        assert_eq!(older.command, None);
         let newer = checked("9.0.0", anyhow::anyhow!("missing field"));
         assert_eq!(newer.kind, Kind::VersionUnsupported);
         assert!(newer.cli_newer);

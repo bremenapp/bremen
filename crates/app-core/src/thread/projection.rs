@@ -338,12 +338,14 @@ impl Input {
                             },
                         })
                     }
-                    Some(TimelinePayload::TaskResumed | TimelinePayload::TeamSwitched) => {
-                        Some(Item::Notice {
-                            id,
-                            text: row.text.clone(),
-                        })
-                    }
+                    Some(
+                        TimelinePayload::TaskResumed
+                        | TimelinePayload::TeamSwitched
+                        | TimelinePayload::CliUpdated,
+                    ) => Some(Item::Notice {
+                        id,
+                        text: row.text.clone(),
+                    }),
                     _ => None,
                 }
             }

@@ -162,8 +162,8 @@ pub(super) fn command(
         .collect();
     // The broad NONESSENTIAL_TRAFFIC switch also suppresses get_usage reads.
     // Keep quota traffic available while disabling these independent services.
+    // The shared launcher already turns the updater off for every CLI.
     for name in [
-        "DISABLE_AUTOUPDATER",
         "DISABLE_ERROR_REPORTING",
         "DISABLE_TELEMETRY",
         "CLAUDE_CODE_DISABLE_ADVISOR_TOOL",

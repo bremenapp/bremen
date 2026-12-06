@@ -1,10 +1,8 @@
 use crate::login_shell::login_shell;
 use crate::supervisor::ProcessCommand;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -106,27 +104,6 @@ fn merged(resolved: &OsStr, inherited: &OsStr) -> OsString {
     std::env::join_paths(entries).unwrap_or_else(|_| resolved.to_owned())
 }
 
-fn node_directory(executable: &Path) -> Option<PathBuf> {
-    let mut launcher = executable.to_path_buf();
-    // Check each launcher location before following it: npm's final script is
-    // inside node_modules, while its executable Node companion is in bin.
-    for _ in 0..40 {
-        let directory = launcher.parent()?;
-        if fs::metadata(directory.join("node"))
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        {
-            return Some(directory.to_path_buf());
-        }
-        let target = fs::read_link(&launcher).ok()?;
-        launcher = if target.is_absolute() {
-            target
-        } else {
-            directory.join(target)
-        };
-    }
-    None
-}
-
 /// The temporary folder every CLI gets, with no symbolic link left in it.
 /// Codex 0.169.0 makes `$TMPDIR` a writable root of a writing role and
 /// refuses to start a thread when that root passes through a link. An
@@ -166,10 +143,15 @@ fn user_temporary_directory() -> Option<PathBuf> {
     Some(OsString::from_vec(buffer).into())
 }
 
-/// GUI launches may omit the selected Node installation from PATH. Keep the
-/// launcher's own runtime available to both metadata and execution
-/// subprocesses. Every CLI also gets the resolved [`temporary_directory`] and,
-/// when the app has none, a UTF-8 character locale.
+/// Turns the CLI's own updater off; see [`command`].
+pub const AUTOUPDATER: &str = "DISABLE_AUTOUPDATER";
+
+/// Every CLI gets the user's shell PATH, the resolved [`temporary_directory`],
+/// a UTF-8 character locale when the app has none, and `DISABLE_AUTOUPDATER`.
+/// Bremen runs its own copy from the user's real HOME, and Claude Code's
+/// updater installs into `$HOME/.local/share/claude`: with updates on, a
+/// copy would update the user's own Claude Code instead of itself. Bremen
+/// updates its copies itself.
 pub(crate) fn command(executable: &Path) -> Result<ProcessCommand> {
     let mut command = ProcessCommand::new(executable.into());
     if let Some((name, value)) = crate::login_shell::character_locale() {
@@ -179,23 +161,27 @@ pub(crate) fn command(executable: &Path) -> Result<ProcessCommand> {
         "TMPDIR".into(),
         temporary_directory(std::env::var_os("TMPDIR").as_deref()).into(),
     );
-    let user = user_path();
-    let paths: Vec<PathBuf> = node_directory(executable)
-        .into_iter()
-        .chain(std::env::split_paths(user))
-        .collect();
-    let mut seen = std::collections::HashSet::new();
-    command.env.insert(
-        "PATH".into(),
-        std::env::join_paths(paths.into_iter().filter(|p| seen.insert(p.clone())))
-            .context("Could not create the CLI runtime search path")?,
-    );
+    command.env.insert(AUTOUPDATER.into(), "1".into());
+    command.env.insert("PATH".into(), user_path().to_owned());
     Ok(command)
 }
 
 #[cfg(test)]
 mod path_tests {
     use super::*;
+
+    #[test]
+    fn every_cli_runs_with_its_own_updater_off() {
+        let command = command(Path::new("/bin/echo")).unwrap();
+        assert_eq!(
+            command
+                .env
+                .get(std::ffi::OsStr::new(AUTOUPDATER))
+                .map(|v| v.as_os_str()),
+            Some(std::ffi::OsStr::new("1")),
+            "a Bremen copy run from the real HOME would update the user's own Claude Code"
+        );
+    }
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);

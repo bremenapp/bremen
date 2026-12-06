@@ -16,7 +16,6 @@ use crate::Speed;
 use crate::Task;
 use crate::TaskState;
 use crate::Verification;
-use std::os::unix::fs::PermissionsExt;
 use std::{fs, thread};
 use tempfile::TempDir;
 
@@ -31,50 +30,6 @@ mod conformance;
 #[path = "tests/overload.rs"]
 mod overload_tests;
 use crate::test_support::{codex_runtime as runtime_fixture, fixture_cache};
-
-#[test]
-fn node_launcher_connects_and_executes_with_gui_path() -> Result<()> {
-    const CHILD: &str = "APP_TEST_GUI_LAUNCHER";
-    if std::env::var_os(CHILD).is_none() {
-        let status = Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "codex::tests::node_launcher_connects_and_executes_with_gui_path",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .status()?;
-        ensure!(status.success(), "GUI launcher subprocess failed");
-        return Ok(());
-    }
-    let mut project = Project::new("normal");
-    let bin = project.root.path().join("nvm/versions/node/v24/bin");
-    fs::create_dir_all(&bin)?;
-    let launcher = bin.join("codex");
-    fs::write(&launcher, "#!/usr/bin/env node\n")?;
-    // This interpreter fixture forwards to the existing protocol peer. It
-    // exercises env's interpreter lookup without requiring a Node installation.
-    fs::write(
-        bin.join("node"),
-        format!(
-            "#!/bin/sh\nshift\nexec '{}' \"$@\"\n",
-            project.discovery.executable.display()
-        ),
-    )?;
-    for path in [&launcher, &bin.join("node")] {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    let discovery = CodexDiscovery::read(&mut project.store, &launcher, &project.task.workspace)?;
-    assert_eq!(discovery.account, project.discovery.account);
-    let alias = project.root.path().join("codex-alias");
-    std::os::unix::fs::symlink(&launcher, &alias)?;
-    let discovery = CodexDiscovery::read(&mut project.store, &alias, &project.task.workspace)?;
-    let mut attempt =
-        CodexAttempt::connect_native(&mut project.store, project.attempt.id, &discovery)?;
-    attempt.abort(&mut project.store, Outcome::Cancelled)?;
-    Ok(())
-}
 
 #[test]
 fn source_metadata_is_optional_but_native_threads_must_remain_durable() -> Result<()> {
@@ -1844,9 +1799,7 @@ fn runtime_failures_block_discovery_and_recheck_before_thread_start() {
     p.mode("version-0.159.3");
     let error = CodexDiscovery::read(&mut p.store, &executable, &workspace).unwrap_err();
     assert!(error.to_string().contains("0.159.3"));
-    assert!(error
-        .to_string()
-        .contains("Run \"codex update\" in Terminal."));
+    assert!(error.to_string().contains("Bremen installs"));
 }
 
 #[test]
