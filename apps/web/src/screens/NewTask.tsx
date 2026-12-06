@@ -27,6 +27,14 @@ function sendable(state: AppState): boolean {
   return state.opened && !state.busy && state.home !== null && state.home.clients.length !== 0
     && (state.project === "" || state.projectInfo?.git != null) && state.newRequest.trim() !== "";
 }
+// Why Send is off, for its tip (E82).
+function whyNotSend(model: AppModel, state: AppState): string | undefined {
+  const app = model.whyNot(state);
+  if (app) return app;
+  if (state.home === null || state.home.clients.length === 0) return "Connect Claude Code or Codex in Settings first";
+  if (state.project !== "" && state.projectInfo?.git == null) return "Choose a Git repository";
+  return state.newRequest.trim() === "" ? "Write the task first" : undefined;
+}
 
 // floating: the composer alone, without the mark and question, over the task on screen.
 export function NewTaskScreen({ model, floating = false }: { model: AppModel; floating?: boolean }) {
@@ -194,7 +202,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                   ) : null}
                 </span>
                 <span class="spacer" />
-                <Button tactile="solid" class="send" disabled={!sendable(s)} aria-label="Send" onClick={send}>
+                <Button tactile="solid" class="send" disabled={!sendable(s)} why={whyNotSend(model, s)} aria-label="Send" onClick={send}>
                   <SendButton on={sendable(s)} />
                 </Button>
               </div>

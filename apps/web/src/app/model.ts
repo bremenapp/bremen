@@ -378,6 +378,13 @@ export class AppModel {
   canAct(state = this.s): boolean {
     return state.opened && !state.busy && !state.closing;
   }
+  // Why a control that needs canAct is off, for its tip (E82).
+  whyNot(state = this.s): string | undefined {
+    if (state.closing) return "Bremen is quitting";
+    if (!state.opened) return "Bremen is opening its data";
+    if (state.busy) return "Saving the last change";
+    return undefined;
+  }
   // The name a project goes by: the user's, else its folder's.
   projectName(path: string): string {
     return this.s.home?.project_preferences[path]?.display_name ?? (basename(path) || path);

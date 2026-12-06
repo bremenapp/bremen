@@ -31,17 +31,21 @@
   color: var(--fog);
   font-size: 12px;
 }
-.panel-tab:hover { color: var(--ink); }
-.panel-tab.on { color: var(--ink); font-weight: 500; background: var(--soft); }
+/* Product decision (E82): the open tab is raised on the card and stays so
+   under the pointer; another takes the soft fill, deeper while pressed. */
+.panel-tab { transition: background-color var(--quick) ease-out; }
+.panel-tab:not(.on):hover { color: var(--ink); background: var(--hover); }
+.panel-tab:not(.on):active { color: var(--ink); background: var(--pressed); }
+.panel-tab.on { color: var(--ink); font-weight: 500; background: var(--card); box-shadow: var(--lift); }
 .panel-tab-count { font-size: 12px; font-weight: 400; color: var(--fog); }
 .panel-bar .open-menu { width: 28px; height: 28px; justify-content: center; padding: 0; color: var(--fog); }
 /* A role's conversation as the last tab: its tile and name, then a close mark
    that shows on the open tab or under the pointer. */
 .role-tab { display: flex; align-items: center; min-width: 0; border-radius: var(--radius-s); }
-.role-tab:has(.on) { background: var(--soft); }
+.role-tab:has(.on) { background: var(--card); box-shadow: var(--lift); }
 .role-tab .panel-tab.on { background: none; padding-right: 2px; }
 .role-tab .panel-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.role-tab .icon-action { width: 20px; height: 20px; margin-right: 3px; color: var(--fog); opacity: 0; transition: opacity var(--quick); }
+.role-tab .icon-action { width: 20px; height: 20px; margin-right: 3px; color: var(--fog); opacity: 0; transition: opacity var(--quick) ease-out; }
 .role-tab:hover .icon-action, .role-tab:focus-within .icon-action, .role-tab:has(.on) .icon-action { opacity: 1; }
 /* The tab's conversation fills the panel over the box that writes to the role. */
 .panel-role { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
@@ -123,7 +127,9 @@
 .changed-by-chip { flex: none; height: 22px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 0; border-radius: 5px;
   background: none; color: var(--quiet); font-size: 12px; white-space: nowrap; }
 .changed-by-chip .count { color: var(--fog); }
-.changed-by-chip.on { background: var(--card); color: var(--ink); font-weight: 500; box-shadow: 0 0 0 1px var(--rule); }
+.changed-by-chip:not(.on):hover { background: var(--hover); }
+.changed-by-chip:not(.on):active { background: var(--pressed); }
+.changed-by-chip.on { background: var(--card); color: var(--ink); font-weight: 500; box-shadow: var(--lift); }
 .changes-note { display: flex; align-items: center; gap: 6px; padding: 8px 0; font-size: 12px; color: var(--fog); }
 .changes-note.padded { padding: 0 22px; }
 .panel-changes .panel-scroll { padding: 6px 0 16px; }

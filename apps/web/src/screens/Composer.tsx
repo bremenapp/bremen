@@ -68,7 +68,7 @@ function HandBack({ task, to, back }: { task: TaskView; to: RoleCallEntry | null
           ? <>Lead paused for {call.role} and waits until you send this conversation.</>
           : <>{counted(messages, "message")} Lead hasn't seen. {call.role} talks to you directly; Lead stays asleep.</>}
       </span>
-      <Button tactile="ghost" class="hand-back-send" disabled={!canAct}
+      <Button tactile="ghost" class="hand-back-send" disabled={!canAct} why={task.whyNot()}
         onClick={() => task.sendToLead(call.role, back)}><RoleTile symbol="compass" size={12} bare />Send to Lead</Button>
     </div>
   );
@@ -110,6 +110,8 @@ function MessageField({ task, to, openCall }: {
   const draft = to ? s.roleDraft : s.draft;
   const setDraft = (text: string) => (toNow.current ? task.setRoleDraft(text) : task.setDraft(text));
   const sendable = canAct && (draft.trim() !== "" || (!to && s.attachments.length > 0));
+  // Why the send buttons are off, for their tips (E82).
+  const why = canAct ? "Write a message first" : task.whyNot();
   const stoppable = s.control?.can_cancel === true;
   // The Lead's suggested next message takes the placeholder's place; Tab fills
   // it in. A message to one role's call is not the Lead's to suggest.
@@ -227,25 +229,25 @@ function MessageField({ task, to, openCall }: {
     <>
       {to ? null : <ContextMeter task={task} />}
       {stoppable ? (
-        <Button tactile="ghost" class="stop" disabled={!canAct} tip="Stop, ⌘." aria-label="Stop"
+        <Button tactile="ghost" class="stop" disabled={!canAct} why={task.whyNot()} tip="Stop, ⌘." aria-label="Stop"
           onClick={() => task.action({ kind: "cancel" })}>
           <span class="stop-square" />
         </Button>
       ) : null}
       {queues ? (
         <>
-          <Button tactile="ghost" class="queue-send" disabled={!sendable} tip="Lead reads it when its turn ends"
+          <Button tactile="ghost" class="queue-send" disabled={!sendable} why={why} tip="Lead reads it when its turn ends"
             onClick={() => task.sendMessage(undefined, false)}>
             <Icon name="queue" size={12} />Queue<span class="key">↩</span>
           </Button>
-          <Button tactile="solid" class={`send-now${sendable ? " on" : ""}`} disabled={!sendable}
+          <Button tactile="solid" class={`send-now${sendable ? " on" : ""}`} disabled={!sendable} why={why}
             tip="Send now: Lead reads it at its next step" aria-label="Send now"
             onClick={() => task.sendMessage(undefined, true)}>
             <Icon name="arrowUp" size={12} /><span class="key">⌥↩</span>
           </Button>
         </>
       ) : (
-        <Button tactile="solid" class="send" disabled={!sendable} tip="↩ to send, ⇧↩ for a new line"
+        <Button tactile="solid" class="send" disabled={!sendable} why={why} tip="↩ to send, ⇧↩ for a new line"
           aria-label={to ? `Send to ${to.role}` : "Send"} onClick={() => task.sendMessage(to?.attempt)}>
           <SendButton on={sendable} />
         </Button>
@@ -339,7 +341,7 @@ export function OutgoingRetry({ task, error }: { task: TaskView; error: string }
     <span class="outgoing-failed">
       <span data-tip={error}>Not sent</span>
       <CopyButton text={() => error} tip="Copy error" />
-      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} onClick={() => task.retryOutgoing()}>Retry</Button>
+      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} why={task.whyNot()} onClick={() => task.retryOutgoing()}>Retry</Button>
     </span>
   );
 }
@@ -495,7 +497,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     if (pane >= 0) focusMessageBox(pane);
   };
   const resume = (title: "Resume" | "Try again") => (
-    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct} onClick={go} />
+    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct} why={view.whyNot()} onClick={go} />
   );
   if (s.creation && creationActive(s.creation) && s.retryingTask === id) {
     return (
@@ -560,7 +562,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     return (
       <StopCard failure head={<><RoleTile symbol="compass" size={14} bare /><span class="card-who"><b>{stopped.title}</b></span></>}
         block={stopped.text || undefined}>
-        <Button tactile="solid" class="card-primary" disabled={!canAct} onClick={() => go()}>Retry</Button>
+        <Button tactile="solid" class="card-primary" disabled={!canAct} why={view.whyNot()} onClick={() => go()}>Retry</Button>
       </StopCard>
     );
   }
@@ -608,15 +610,15 @@ function QuitCard({ task, stop }: { task: TaskView; stop: NonNullable<ControlSna
   return (
     <StopCard head={<><Icon name="power" size={11} /><span class="card-who"><b>Bremen closed while {who} {names.length > 1 ? "were" : "was"} working</b></span></>}
       meta={dayTime(stop.at_ms)} text={text}>
-      <Button tactile="solid" class="card-primary" disabled={!canAct} onClick={() => resume(false)}>
+      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} onClick={() => resume(false)}>
         Resume<Icon name="return" size={11} />
       </Button>
       {names.length > 0 ? (
-        <Button tactile="ghost" class="card-secondary" disabled={!canAct} onClick={() => resume(true)}>Hand back to Lead</Button>
+        <Button tactile="ghost" class="card-secondary" disabled={!canAct} why={task.whyNot()} onClick={() => resume(true)}>Hand back to Lead</Button>
       ) : null}
       {rewindable ? (
         <span class="card-quiet">
-          <Button tactile="ghost" class="card-tertiary" disabled={!task.canAct()}
+          <Button tactile="ghost" class="card-tertiary" disabled={!task.canAct()} why={task.whyNot()}
             tip="Puts the task's files back to just before this call, with later calls and your edits."
             onClick={() => task.rewindFiles(first!.attempt_id, first!.role?.name ?? "", checkpoint!)}>Rewind its changes</Button>
         </span>
