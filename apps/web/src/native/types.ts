@@ -145,8 +145,8 @@ export const ExecutionSnapshot = obj({
   // A task snapshot only: the saved team this task's team was saved as, while
   // the task's team has not changed since.
   saved_as: optional(nullable(obj({ team_id: int, name: str }))),
-  // In the saved team list only: when the team was first saved. Absent for
-  // teams saved before Bremen recorded it.
+  // When the saved team was first saved, with any of its revisions. Absent for
+  // a task's private team and for teams saved before Bremen recorded it.
   saved_ms: optional(int),
 });
 export type ExecutionSnapshot = Infer<typeof ExecutionSnapshot>;
