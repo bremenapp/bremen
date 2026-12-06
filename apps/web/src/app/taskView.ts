@@ -944,7 +944,12 @@ export class TaskView {
     const control = this.s.control;
     const card = this.s.pullRequest;
     if (!this.canAct() || !control || !card) return;
-    this.submit(requests.openPullRequest(this.id, control.session, card.plan, title), {}, (value) => {
+    // A refusal (the files changed since the card showed) reads the plan
+    // again, so the card shows what Allow push would now send.
+    const reread = () => void call(requests.pullRequestPlan(this.id, control.session)).then((plan) => {
+      if (this.s.pullRequest?.job === null) this.set({ pullRequest: { plan, job: null } });
+    }, () => {});
+    this.submit(requests.openPullRequest(this.id, control.session, card.plan, title), { onFailure: reread }, (value) => {
       this.set({ pullRequest: { plan: card.plan, job: value.job } });
       this.app.refreshHome();
     });
@@ -983,7 +988,11 @@ export class TaskView {
     const control = this.s.control;
     const card = this.s.merge;
     if (!this.canAct() || !control || !card) return;
-    this.submit(requests.mergeIntoMain(this.id, control.session, card.plan, title), {}, (outcome) => {
+    // A refusal (a branch moved since the card showed) reads the plan again,
+    // so the card says what Merge would now do.
+    this.submit(requests.mergeIntoMain(this.id, control.session, card.plan, title), {
+      onFailure: () => this.loadMergePlan(control.session),
+    }, (outcome) => {
       this.set({ merge: outcome.stop === null ? null : { plan: card.plan, stop: outcome } });
       if (outcome.stop === null) {
         this.taskRefresh.needed = true;

@@ -25,13 +25,13 @@ const plan = (extra: Record<string, unknown> = {}) => ({
   uncommitted: ["notes.txt"], moved_on: false, pushed: false, kept: false, ...extra,
 });
 
-async function screen(row: Record<string, unknown>, merging: Record<string, unknown> | null) {
+async function screen(row: Record<string, unknown>, merging: Record<string, unknown> | null | (() => Record<string, unknown>)) {
   const host = setup();
   let shown = view();
   Object.assign(host.auto, {
     home: () => home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }),
     storage: () => storage(), task_execution: () => execution(), diff: () => changes("README.md"),
-    merge_plan: () => merging, poll: () => shown,
+    merge_plan: () => (typeof merging === "function" ? merging() : merging), poll: () => shown,
   });
   const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }));
   model.openTask(1);
@@ -100,4 +100,16 @@ test("a task with a remote is not asked to merge", async () => {
   const { card } = await screen({}, plan({ remote: "origin" }));
   assert.equal(card.querySelector(".decision-card"), null);
   assert.equal(card.querySelector(".result-branch"), null);
+});
+
+test("a merge refused because main moved reads the plan again, so the card says what Merge now does", async () => {
+  let current = plan();
+  const { host, card } = await screen({}, () => current);
+  assert.doesNotMatch(text(card.querySelector(".decision-card")), /rebases/);
+  current = plan({ moved_on: true, base_head: "777aaa" });
+  await click([...all(card, "button")].find((b) => text(b) === "Merge into main"));
+  await host.fail("merge_into_main", "The branches changed since you chose Merge into main. Choose it again.");
+  await waitFor(() => /first rebases the branch onto main/.test(text(card.querySelector(".decision-card"))), "new plan");
+  await click([...all(card, "button")].find((b) => text(b) === "Merge into main"));
+  assert.equal(field(host.request("merge_into_main"), "plan", "base_head"), "777aaa");
 });

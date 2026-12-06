@@ -64,7 +64,7 @@ export function MergeCard({ task }: { task: TaskView }) {
   if (stop !== null && stop.stop !== null) return <MergeStopped task={task} plan={plan} stop={stop} asked={asked} keep={keep} editor={editor} ask={ask} />;
   const rebase = plan.moved_on ? ` Bremen first rebases the branch onto ${plan.base}, which moved on.` : "";
   return (
-    <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Bring it into {plan.base}?</span><span class="card-meta">no remote, so no PR</span></>}
+    <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Bring it into {plan.base}?</span><span class="spacer" /><span class="card-meta">no remote, so no PR</span></>}
       text={`Merging fast-forwards your local ${plan.base} and removes the task's worktree.${rebase} Keeping it leaves the branch for you to push or open later.`}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
       <Button tactile="solid" class="card-primary" disabled={!canAct} tip={`Merge into ${plan.base}, ↩`} onClick={merge}>
