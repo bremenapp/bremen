@@ -145,6 +145,10 @@ export const ExecutionSnapshot = obj({
   // A task snapshot only: the saved team this task's team was saved as, while
   // the task's team has not changed since.
   saved_as: optional(nullable(obj({ team_id: int, name: str }))),
+  // A task snapshot only, by role id: where the role's model comes from.
+  // task: changed in this task or given when its team was approved; team:
+  // the saved team's own; role: the role's own.
+  model_sources: optional(record(lit("role", "team", "task"))),
 });
 export type ExecutionSnapshot = Infer<typeof ExecutionSnapshot>;
 
@@ -1597,6 +1601,9 @@ export type BlockingProblem = Infer<typeof BlockingProblem>;
 // its latest run; passed when that command exited 0; count of passed tests
 // when the runner's summary line was in the output. review: the latest
 // finished Review call with the blocking problems still open and fixed.
+// run: the model id and effort the row's call ran on, which may differ from
+// the team's setting; effort is null for calls recorded before it was kept.
+const CallRun = obj({ model: str, effort: nullable(Effort) });
 export const ResultChecks = obj({
   tests: arr(obj({
     label: str,
@@ -1604,10 +1611,12 @@ export const ResultChecks = obj({
     count: nullable(int),
     attempt_id: int,
     role: nullable(RoleIdentity),
+    run: optional(CallRun),
   })),
   review: nullable(obj({
     attempt_id: int,
     role: nullable(RoleIdentity),
+    run: optional(CallRun),
     open: int,
     fixed: int,
   })),

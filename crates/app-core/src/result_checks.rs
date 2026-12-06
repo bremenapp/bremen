@@ -6,7 +6,10 @@
 //! summary, when kept, counts no failure, which a pipe like `| tail` would
 //! otherwise hide; with the count of passed tests from that summary. Review is the latest finished Review
 //! call with the blocking problems Review recorded and later marked fixed.
-use crate::{store, AgentTool, AgentToolRun, AgentToolStatus, Purpose, RoleIdentity, Store};
+//! Each row carries the model and effort its call ran on.
+use crate::{
+    store, AgentTool, AgentToolRun, AgentToolStatus, Effort, Purpose, RoleIdentity, Store,
+};
 use anyhow::Result;
 use serde::Serialize;
 
@@ -28,6 +31,8 @@ pub struct TestRun {
     pub count: Option<u64>,
     pub attempt_id: i64,
     pub role: Option<RoleIdentity>,
+    /// The model and effort the call that ran it ran on.
+    pub run: CallRun,
 }
 
 /// The latest finished Review call and the blocking problems Review recorded.
@@ -35,13 +40,30 @@ pub struct TestRun {
 pub struct ReviewCheck {
     pub attempt_id: i64,
     pub role: Option<RoleIdentity>,
+    pub run: CallRun,
     /// Problems still open.
     pub open: usize,
     /// Problems a later Review marked fixed.
     pub fixed: usize,
 }
 
+/// The model a call ran on and its effort; no effort for calls recorded
+/// before it was kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CallRun {
+    pub model: String,
+    pub effort: Option<Effort>,
+}
+
 impl Store {
+    fn call_run(&self, attempt_id: i64) -> Result<CallRun> {
+        let assignment = self.attempt(attempt_id)?.assignment;
+        Ok(CallRun {
+            model: assignment.model.model,
+            effort: assignment.selection.map(|s| s.effort),
+        })
+    }
+
     /// The rows for the task's result card. Reads the task's finished
     /// commands; call it while the task is not working.
     pub fn result_checks(&self, task_id: i64) -> Result<ResultChecks> {
@@ -82,6 +104,10 @@ impl Store {
                     label,
                     attempt_id: run.attempt_id,
                     role: None,
+                    run: CallRun {
+                        model: String::new(),
+                        effort: None,
+                    },
                 };
                 match tests.iter_mut().find(|t| t.label == value.label) {
                     Some(old) => *old = value,
@@ -91,6 +117,7 @@ impl Store {
         }
         for test in &mut tests {
             test.role = self.attempt_role_identity(test.attempt_id)?;
+            test.run = self.call_run(test.attempt_id)?;
         }
         let review = match self.workflow(task_id)?.and_then(|flow| {
             flow.calls
@@ -105,6 +132,7 @@ impl Store {
                 Some(ReviewCheck {
                     attempt_id,
                     role: self.attempt_role_identity(attempt_id)?,
+                    run: self.call_run(attempt_id)?,
                     open: problems.len() - fixed,
                     fixed,
                 })
