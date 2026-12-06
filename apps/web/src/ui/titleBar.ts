@@ -9,7 +9,7 @@
 // only if the pointer stayed put.
 
 // Product decision: the band is the 6pt window margin and the 52pt screen
-// header, so it ends where a header's rule line is drawn.
+// header, so it ends where a header ends.
 export const TITLE_BAR_HEIGHT = 58;
 
 // Controls take their own presses, matched as Tauri's drag regions match them.

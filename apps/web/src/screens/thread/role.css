@@ -20,7 +20,7 @@
 .call-row-main .mono { font-family: var(--mono); font-size: 12px; }
 .call-row-sub { color: var(--fog); line-height: 16px; }
 .call-row.failed .call-row-mark, .call-row .failed { color: var(--red); }
-.call-row-chevron { flex: none; height: 18px; display: inline-flex; align-items: center; color: var(--fog); transform: rotate(-90deg); transition: transform var(--quick) var(--ease); }
+.call-row-chevron { flex: none; height: 18px; display: inline-flex; align-items: center; color: var(--fog); transform: rotate(-90deg); }
 .call-row-chevron.open { transform: none; }
 .call-files { padding: 4px 0 6px 24px; border-bottom: 1px solid var(--hair); }
 /* The role's last words: 14pt, after Done, Stopped or Failed. */

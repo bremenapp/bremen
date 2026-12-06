@@ -571,7 +571,7 @@ function rowMark(task: TaskRow, drafted: boolean): { icon: preact.JSX.Element; t
   if (drafted) return { icon: <span class="mark-in" key="draft"><Icon name="pencil" size={11} color="var(--fog)" /></span>, tip: "Unsent draft" };
   const state = lastPullRequest(task)?.state ?? null;
   const tip = state ? PR_TIPS[state] : undefined;
-  return tip ? { icon: <span class="mark-in" key={state}><PullRequestGlyph state={state} size={12} /></span>, tip } : null;
+  return tip ? { icon: <span class="mark-in" key={state}><PullRequestGlyph state={state} size={12} quietMerged /></span>, tip } : null;
 }
 function lastPullRequest(task: TaskRow): TaskRow["pull_requests"][number] | undefined {
   return task.pull_requests[task.pull_requests.length - 1];

@@ -57,7 +57,7 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
       text={`${counted(commits, "commit")} ${commits === 1 ? "goes" : "go"} to ${plan.branch} on ${remote}, and Bremen opens a PR into ${plan.base}. Keep local and the commits stay on this Mac; you can push later.`}
       block={`git push -u ${remote} ${plan.branch}`}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
-      <Button tactile="solid" class="card-primary" disabled={!canAct} tip="Allow push, ↩" onClick={allow}>
+      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip="Allow push, ↩" onClick={allow}>
         <span>Allow push</span>
         <Icon name="return" size={10} />
       </Button>
@@ -104,10 +104,10 @@ function PushJob({ task, plan, job }: { task: TaskView; plan: PullRequestPlan; j
         <CopyButton text={() => command} tip="Copy command" label={`Copy ${command}`} class="command-copy"><code>{command}</code></CopyButton>
       ) : null}
       {ask ? (
-        <Button tactile="solid" class="card-primary" disabled={!canAct}
+        <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()}
           onClick={() => task.askAboutPush(pushQuestion(job, stop.head(job), stop.text))}>Ask {role}</Button>
       ) : (
-        <Button tactile={command ? "ghost" : "solid"} class={command ? "card-secondary" : "card-primary"} disabled={!canAct}
+        <Button tactile={command ? "ghost" : "solid"} class={command ? "card-secondary" : "card-primary"} disabled={!canAct} why={task.whyNot()}
           onClick={() => task.openPullRequest()}>Try again</Button>
       )}
       {close}

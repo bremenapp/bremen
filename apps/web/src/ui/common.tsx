@@ -91,8 +91,9 @@ export type IconName = keyof typeof ICONS;
 // The width for a drawing `size` points wide on a `grid`-unit view box.
 export const lineWidth = (size: number, grid = 16) => (1.2 * grid) / size;
 
-// Product decision: open is ink, merged GitHub's purple and closed red, in the
-// sidebar and on the result card alike; green is kept for a verified check.
+// Product decision: open is ink, merged GitHub's purple and closed red; in the
+// sidebar a merged one is fog, done and out of the way (T1). Green is kept for
+// a verified check.
 const PR_PATHS: Record<"open" | "merged" | "closed", string> = {
   merged: "M2.8 3.8v3.4M2.8 3.8Q2.8 6.2 6.7 6.2",
   closed: "M2.8 3.8v3.4M6.8 1.4l2.8 2.8M9.6 1.4 6.8 4.2",
@@ -100,9 +101,9 @@ const PR_PATHS: Record<"open" | "merged" | "closed", string> = {
 };
 // Three rings: a merge's third sits beside the line, the others' at its foot.
 const prRings = (merged: boolean): [number, number][] => [[2.8, 2.3], [2.8, 8.7], [8.2, merged ? 6.2 : 8.7]];
-export function PullRequestGlyph({ state, size = 11 }: { state: TaskPullRequest["state"]; size?: number }) {
+export function PullRequestGlyph({ state, size = 11, quietMerged = false }: { state: TaskPullRequest["state"]; size?: number; quietMerged?: boolean }) {
   const kind = state ?? "open";
-  const tone = state === "merged" ? "var(--merged)" : state === "closed" ? "var(--red)" : "var(--ink)";
+  const tone = state === "merged" ? (quietMerged ? "var(--fog)" : "var(--merged)") : state === "closed" ? "var(--red)" : "var(--ink)";
   return (
     <svg width={size} height={size} viewBox="0 0 11 11" aria-hidden="true" fill="none" stroke={tone}
       stroke-width={lineWidth(size, 11)} stroke-linecap="round" stroke-linejoin="round">
@@ -214,13 +215,15 @@ export function ProviderMark({ provider, size = 6 }: { provider: string; size?: 
   return <span class="provider-mark" style={{ width: size, height: size, background }} />;
 }
 
-// Every clickable thing answers the pointer: a quiet fill on hover, a deeper one
-// while pressed, and nothing when disabled; nothing shrinks, as on macOS.
-// row: rows, cards and other large targets, fill only. ghost: text and icon
-// buttons without their own box. solid: filled ink buttons, which lighten.
+// Every clickable thing answers the pointer the same way (E82): a soft fill on
+// hover, a deeper one while pressed, and 40% when disabled, with `why` saying
+// in its tip what turns it back on; nothing shrinks, as on macOS.
+// row: rows, cards, chips and boxed buttons, fill only. ghost: text and icon
+// buttons without their own box. solid: filled ink buttons.
 export type Tactile = "row" | "ghost" | "solid" | "plain";
-export function Button(props: JSX.ButtonHTMLAttributes<HTMLButtonElement> & { tactile?: Tactile; tip?: string; children?: ComponentChildren }) {
-  const { tactile = "row", tip, class: extra, children, ...rest } = props;
+export function Button(props: JSX.ButtonHTMLAttributes<HTMLButtonElement> & { tactile?: Tactile; tip?: string; why?: string; children?: ComponentChildren }) {
+  const { tactile = "row", tip: own, why, class: extra, children, ...rest } = props;
+  const tip = rest.disabled && why ? why : own;
   // The tip describes the button to VoiceOver too, unless its name already says it.
   const describes = tip && tip !== rest["aria-label"] ? tip : undefined;
   return (
@@ -255,11 +258,11 @@ export function LogToggle({ open, toggle }: { open: boolean; toggle: () => void 
 // An action shown by its symbol alone, for one whose symbol says what a press
 // does at a glance (▶ resume, ■ stop, ↻ try again). The tip and the
 // accessible name say it in words.
-export function IconAction({ icon, title, disabled, onClick }: {
-  icon: IconName; title: string; disabled?: boolean; onClick: () => void;
+export function IconAction({ icon, title, disabled, why, onClick }: {
+  icon: IconName; title: string; disabled?: boolean; why?: string; onClick: () => void;
 }) {
   return (
-    <Button tactile="ghost" class="icon-action" tip={title} aria-label={title} disabled={disabled} onClick={onClick}>
+    <Button tactile="ghost" class="icon-action" tip={title} why={why} aria-label={title} disabled={disabled} onClick={onClick}>
       <Icon name={icon} size={icon === "refresh" || icon === "rewind" ? 12 : 10} />
     </Button>
   );

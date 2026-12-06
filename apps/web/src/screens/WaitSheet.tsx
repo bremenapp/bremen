@@ -294,11 +294,11 @@ function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: Appr
           refusing choices are quiet at the right. */}
       <div class="card-actions">
         {main !== undefined ? (
-          <Button tactile="solid" class="card-primary approval-main" disabled={!canAct} tip={`${titles[main]}, ${main + 1}`}
+          <Button tactile="solid" class="card-primary approval-main" disabled={!canAct} why={task.whyNot()} tip={`${titles[main]}, ${main + 1}`}
             onClick={() => pick(main)}>{titles[main]}</Button>
         ) : null}
         {more.map((index) => (
-          <Button key={index} tactile="ghost" class="card-secondary" disabled={!canAct} tip={`${titles[index]}, ${index + 1}`}
+          <Button key={index} tactile="ghost" class="card-secondary" disabled={!canAct} why={task.whyNot()} tip={`${titles[index]}, ${index + 1}`}
             onClick={() => pick(index)}>{titles[index]}</Button>
         ))}
         <span class="card-quiet">
@@ -306,7 +306,7 @@ function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: Appr
             <IconAction icon="pencil" title={`Tell ${asker} what to do instead`} onClick={() => setWriting(true)} />
           ) : null}
           {refuse.map((index) => (
-            <Button key={index} tactile="ghost" class="card-tertiary" disabled={!canAct}
+            <Button key={index} tactile="ghost" class="card-tertiary" disabled={!canAct} why={task.whyNot()}
               tip={note && choices[index] === decline ? `${titles[index]} with your note` : `${titles[index]}, ${index + 1}`}
               onClick={() => pick(index)}>
               {titles[index]}
