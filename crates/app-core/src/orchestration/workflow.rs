@@ -149,6 +149,14 @@ pub struct Workflow {
     /// Lead's turn ends.
     #[serde(default)]
     pub push: Option<crate::PushResult>,
+    /// The task branch merged into its local starting branch by Merge into
+    /// main, until the next message continues on a new branch.
+    #[serde(default)]
+    pub local_merge: Option<crate::LocalMerge>,
+    /// The branch commit the user chose Keep the branch for; Merge into main
+    /// asks again once the branch moves.
+    #[serde(default)]
+    pub kept_branch: Option<String>,
     /// The open question's team proposal, cleared with `question_options`.
     #[serde(default)]
     pub team_proposal: Option<super::TeamProposal>,

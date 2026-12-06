@@ -382,6 +382,27 @@ pub(crate) enum Request {
         plan: app_core::PullRequestPlan,
         title: String,
     },
+    /// What Merge into main would bring into the local starting branch; null
+    /// while the task works or when nothing is left to merge.
+    MergePlan {
+        task_id: i64,
+        session: String,
+    },
+    /// Merge the task branch into its starting branch as the plan says, or
+    /// answer where it stopped.
+    #[serde(rename = "merge_into_main")]
+    MergeIntoMain {
+        task_id: i64,
+        session: String,
+        plan: app_core::MergePlan,
+        title: String,
+    },
+    /// Keep the branch: stop asking to merge it until it moves.
+    KeepBranch {
+        task_id: i64,
+        session: String,
+        head: String,
+    },
     ShutdownStatus {},
     Shutdown {},
 }
@@ -2622,6 +2643,42 @@ impl AppHost {
                 Ok(serde_json::to_value(
                     self.store.workspace_changes(task_id)?,
                 )?)
+            }
+            Request::MergePlan { task_id, session } => {
+                self.check_view(task_id, &session)?;
+                if self.ensure_idle_for_pull_request(task_id).is_err() {
+                    return Ok(Value::Null);
+                }
+                Ok(serde_json::to_value(self.store.merge_plan(
+                    task_id,
+                    &app_core::PullRequestTools::user(),
+                )?)?)
+            }
+            Request::MergeIntoMain {
+                task_id,
+                session,
+                plan,
+                title,
+            } => {
+                self.check_view(task_id, &session)?;
+                self.ensure_idle_for_pull_request(task_id)?;
+                let outcome = self.store.merge_into_base(
+                    task_id,
+                    &plan,
+                    &title,
+                    &app_core::PullRequestTools::user(),
+                )?;
+                crate::bridge::changed();
+                Ok(serde_json::to_value(outcome)?)
+            }
+            Request::KeepBranch {
+                task_id,
+                session,
+                head,
+            } => {
+                self.check_view(task_id, &session)?;
+                self.store.keep_branch(task_id, &head)?;
+                Ok(Value::Null)
             }
         }
     }

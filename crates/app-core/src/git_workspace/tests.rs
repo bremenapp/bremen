@@ -36,6 +36,8 @@ use tempfile::TempDir;
 
 #[path = "tests_creation.rs"]
 mod creation;
+#[path = "tests_local_merge.rs"]
+mod local_merge;
 #[path = "tests_objects.rs"]
 mod objects;
 #[path = "tests_pull_request.rs"]

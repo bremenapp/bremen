@@ -96,3 +96,14 @@ test("a team's result card keeps its own footer, without Open PR", async () => {
   assert.equal(card.querySelector(".result-open-pr"), null);
   assert.equal(card.querySelector(".result-branch"), null);
 });
+
+test("a push refused because the files changed reads the plan again for the card", async () => {
+  const extra = { tasks: [task(1, { alone: quick, status: done, title: "Add a greeting" })] };
+  const { host, card } = await screen(() => extra);
+  await click(card.querySelector(".result-open-pr"));
+  await host.reply("pull_request_plan", plan);
+  await click([...all(card, "button")].find((b) => text(b) === "Allow push"));
+  await host.fail("open_pull_request", "The task's files changed since you chose Open PR. Choose it again.");
+  await host.reply("pull_request_plan", { ...plan, head: "def456", uncommitted: ["README.md", "notes.txt", "more.txt"] });
+  await waitFor(() => /3 files not committed/.test(text(card.querySelector(".push-card"))), "new plan");
+});

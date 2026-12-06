@@ -10,7 +10,7 @@ import { actions, requests, type NativeRequest, type TaskAction } from "../nativ
 import type {
   ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
   BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
-  PullRequestPlan, WorkspaceRestoreStatus,
+  MergeOutcome, MergePlan, PullRequestPlan, WorkspaceRestoreStatus,
 } from "../native/types";
 import { effortForModel } from "./effort";
 import { sameModel } from "./format";
@@ -71,6 +71,9 @@ export interface TaskState {
   // Open PR's card above the box: what the push sends, and once allowed the
   // job Home reports. Closed by Keep local, Close, an Ask or the PR showing.
   readonly pullRequest: { readonly plan: PullRequestPlan; readonly job: number | null } | null;
+  // What Merge into main would bring, read when a run ends, and where the
+  // last merge stopped. Null while the task works or has nothing to merge.
+  readonly merge: { readonly plan: MergePlan; readonly stop: MergeOutcome | null } | null;
 }
 
 let views = 0;
@@ -128,7 +131,7 @@ export class TaskView {
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [], pullRequest: null,
+      draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [], pullRequest: null, merge: null,
     });
   }
   private get s(): TaskState {
@@ -420,6 +423,7 @@ export class TaskView {
         }
         this.changesKey = key;
         this.set({ changes: value, changesError: null });
+        if (this.s.control?.running === false) this.loadMergePlan(session);
       },
       (error) => {
         this.changesRefresh.inFlight = false;
@@ -940,7 +944,12 @@ export class TaskView {
     const control = this.s.control;
     const card = this.s.pullRequest;
     if (!this.canAct() || !control || !card) return;
-    this.submit(requests.openPullRequest(this.id, control.session, card.plan, title), {}, (value) => {
+    // A refusal (the files changed since the card showed) reads the plan
+    // again, so the card shows what Allow push would now send.
+    const reread = () => void call(requests.pullRequestPlan(this.id, control.session)).then((plan) => {
+      if (this.s.pullRequest?.job === null) this.set({ pullRequest: { plan, job: null } });
+    }, () => {});
+    this.submit(requests.openPullRequest(this.id, control.session, card.plan, title), { onFailure: reread }, (value) => {
       this.set({ pullRequest: { plan: card.plan, job: value.job } });
       this.app.refreshHome();
     });
@@ -952,6 +961,57 @@ export class TaskView {
   // Git's lines; its next turn ends with Open PR on the result card again.
   askAboutPush(text: string): void {
     this.send(text, undefined, () => this.set({ pullRequest: null }));
+  }
+
+  // ---- Merge into main ---------------------------------------------------------
+
+  // Read once a run ends with its changes: a stop the user has not answered
+  // stays while the branch is the same.
+  private loadMergePlan(session: string): void {
+    const workspace = this.s.workspace;
+    if (workspace?.mode !== "git_worktree" || workspace.retired === true) {
+      if (this.s.merge !== null) this.set({ merge: null });
+      return;
+    }
+    const epoch = this.generation;
+    call(requests.mergePlan(this.id, session)).then((plan) => {
+      if (this.generation !== epoch || !this.live) return;
+      const old = this.s.merge;
+      const stop = old && plan && old.plan.head === plan.head ? old.stop : null;
+      const next = plan ? { plan, stop } : null;
+      if (!sameJSON(old, next)) this.set({ merge: next });
+    }, () => {});
+  }
+  // Merge into main: commit the listed files with the task title, rebase if
+  // the starting branch moved on, and fast-forward it.
+  mergeIntoMain(title: string): void {
+    const control = this.s.control;
+    const card = this.s.merge;
+    if (!this.canAct() || !control || !card) return;
+    // A refusal (a branch moved since the card showed) reads the plan again,
+    // so the card says what Merge would now do.
+    this.submit(requests.mergeIntoMain(this.id, control.session, card.plan, title), {
+      onFailure: () => this.loadMergePlan(control.session),
+    }, (outcome) => {
+      this.set({ merge: outcome.stop === null ? null : { plan: card.plan, stop: outcome } });
+      if (outcome.stop === null) {
+        this.taskRefresh.needed = true;
+        this.app.refreshHome();
+      }
+    });
+  }
+  // Keep the branch: no card until the branch moves.
+  keepBranch(): void {
+    const control = this.s.control;
+    const card = this.s.merge;
+    if (!control || !card) return;
+    this.submit(requests.keepBranch(this.id, control.session, card.plan.head), {},
+      () => this.set({ merge: { plan: { ...card.plan, kept: true }, stop: null } }));
+  }
+  // Ask Lead (or the role): a fixed message with why the merge stopped; the
+  // card comes back when its turn ends.
+  askAboutMerge(text: string): void {
+    this.send(text, undefined, () => this.set({ merge: null }));
   }
 
   // ---- Workspace restore ------------------------------------------------------

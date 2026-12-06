@@ -359,6 +359,18 @@ export type PushResult = Infer<typeof PushResult>;
 
 // Revisions identify accepted actions. Display evidence cannot authorize execution.
 // Store-backed fields share a read transaction; runtime state comes from the live worker.
+// A task branch Merge into main brought into its starting branch. commit:
+// the starting branch's commit after the merge. rebased: the branch went onto
+// a starting branch that had moved on, so the roles' tests ran on an older
+// base. continued: the next message started a new branch.
+export const LocalMerge = obj({
+  base: str,
+  commit: str,
+  rebased: bool,
+  merged_ms: int,
+  continued: bool,
+});
+export type LocalMerge = Infer<typeof LocalMerge>;
 export const ControlSnapshot = obj({
   session: str,
   revision: int,
@@ -467,6 +479,9 @@ export const ControlSnapshot = obj({
   // first push and in a current-folder task. It misses Git called by path and
   // `gh`. The role can write this record, so it is display evidence only.
   push: nullable(PushResult),
+  // Merge into main brought the task branch into its local starting branch;
+  // nil once the next message continues on a new branch.
+  local_merge: nullable(LocalMerge),
 });
 export type ControlSnapshot = Infer<typeof ControlSnapshot>;
 
@@ -1113,6 +1128,38 @@ export const PullRequestJob = obj({
 });
 export type PullRequestJob = Infer<typeof PullRequestJob>;
 export const OpenPullRequestReply = obj({ job: int });
+// What Merge into main would bring into the local starting branch. remote: a
+// PR's remote; the card asks to merge only without one. commits: the branch's
+// commits the starting branch lacks. uncommitted: files Bremen commits first,
+// as Open PR lists them. moved_on: the starting branch has commits the branch
+// lacks, so Bremen rebases first. pushed: the branch is on a remote, so it is
+// not rebased. kept: the user chose Keep the branch at this commit.
+export const MergePlan = obj({
+  branch: str,
+  base: str,
+  remote: nullable(str),
+  head: str,
+  base_head: str,
+  commits: int,
+  uncommitted: arr(str),
+  moved_on: bool,
+  pushed: bool,
+  kept: bool,
+});
+export type MergePlan = Infer<typeof MergePlan>;
+// Where Merge into main stopped, with both branches and the files as they
+// were. moved_on: the starting branch moved on and the branch was pushed.
+// conflict: rebasing conflicted in files. local_changes: the starting
+// branch's checkout has uncommitted changes to files the merge changes.
+// failed: Git refused some other way, its lines in text.
+export const MergeStop = lit("moved_on", "conflict", "local_changes", "failed");
+export type MergeStop = Infer<typeof MergeStop>;
+export const MergeOutcome = obj({
+  stop: nullable(MergeStop),
+  files: arr(str),
+  text: nullable(str),
+});
+export type MergeOutcome = Infer<typeof MergeOutcome>;
 
 export const HomeReply = obj({
   // Desktop preference copied when a task is created. Missing saved preferences

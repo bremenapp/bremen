@@ -61,3 +61,4 @@
 .result-open-pr { height: 26px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--radius-s);
   background: var(--brand); color: var(--on-brand); font-size: 13px; font-weight: 500; }
 .result-open-pr:disabled { background: color-mix(in srgb, var(--ink) 22%, transparent); }
+.result-rebased { height: 32px; display: flex; align-items: center; gap: 9px; padding: 0 12px; font-size: 13px; color: var(--quiet); border-top: 1px solid var(--rule); }

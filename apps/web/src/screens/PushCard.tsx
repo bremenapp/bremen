@@ -43,7 +43,6 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
     const row = task.app.taskRow(task.id, s);
     return row ? rowTitle(row) : "";
   });
-  const [files, setFiles] = useState(false);
   const commits = plan.commits.length + (plan.uncommitted.length > 0 ? 1 : 0);
   const allow = () => { if (canAct) task.allowPush(title); };
   useFocusedKey((event) => {
@@ -57,19 +56,7 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
     <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Push to {remote} and open a PR</span></>}
       text={`${counted(commits, "commit")} ${commits === 1 ? "goes" : "go"} to ${plan.branch} on ${remote}, and Bremen opens a PR into ${plan.base}. Keep local and the commits stay on this Mac; you can push later.`}
       block={`git push -u ${remote} ${plan.branch}`}
-      extra={plan.uncommitted.length > 0 ? (
-        <div class="push-files">
-          <button type="button" class="push-files-head" aria-expanded={files} onClick={() => setFiles(!files)}>
-            <span>{counted(plan.uncommitted.length, "file")} not committed · Bremen commits them as “{title}”</span>
-            <Chevron open={files} />
-          </button>
-          {files ? (
-            <div class="push-files-list selectable">
-              {plan.uncommitted.map((path) => <div key={path} class="push-file">{path}</div>)}
-            </div>
-          ) : null}
-        </div>
-      ) : null}>
+      extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
       <Button tactile="solid" class="card-primary" disabled={!canAct} tip="Allow push, ↩" onClick={allow}>
         <span>Allow push</span>
         <Icon name="return" size={10} />
@@ -135,7 +122,27 @@ export function pushQuestion(job: PullRequestJob, head: string, text: string): s
   return `${text ? `${head}: ${text}` : head}${lines}\n\nGet ${job.branch} ready to push to ${job.remote ?? "the remote"}, commit it, and end your turn. Then I'll open the PR again.`;
 }
 
-function Card({ failure = false, head, text, block, extra, children }: {
+// Files Bremen commits first: one line that opens to their paths.
+export function UncommittedFiles({ paths, title }: { paths: readonly string[]; title: string }) {
+  const [open, setOpen] = useState(false);
+  if (paths.length === 0) return null;
+  return (
+    <div class="push-files">
+      <button type="button" class="push-files-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span>{counted(paths.length, "file")} not committed · Bremen commits them as “{title}”</span>
+        <Chevron open={open} />
+      </button>
+      {open ? (
+        <div class="push-files-list selectable">
+          {paths.map((path) => <div key={path} class="push-file">{path}</div>)}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// The decision card's frame: head, text, extra lines, a copyable block, actions.
+export function Card({ failure = false, head, text, block, extra, children }: {
   failure?: boolean; head: preact.ComponentChildren; text?: string; block?: string;
   extra?: preact.ComponentChildren; children: preact.ComponentChildren;
 }) {
