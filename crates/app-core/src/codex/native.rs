@@ -603,8 +603,22 @@ impl CodexAttempt {
         &mut self,
         store: &mut Store,
         request: &CodexApproval,
+        decision: ApprovalDecision,
+        content: Option<&Value>,
+    ) -> Result<()> {
+        self.answer_approval_labeled(store, request, decision, content, None)
+    }
+
+    /// As `answer_approval_content`, recording `label` as the answer instead
+    /// of the chosen option's own, as for a request the task's push
+    /// permission answered.
+    pub(crate) fn answer_approval_labeled(
+        &mut self,
+        store: &mut Store,
+        request: &CodexApproval,
         mut decision: ApprovalDecision,
         content: Option<&Value>,
+        label: Option<&'static str>,
     ) -> Result<()> {
         let requested = decision;
         let mut answered = None;
@@ -619,7 +633,7 @@ impl CodexAttempt {
                 choice.decision == decision,
                 "The platform response changed its approval decision"
             );
-            answered = choice.answered;
+            answered = label.or(choice.answered);
         }
         store.refresh_policy(
             store.attempt(self.state.attempt_id)?.task_id,

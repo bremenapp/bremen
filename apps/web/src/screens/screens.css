@@ -841,6 +841,12 @@
 @media (prefers-color-scheme: dark) { .proposal-new { color: var(--brass); } }
 .proposal-reason { flex: 1; min-width: 0; font-size: 14px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .proposal-side { display: flex; align-items: center; gap: 6px; flex: none; }
+/* Product decision: under a hairline, the task's push permission is one 40pt
+   line with Ask me / Allow at the right (E08). */
+.proposal-push { min-height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 6px; box-shadow: inset 0 1px 0 var(--hair);
+  font-size: 14px; color: var(--quiet); }
+.proposal-push b { font-weight: 500; color: var(--ink); }
+.proposal-push .spacer { flex: 1; }
 .card-more { width: 28px; height: 28px; display: grid; place-items: center; color: var(--quiet); }
 /* A new role: a dashed brass edge, solid once approved. */
 .proposal-tile { position: relative; display: inline-flex; flex: none; }

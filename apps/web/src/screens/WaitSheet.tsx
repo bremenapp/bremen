@@ -18,9 +18,10 @@ import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
 import { Chooser, chooserOpen, type ChoiceSection } from "../ui/Chooser";
 import { ModelEffortChip, effortLevelsFor } from "../ui/RoleSettings";
-import { Button, Copyable, Icon, IconAction } from "../ui/common";
+import { Button, Copyable, Icon, IconAction, PullRequestGlyph } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
+import { Segments } from "../ui/Segments";
 import { composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { native } from "../native/host";
 import { autosize } from "../ui/messageBox";
@@ -270,6 +271,13 @@ function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: Appr
   const pick = (index: number) => send(index, choices[index] === decline ? note : "");
   useNumberKeys(titles.length, pick);
   const [main, ...more] = allow;
+  // Product decision: a plain push or PR request offers Allow for this task
+  // beside the main allow (E11); it answers with that choice and covers the
+  // task's later ones.
+  const forTask = main !== undefined && choices.length > 0 && flag(at(prompt.detail, "pushes"));
+  const allowForTask = () => {
+    if (canAct && forTask) task.action({ kind: "respondNative", response: choices[main]!.response, forTask: true });
+  };
   return (
     <div class="sheet-body approval">
       <SheetTitle>{asked.title}</SheetTitle>
@@ -295,6 +303,9 @@ function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: Appr
         {main !== undefined ? (
           <Button tactile="solid" class="card-primary approval-main" disabled={!canAct} why={task.whyNot()} tip={`${titles[main]}, ${main + 1}`}
             onClick={() => pick(main)}>{titles[main]}</Button>
+        ) : null}
+        {forTask ? (
+          <Button tactile="ghost" class="card-secondary" disabled={!canAct} onClick={allowForTask}>Allow for this task</Button>
         ) : null}
         {more.map((index) => (
           <Button key={index} tactile="ghost" class="card-secondary" disabled={!canAct} why={task.whyNot()} tip={`${titles[index]}, ${index + 1}`}
@@ -582,7 +593,10 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   const capabilities = model.modelChoices(app);
   const shown = rows.map((row) => ({ row, levels: effortLevelsFor(capabilities, row.model) }));
   const canAct = useCanAct(task);
-  const team = teamApproval(rows);
+  // Only Auto's whole-team proposal sets the push permission (E08).
+  const whole = question !== "Add to this team";
+  const rowsApproval = teamApproval(rows);
+  const team = rowsApproval && whole ? { ...rowsApproval, allow_push: !draft.askPush } : rowsApproval;
   const approvable = canAct && team !== null && shown.every(({ row, levels }) => row.effort !== null || levels.length === 0);
   const changeRow = (key: string, update: Partial<TeamRow>) =>
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...update } : row)));
@@ -636,6 +650,15 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
           </div>
         ))}
       </div>
+      {whole ? (
+        <div class="proposal-push">
+          <PullRequestGlyph state="open" size={12} />
+          <span><b>When the work is done</b> · push the branch and open a PR</span>
+          <span class="spacer" />
+          <Segments value={draft.askPush ? "ask" : "allow"} choose={(value) => change((d) => { d.askPush = value === "ask"; })}
+            options={[["ask", "Ask me"], ["allow", "Allow"]]} />
+        </div>
+      ) : null}
       <div class="card-actions">
         {/* The core titles a proposal for a team already working "Add to this team". */}
         <Button tactile="solid" class="card-primary" disabled={!approvable} onClick={approve}>

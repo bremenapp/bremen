@@ -1397,7 +1397,10 @@ fn a_team_approval_during_a_running_turn_says_to_wait_for_it() -> Result<()> {
     // The Lead's own turn holds the task, so no proposal is waiting.
     f.parent()?;
     let revision = f.store.workflow(task)?.unwrap().revision;
-    let approval = TeamApproval { roles: vec![] };
+    let approval = TeamApproval {
+        roles: vec![],
+        allow_push: false,
+    };
     let error = f
         .store
         .approve_team(task, revision, &approval, &[])

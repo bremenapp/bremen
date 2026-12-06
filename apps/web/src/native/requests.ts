@@ -36,6 +36,8 @@ export interface TeamApproval {
     readonly model: ModelIdentity;
     readonly effort: Effort;
   }[];
+  // Whether the task's roles may push the branch and open a PR without asking.
+  readonly allow_push?: boolean;
 }
 
 // retry tries the same model again now; admission reads usage fresh.
@@ -96,9 +98,11 @@ export const actions = {
   // instructions is accepted only with a platform decline choice, saved as a
   // user message, then delivered after the native decline. Session grants must
   // be offered by the platform in the prompt's choices.
-  respondNative: (a: Revisioned & { request: number; response: JSONValue; instructions?: string }): TaskAction => ({
+  // forTask, on a request whose detail.pushes is true, also allows the task's
+  // later plain pushes and PRs without asking.
+  respondNative: (a: Revisioned & { request: number; response: JSONValue; instructions?: string; forTask?: boolean }): TaskAction => ({
     action: "respond_native", session: a.session, revision: a.revision, request_id: a.request,
-    response: a.response, instructions: a.instructions,
+    response: a.response, instructions: a.instructions, for_task: a.forTask,
   }),
   respondElicitation: (a: Revisioned & { request: number; decision: ElicitationDecision; content?: JSONValue }): TaskAction => ({
     action: "respond_elicitation", session: a.session, revision: a.revision, request_id: a.request,

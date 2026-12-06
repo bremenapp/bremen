@@ -569,6 +569,10 @@ pub(super) const REJECTED: &str = "The user did not approve the proposed team. T
 #[serde(deny_unknown_fields)]
 pub struct TeamApproval {
     pub roles: Vec<ApprovedRole>,
+    /// When the work is done, roles may push the branch and open a PR
+    /// without asking. Read only when Auto's first team is approved.
+    #[serde(default)]
+    pub allow_push: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -739,6 +743,9 @@ impl Store {
             crate::crews::write_revision(&tx, reference, config)?
         };
         crate::crews::attach(&tx, task_id, crew.reference)?;
+        if approval.allow_push && !adding {
+            crate::push_permission::allow(&tx, task_id)?;
+        }
         let (label, event) = if adding {
             ("Added to the team", "team_roles_added")
         } else {

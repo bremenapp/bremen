@@ -92,6 +92,7 @@ mod repo_files;
 pub use repo_files::RepoFiles;
 #[cfg(target_os = "macos")]
 mod cli_update;
+mod push_permission;
 mod report;
 #[cfg(target_os = "macos")]
 mod role_tools;

@@ -26,7 +26,7 @@ pub(crate) fn command_steps(command: &str) -> Vec<String> {
 }
 
 /// The script of `sh -c '...'`, `/bin/zsh -lc "..."` and the like, unquoted.
-fn unwrap_shell(command: &str) -> Option<String> {
+pub(crate) fn unwrap_shell(command: &str) -> Option<String> {
     let (program, rest) = command.split_once(' ')?;
     let shell = program.rsplit('/').next().unwrap_or(program);
     if !matches!(shell, "sh" | "bash" | "zsh" | "dash") {
