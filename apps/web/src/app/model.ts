@@ -57,6 +57,8 @@ export interface TaskCrew {
   readonly name: string | null;
   // This task runs a role on a model or effort other than its team's.
   readonly changed: boolean;
+  // The saved team this task's team was saved as, until it changes again.
+  readonly savedAs: { readonly teamId: number; readonly name: string } | null;
   readonly lead: ModelIdentity | null;
   readonly members: readonly {
     id: string; symbol: RoleSymbol; name: string; model: ModelIdentity | null; effort: Effort | null; lead: boolean;
@@ -102,6 +104,8 @@ export interface AppState {
   readonly screen: Screen;
   // The section Settings shows; it stays when Settings closes.
   readonly settingsSection: SettingsSection;
+  // The team Teams opens on, from a task's "Saved as"; Teams takes it once.
+  readonly teamsOpen: number | null;
   // The tasks shown side by side, one or two, and the pane the sidebar,
   // shortcuts and links act on.
   readonly panes: readonly TaskView[];
@@ -256,7 +260,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", settingsSection: "general", floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -786,6 +790,14 @@ export class AppModel {
 
   setScreen(screen: Screen): void {
     this.set({ screen, floatNew: false });
+  }
+  // Teams with the saved team `id` open.
+  openTeam(id: number): void {
+    this.set({ screen: "teams", teamsOpen: id, floatNew: false });
+  }
+  // Teams took the team to open.
+  teamOpened(): void {
+    if (this.s.teamsOpen !== null) this.set({ teamsOpen: null });
   }
   openSettings(section: SettingsSection = this.s.settingsSection): void {
     this.set({ screen: "settings", settingsSection: section, floatNew: false });
@@ -1377,6 +1389,8 @@ export class AppModel {
     this.submit(requests.saveTaskTeam(task, name), {}, (home) => {
       this.updateHome(home);
       this.loadCrews();
+      // Its panes read the task's team again, to say "Saved as".
+      for (const pane of this.s.panes) if (pane.id === task) pane.teamSaved();
     });
   }
   // Saves a copy of a team under another name.

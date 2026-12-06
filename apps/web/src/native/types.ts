@@ -142,6 +142,9 @@ export const ExecutionSnapshot = obj({
     // Explicit limit-answer changes for this task; the original configuration stays pinned.
     runtime_models: optional(record(Preferences)),
   }),
+  // A task snapshot only: the saved team this task's team was saved as, while
+  // the task's team has not changed since.
+  saved_as: optional(nullable(obj({ team_id: int, name: str }))),
 });
 export type ExecutionSnapshot = Infer<typeof ExecutionSnapshot>;
 
