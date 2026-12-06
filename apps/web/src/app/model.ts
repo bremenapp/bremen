@@ -61,6 +61,9 @@ export interface TaskCrew {
   readonly lead: ModelIdentity | null;
   readonly members: readonly {
     id: string; symbol: RoleSymbol; name: string; model: ModelIdentity | null; effort: Effort | null; lead: boolean;
+    // Where the model and effort come from: changed in this task, the team's
+    // own values, or the role's (E09).
+    scope: "role" | "team" | "this task";
   }[];
 }
 
@@ -377,6 +380,13 @@ export class AppModel {
   }
   canAct(state = this.s): boolean {
     return state.opened && !state.busy && !state.closing;
+  }
+  // Why a control that needs canAct is off, for its tip (E82).
+  whyNot(state = this.s): string | undefined {
+    if (state.closing) return "Bremen is quitting";
+    if (!state.opened) return "Bremen is opening its data";
+    if (state.busy) return "Saving the last change";
+    return undefined;
   }
   // The name a project goes by: the user's, else its folder's.
   projectName(path: string): string {

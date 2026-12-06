@@ -4130,6 +4130,9 @@ fn an_auto_lead_runs_a_saved_role_on_another_model_for_this_task_only() -> Resul
         run.attempt.assignment.selection.as_ref().map(|s| &s.effort),
         Some(&low)
     );
+    // The Team tab names the model the Lead gave as this task's, not the team's.
+    let sources = p.store.task_model_sources(p.task.id)?;
+    assert_eq!(sources[&coding_id], app_core::ModelSource::Task);
     let role = p.store.roles()?;
     let role = role.iter().find(|r| r.reference.id == coding.id).unwrap();
     assert_eq!(

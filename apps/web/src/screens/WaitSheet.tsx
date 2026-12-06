@@ -6,7 +6,6 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { answersInCard } from "../app/model";
 import { basename, stamp } from "../app/format";
-import { effortLevel, level } from "../app/effort";
 import { EASE, stillMotion } from "../app/flight";
 import {
   answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, numberChoice, parseFields,
@@ -18,7 +17,7 @@ import { sameJSON, useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
 import { Chooser, chooserOpen, type ChoiceSection } from "../ui/Chooser";
-import { EffortControl, ModelChooser, effortLevelsFor } from "../ui/RoleSettings";
+import { ModelEffortChip, effortLevelsFor } from "../ui/RoleSettings";
 import { Button, Copyable, Icon, IconAction, PullRequestGlyph } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
@@ -302,14 +301,14 @@ function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: Appr
           refusing choices are quiet at the right. */}
       <div class="card-actions">
         {main !== undefined ? (
-          <Button tactile="solid" class="card-primary approval-main" disabled={!canAct} tip={`${titles[main]}, ${main + 1}`}
+          <Button tactile="solid" class="card-primary approval-main" disabled={!canAct} why={task.whyNot()} tip={`${titles[main]}, ${main + 1}`}
             onClick={() => pick(main)}>{titles[main]}</Button>
         ) : null}
         {forTask ? (
           <Button tactile="ghost" class="card-secondary" disabled={!canAct} onClick={allowForTask}>Allow for this task</Button>
         ) : null}
         {more.map((index) => (
-          <Button key={index} tactile="ghost" class="card-secondary" disabled={!canAct} tip={`${titles[index]}, ${index + 1}`}
+          <Button key={index} tactile="ghost" class="card-secondary" disabled={!canAct} why={task.whyNot()} tip={`${titles[index]}, ${index + 1}`}
             onClick={() => pick(index)}>{titles[index]}</Button>
         ))}
         <span class="card-quiet">
@@ -317,7 +316,7 @@ function ApprovalChoices({ task, prompt, asker }: { task: TaskView; prompt: Appr
             <IconAction icon="pencil" title={`Tell ${asker} what to do instead`} onClick={() => setWriting(true)} />
           ) : null}
           {refuse.map((index) => (
-            <Button key={index} tactile="ghost" class="card-tertiary" disabled={!canAct}
+            <Button key={index} tactile="ghost" class="card-tertiary" disabled={!canAct} why={task.whyNot()}
               tip={note && choices[index] === decline ? `${titles[index]} with your note` : `${titles[index]}, ${index + 1}`}
               onClick={() => pick(index)}>
               {titles[index]}
@@ -643,13 +642,9 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
             <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
             <span class="proposal-reason" {...tipped(row.reason || undefined)}>{row.reason}</span>
             <span class="proposal-side">
-              <ModelChooser capabilities={capabilities} model={row.model} effort={row.effort} label={`Model for ${row.name}`}
-                choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })}
-                problem={model.accountProblemTitle} />
-              {levels.length > 1 ? (
-                <EffortControl compact label={`Effort for ${row.name}`} levels={levels} model={row.model} value={effortLevel(row.effort)}
-                  choose={(value) => changeRow(row.key, { effort: level(value) })} />
-              ) : null}
+              <ModelEffortChip capabilities={capabilities} model={row.model} effort={row.effort}
+                label={`Model and effort for ${row.name}`} problem={model.accountProblemTitle}
+                choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })} />
             </span>
           </div>
         ))}

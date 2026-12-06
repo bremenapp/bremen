@@ -1,6 +1,8 @@
-/* Every clickable thing answers the pointer: a quiet fill on hover, a deeper
-   one while pressed, and nothing when disabled. Product decision: nothing
-   shrinks when pressed, as macOS controls don't. */
+/* Every clickable thing answers the pointer the same way (E82): a soft fill on
+   hover, one step deeper while pressed, and 40% with its reason in a tip when
+   disabled. Only fill and opacity change, over 120ms ease-out; nothing moves,
+   shrinks or changes color, and the pointer stays an arrow, as in macOS apps.
+   The keyboard ring is theme.css's :focus-visible. */
 .tactile {
   position: relative;
   border: 0;
@@ -12,10 +14,12 @@
   text-align: inherit;
   transition: opacity var(--quick) ease-out, background-color var(--quick) ease-out;
 }
-.tactile:disabled { cursor: default; }
-/* Rows, cards and other large targets: fill only, over any selection fill. */
-.tactile.row:hover:not(:disabled) { background-image: linear-gradient(color-mix(in srgb, var(--ink) 5.5%, transparent) 0 0); }
-.tactile.row:active:not(:disabled) { background-image: linear-gradient(color-mix(in srgb, var(--ink) 10%, transparent) 0 0); }
+/* A disabled control lets the pointer through, so its holder can show the
+   tip that says why (ui/tips.ts). */
+.tactile:disabled { opacity: 0.4; pointer-events: none; }
+/* Rows, cards, chips and boxed buttons: the fill lies over any fill of their own. */
+.tactile.row:hover:not(:disabled) { background-image: linear-gradient(var(--hover) 0 0); }
+.tactile.row:active:not(:disabled) { background-image: linear-gradient(var(--pressed) 0 0); }
 /* Text and icon buttons without their own box: the fill reaches past the label. */
 .tactile.ghost::before {
   content: "";
@@ -24,12 +28,17 @@
   border-radius: var(--radius-s);
   transition: background-color var(--quick) ease-out;
 }
-.tactile.ghost:hover:not(:disabled)::before { background: color-mix(in srgb, var(--ink) 5.5%, transparent); }
-.tactile.ghost:active:not(:disabled)::before { background: color-mix(in srgb, var(--ink) 10%, transparent); }
-.tactile.ghost:disabled { opacity: 0.4; }
-/* Filled ink buttons lighten instead of taking a fill. */
-.tactile.solid:hover:not(:disabled) { opacity: 0.88; }
-.tactile.solid:active:not(:disabled) { opacity: 0.78; }
+.tactile.ghost:hover:not(:disabled)::before { background: var(--hover); }
+.tactile.ghost:active:not(:disabled)::before { background: var(--pressed); }
+/* What is chosen (the selected task, tab or segment) stays as it is whatever
+   the pointer does; keyboard focus still adds its ring (E82). */
+.tactile.row:is(.selected, .on, [aria-current="page"], [aria-selected="true"]):is(:hover, :active) { background-image: none; }
+/* Filled ink buttons change one step under the pointer and another pressed. */
+.tactile.solid:hover:not(:disabled) { background-color: var(--brand-hover); }
+.tactile.solid:active:not(:disabled) { background-color: var(--brand-pressed); }
+.tactile.send:hover:not(:disabled) { background-color: transparent; }
+.tactile.send:hover:not(:disabled) .send-button.on { background-color: var(--brand-hover); }
+.tactile.send:active:not(:disabled) .send-button.on { background-color: var(--brand-pressed); }
 
 .icon, .glyph { display: inline-block; flex: none; vertical-align: middle; }
 .spacer { flex: 1; min-width: 0; }
@@ -60,7 +69,7 @@
 .provider-mark { display: inline-block; flex: none; border-radius: 50%; }
 .problem-mark { flex: none; }
 
-.chevron { display: inline-flex; color: var(--fog); transition: transform var(--quick) ease-out; }
+.chevron { display: inline-flex; color: var(--fog); }
 .chevron.open { transform: rotate(90deg); }
 
 /* A role's mark on its tile. */
@@ -143,7 +152,8 @@
   height: 28px;
   padding: 0 11px;
   border-radius: var(--radius-s);
-  background: var(--soft);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--rule);
   font-size: 14px;
   white-space: nowrap;
 }
@@ -160,7 +170,6 @@
   box-shadow: inset 0 0 0 1px var(--rule);
 }
 .card-button.primary { background: var(--brand); color: var(--on-brand); box-shadow: none; }
-.card-button:disabled { opacity: 0.4; }
 .card-button.small { height: 26px; padding: 0 10px; border-radius: var(--radius-s); }
 
 /* An icon button that copies; it shows a check for a moment after. */
@@ -173,7 +182,7 @@
 .copy-button.command-copy { width: auto; height: 22px; padding: 0 6px; display: inline-flex; gap: 6px; border-radius: var(--radius-s);
   background: var(--soft); color: var(--quiet); }
 .command-copy code { font: 12px var(--mono); color: var(--ink); }
-.copy-button.reveal { opacity: 0; transition: opacity var(--quick); }
+.copy-button.reveal { opacity: 0; transition: opacity var(--quick) ease-out; }
 .copy-host:hover .copy-button.reveal, .copy-host:focus-within .copy-button.reveal { opacity: 1; }
 
 /* A symbol-only action: a square target the size of a text button's height. */
@@ -214,9 +223,7 @@
   height: 26px;
   border-radius: calc(var(--radius-m) - 2px);
   background: var(--segment-pill);
-  box-shadow: inset 0 0 0 1px var(--rule);
-  /* Product decision: the pill slides without overshoot, as a macOS segmented control does. */
-  transition: transform var(--standard) ease-out;
+  box-shadow: var(--lift);
 }
 .segment {
   position: relative;
@@ -229,7 +236,10 @@
   white-space: nowrap;
 }
 .segment.on { color: var(--ink); font-weight: 500; }
-@media (prefers-reduced-motion: reduce) { .segments-pill { transition: none; } }
+/* The chosen segment stays as it is; the others take the soft fill (E82). */
+.segment:not(.on) { border-radius: calc(var(--radius-m) - 2px); transition: background-color var(--quick) ease-out; }
+.segment:not(.on):hover { background: var(--hover); }
+.segment:not(.on):active { background: var(--pressed); }
 
 /* A delivered queued message moving into the thread (app/flight.ts).
    Product decision: it eases in without overshoot, as every move does. */

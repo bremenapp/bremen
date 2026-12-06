@@ -66,10 +66,34 @@ function cut(target: Element | null): Element | null {
   return null;
 }
 
+// WebKit sends no mouse events to a disabled control, and theme.css lets them
+// fall through to what holds it, so the tip that says why it is off comes from
+// the disabled control under the pointer inside that holder.
+function disabledAt(target: Element | null, x: number, y: number): Element | null {
+  if (!target?.querySelectorAll) return null;
+  for (const element of target.querySelectorAll(":disabled[data-tip]")) {
+    const box = element.getBoundingClientRect();
+    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return element;
+  }
+  return null;
+}
+
 export function watchTips(): void {
+  document.addEventListener("mousemove", (event) => {
+    const target = event.target as Element | null;
+    const element = disabledAt(target, event.clientX, event.clientY);
+    if (element === owner || (!element && !owner?.matches(":disabled"))) return;
+    if (timer) clearTimeout(timer);
+    if (!element) {
+      hide();
+      return;
+    }
+    owner = element;
+    timer = setTimeout(() => show(element), tip ? 50 : 600);
+  });
   document.addEventListener("mouseover", (event) => {
     const target = event.target as Element | null;
-    const element = target?.closest?.("[data-tip]") ?? cut(target);
+    const element = target?.closest?.("[data-tip]") ?? disabledAt(target, event.clientX, event.clientY) ?? cut(target);
     if (element === owner) return;
     if (timer) clearTimeout(timer);
     if (!element) {

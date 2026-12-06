@@ -145,6 +145,10 @@ export const ExecutionSnapshot = obj({
   // A task snapshot only: the saved team this task's team was saved as, while
   // the task's team has not changed since.
   saved_as: optional(nullable(obj({ team_id: int, name: str }))),
+  // A task snapshot only, by role id: where the role's model comes from.
+  // task: changed in this task or given when its team was approved; team:
+  // the saved team's own; role: the role's own.
+  model_sources: optional(record(lit("role", "team", "task"))),
 });
 export type ExecutionSnapshot = Infer<typeof ExecutionSnapshot>;
 
@@ -642,6 +646,9 @@ export interface TrunkBranch {
   readonly startedMs?: number | null;
   readonly endedMs?: number | null;
   readonly endReason?: AttemptEndReason | null;
+  // A failed call's own exit code (128 plus the signal that ended it); null when
+  // it exited cleanly, Bremen stopped it, or the record predates exit codes.
+  readonly exitCode?: number | null;
   readonly summary?: string | null;
   // Earlier attempts of the same role on the same assigned scope.
   readonly redo: number;
@@ -665,6 +672,7 @@ export const TrunkBranch: Schema<TrunkBranch> = obj({
   startedMs: optional(int),
   endedMs: optional(int),
   endReason: optional(AttemptEndReason),
+  exitCode: optional(int),
   summary: optional(str),
   redo: int,
   blocks: arr(TrunkBlock),
@@ -1563,6 +1571,9 @@ export type BlockingProblem = Infer<typeof BlockingProblem>;
 // its latest run; passed when that command exited 0; count of passed tests
 // when the runner's summary line was in the output. review: the latest
 // finished Review call with the blocking problems still open and fixed.
+// run: the model id and effort the row's call ran on, which may differ from
+// the team's setting; effort is null for calls recorded before it was kept.
+const CallRun = obj({ model: str, effort: nullable(Effort) });
 export const ResultChecks = obj({
   tests: arr(obj({
     label: str,
@@ -1570,10 +1581,12 @@ export const ResultChecks = obj({
     count: nullable(int),
     attempt_id: int,
     role: nullable(RoleIdentity),
+    run: optional(CallRun),
   })),
   review: nullable(obj({
     attempt_id: int,
     role: nullable(RoleIdentity),
+    run: optional(CallRun),
     open: int,
     fixed: int,
   })),
@@ -1581,7 +1594,8 @@ export const ResultChecks = obj({
 export type ResultChecks = Infer<typeof ResultChecks>;
 
 // What Since you left and a notification say about a task: the roles that ran
-// calls, first call first, its result checks and the role of its latest failed call.
+// calls, first call first, its result checks and the role and exit code of its
+// latest failed call.
 export const TaskRecap = obj({
   task_id: int,
   roles: arr(RoleIdentity),
@@ -1591,6 +1605,9 @@ export const TaskRecap = obj({
   pull_request: nullable(int),
   checks: ResultChecks,
   failed: nullable(RoleIdentity),
+  // That call's own exit code (128 plus the signal that ended it); null when it
+  // exited cleanly, Bremen stopped it, or the record predates exit codes.
+  failed_exit: optional(nullable(int)),
 });
 export type TaskRecap = Infer<typeof TaskRecap>;
 

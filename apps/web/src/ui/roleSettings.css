@@ -1,57 +1,23 @@
-/* A role's model and effort: Teams and the team proposal. */
+/* A role's model and effort (RoleSettings.tsx). */
 .model-name { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; min-width: 0; }
 .model-name-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.model-choice { display: inline-flex; align-items: center; gap: 7px; }
-
-/* Effort (RoleSettings.tsx EffortControl): named segments on a soft track, the
-   chosen one raised; --tint is the model's provider colour. Every segment is
-   medium, so choosing one never shifts its neighbours. */
-.effort { display: inline-flex; flex: none; padding: 3px; gap: 2px; border-radius: var(--radius-m); background: var(--soft); box-shadow: inset 0 0 0 1px var(--rule); }
-.effort-segment {
-  position: relative; height: 28px; min-width: 64px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center;
-  border: 0; border-radius: calc(var(--radius-m) - 3px); background: none; color: var(--quiet); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer;
-  transition: background-color var(--quick) ease-out, color var(--quick) ease-out;
-}
-.effort-segment:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
-.effort-segment:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.effort-segment.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--rule); }
-.effort.compact { padding: 2px; border-radius: var(--radius-m); }
-/* 6pt sides fit five levels (Low to Max) in the Teams table's 236pt column. */
-.effort.compact .effort-segment { height: 22px; min-width: 0; padding: 0 6px; border-radius: calc(var(--radius-m) - 2px); }
-/* Only the current level, when it cannot be changed here: a flat chip as wide
-   as the proposal row's empty place. */
-.effort.still { padding: 0; background: none; box-shadow: none; }
-.effort.still .effort-segment { min-width: 64px; cursor: default; color: var(--fog); }
-.effort.still .effort-segment.on:not(.top) { background: var(--soft); color: var(--ink); box-shadow: none; }
-/* The model's highest level: charged. The segment fills with the provider's
-   colour, deepened so white text keeps 4.5 to 1. Where it can be changed, a
-   brass-and-provider ring turns around it and light sweeps across. */
-.effort-segment.on.top {
-  color: #FFFFFF;
-  background: color-mix(in srgb, var(--tint) 80%, black);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tint) 60%, black), 0 6px 18px -4px color-mix(in srgb, var(--tint) 70%, transparent);
-  overflow: hidden;
-}
-.effort-segment.on.top::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.45) 50%, transparent 70%);
-  transform: translateX(-120%);
-}
-.effort-segment.on.top::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1.5px;
-  background: conic-gradient(from var(--effort-turn, 0deg), var(--brass-stop-0), var(--tint), var(--brass-stop-2), var(--brass-stop-0));
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-}
-.effort:not(.still) .effort-segment.on.top::before { animation: effort-sweep 2.4s ease-in-out infinite; }
-.effort:not(.still) .effort-segment.on.top::after { animation: effort-turn 3s linear infinite; }
-@property --effort-turn { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
-@keyframes effort-turn { to { --effort-turn: 360deg; } }
-@keyframes effort-sweep { 0%, 15% { transform: translateX(-120%); } 65%, 100% { transform: translateX(120%); } }
-@media (prefers-reduced-motion: reduce) { .effort .effort-segment.on.top::before, .effort .effort-segment.on.top::after { animation: none; } }
+/* Read only: "Opus 5.5 · high", 12pt fog (T1). */
+.model-effort { font-size: 12px; color: var(--fog); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Product decision (E61, E82): the chip is 24pt high on the card with a 1pt
+   rule, the model in 12pt ink, the effort in fog and a small chevron. */
+.model-chip { height: 24px; max-width: 100%; padding: 0 8px; display: inline-flex; align-items: center; gap: 5px; flex: none;
+  border-radius: var(--radius-s); background: var(--card); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12px; color: var(--ink); white-space: nowrap; }
+.model-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.model-chip-effort { color: var(--fog); }
+.model-chip .icon { color: var(--fog); margin-left: 1px; }
+/* The list's Effort row: the label, then the levels on a soft track, the
+   chosen one raised. */
+.effort-row { height: 36px; padding: 0 4px 0 8px; display: flex; align-items: center; gap: 12px; }
+.effort-row-label { flex: 1; font-size: 12px; color: var(--fog); }
+.effort-levels { display: inline-flex; padding: 2px; gap: 1px; border-radius: var(--radius-s); background: var(--soft); }
+.effort-level { height: 24px; padding: 0 8px; border: 0; border-radius: calc(var(--radius-s) - 2px); background: none; font: inherit; font-size: 12px;
+  color: var(--quiet); transition: background-color var(--quick) ease-out; }
+.effort-level:not(.on):hover { background: var(--hover); }
+.effort-level:not(.on):active { background: var(--pressed); }
+.effort-level.on { background: var(--card); color: var(--ink); box-shadow: var(--lift); }
+.effort-level:disabled { opacity: 0.4; }

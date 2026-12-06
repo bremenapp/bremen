@@ -51,7 +51,7 @@ test("a saved team whose model changed in this task saves as a new team with the
   await click(saveButton(screen));
   const dialog = screen.querySelector(".dialog");
   assert.match(text(dialog), /Save this team/);
-  assert.match(text(dialog?.querySelector(".save-team-roles")), /LeadSonnet 5\.5HighCodingHaiku 5\.5Low/);
+  assert.match(text(dialog?.querySelector(".save-team-roles")), /LeadSonnet 5\.5highCodingHaiku 5\.5low/);
   // The same marks as the Team tab.
   assert.equal(all(dialog!, ".save-team-role .role-tile.bare").length, 2);
   await click([...all(screen, ".dialog button")].find((b) => text(b) === "Save"));

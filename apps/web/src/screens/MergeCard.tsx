@@ -42,14 +42,14 @@ export function MergeCard({ task }: { task: TaskView }) {
   });
   if (!card) return null;
   const { plan, stop } = card;
-  const keep = <Button tactile="ghost" class="card-secondary" disabled={!canAct} onClick={() => task.keepBranch()}>Keep the branch</Button>;
+  const keep = <Button tactile="ghost" class="card-secondary" disabled={!canAct} why={task.whyNot()} onClick={() => task.keepBranch()}>Keep the branch</Button>;
   const editor = path ? (
     <span class="card-quiet">
       <Button tactile="ghost" class="card-tertiary" onClick={() => void native.openPath(path, "editor")}>Open in editor</Button>
     </span>
   ) : null;
   const ask = (label: string, text: string) => (
-    <Button tactile="solid" class="card-primary" disabled={!canAct} onClick={() => task.askAboutMerge(text)}>{label}</Button>
+    <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} onClick={() => task.askAboutMerge(text)}>{label}</Button>
   );
   if (blocked || stop?.stop === "moved_on") {
     return (
@@ -67,7 +67,7 @@ export function MergeCard({ task }: { task: TaskView }) {
     <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Bring it into {plan.base}?</span><span class="spacer" /><span class="card-meta">no remote, so no PR</span></>}
       text={`Merging fast-forwards your local ${plan.base} and removes the task's worktree.${rebase} Keeping it leaves the branch for you to push or open later.`}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
-      <Button tactile="solid" class="card-primary" disabled={!canAct} tip={`Merge into ${plan.base}, ↩`} onClick={merge}>
+      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip={`Merge into ${plan.base}, ↩`} onClick={merge}>
         <span>Merge into {plan.base}</span>
         <Icon name="return" size={10} />
       </Button>
@@ -91,7 +91,7 @@ function MergeStopped({ task, plan, stop, asked, keep, editor, ask }: {
     return row ? commitTitle(row) : "";
   });
   const files = stop.files.join(", ");
-  const again = <Button tactile="solid" class="card-primary" disabled={!canAct} onClick={() => task.mergeIntoMain(title)}>Try again</Button>;
+  const again = <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} onClick={() => task.mergeIntoMain(title)}>Try again</Button>;
   switch (stop.stop) {
     case "conflict":
       return (

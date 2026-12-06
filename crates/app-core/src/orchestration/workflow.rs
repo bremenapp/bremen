@@ -494,6 +494,7 @@ pub fn advance_at(
     let status = super::pool::Pool::new(
         Runner {
             clients,
+            catalog,
             policy,
             host,
         },
@@ -575,6 +576,8 @@ pub(super) struct RunResult {
 }
 pub(super) struct Runner<'a, H> {
     pub(super) clients: &'a [Client],
+    /// Connected models, which an Auto Lead may give the roles it proposes.
+    pub(super) catalog: &'a [ModelCapabilities],
     pub(super) policy: &'a Policy,
     pub(super) host: &'a mut H,
 }
@@ -749,8 +752,14 @@ impl<H: Host> Runner<'_, H> {
         }
         let session = &mut live.session;
         let lead = attempt.is_lead();
-        let (prompt, messages) =
-            prompt::build(store, flow, &live.request, lead, session.resumed())?;
+        let (prompt, messages) = prompt::build(
+            store,
+            flow,
+            &live.request,
+            lead,
+            session.resumed(),
+            self.catalog,
+        )?;
         let id = attempt.id;
         let sending = store.record_message_sending(attempt.task_id, id, &messages)?;
         let turns = session.turns_started();

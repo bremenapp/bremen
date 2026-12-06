@@ -197,6 +197,9 @@ pub struct AttemptChapter {
     pub started_ms: i64,
     pub ended_ms: Option<i64>,
     pub end_reason: Option<AttemptEndReason>,
+    /// A failed call's own exit code (128 plus the signal that ended it).
+    #[serde(default)]
+    pub exit_code: Option<i32>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -270,6 +273,7 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
         started_ms: a.started_ms,
         ended_ms: a.ended_ms,
         end_reason: None,
+        exit_code: None,
     };
     let mut rejected_for_response = false;
     // At most the latest assignment and transition, using the partial index.
@@ -302,7 +306,8 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
                 if !rejected_for_response
                     || !a.stop.as_ref().is_some_and(StopEvidence::confirmed) =>
             {
-                c.end_reason = Some(AttemptEndReason::Error)
+                c.end_reason = Some(AttemptEndReason::Error);
+                c.exit_code = crate::store::call_exit(db, id)?;
             }
             _ => {}
         }

@@ -3,7 +3,7 @@
 .result:empty { display: none; }
 /* The result card (Result.tsx ResultCard), in the text column: pull
    request rows, then the summary row and one line per changed file. */
-.result-card { max-width: 560px; display: flex; flex-direction: column; border-radius: var(--radius-xl); border: 1px solid var(--rule); background: var(--card); overflow: hidden; }
+.result-card { max-width: 560px; display: flex; flex-direction: column; border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--lift); overflow: hidden; }
 .result-pr { height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; font-size: 14px; }
 .result-card > * + * { border-top: 1px solid var(--hair); }
 /* A failed push, between the pull requests and the files. */
@@ -62,10 +62,12 @@
   background: var(--brand); color: var(--on-brand); font-size: 13px; font-weight: 500; }
 .result-open-pr:disabled { background: color-mix(in srgb, var(--ink) 22%, transparent); }
 .result-rebased { height: 32px; display: flex; align-items: center; gap: 9px; padding: 0 12px; font-size: 13px; color: var(--quiet); border-top: 1px solid var(--rule); }
-/* Product decision (E06): the test and review rows above the files, 32pt,
-   the check in ink and a failure in the problem color, the role at the right. */
+/* Product decision (E06, T2): the test and review rows above the files, 32pt,
+   the check in ink and a failure in the problem color, the role's mark, name
+   and model at the right in fog. */
 .result-checks { display: flex; flex-direction: column; }
 .result-checks:empty { display: none; }
 .result-check { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; font-size: 12px; color: var(--ink); }
 .result-check-mark { flex: none; width: 12px; display: inline-flex; justify-content: center; }
 .result-check-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.result-check-signer { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--fog); white-space: nowrap; }

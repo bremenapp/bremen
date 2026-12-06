@@ -509,8 +509,37 @@ pub(super) fn addable_roster(library: &[RoleRevision], team: &CrewConfig) -> Opt
     })
 }
 
-/// Saved roles an Auto Lead can propose, with the model and effort each runs on.
-pub(super) fn library_roster(library: &[RoleRevision]) -> String {
+/// Product decision: work is checked by a model other than the one that made
+/// it. The Lead proposes different models for the writing and the reviewing
+/// role; the user may make them the same, and nothing blocks that.
+const CHECK_ON_ANOTHER_MODEL: &str = "Give the role that makes the changes and the role that reviews them different models, so another model checks the work; with one platform connected, use two of its models.";
+
+/// Connected models by platform, each named once, in catalog order.
+fn connected_models(catalog: &[ModelCapabilities]) -> String {
+    let mut platforms: Vec<(&str, Vec<&str>)> = Vec::new();
+    for model in catalog.iter().map(|c| &c.model) {
+        let at = match platforms.iter().position(|(p, _)| *p == model.provider) {
+            Some(at) => at,
+            None => {
+                platforms.push((&model.provider, Vec::new()));
+                platforms.len() - 1
+            }
+        };
+        let names = &mut platforms[at].1;
+        if !names.contains(&model.model.as_str()) {
+            names.push(&model.model);
+        }
+    }
+    let platforms: Vec<_> = platforms
+        .iter()
+        .map(|(platform, names)| format!("{} ({platform})", names.join(", ")))
+        .collect();
+    format!("Connected models: {}.", platforms.join("; "))
+}
+
+/// Saved roles an Auto Lead can propose, with the model and effort each runs
+/// on, and the connected models it can give them.
+pub(super) fn library_roster(library: &[RoleRevision], catalog: &[ModelCapabilities]) -> String {
     let lines: Vec<_> = library
         .iter()
         .filter(|r| r.definition.name != "Lead")
@@ -527,8 +556,9 @@ pub(super) fn library_roster(library: &[RoleRevision]) -> String {
         })
         .collect();
     format!(
-        "Role library. This task has no team yet: read what you need, then propose one with team_propose and end your turn. team_call works after the user approves the team.\n{}",
-        lines.join("\n")
+        "Role library. This task has no team yet: read what you need, then propose one with team_propose and end your turn. team_call works after the user approves the team.\n{}\n{}\n{CHECK_ON_ANOTHER_MODEL}",
+        lines.join("\n"),
+        connected_models(catalog)
     )
 }
 
@@ -839,6 +869,22 @@ mod tests {
         .into_iter()
         .map(|(name, levels)| capability(model(name), levels))
         .collect()
+    }
+
+    #[test]
+    fn the_auto_lead_learns_the_connected_models_and_to_check_work_on_another() {
+        let (_root, mut roles, _) = library();
+        let mut catalog = with_models(&mut roles);
+        // Two accounts offering one model list it once.
+        let mut other = model("claude-opus-5-5");
+        other.account = "work".into();
+        catalog.push(capability(other, &["high"]));
+        let roster = super::library_roster(&roles, &catalog);
+        assert!(roster.contains(
+            "Connected models: claude-opus-5-5, claude-haiku-5-5, claude-sonnet-5-5 (claude)."
+        ));
+        assert!(roster.contains("different models"));
+        assert!(roster.contains("- Coding (claude-opus-5-5, high)"));
     }
 
     fn propose_saved(

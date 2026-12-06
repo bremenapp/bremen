@@ -23,8 +23,9 @@
   background: var(--sheet);
   overflow: hidden;
 }
-/* Product decision: a screen's header is 52pt, and the traffic lights and the
-   sidebar's gear share the 44pt row above the sidebar's first line. */
+/* Product decision: a screen's header is 52pt with no line under it (T1),
+   and the traffic lights and the sidebar's gear share the 44pt row above the
+   sidebar's first line. */
 .screen-bar {
   flex: none;
   height: 52px;
@@ -32,7 +33,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border-bottom: 1px solid var(--rule);
 }
 .task-title {
   min-width: 0;
@@ -68,7 +68,9 @@
   font: 14px var(--text);
   outline: none;
 }
+.text-field:hover:not(:disabled):not(:focus) { border-color: var(--field-hover); }
 .text-field:focus { border-color: var(--brand); }
+.text-field:disabled { opacity: 0.4; }
 .fog { color: var(--fog); }
 .quiet { color: var(--quiet); }
 .red { color: var(--red); }
@@ -84,21 +86,22 @@
 /* ---- Sidebar ----
    Product decision: a fixed 232pt sidebar whose rows sit 8pt in from both
    edges, 28pt tall and 3pt apart as the canvas draws them; a row's text starts
-   12pt in and its end mark is centred 16pt from its end. Search and Settings
-   share the 44pt row of the window buttons, right-aligned over the marks. */
+   12pt in at 13pt and its end mark is centred 16pt from its end. Search and
+   Settings share the 44pt row of the window buttons, right-aligned over the
+   marks. The chosen task is raised on the card (T1). */
 .sidebar { width: 232px; flex: none; padding: 0 8px; display: flex; flex-direction: column; background: var(--paper); }
 .sidebar-lights { height: 44px; flex: none; margin-bottom: 4px; display: flex; align-items: center; justify-content: flex-end; }
 .sidebar-tool { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--quiet); }
 .sidebar-tool.on { background: var(--selection); color: var(--ink); }
 .nav-row { height: 28px; flex: none; margin-bottom: 3px; padding: 0 12px; display: flex; align-items: center; gap: 10px; border-radius: var(--radius-s); }
-.nav-row.selected { background-color: var(--selection); }
+.nav-row.selected { background-color: var(--card); box-shadow: var(--lift); }
 .nav-row.selected .nav-title { font-weight: 500; }
 /* E84: a row that cannot open yet (New task before the first subscription) reads quiet. */
 .nav-row:disabled, .nav-row:disabled .nav-glyph { color: var(--fog); }
 .nav-glyph { display: inline-flex; color: var(--quiet); }
 /* Needs you's dot sits in a glyph's 14pt square, so its title lines up with the others. */
 .needs-you .nav-glyph { width: 14px; justify-content: center; }
-.nav-title { font-size: 14px; }
+.nav-title { font-size: 13px; }
 .nav-key { font-size: 12px; color: var(--fog); }
 .sidebar-list { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; scrollbar-width: none; }
 /* Product decision: a group's 24pt header sits 16pt below what comes before
@@ -110,7 +113,7 @@
 .group-tile { width: 12px; height: 12px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--quiet); font-size: 9px; font-weight: 500; line-height: 1; }
 .group-tile.plain { background: none; color: var(--fog); }
-.group-chevron { display: inline-flex; color: var(--fog); opacity: 0; transition: transform var(--quick) ease-out; }
+.group-chevron { display: inline-flex; color: var(--fog); opacity: 0; transition: opacity var(--quick) ease-out; }
 .group-chevron.folded { transform: rotate(-90deg); }
 .group-fold:hover .group-chevron, .group-fold:focus-visible .group-chevron { opacity: 1; }
 .group-name { min-width: 0; font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -129,9 +132,9 @@
   gap: 8px;
   border-radius: var(--radius-s);
 }
-.task-row.selected { background-color: var(--selection); }
+.task-row.selected { background-color: var(--card); box-shadow: var(--lift); }
 /* The other split pane's task: selected, less strongly than the focused one. */
-.task-row.shown { background-color: color-mix(in srgb, var(--selection) 50%, transparent); }
+.task-row.shown { background-color: color-mix(in srgb, var(--card) 55%, transparent); }
 .status-icon { width: 12px; height: 12px; flex: none; display: grid; place-items: center; }
 .mark-in { display: inline-grid; place-items: center; animation: mark-in 200ms var(--ease); }
 @keyframes mark-in { from { opacity: 0; transform: scale(0.8); } }
@@ -140,13 +143,13 @@
    shown in the other pane or finished unread. Selected and unread names are
    medium; the ink tells unread from read, the background tells it from
    selected. Semibold made unread Korean titles look bold beside the design. */
-.task-name { flex: 1; min-width: 0; font-size: 14px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-name { flex: 1; min-width: 0; font-size: 13px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .task-row.selected .task-name, .task-row.shown .task-name, .task-row.unread .task-name { color: var(--ink); }
 .task-row.selected .task-name, .task-row.unread .task-name { font-weight: 500; }
 .task-row.provisional .task-name { color: var(--fog); }
 /* Product decision: renaming swaps the name for a field in the row itself, its
    text where the name's was, under a hairline. */
-.task-rename { flex: 1; min-width: 0; margin: 0 -4px; padding: 2px 4px; border: 0; border-radius: var(--radius-xs); font: inherit; font-size: 14px;
+.task-rename { flex: 1; min-width: 0; margin: 0 -4px; padding: 2px 4px; border: 0; border-radius: var(--radius-xs); font: inherit; font-size: 13px;
   color: var(--ink); background: var(--sheet); box-shadow: inset 0 0 0 1px var(--rule); outline: none; }
 /* Product decision: Archive and Move to Trash take the mark's place, 20pt
    buttons whose centres sit 21pt apart, the last on the mark's centre. */
@@ -167,14 +170,14 @@
 
 /* Product decision: Usage is one 26pt line per platform under a rule, 8pt in
    from the rule above and 9pt from the window's bottom; the tile starts where
-   row text does, the capital name takes a 57pt column, and the domino follows.
+   row text does, the name ("Claude", "Codex") takes a 57pt column, and the domino follows.
    Its dots are lit in ink, amber past 70% and red at a cap; the shorter
    window's row is lighter, and a partly reached dot lighter still. */
 .usage { position: relative; flex: none; padding: 8px 0 9px; border-top: 1px solid var(--rule); }
 .usage-line { width: 100%; height: 26px; padding: 0 12px; display: flex; align-items: center; gap: 7px; border-radius: var(--radius-s); }
 .usage-tile { width: 14px; height: 14px; flex: none; display: grid; place-items: center; border-radius: var(--radius-xs);
   box-shadow: inset 0 0 0 1.2px var(--quiet); color: var(--quiet); font-size: 9px; font-weight: 600; line-height: 1; }
-.usage-name { width: 57px; flex: none; font-size: 12px; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; text-align: left;
+.usage-name { width: 57px; flex: none; font-size: 12px; text-align: left;
   color: var(--quiet); white-space: nowrap; overflow: hidden; }
 .domino { --dot: var(--ink); display: flex; flex-direction: column; gap: 1px; }
 .domino.warn { --dot: var(--turn); }
@@ -195,7 +198,7 @@
   width: 340px;
   background: var(--sheet);
   border-radius: var(--radius-m);
-  box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
+  box-shadow: var(--elevation-floating), var(--lift);
 }
 .usage-popover-provider { padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--rule); }
 .usage-popover-provider:last-child { border-bottom: 0; }
@@ -222,8 +225,8 @@
    row. Reduce Motion zeroes --standard, so it simply goes. */
 .row-ghost {
   position: fixed; z-index: 30; will-change: transform; height: 28px; padding: 0 10px; display: flex; align-items: center; pointer-events: none;
-  border-radius: var(--radius-s); background: var(--card); box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
-  font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-radius: var(--radius-s); background: var(--card); box-shadow: var(--elevation-floating), var(--lift);
+  font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .row-ghost.dropping, .row-ghost.returning { opacity: 0; }
 .row-ghost.dropping { scale: 0.9; transition: opacity var(--standard) var(--ease), scale var(--standard) var(--ease); }
@@ -278,6 +281,8 @@
 .author-tile { width: 14px; height: 14px; flex: none; display: grid; place-items: center; }
 .author-head { height: 20px; display: flex; align-items: center; gap: 8px; }
 .author-name { font-size: 14px; font-weight: 500; }
+/* The Lead's words: 15pt at 1.65, the conversation's reading size. */
+.author-content .prose .md { font-size: 15px; line-height: 1.65; }
 .author-content { padding: 4px 0 1px; }
 .continuing { margin-top: -8px; }
 .blocks { display: flex; flex-direction: column; gap: 16px; }
@@ -318,27 +323,33 @@
 .quiet-call { display: inline-flex; align-items: center; gap: 7px; height: 22px; font-size: 12px; color: var(--quiet); }
 .relay-live .quiet-call { margin-left: 4px; }
 .gap-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }
-/* Back-to-back calls, and a notice between two of them, share one card at the
-   column's width, a row each with a hair between; Thread marks the card's ends.
-   Rows inside pull up over the column's gap.
-   Product decision: a row is set in 10pt by 14pt; the card has 8pt corners. */
-.call-card { border: 1px solid var(--rule); border-top-color: var(--hair); border-bottom: 0; margin-top: -24px; }
-.call-card.card-top { border-top-color: var(--rule); margin-top: 0; border-top-left-radius: var(--radius-m); border-top-right-radius: var(--radius-m); }
-.call-card.card-bottom { border-bottom: 1px solid var(--rule); border-bottom-left-radius: var(--radius-m); border-bottom-right-radius: var(--radius-m); }
+/* Back-to-back calls, and a notice between two of them, share one group at
+   the column's width, a row each with a hair between; Thread marks the
+   group's ends. Rows inside pull up over the column's gap.
+   Product decision: the group is a soft fill with no edge and 12pt corners
+   (T1); a row is set in 10pt by 14pt. */
+.call-card { background: var(--group); box-shadow: inset 0 1px 0 var(--hair); margin-top: -24px; }
+.call-card.card-top { box-shadow: none; margin-top: 0; border-top-left-radius: var(--radius-xl); border-top-right-radius: var(--radius-xl); }
+.call-card.card-bottom { border-bottom-left-radius: var(--radius-xl); border-bottom-right-radius: var(--radius-xl); }
 /* A notice in a card lines up with the calls' names. */
 .call-card > .notice-line { padding: 8px 14px 8px 38px; }
-.relay { padding: 10px 14px; border-radius: inherit; }
+.relay { padding: 11px 14px; border-radius: inherit; }
 /* The call open in the panel's role tab, filled as a file row the panel shows is. */
 .relay.selected { background: var(--soft); }
-.relay-head { display: flex; gap: 10px; align-items: flex-start; }
-.relay-tile { width: 14px; height: 21px; flex: none; display: grid; place-items: center; }
+/* Product decision (T1): a row's columns line up across the card, 44pt for a
+   one-line row: mark, name in 96pt, what it was asked, "model · effort", the
+   time in 56pt and a 12pt status. */
+.relay-head { display: flex; gap: 10px; align-items: flex-start; line-height: 22px; }
+.relay-tile { width: 14px; height: 22px; flex: none; display: grid; place-items: center; }
 /* Product decision: what a call does and reports sits under its name, 24pt in. */
 .relay-body { padding-left: 24px; display: flex; flex-direction: column; gap: 4px; }
 .relay-body:empty { display: none; }
-.relay-ask { all: unset; flex: 1; min-width: 0; font-size: 14px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.relay-role { font-weight: 500; }
-.relay-question { color: var(--fog); white-space: pre-wrap; }
-.relay-time { flex: none; font: 12px/21px var(--mono); color: var(--fog); font-variant-numeric: tabular-nums; }
+.relay-ask { all: unset; flex: 1; min-width: 0; display: flex; gap: 10px; font-size: 14px; line-height: 22px; }
+.relay-role { width: 96px; flex: none; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.relay-question { flex: 1; min-width: 0; color: var(--quiet); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.relay-model { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.relay-time { width: 56px; flex: none; text-align: right; font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
+.relay-status { width: 12px; flex: none; height: 22px; display: inline-flex; align-items: center; color: var(--quiet); }
 /* The copy button takes the time's corner while it shows. */
 .relay.copy-host .relay-time { transition: opacity var(--quick); }
 .relay.copy-host:is(:hover, :focus-within) .relay-time { opacity: 0; }
@@ -355,9 +366,8 @@
 .relay.rewound .relay-report, .relay.rewound .relay-question, .relay.rewound .mark-text { color: var(--fog); }
 .relay-rewound { font-size: 12px; color: var(--quiet); }
 /* Product decision (E23): a call Bremen's quit stopped says so in the mono
-   sub-line, with a pause mark after its time. */
+   sub-line, with a pause mark in its status column. */
 .relay-quit { font: 12px/18px var(--mono); color: var(--quiet); }
-.relay-paused { flex: none; margin-left: 8px; display: inline-flex; align-items: center; color: var(--quiet); }
 .relay-replies { all: unset; align-self: flex-start; margin-top: 4px; font-size: 12px; color: var(--quiet); cursor: default; }
 /* What a Review call caught: lines and type only, no box. An open problem is
    a red ring that turns into a check when fixed; a fix's line counts take the
@@ -373,7 +383,7 @@
 .catch.fixed .catch-text { color: var(--quiet); }
 .catch-place { flex: none; margin-left: auto; padding-left: 8px; font: 12px/22px var(--mono); color: var(--fog); }
 .catch-by { padding-left: 10px; font-size: 12px; line-height: 22px; color: var(--fog); }
-.catch-counts { margin-left: 6px; font-family: var(--mono); }
+.catch-counts { margin-left: 6px; font-variant-numeric: tabular-nums; }
 .catch-code { margin: 2px 0 4px 22px; border-left: 1px solid var(--rule); display: flex; flex-direction: column; }
 .catch-code .diff { padding-bottom: 0; }
 .catch-loop { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px; color: var(--fog); }
@@ -384,8 +394,9 @@
 /* The user's turn. Product decision: a sent message is at most 420pt wide. */
 .user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .user-line { display: flex; align-items: flex-end; justify-content: flex-end; gap: 4px; }
-.user-bubble { max-width: 420px; padding: 8px 14px; border-radius: var(--radius-l) var(--radius-l) var(--radius-xs) var(--radius-l); background: var(--soft); display: flex; flex-direction: column; gap: 8px; }
-.user-text { font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.user-bubble { max-width: 470px; padding: 10px 16px; border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl); background: var(--bubble); display: flex; flex-direction: column; gap: 8px; }
+/* Product decision: the user's words read at the Lead's size, 15pt at 1.65. */
+.user-text { font-size: 15px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .user-delivery { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--faint); }
 /* A message the core did not send, or one that never reached it: red, with
    the way back. A message on its way is quiet. */
@@ -411,7 +422,7 @@
   gap: 8px;
   border-radius: 999px;
   background: var(--card);
-  box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
+  box-shadow: var(--elevation-floating), var(--lift);
   animation: chip-in var(--standard) var(--ease);
 }
 @keyframes chip-in { from { opacity: 0; transform: translate(-50%, 8px); } }
@@ -430,11 +441,11 @@
   flex-direction: column;
   z-index: 1;
 }
-.outline-mark { all: unset; flex: 0 1 8px; min-height: 1px; width: 12px; display: flex; align-items: center; cursor: pointer; }
-.outline-mark::before { content: ""; width: 100%; height: 2px; border-radius: 1px; background: var(--fog); transition: background var(--quick) ease-out; }
+.outline-mark { all: unset; flex: 0 1 8px; min-height: 1px; width: 12px; display: flex; align-items: center; }
+.outline-mark::before { content: ""; width: 100%; height: 2px; border-radius: 1px; background: var(--fog); transition: background-color var(--quick) ease-out; }
 .outline-mark:hover::before { background: var(--quiet); }
 .outline-mark[aria-current]::before { background: var(--ink); }
-.outline-mark:focus-visible::before { outline: 2px solid var(--brass-fill); outline-offset: 2px; }
+.outline-mark:focus-visible::before { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .find-bar {
   position: absolute;
   top: 10px;
@@ -446,7 +457,7 @@
   padding: 5px 8px 5px 10px;
   border-radius: var(--radius-m);
   background: var(--card);
-  box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
+  box-shadow: var(--elevation-floating), var(--lift);
 }
 .find-bar input { all: unset; width: 200px; font-size: 12px; color: var(--ink); }
 .find-bar input::placeholder { color: var(--faint); }
@@ -460,9 +471,10 @@
 .task-bottom-column { box-sizing: content-box; max-width: 680px; margin: 0 auto; padding: 0 var(--column-margin); display: flex; flex-direction: column; gap: 6px; }
 @container (max-width: 560px) { .thread-column, .task-bottom-column { padding-right: 30px; } }
 .composer { display: flex; flex-direction: column; gap: 8px; margin-bottom: 2px; }
-/* The rounded card that holds a message: the task's message box and the new-task request. */
-.input-card { position: relative; background: var(--card); border-radius: var(--radius-l); box-shadow: inset 0 0 0 1px var(--field-edge);
-  transition: box-shadow var(--quick) ease-out; }
+/* The rounded card that holds a message: the task's message box and the
+   new-task request. Product decision: it is raised (--lift) rather than
+   edged, with 12pt corners (T1). */
+.input-card { position: relative; background: var(--card); border-radius: var(--radius-xl); box-shadow: var(--lift); }
 /* Files dragged over a center panel: the box they will drop into takes a brass
    edge and a paper clip slides onto its top edge. Reduce Motion zeroes --quick
    and --standard, so the marks appear without moving. */
@@ -499,7 +511,7 @@
 .message-row.bottom { align-items: flex-end; }
 .editor { position: relative; flex: 1; min-width: 0; padding: 4px 0; display: grid; }
 /* The pills layer shares the textarea's cell and type, so it wraps the same. */
-.editor textarea, .mention-pills { grid-area: 1 / 1; padding: 0 0 0 5px; font: 14px/20px var(--text); }
+.editor textarea, .mention-pills { grid-area: 1 / 1; padding: 0 0 0 5px; font: 15px/22px var(--text); }
 .editor textarea {
   display: block;
   width: 100%;
@@ -521,7 +533,7 @@
 .mention-pill { background: var(--soft); color: var(--ink); border-radius: var(--radius-xs); }
 .mention-mark { position: relative; color: transparent; }
 .mention-mark svg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--fog); }
-.editor-hint { position: absolute; left: 5px; right: 0; top: 4px; font-size: 14px; line-height: 20px; color: var(--fog); pointer-events: none; }
+.editor-hint { position: absolute; left: 5px; right: 0; top: 4px; font-size: 15px; line-height: 22px; color: var(--fog); pointer-events: none; }
 .editor-hint.suggestion { display: flex; gap: 8px; align-items: baseline; }
 .suggestion-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tab-key { font: 12px var(--mono); padding: 0 4px; border-radius: var(--radius-xs); box-shadow: inset 0 0 0 1px var(--rule); }
@@ -544,8 +556,8 @@
 .context-pie .used { fill: currentColor; stroke: currentColor; }
 .context-popover {
   position: absolute; right: -150px; bottom: calc(100% + 14px); z-index: 30; width: 340px; padding: 14px 14px 12px;
-  background: var(--sheet); border-radius: var(--radius-m); box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
-  font-size: 12px; color: var(--ink); cursor: default;
+  background: var(--card); border-radius: var(--radius-m); box-shadow: var(--elevation-floating), var(--lift);
+  font-size: 12px; color: var(--ink);
 }
 .context-title { display: flex; align-items: baseline; gap: 8px; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
 .context-title .fog { font-size: 12px; font-weight: 400; color: var(--fog); }
@@ -554,10 +566,9 @@
 .context-row { display: grid; grid-template-columns: 16px 1fr 84px auto 14px; align-items: center; column-gap: 6px; height: 32px; }
 .context-name { font-size: 14px; }
 .context-model { color: var(--fog); }
-.context-count { font-family: var(--mono); color: var(--ink); text-align: right; white-space: nowrap; }
+.context-count { color: var(--ink); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .context-row .context-pie { color: var(--ink); }
 .context-row.idle .context-name, .context-row.idle .context-count, .context-row.idle .context-model { color: var(--fog); }
-.context-row.idle .context-count { font-family: inherit; }
 .context-row.idle .role-tile { opacity: 0.5; }
 .context-foot { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); color: var(--fog); line-height: 18px; }
 /* The role call the box writes to, inside the card. Product decision: it
@@ -572,7 +583,7 @@
 .exchange-chips { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 5px; }
 .exchange-chip { all: unset; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 4px; border-radius: var(--radius-s);
   box-shadow: inset 0 0 0 1px var(--rule); font-size: 12px; color: var(--ink); cursor: default; }
-.exchange-chip:hover { background: var(--soft); }
+.exchange-chip:hover { background: var(--hover); }
 .queue-recipient { flex: none; display: inline-flex; height: 20px; align-items: center; }
 .attachment-chips { display: flex; gap: 8px; overflow-x: auto; padding-left: 5px; scrollbar-width: none; }
 .attachment-chip { height: 44px; flex: none; display: flex; align-items: center; gap: 9px; padding: 0 10px 0 5px; border-radius: var(--radius-s);
@@ -582,7 +593,7 @@
 .attachment-name { font-size: 12px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 /* Product decision: the remove control is a 24pt target around its 9pt mark. */
 .attachment-remove { all: unset; flex: none; width: 24px; height: 24px; margin-right: -6px; display: inline-grid; place-items: center; border-radius: var(--radius-s); color: var(--fog); }
-.attachment-remove:hover { color: var(--ink); background: var(--soft); }
+.attachment-remove:hover { background: var(--hover); }
 .attachment-remove:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* Product decision: queued messages sit in their own soft card 8pt above the
    message box, one row each with the queue mark, and Edit and Remove always shown. */
@@ -607,7 +618,7 @@
 .make-task { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); white-space: nowrap; }
 .usage-strip { min-height: 18px; margin-bottom: 8px; padding: 0 6px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .usage-strip > * { white-space: nowrap; }
-.usage-strip-figures { font-family: var(--mono); }
+.usage-strip-figures { font-variant-numeric: tabular-nums; }
 .error-banner { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--red); }
 .error-banner > span { flex: 1; }
 .error-settings { font-size: 12px; font-weight: 500; color: var(--ink); }
@@ -657,7 +668,7 @@
 .card-who b { font-weight: 500; }
 .card-meta { flex: none; font-size: 12px; color: var(--fog); white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 /* The glyph's right edge meets the content's right edge. */
-.wait-chevron { width: 20px; height: 20px; margin-right: -4px; display: grid; place-items: center; color: var(--fog); transition: transform var(--standard) var(--ease); }
+.wait-chevron { width: 20px; height: 20px; margin-right: -4px; display: grid; place-items: center; color: var(--fog); }
 .wait-chevron.collapsed { transform: rotate(180deg); }
 .card-text { padding: 8px 6px 0; font-size: 14px; line-height: 21px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Product decision: the actions are one 28pt row: the main step solid ink with
@@ -739,7 +750,7 @@
 .home-list { margin-top: 30px; display: flex; flex-direction: column; gap: 8px; }
 .home-list-head { display: flex; align-items: baseline; gap: 10px; font-size: 13px; font-weight: 500; }
 .home-list-counts { font-size: 11px; font-weight: 400; color: var(--quiet); }
-.home-card { display: flex; flex-direction: column; border-radius: var(--radius-l); border: 1px solid var(--rule); background: var(--card); overflow: hidden; }
+.home-card { display: flex; flex-direction: column; border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--lift); overflow: hidden; }
 .home-card > * + * { border-top: 1px solid var(--hair); }
 .home-card :focus-visible { outline-offset: -2px; }
 .home-try, .home-since { display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; }
@@ -791,7 +802,7 @@
   animation: fade var(--standard) ease-out; }
 .new-task.floating .new-task-stack { padding: 0; height: auto; overflow: visible; }
 .new-task.floating .new-task-column { padding: 0; max-width: none; box-sizing: border-box; }
-.new-task.floating .input-card { box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--field-edge); }
+.new-task.floating .input-card { box-shadow: var(--elevation-floating), var(--lift); }
 @media (prefers-reduced-motion: reduce) { .new-task.floating { animation: none; } }
 .folder-setup { display: flex; align-items: center; gap: 12px;
   padding: 0 4px 0 14px; font-size: 12px; color: var(--quiet); }
