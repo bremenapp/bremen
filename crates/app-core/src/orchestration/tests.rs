@@ -210,7 +210,7 @@ impl Fixture {
         Ok(())
     }
     /// A Lead turn and the work call it made, both ended: (Lead, call).
-    fn finished_call(&mut self) -> Result<(i64, i64)> {
+    pub(crate) fn finished_call(&mut self) -> Result<(i64, i64)> {
         let parent = self.parent()?.id;
         let call = self.child(parent)?.id;
         self.store
