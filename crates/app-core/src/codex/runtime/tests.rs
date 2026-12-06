@@ -194,3 +194,27 @@ fn task_lead_starts_only_without_subagents_and_command_tools() {
     agents["agents"]["enabled"] = Value::Bool(true);
     assert!(lead_settings(&agents).is_err());
 }
+
+/// The locked test CLI's own host must complete Bremen's handshake, so a pin
+/// bump that changes the host protocol fails `scripts/check-cli.sh`.
+#[test]
+#[ignore = "needs the locked test CLI that scripts/check-cli.sh installs"]
+fn locked_code_mode_host_opens_a_session() {
+    let modules =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/test-cli/node_modules/@openai");
+    let cli = fs::read_dir(&modules)
+        .expect("run scripts/check-cli.sh --prepare first")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("codex-darwin-"))
+        })
+        .flat_map(|package| fs::read_dir(package.join("vendor")).into_iter().flatten())
+        .filter_map(|entry| entry.ok().map(|entry| entry.path().join("bin/codex")))
+        .find(|cli| cli.is_file())
+        .expect("the locked native Codex binary is missing");
+    let root = tempfile::tempdir().unwrap();
+    let host = super::host_program(&cli, root.path(), true).unwrap();
+    // A fresh 60 MB executable can take seconds to pass Gatekeeper.
+    super::handshake(&host, root.path(), Duration::from_secs(30)).unwrap();
+}
