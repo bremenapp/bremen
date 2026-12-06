@@ -11,7 +11,7 @@
 import type { HomeReply, NotificationPreferences, TaskNotificationState, TaskRecap, TaskStatus } from "../native/types";
 import type { MenuBarTask, MenuBarTasks, Sound } from "../native/host";
 import { stamp } from "./format";
-import { resultParts, rowTitle, STATUS_LABEL, statusLabel } from "./text";
+import { failedLine, resultParts, rowTitle, STATUS_LABEL, statusLabel } from "./text";
 
 export interface Alert {
   readonly task: number;
@@ -160,7 +160,7 @@ export class TaskAlerts {
       const parts = resultParts(recap.pull_request, recap);
       return parts.length > 0 ? ["Done", ...parts].join(" · ") : plain;
     }
-    if (status.kind === "stopped" && status.reason === "error" && !status.label && recap.failed) return `${recap.failed.name} failed`;
+    if (status.kind === "stopped" && status.reason === "error" && !status.label) return failedLine(recap) ?? plain;
     return plain;
   }
   private static key(status: TaskStatus | null): string {
