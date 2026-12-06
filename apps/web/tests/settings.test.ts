@@ -563,3 +563,29 @@ test("an Archive row reads folder, Merged or the status, and the day it was arch
   assert.equal(model.store.state.archive?.tasks[0]?.project, "/projects/demo");
   assert.equal(model.store.state.archive?.archived_ms["1"], archived);
 });
+
+test("the first run opens Subscriptions, then the folder step, then New task in that folder", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ projects: ["/projects/demo"] }));
+  const state = () => model.store.state;
+  assert.equal(state().firstRun, "subscriptions");
+  assert.equal(state().screen, "settings");
+  assert.equal(state().settingsSection, "subscriptions");
+  model.chooseFirstFolder();
+  assert.equal(state().firstRun, "folder");
+  assert.equal(state().screen, "newTask");
+  model.useFirstFolder("/projects/demo");
+  assert.equal(state().firstRun, null);
+  assert.equal(state().project, "/projects/demo");
+});
+
+test("a launch with a saved account skips the first run, and leaving a step ends it", async () => {
+  const saved = { provider: "claude", executable: "/usr/local/bin/claude", account: "account" };
+  const returning = await opened(quiet(setup()), home({ clients: [saved] }));
+  assert.equal(returning.store.state.firstRun, null);
+  assert.notEqual(returning.store.state.screen, "settings");
+  const model = await opened(quiet(setup()), home());
+  model.chooseFirstFolder();
+  model.setScreen("teams");
+  assert.equal(model.store.state.firstRun, null);
+});
