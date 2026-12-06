@@ -204,8 +204,9 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
               stop={task ? () => task.action({ kind: "stopRole", attempt: branch.attemptID }) : undefined} />
           </div>
         ) : failed ? (
-          // Product decision: a failed call is named "Failed"; the CLI's words follow it.
-          <MarkLine title="Failed" text={branch.summary ?? ""} />
+          // Product decision: a failed call is named "Failed" with the exit code
+          // its process ended with (E43); the CLI's words follow it.
+          <MarkLine title={branch.exitCode != null ? `Failed · exit ${branch.exitCode}` : "Failed"} text={branch.summary ?? ""} />
         )
         : (summary ?? branch.summary) ? (
           <Folded lines={REPORT_LINES} ground={open ? "var(--soft)" : undefined}>
