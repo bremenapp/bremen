@@ -1549,6 +1549,16 @@ export const ResultChecks = obj({
 });
 export type ResultChecks = Infer<typeof ResultChecks>;
 
+// What Since you left says about a listed task: the roles that ran calls,
+// first call first, its result checks and the role of its latest failed call.
+export const TaskRecap = obj({
+  task_id: int,
+  roles: arr(RoleIdentity),
+  checks: ResultChecks,
+  failed: nullable(RoleIdentity),
+});
+export type TaskRecap = Infer<typeof TaskRecap>;
+
 export const TaskViewReply = obj({
   // Null while the task works.
   result_checks: optional(nullable(ResultChecks)),

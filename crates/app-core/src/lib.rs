@@ -142,6 +142,8 @@ pub use role_identity::RoleIdentity;
 
 mod result_checks;
 pub use result_checks::{ResultChecks, ReviewCheck, TestRun};
+mod task_recap;
+pub use task_recap::TaskRecap;
 mod running_command;
 pub use running_command::RunningCommand;
 mod lead_stop_reason;

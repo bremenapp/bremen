@@ -2884,3 +2884,35 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn task_recaps_name_the_roles_that_worked_and_the_last_failed_one() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let work = f.child(parent.id)?;
+    f.command(
+        work.id,
+        "a",
+        AgentToolStatus::Completed,
+        "npm test",
+        Some(0),
+        "Tests:  3 passed, 3 total",
+    )?;
+    f.store
+        .finish_attempt(work.id, Outcome::Failed, stopped())?;
+    let again = f.child(parent.id)?;
+    f.store
+        .finish_attempt(again.id, Outcome::Succeeded, stopped())?;
+    let summary = f.store.task_recaps(&[f.flow.task_id])?.remove(0);
+    assert_eq!(summary.task_id, f.flow.task_id);
+    // Each role once, in the order it first worked.
+    let roles: Vec<_> = summary.roles.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(roles, [f.flow.source.role.as_str(), "implementation"]);
+    // The latest failed call's role, even when a later call succeeded.
+    assert_eq!(
+        summary.failed.map(|r| r.id).as_deref(),
+        Some("implementation")
+    );
+    assert_eq!(summary.checks.tests[0].count, Some(3));
+    Ok(())
+}

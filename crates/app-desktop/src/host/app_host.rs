@@ -311,6 +311,10 @@ pub(crate) enum Request {
         source: CrewRef,
         name: String,
     },
+    /// What Since you left says about these tasks beside their status.
+    TaskRecaps {
+        task_ids: Vec<i64>,
+    },
     /// Saves a task's team as it runs, the models and effort changed in the
     /// task included, as a new saved team.
     SaveTaskTeam {
@@ -2539,6 +2543,10 @@ impl AppHost {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store.copy_crew(source, name)?;
                 self.home(None)
+            }
+            Request::TaskRecaps { task_ids } => {
+                ensure!(task_ids.len() <= 20, "Ask for at most 20 tasks");
+                Ok(json!(self.store.task_recaps(&task_ids)?))
             }
             Request::SaveTaskTeam { task_id, name } => {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
