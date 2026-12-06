@@ -40,7 +40,7 @@ use codex_attempt::{
 pub(crate) use codex_attempt::{saved_native_plan, CLI_VERSIONS};
 pub use codex_attempt::{CodexAttempt, CodexDiscovery};
 
-pub(crate) use codex_attempt::read_usage;
+pub(crate) use codex_attempt::{read_usage, sign_in_command};
 
 pub(crate) use user_input::response as user_input_response;
 

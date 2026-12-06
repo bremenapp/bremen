@@ -7,7 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
-  type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers,
+  type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers, signInFor,
 } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, connectionProblemTitle, rowTitle } from "../app/text";
@@ -16,7 +16,7 @@ import type { CLIConnectionProgress, ClientConfiguration, NotificationPreference
 import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
-import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
+import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
 import { MarkLine } from "../ui/MarkLine";
 import { showMenu } from "../ui/menu";
 import { Segments } from "../ui/Segments";
@@ -197,19 +197,24 @@ function AddLine({ model, info }: { model: AppModel; info: ProviderConnectionInf
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const check = connectionCheck(s.home, info.provider);
   const problem = connectionProblem(s, info.provider, null);
-  const check_ = () => model.beginConnection(info.provider);
+  const signIn = signInFor(s.home, info.provider, null);
+  const check_ = () => model.connect(info.provider);
   return (
     <>
       <div class="settings-line">
         <PlatformMark provider={info.provider} />
         <span class="settings-line-title">{info.cli_name}</span>
         <span class="spacer" />
-        {connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
+        {signIn?.running ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
+          : connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
           : <Button class="settings-button" disabled={s.busy} onClick={check_}>Connect</Button>}
       </div>
-      {problem ? (
+      {signIn && !signIn.running ? (
+        <div class="account-failure"><SignInLine model={model} progress={signIn} disabled={s.busy} /></div>
+      ) : problem && !signIn ? (
         <div class="account-failure">
-          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={check_} disabled={s.busy} />
+          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={check_}
+            signIn={() => model.signIn(info.provider)} disabled={s.busy} />
         </div>
       ) : null}
     </>
@@ -228,6 +233,7 @@ function AccountLine({ model, info, client, many, running }: {
     ? model.activeUsage(s).find((u) => u.provider === info.usage_provider && u.account === client.account) : undefined;
   const window = usage ? model.sharedWindows(usage)[0] : undefined;
   const problem = connectionProblem(s, info.provider, client);
+  const signIn = signInFor(s.home, info.provider, client);
   const check = () => model.beginConnection(info.provider, client.account ?? undefined);
   // The core first lists the roles that would lose their model; removal echoes
   // that list. The CLI itself stays signed in.
@@ -246,7 +252,8 @@ function AccountLine({ model, info, client, many, running }: {
           <div class="settings-line-title">{title}</div>
           {usage?.plan ? <div class="settings-line-note">{capitalized(usage.plan)}</div> : null}
         </div>
-        {running ? <ConnectionRunning model={model} check={running} /> : (
+        {signIn?.running ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
+          : running ? <ConnectionRunning model={model} check={running} /> : (
           <>
             {usage && window ? (
               <span class="account-usage" {...tipped(window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : null)}>
@@ -264,9 +271,12 @@ function AccountLine({ model, info, client, many, running }: {
           </>
         )}
       </div>
-      {problem ? (
+      {signIn && !signIn.running ? (
+        <div class="account-failure"><SignInLine model={model} progress={signIn} disabled={s.busy} /></div>
+      ) : problem && !signIn ? (
         <div class="account-failure">
-          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, name)} check={check} disabled={s.busy} />
+          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, name)} check={check}
+            signIn={() => model.signIn(info.provider, client.account ?? undefined)} disabled={s.busy} />
         </div>
       ) : null}
     </>
