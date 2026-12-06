@@ -158,7 +158,8 @@
 - 요청한 CLI가 답을 받기 전에 끝나면 승인 시트를 거두고, 그 요청에 뒤늦게 온 답에는 CLI가 먼저 끝났다고 알린다.
 - 대기 요청과 전역 알림에는 요청 역할의 이름·표식을, 현재 요청에는 뒤에 기다리는 요청 수를 제공한다. 이전 요청의 응답을 다른 실행에 적용하지 않는다.
 - Codex의 `item/tool/requestUserInput`은 질문 ID별 답변을 전달하고 Claude의 AskUserQuestion은 원래 질문별 답변을 전달한다. 답변 없는 승인이나 시간 경과를 답변으로 처리하지 않는다.
-- 푸시와 기준 브랜치 반영은 대상과 커밋을 밝혀 승인받는다. Bremen이 명령 문구를 해석하는 별도 허가 판단 모델을 두지 않는다.
+- 푸시와 기준 브랜치 반영은 대상과 커밋을 밝혀 승인받고, Bremen이 명령 문구를 해석하는 별도 허가 판단 모델을 두지 않는다. 역할의 승인 요청이 `git push`나 `gh pr create` 명령 하나뿐이면 카드에 Allow for this task를 두고, 고르면 그 작업의 나머지 같은 요청에는 묻지 않고 한 번 허락으로 답해 대화에 Allowed for this task로 남긴다.
+- Auto의 팀 제안 카드에는 When the work is done · push the branch and open a PR 줄과 Ask me / Allow(기본 Allow)를 두고, Allow로 승인하면 처음부터 같은 허락을 준다. 저장한 팀과 역할 하나 작업은 Ask me로 시작하며, 강제·삭제·미러·전체 push(`--force` 계열, `--delete`, `--mirror`, `--tags`, `--all`, `+`·`:` refspec)와 다른 명령과 이어 쓴 push는 허락이 있어도 카드를 보인다.
 - 로그인 해제는 Sign in again을 보이고 로그인이 끝나 다시 연결되면 Resume, 연결 단절과 CLI 무응답은 Try again과 자동 재시도 후 재개, 구독 한도는 해제 시각과 같은 모델의 자동 재개, 워크트리 실패는 Try again, Lead 오류는 Retry, 사용자 중지는 Resume으로 처리한다. 작업 중 Bremen이 꺼진 작업(종료와 충돌)은 사용자 중지와 구분해, 결정 카드의 Resume이 멈춘 역할 호출을 같은 지시로 새로 시작하고 Lead 턴이 끊겼으면 Lead도 잇게 하며, Hand back to Lead는 호출을 다시 시작하지 않고 Lead가 정하게 한다.
 - CLI가 모델 요청 전에 세션 시작 요청(Codex `initialize`·`thread/start`·`thread/resume`, Claude 첫 `initialize`)에 답하지 않거나 Claude가 첫 턴의 `system/init`을 보내지 않으면 연결 단절이 아니라 CLI 무응답으로 보이고, 연결 단절과 같이 재시도한다.
 - 공식 계정·통신 오류 신호로 연결 단절이 확인되면 살아 있는 앱 작업자가 같은 계정의 공식 메타데이터를 간격을 늘려 확인하고 재시도한다. 로그인 종료·전송 불명·종료 미확인 상태와 오류 문구만 있는 실패는 자동 재시도하지 않으며 Stop과 앱 종료는 대기를 중단한다.

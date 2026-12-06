@@ -3864,12 +3864,14 @@ fn auto_team_approval(which: Provider) -> Result<()> {
     )?;
     assert_eq!(rejected, 1);
 
-    // Approve once: the new role joins the library under a free name.
+    // Approve once: the new role joins the library under a free name, and the
+    // card's Allow line lets the task's roles push and open a PR.
     let approval: flow::TeamApproval = serde_json::from_value(json!({"roles":[
         {"proposed":0,"model":model,"effort":effort},
-        {"proposed":1,"model":model,"effort":effort}]}))?;
+        {"proposed":1,"model":model,"effort":effort}],"allow_push":true}))?;
     let missing: flow::TeamApproval = serde_json::from_value(json!({"roles":[
-        {"proposed":1,"model":{"provider":"none","account":"none","product":"none","model":"none"},"effort":effort}]}))?;
+        {"proposed":1,"model":{"provider":"none","account":"none","product":"none","model":"none"},"effort":effort}],
+        "allow_push":true}))?;
     assert!(p
         .store
         .approve_team(p.task.id, flow.revision, &missing, &models.catalog)
@@ -3881,8 +3883,10 @@ fn auto_team_approval(which: Provider) -> Result<()> {
             .all(|r| r.definition.name != "Design 2"),
         "a failed approval saves nothing"
     );
+    assert!(!p.store.task_push_allowed(p.task.id)?);
     p.store
         .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
+    assert!(p.store.task_push_allowed(p.task.id)?);
     let revision = p.store.workflow(p.task.id)?.unwrap().revision;
     assert!(p
         .store

@@ -1655,7 +1655,7 @@ export type TaskActionName =
   | { kind: "run" } | { kind: "resume"; handBack?: boolean } | { kind: "cancel" } | { kind: "recover" } | { kind: "reconcileWorkspace" }
   | { kind: "respond"; accept: boolean }
   // A platform choice, echoed as the host gave it, with the user's words on a decline.
-  | { kind: "respondNative"; response: JSONValue; instructions?: string }
+  | { kind: "respondNative"; response: JSONValue; instructions?: string; forTask?: boolean }
   | { kind: "stopRole"; attempt: number }
   | { kind: "respondElicitation"; decision: ElicitationDecision; content?: JSONValue | null }
   | { kind: "answerLimit"; choice: LimitChoice; sameCause?: boolean }

@@ -717,6 +717,7 @@ fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<(
             request_id: prompt.id,
             response: response.clone(),
             instructions: None,
+            for_task: false,
         },
     )?;
     wait(&host, |s| !s.running)?;
@@ -730,6 +731,85 @@ fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<(
         .agent_tools(p.task.id, 0, 100)?
         .iter()
         .any(|run| run.status == app_core::AgentToolStatus::Failed));
+    Ok(())
+}
+
+// Allow for this task on a push request answers the task's later plain
+// pushes; a force push still shows the card.
+#[test]
+fn allow_for_this_task_answers_later_pushes_but_not_a_force_push() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    response(&p, &host, flow::Action::Complete)?;
+    let path = p.root.path().join("codex/workflow.json");
+    let mut payload: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    payload["native_commands"] = json!([
+        ["git", "push", "origin", "HEAD"],
+        ["git", "push", "origin", "HEAD"],
+        ["git", "push", "--force"]
+    ]);
+    payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
+    fs::write(path, serde_json::to_vec(&payload)?)?;
+    assert!(!host.store.task_push_allowed(p.task.id)?);
+    run(&mut host)?;
+
+    let first = wait(&host, |s| s.pending.is_some())?;
+    let prompt = first.pending.as_ref().context("first push card")?;
+    assert_eq!(prompt.detail["pushes"], true);
+    let accept = json!({"decision":"accept"});
+    apply(
+        &mut host,
+        Action::RespondNative {
+            session: first.session,
+            revision: first.revision,
+            request_id: prompt.id,
+            response: accept.clone(),
+            instructions: None,
+            for_task: true,
+        },
+    )?;
+    assert!(host.store.task_push_allowed(p.task.id)?);
+
+    // The second push is answered without a card; the force push asks.
+    let force = wait(&host, |s| {
+        s.pending
+            .as_ref()
+            .is_some_and(|prompt| prompt.detail["pushes"] == false)
+    })?;
+    let prompt = force.pending.as_ref().context("force push card")?;
+    assert_eq!(prompt.detail["params"]["command"], "git push --force");
+    let answer: Value = serde_json::from_slice(&fs::read(
+        p.root.path().join("codex/native-approval-answer"),
+    )?)?;
+    assert_eq!(answer["result"], accept);
+    let decline = prompt.detail["choices"]
+        .as_array()
+        .context("force push choices")?
+        .iter()
+        .find(|choice| choice["response"]["decision"] == "decline")
+        .context("decline choice")?["response"]
+        .clone();
+    apply(
+        &mut host,
+        Action::RespondNative {
+            session: force.session,
+            revision: force.revision,
+            request_id: prompt.id,
+            response: decline,
+            instructions: None,
+            for_task: false,
+        },
+    )?;
+    wait(&host, |s| !s.running)?;
+    // Both pushes read as the user's choice; the force push as declined.
+    let thread = serde_json::to_string(&host.store.thread_open(p.task.id, 200)?)?;
+    assert_eq!(
+        thread
+            .matches(r#""verb":"Allowed for this task","asked":"git push origin HEAD""#)
+            .count(),
+        2,
+        "{thread}"
+    );
+    assert!(thread.contains(r#""verb":"Declined","asked":"git push --force""#));
     Ok(())
 }
 
@@ -781,6 +861,7 @@ fn filesystem_permissions_use_native_choices_for_grants_and_declines() -> Result
                 request_id: prompt.id,
                 response: response.clone(),
                 instructions: None,
+                for_task: false,
             },
         )?;
         wait(&host, |s| !s.running)?;

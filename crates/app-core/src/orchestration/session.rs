@@ -176,12 +176,22 @@ impl Session {
                     self.message_handoff_requested = true;
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel.into()));
                 } else if self.answer.is_none() {
-                    if self.shown.as_ref() != Some(&request) {
-                        self.shown = Some(request.clone());
+                    // A task allowed to push answers its push and PR requests
+                    // without the card.
+                    let allowed = match request.allowed_for_task() {
+                        Some(answer) if store.task_push_allowed(attempt.task_id)? => Some(answer),
+                        _ => None,
+                    };
+                    if let Some(answer) = allowed {
+                        self.answer = Some((request.clone(), answer));
+                    } else {
+                        if self.shown.as_ref() != Some(&request) {
+                            self.shown = Some(request.clone());
+                        }
+                        self.answer = host
+                            .approval_response(&request)?
+                            .map(|decision| (request.clone(), decision));
                     }
-                    self.answer = host
-                        .approval_response(&request)?
-                        .map(|decision| (request.clone(), decision));
                 }
                 if let Some((receipt, decision)) = self.answer.as_ref() {
                     ensure!(receipt == &request, "pending native approval changed");
