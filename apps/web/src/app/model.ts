@@ -75,8 +75,9 @@ export interface TaskCrew {
   readonly members: readonly {
     id: string; symbol: RoleSymbol; name: string; model: ModelIdentity | null; effort: Effort | null; lead: boolean;
     // Where the model and effort come from: changed in this task, the team's
-    // own values, or the role's (E09).
-    scope: "role" | "team" | "this task";
+    // own values, or the role's (E09), as the core reports it; null when it
+    // did not.
+    scope: "role" | "team" | "this task" | null;
   }[];
 }
 

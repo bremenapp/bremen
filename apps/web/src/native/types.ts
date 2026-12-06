@@ -1608,7 +1608,8 @@ export type BlockingProblem = Infer<typeof BlockingProblem>;
 // finished Review call with the blocking problems still open and fixed.
 // run: the model id and effort the row's call ran on, which may differ from
 // the team's setting; effort is null for calls recorded before it was kept.
-const CallRun = obj({ model: str, effort: nullable(Effort) });
+export const CallRun = obj({ model: str, effort: nullable(Effort) });
+export type CallRun = Infer<typeof CallRun>;
 export const ResultChecks = obj({
   tests: arr(obj({
     label: str,

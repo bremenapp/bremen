@@ -89,7 +89,7 @@ export function TeamPanel({ view }: { view: TaskView }) {
 }
 
 // Where the chip's model comes from, beside it (E09).
-function ModelScope({ scope }: { scope: "role" | "team" | "this task" | undefined }) {
+function ModelScope({ scope }: { scope: "role" | "team" | "this task" | null | undefined }) {
   if (!scope) return null;
   return <span class="team-scope" data-tip="Where this model comes from">{scope}</span>;
 }

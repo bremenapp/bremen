@@ -4,7 +4,6 @@
 // Finder and Terminal are. A footer row says the PR merged and offers Save team
 // and, once merged, Archive. Below the card, a rewind's state, where the user
 // can tell the Lead why they rewound.
-import { callModel } from "../../app/callLinks";
 import { lineCounts } from "../../app/diff";
 import { effortLevel } from "../../app/effort";
 import { ago, counted, effortTitle, modelTitle } from "../../app/format";
@@ -15,7 +14,7 @@ import { useCanAct } from "../paneHooks";
 import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
-import type { FileChange, LocalMerge, PushResult, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
+import type { CallRun, FileChange, LocalMerge, PushResult, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, useNow } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
@@ -223,23 +222,22 @@ function PushLine({ outcome, text }: { outcome: keyof typeof PUSH_FAILED; text: 
 const SHOWN_FILES = 5;
 // Product decision (E12, T2): the tests roles ran and Review's result each
 // take a row above the files, with the check on them, signed at the right
-// with the role and the model of the call it comes from (G1). Each row opens
+// with the role and the model and effort of the call it comes from (G1). Each row opens
 // that call, except for a role working alone, whose turns are the
 // conversation itself. Without a test run, a task that changed files says
 // Tests not run. Nothing here comes from a model's words.
 function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   const checks = useStore(task.store, (s) => s.resultChecks);
-  const report = useStore(task.store, (s) => s.report);
   const alone = useStore(task.app.store, (s) => task.app.isAlone(task.id, s));
   if (!checks) return null;
   const open = (attempt: number) => (alone ? null : () => task.openCall(attempt));
-  // The model the call ran on, from its thread item or the task's call
-  // records. Never the team setting, which may differ: unknown shows the role alone.
-  const signer = (attempt: number, role: RoleIdentity | null): Signer | null => {
+  // The model and effort the call ran on, as the core recorded it. Never the
+  // team setting, which may differ: unknown shows the role alone.
+  const signer = (role: RoleIdentity | null, run: CallRun | null | undefined): Signer | null => {
     if (!role) return null;
-    const model = callModel(task.thread.items, attempt)
-      ?? report?.attempts.find((a) => a.attempt.id === attempt)?.attempt.assignment.model.model ?? null;
-    return { symbol: role.symbol, name: role.name, model: model ? modelTitle(model) : null };
+    const effort = effortLevel(run?.effort);
+    const model = run ? [modelTitle(run.model), effort ? effortTitle(effort) : null].filter(Boolean).join(" · ") : null;
+    return { symbol: role.symbol, name: role.name, model };
   };
   const { tests, review } = checks;
   const failed = tests.filter((t) => !t.passed);
@@ -250,13 +248,13 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   return (
     <div class="result-checks">
       {latest ? (
-        <CheckRow open={open(latest.attempt_id)} signer={signer(latest.attempt_id, latest.role)}
+        <CheckRow open={open(latest.attempt_id)} signer={signer(latest.role, latest.run)}
           state={failed.length > 0 ? "failed" : "passed"} text={`${failed.length > 0 ? "Tests fail" : "Tests pass"} · ${runs}`} />
       ) : changed ? (
         <div class="row result-check"><span class="result-check-mark fog">—</span><span>Tests not run</span></div>
       ) : null}
       {review ? (
-        <CheckRow open={open(review.attempt_id)} signer={signer(review.attempt_id, review.role)}
+        <CheckRow open={open(review.attempt_id)} signer={signer(review.role, review.run)}
           state={review.open > 0 ? "failed" : "passed"}
           text={review.open > 0 ? `Review: ${blocks(review.open)} open` : `Review passed${review.fixed > 0 ? ` · ${blocks(review.fixed)} fixed` : ""}`} />
       ) : null}
