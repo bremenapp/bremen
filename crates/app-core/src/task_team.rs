@@ -2,10 +2,11 @@
 //! task only, and moving the task to a saved team. Both reach the calls that
 //! start afterwards; a call already working keeps what it started with.
 //! A team switch drops the task-only model changes made before it, so the
-//! new team's models apply, the Lead's included.
+//! new team's models apply, the Lead's included. Save team saves the team as
+//! the task runs it, those changes included, as a new saved team.
 use crate::{
-    store, CrewRef, CrewSelection, Effort, ExecutionPreferences, ExecutionSelection,
-    ModelCapabilities, ModelId, Preference, Store, TaskModelChange,
+    store, CrewRef, CrewRevision, CrewSelection, Effort, ExecutionPreferences, ExecutionSelection,
+    ModelCapabilities, ModelId, Preference, RoleRun, Store, TaskModelChange,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -74,6 +75,33 @@ impl Store {
         store::audit(&tx, task_id, None, "task_role_model_changed", &change)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Save the task's team as a new saved team named `name`, with the models
+    /// and effort changed in this task as the team's own. The team the task
+    /// started from stays as it is.
+    pub fn save_task_team(&mut self, task_id: i64, name: String) -> Result<CrewRevision> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut source = crate::limits::effective_execution(&tx, task_id)?.config;
+        let changed = std::mem::take(&mut source.runtime_models);
+        for role in &mut source.roles {
+            if let Some(ExecutionPreferences {
+                model: Preference::Fixed(model),
+                effort: Preference::Fixed(effort),
+                ..
+            }) = changed.get(&role.id)
+            {
+                role.custom.run = Some(RoleRun {
+                    model: model.clone(),
+                    effort: effort.clone(),
+                });
+            }
+        }
+        let crew = crate::crews::save_copy(&tx, &source, name)?;
+        tx.commit()?;
+        Ok(crew)
     }
 
     /// Move the task to the saved team `crew`. While the task runs only the
@@ -151,7 +179,7 @@ pub(crate) fn seat_team(flow: &mut crate::orchestration::Workflow, crew: &crate:
 mod tests {
     use super::*;
     use crate::orchestration::{Action, ModelRequest, TeamProposal};
-    use crate::{CrewRevision, EffortSupport, ExecutionOverrides, Speed, TaskState};
+    use crate::{EffortSupport, ExecutionOverrides, Speed, TaskState};
     use tempfile::TempDir;
 
     fn model(name: &str) -> ModelId {
@@ -296,6 +324,50 @@ mod tests {
                 &catalog()
             )
             .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn saving_the_tasks_team_keeps_the_models_changed_in_this_task() -> Result<()> {
+        let mut f = fixture()?;
+        let lead = lead(&f);
+        let other = f
+            .first
+            .config
+            .roles
+            .iter()
+            .find(|r| r.id != lead)
+            .unwrap()
+            .id
+            .clone();
+        f.store.set_task_role_model(
+            f.task,
+            &lead,
+            model("three"),
+            Effort::ModelDefined,
+            &catalog(),
+        )?;
+        let saved = f.store.save_task_team(f.task, "Inspect team".into())?;
+        assert_eq!(saved.config.name, "Inspect team");
+        assert_eq!(saved.config.composition, crate::CompositionKind::Saved);
+        assert_ne!(saved.reference.id, f.first.reference.id);
+        // The saved copy gives its roles ids of its own; find them by name.
+        let name = |id: &str| f.first.config.role(id).map(|r| r.name.clone());
+        let run = |config: &crate::CrewConfig, role: &str| -> Result<String> {
+            let id = &config
+                .roles
+                .iter()
+                .find(|r| r.name == role)
+                .context("the saved team has the role")?
+                .id;
+            Ok(config.configured_execution(id, None)?.0.model)
+        };
+        let (lead, other) = (name(&lead)?, name(&other)?);
+        assert_eq!(run(&saved.config, &lead)?, "three");
+        assert_eq!(run(&saved.config, &other)?, "one");
+        // The team the task started from keeps its own models.
+        let first = f.store.crew_revision(f.first.reference)?;
+        assert_eq!(run(&first.config, &lead)?, "one");
         Ok(())
     }
 

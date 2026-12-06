@@ -470,6 +470,8 @@ export class TaskView {
           taskCrew: {
             reference: snapshot.reference,
             name: config.composition === "saved_team" ? config.name : null,
+            changed: config.roles.some((role) => !sameJSON(memberModel(snapshot, role), teamModel(snapshot, role))
+              || !sameJSON(memberEffort(snapshot, role), teamEffort(snapshot, role))),
             lead: lead ? memberModel(snapshot, lead) : null,
             members: config.roles.map((role) => ({
               id: role.id, symbol: role.symbol, name: role.name, model: memberModel(snapshot, role), effort: memberEffort(snapshot, role),
@@ -1232,6 +1234,13 @@ export class TaskView {
 }
 
 type Member = ExecutionSnapshot["config"]["roles"][number];
+// The model and effort the team itself gives a role, before this task's changes.
+function teamModel(snapshot: ExecutionSnapshot, member: Member): ModelIdentity | null {
+  return memberModel({ ...snapshot, config: { ...snapshot.config, runtime_models: undefined } }, member);
+}
+function teamEffort(snapshot: ExecutionSnapshot, member: Member): Effort | null {
+  return memberEffort({ ...snapshot, config: { ...snapshot.config, runtime_models: undefined } }, member);
+}
 function memberModel(snapshot: ExecutionSnapshot, member: Member): ModelIdentity | null {
   const config = snapshot.config;
   const preference = config.runtime_models?.[member.id]?.model ?? member.execution?.model ?? config.preferences?.model;

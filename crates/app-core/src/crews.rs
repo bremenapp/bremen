@@ -479,6 +479,26 @@ impl CrewConfig {
     }
 }
 
+/// A new saved team with `source`'s roles and each role's own values.
+pub(crate) fn save_copy(
+    db: &Connection,
+    source: &CrewConfig,
+    name: String,
+) -> Result<CrewRevision> {
+    ensure!(
+        source.composition != CompositionKind::AdHoc,
+        "use role selection for an ad-hoc task"
+    );
+    ensure!(
+        source.callable_roles().next().is_some(),
+        "approve the team before saving it"
+    );
+    let config = crate::roles::saved_copy(db, source, name)?;
+    let crew = insert(db, config)?;
+    crate::roles::index_crew(db, &crew)?;
+    Ok(crew)
+}
+
 fn encode_config(config: &CrewConfig) -> Result<String> {
     // A task's private copy is saved whole like an ad-hoc team, so it keeps
     // its origin; role bindings have no place for it.
@@ -764,17 +784,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let source = revision(&tx, source)?.config;
-        ensure!(
-            source.composition != CompositionKind::AdHoc,
-            "use role selection for an ad-hoc task"
-        );
-        ensure!(
-            source.callable_roles().next().is_some(),
-            "approve the team before saving it"
-        );
-        let config = crate::roles::saved_copy(&tx, &source, name)?;
-        let crew = insert(&tx, config)?;
-        crate::roles::index_crew(&tx, &crew)?;
+        let crew = save_copy(&tx, &source, name)?;
         tx.commit()?;
         Ok(crew)
     }

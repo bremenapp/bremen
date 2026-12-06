@@ -30,8 +30,9 @@ export function TeamPanel({ view }: { view: TaskView }) {
   const working = useStore(view.store, (s) => workingAttempts(s.control, s.report), sameAttempts);
   const roles = useMemo(() => teamRoles(report, crew, working, (id) => view.roleLabel(id)), [report, crew, working]);
   const accounts = useMemo(() => usedAccounts(roles, report?.account_labels ?? []), [roles, report]);
-  // Product decision: Save team only for an Auto team not yet saved, as on the result card.
-  const saveable = !row?.alone && crew !== null && crew.name === null;
+  // Product decision: Save team as on the result card: an Auto team, or a
+  // saved team this task ran on other models.
+  const saveable = !row?.alone && crew !== null && (crew.name === null || crew.changed);
   // A chat changes its model in the composer; a role the task's team lost has none to change.
   const changeable = (role: TeamRole) => !row?.alone && role.model !== null && (crew?.members.some((m) => m.id === role.id) ?? false);
   const open = (role: TeamRole) => {

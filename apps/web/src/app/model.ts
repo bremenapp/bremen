@@ -49,9 +49,12 @@ export interface TaskAttachment {
 export const AUTO: Who = { kind: "auto" };
 
 export interface TaskCrew {
-  // The task's pinned team revision; Save as Team copies it.
+  // The task's pinned team revision.
   readonly reference: ExecutionReference;
+  // The saved team's name; none for Auto.
   readonly name: string | null;
+  // This task runs a role on a model or effort other than its team's.
+  readonly changed: boolean;
   readonly lead: ModelIdentity | null;
   readonly members: readonly {
     id: string; symbol: RoleSymbol; name: string; model: ModelIdentity | null; effort: Effort | null; lead: boolean;
@@ -1324,7 +1327,14 @@ export class AppModel {
   setTeamRole(team: ExecutionSnapshot, role: number, custom: RoleOverride, formError: (m: string) => void): void {
     this.submit(requests.setTeamRole(team.reference, role, custom), { formError }, () => this.crewEdited());
   }
-  // Saves an Auto task's approved team as a saved team.
+  // Saves a task's team as it runs, the models changed in the task included.
+  saveTaskTeam(task: number, name: string): void {
+    this.submit(requests.saveTaskTeam(task, name), {}, (home) => {
+      this.updateHome(home);
+      this.loadCrews();
+    });
+  }
+  // Saves a copy of a team under another name.
   saveTeam(source: ExecutionReference, name: string): void {
     this.submit(requests.copyTeam(source, name), {}, (home) => {
       this.updateHome(home);
