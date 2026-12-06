@@ -68,10 +68,9 @@
   --field-hover: color-mix(in srgb, var(--ink) 45%, transparent);
   --soft: #F2F1ED;
   /* A chosen fill on the paper (the sidebar's tools, the Archive all bar, an
-     unlit usage dot), and a quieter one inside a screen on the sheet. The
-     chosen task row is raised instead (--lift on the card). */
+     unlit usage dot). The chosen task row, Settings section and Teams row
+     are raised instead (--lift on the card). */
   --selection: #E9E7E2;
-  --sheet-selection: #E8E6E1;
   /* The chosen segment, raised over the soft track. */
   --segment-pill: var(--card);
   /* An unlit usage cell. */
@@ -199,7 +198,6 @@
     --focus-ring: color-mix(in srgb, var(--ink) 50%, transparent);
     --selection: #22211F;
     --turn: #EAAA40;
-    --sheet-selection: #2D2C29;
     --segment-pill: #3A3936;
     --gauge: #2D2C29;
     --red: #F26A55;

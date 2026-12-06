@@ -1,8 +1,8 @@
 /* Every clickable thing answers the pointer the same way (E82): a soft fill on
    hover, one step deeper while pressed, and 40% with its reason in a tip when
-   disabled. Only fill and opacity change, over 120ms ease-out; nothing moves,
-   shrinks or changes color, and the pointer stays an arrow, as in macOS apps.
-   The keyboard ring is theme.css's :focus-visible. */
+   disabled. Only fill and opacity change, over 120ms ease-out under the
+   pointer; nothing moves, shrinks or changes color, and the pointer stays an
+   arrow, as in macOS apps. The keyboard ring is theme.css's :focus-visible. */
 .tactile {
   position: relative;
   border: 0;
@@ -12,8 +12,12 @@
   font: inherit;
   color: inherit;
   text-align: inherit;
-  transition: opacity var(--quick) ease-out, background-color var(--quick) ease-out;
 }
+/* Only the pointer eases fill and opacity. What changes with the screen (what
+   is chosen, a button's kind or state, the appearance) changes at once: in a
+   window behind others WebKit can leave that change at its start, so the
+   Settings button stayed pressed and a filled Connect kept the box's color. */
+.tactile:is(:hover, :active) { transition: opacity var(--quick) ease-out, background-color var(--quick) ease-out; }
 /* A disabled control lets the pointer through, so its holder can show the
    tip that says why (ui/tips.ts). */
 .tactile:disabled { opacity: 0.4; pointer-events: none; }
@@ -26,8 +30,8 @@
   position: absolute;
   inset: -3px -6px;
   border-radius: var(--radius-s);
-  transition: background-color var(--quick) ease-out;
 }
+.tactile.ghost:is(:hover, :active)::before { transition: background-color var(--quick) ease-out; }
 .tactile.ghost:hover:not(:disabled)::before { background: var(--hover); }
 .tactile.ghost:active:not(:disabled)::before { background: var(--pressed); }
 /* What is chosen (the selected task, tab or segment) stays as it is whatever
@@ -237,7 +241,8 @@
 }
 .segment.on { color: var(--ink); font-weight: 500; }
 /* The chosen segment stays as it is; the others take the soft fill (E82). */
-.segment:not(.on) { border-radius: calc(var(--radius-m) - 2px); transition: background-color var(--quick) ease-out; }
+.segment:not(.on) { border-radius: calc(var(--radius-m) - 2px); }
+.segment:not(.on):is(:hover, :active) { transition: background-color var(--quick) ease-out; }
 .segment:not(.on):hover { background: var(--hover); }
 .segment:not(.on):active { background: var(--pressed); }
 
