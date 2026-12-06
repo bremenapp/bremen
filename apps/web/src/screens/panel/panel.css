@@ -65,7 +65,6 @@
   background: none;
   color: var(--fog);
 }
-.pane-button:hover { color: var(--ink); }
 .pane-button.open { background: var(--soft); color: var(--ink); }
 /* Open, the glyph's right part is filled. */
 .pane-button.panel-glyph.open::after {

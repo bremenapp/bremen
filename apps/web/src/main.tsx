@@ -49,6 +49,7 @@ setCommandHandler((name) => {
     case "newTask": model.startNewTask(); break;
     case "openSettings": model.openSettings(); break;
     case "openBrowser": model.focused()?.openBrowser(); break;
+    case "toggleSidebar": model.toggleSidebar(); break;
     case "togglePane": { const pane = model.focused(); if (pane) togglePane(pane.panel); break; }
     case "toggleTerminal": { const pane = model.focused(); if (pane && model.store.state.screen === "work") toggleTerminal(pane.panel); break; }
     case "showTeam": case "showPlan": case "showChanges": {
