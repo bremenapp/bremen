@@ -2916,3 +2916,40 @@ fn task_recaps_name_the_roles_that_worked_and_the_last_failed_one() -> Result<()
     assert_eq!(summary.checks.tests[0].count, Some(3));
     Ok(())
 }
+
+#[test]
+fn task_recaps_name_the_role_working_alone_and_the_latest_pr() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let team = f.store.task_recaps(&[f.flow.task_id])?.remove(0);
+    assert_eq!(team.alone, None);
+    assert_eq!(team.pull_request, None);
+    f.store.db.execute(
+        "INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1",
+        [f.flow.task_id],
+    )?;
+    for number in [630, 631] {
+        f.flow.pull_requests.push(crate::PullRequestObservation {
+            tool_id: 0,
+            attempt_id: 0,
+            observed_ms: 0,
+            pr: crate::PublishedPullRequest {
+                number,
+                url: format!("https://example.com/pull/{number}"),
+                state: "open".into(),
+                head_commit: "abc".into(),
+                base: "main".into(),
+                title: None,
+                additions: None,
+                deletions: None,
+            },
+        });
+    }
+    f.store.save_workflow(&mut f.flow)?;
+    let alone = f.store.task_recaps(&[f.flow.task_id])?.remove(0);
+    assert_eq!(
+        alone.alone.map(|r| r.id).as_deref(),
+        Some(f.flow.source.role.as_str())
+    );
+    assert_eq!(alone.pull_request, Some(631));
+    Ok(())
+}

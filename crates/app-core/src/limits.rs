@@ -92,6 +92,30 @@ fn window_label(window: &str) -> String {
     }
 }
 
+/// What stopped a task on a limit, for one alert per cause: the provider,
+/// account and window `same_cause` compares, and when the window resets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LimitCause {
+    pub provider: String,
+    pub account: String,
+    pub window: Option<String>,
+    /// The window as people say it, such as `5-hour`.
+    pub window_label: Option<String>,
+    pub resets_ms: i64,
+}
+impl LimitQuestion {
+    #[must_use]
+    pub fn cause(&self) -> LimitCause {
+        LimitCause {
+            provider: self.model.provider.clone(),
+            account: self.model.account.clone(),
+            window: self.window.clone(),
+            window_label: self.window.as_deref().map(window_label),
+            resets_ms: self.resets_ms,
+        }
+    }
+}
+
 /// Another task waiting on a limit with the same cause as the asking task's:
 /// the same provider, account and window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

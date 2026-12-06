@@ -1,5 +1,5 @@
 import { day } from "./format";
-import type { CliCopy, CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
+import type { CliCopy, CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -172,4 +172,18 @@ export function newerCliReason(copy: CliCopy, cli: string, automatic: boolean): 
   if (!copy.ready && copy.unverified) return `Bremen hasn't verified ${cli} ${copy.unverified} yet`;
   const waiting = automatic || copy.requested;
   return `Needs ${cli} ${copy.ready ?? ""} · ${waiting ? `installs when no ${cli} role is working` : "automatic updates are off"}`;
+}
+
+// A finished task's result as its records say it, for Since you left and its
+// notification: "PR #631 · tests pass · 2 Review blocks fixed". Empty when the
+// records hold none of these.
+export function resultParts(pullRequest: number | null, recap: TaskRecap | null): string[] {
+  const blocks = (n: number) => (n === 1 ? "1 Review block" : `${n} Review blocks`);
+  const tests = recap?.checks.tests ?? [];
+  const review = recap?.checks.review ?? null;
+  return [
+    pullRequest !== null ? `PR #${pullRequest}` : null,
+    tests.length === 0 ? null : tests.every((t) => t.passed) ? "tests pass" : "tests fail",
+    !review ? null : review.open > 0 ? `${blocks(review.open)} open` : review.fixed > 0 ? `${blocks(review.fixed)} fixed` : null,
+  ].filter((part) => part !== null);
 }

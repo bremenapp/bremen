@@ -541,6 +541,35 @@ fn a_limit_answer_goes_to_the_tasks_stopped_by_the_same_cause() -> Result<()> {
         )?;
         tasks.push(id);
     }
+    // Home names each stopped task's limit cause, for one alert per cause.
+    let causes: Vec<_> = app
+        .overview(None, 50)?
+        .notification_tasks
+        .into_iter()
+        .filter(|t| tasks.contains(&t.id))
+        .map(|t| {
+            t.limit
+                .map(|l| (t.id, l.provider, l.account, l.window, l.window_label))
+        })
+        .collect();
+    let cause = |id: i64, account: &str| {
+        Some((
+            id,
+            "fixture".to_owned(),
+            account.to_owned(),
+            Some("five_hour".to_owned()),
+            Some("5-hour".to_owned()),
+        ))
+    };
+    assert_eq!(
+        causes,
+        [
+            cause(tasks[3], "elsewhere"),
+            cause(tasks[2], "local"),
+            cause(tasks[1], "local"),
+            cause(tasks[0], "local"),
+        ]
+    );
     let mut asking = app.open_task(tasks[0])?;
     let current = asking.snapshot()?;
     assert_eq!(

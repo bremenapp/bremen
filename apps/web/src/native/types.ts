@@ -1020,11 +1020,23 @@ export const ProjectPreferences = obj({ display_name: optional(str), hidden: boo
 // remain actionable for Resume. Post a failure alert only for stopped + error.
 // Compare successive snapshots; first observation/restoration establishes a baseline.
 // Intermediate states between Home reads are not retained as events.
+// What stopped a task on a usage limit: tasks with the same provider, account
+// and window share one alert. window_label says the window as people do, "5-hour".
+export const LimitCause = obj({
+  provider: str,
+  account: str,
+  window: nullable(str),
+  window_label: nullable(str),
+  resets_ms: int,
+});
+export type LimitCause = Infer<typeof LimitCause>;
 export const TaskNotificationState = obj({
   id: int,
   request: str,
   title: nullable(str),
   status: nullable(TaskStatus),
+  // Set while the task waits on a usage limit.
+  limit: nullable(LimitCause),
 });
 export type TaskNotificationState = Infer<typeof TaskNotificationState>;
 
@@ -1573,11 +1585,15 @@ export const ResultChecks = obj({
 });
 export type ResultChecks = Infer<typeof ResultChecks>;
 
-// What Since you left says about a listed task: the roles that ran calls,
-// first call first, its result checks and the role of its latest failed call.
+// What Since you left and a notification say about a task: the roles that ran
+// calls, first call first, its result checks and the role of its latest failed call.
 export const TaskRecap = obj({
   task_id: int,
   roles: arr(RoleIdentity),
+  // The role when one role works alone; null when a team (Lead) works.
+  alone: nullable(RoleIdentity),
+  // The latest PR the task opened.
+  pull_request: nullable(int),
   checks: ResultChecks,
   failed: nullable(RoleIdentity),
 });

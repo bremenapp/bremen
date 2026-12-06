@@ -9,6 +9,7 @@ import { call, type MenuBarUsage, native, NativeFailure, type ShellEvents } from
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
+  TaskRecap,
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
@@ -16,7 +17,7 @@ import type {
   TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
   NotificationPreferences,
 } from "../native/types";
-import { menuBarTasks, TaskAlerts } from "./alerts";
+import { menuBarTasks, TaskAlerts, type Alert } from "./alerts";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { basename, observedAt, usageFresh, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
@@ -235,6 +236,8 @@ export const providers = {
   },
 };
 
+// The most tasks one task_recaps request reads; the host refuses more.
+const RECAPS_AT_ONCE = 20;
 // Product decision: a folder's file list is read again after ten seconds.
 const MENTION_FILES_FRESH = 10_000;
 // Product decision: past 70% of a window the usage dots turn amber.
@@ -312,7 +315,7 @@ export class AppModel {
   private creationReadyAt = 0;
   private pendingNotificationTask: number | null = null;
   private usageRequested = new Map<string, number>();
-  private alerts = new TaskAlerts();
+  private alerts = new TaskAlerts((provider) => providers.name(provider));
   attachmentDraftID = crypto.randomUUID();
   // What the user chose and wrote on each task's sheet, while its request stands.
   private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
@@ -703,13 +706,28 @@ export class AppModel {
     this.notify(home);
   }
   // A task that starts waiting, finishes or fails posts a notification; one
-  // on screen is read out instead.
+  // on screen is read out instead. The body waits for the task's records when
+  // they can say more, and keeps its plain line when they cannot be read.
   private notify(home: HomeReply): void {
     this.notificationsSeen(home);
-    for (const alert of this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active)) {
-      if (alert.shown) this.announce(`${alert.title}: ${alert.body}`);
-      else void native.notify(alert.task, alert.title, alert.body, alert.sound);
-    }
+    const alerts = this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active);
+    const statuses = new Map(home.notification_tasks.map((row) => [row.id, row.status]));
+    const reads = (alert: Alert) => {
+      const status = statuses.get(alert.task);
+      return status && TaskAlerts.readsRecords(status) ? status : null;
+    };
+    const post = (recaps: ReadonlyMap<number, TaskRecap>) => {
+      for (const alert of alerts) {
+        const status = reads(alert);
+        const recap = recaps.get(alert.task);
+        const body = status && recap ? TaskAlerts.recorded(status, recap) ?? alert.body : alert.body;
+        if (alert.shown) this.announce(`${alert.title}: ${body}`);
+        else void native.notify(alert.task, alert.title, body, alert.sound);
+      }
+    };
+    const ids = alerts.filter((alert) => reads(alert) !== null).map((alert) => alert.task).slice(0, RECAPS_AT_ONCE);
+    if (ids.length === 0) post(new Map());
+    else call(requests.taskRecaps(ids)).then((list) => post(new Map(list.map((recap) => [recap.task_id, recap]))), () => post(new Map()));
   }
   refreshHome(): void {
     if (!this.s.opened || this.s.closing) return;

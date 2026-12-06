@@ -117,6 +117,8 @@ pub struct TaskNotificationState {
     /// Running, actionable and terminal states, for alerts and the menu bar
     /// item; other states are null baselines.
     pub status: Option<TaskStatus>,
+    /// What stopped it, while it waits on a usage limit.
+    pub limit: Option<crate::LimitCause>,
 }
 
 #[derive(Default)]
@@ -307,10 +309,17 @@ impl TaskRuntime {
             }));
             // Reuse the badge scan and status calculation. No task/controller,
             // history, workspace or file reads for entries outside the page.
+            // Read only for the few tasks stopped on a limit.
+            let cause = if saved.limit {
+                crate::limits::read(&tx, id)?.map(|question| question.cause())
+            } else {
+                None
+            };
             notification_tasks.push(TaskNotificationState {
                 id,
                 request,
                 title: title.clone(),
+                limit: cause,
                 status: status
                     .as_ref()
                     .filter(|status| {
@@ -376,21 +385,7 @@ impl TaskRuntime {
     ) -> Result<TaskListItem> {
         let task = self.store.task(id)?;
         let location = self.store.workspace_location(id)?;
-        let alone = match task.crew {
-            Some(crew) if crate::task_plan::is_chat(tx, id)? => {
-                let config = self.store.crew_revision(crew)?.config;
-                config
-                    .roles
-                    .iter()
-                    .find(|r| config.orchestrator.as_deref() == Some(r.id.as_str()))
-                    .map(|r| crate::RoleIdentity {
-                        id: r.id.clone(),
-                        name: r.name.clone(),
-                        symbol: r.symbol,
-                    })
-            }
-            _ => None,
-        };
+        let alone = self.store.alone_role(id, task.crew)?;
         let no_folder: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM chat_workspaces WHERE task_id=?1)",
             [id],
