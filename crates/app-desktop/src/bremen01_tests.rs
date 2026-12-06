@@ -2075,3 +2075,53 @@ fn a_role_working_alone_names_its_task_at_the_start() -> Result<()> {
     assert_eq!(task["title"], "Release greeting", "{task}");
     Ok(())
 }
+
+#[test]
+fn a_call_killed_mid_turn_shows_its_exit_code_on_its_row_and_in_the_recap() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let roles = host.store.roles()?;
+    let selected: Vec<_> = ["Lead", "Coding"]
+        .iter()
+        .map(|name| {
+            roles
+                .iter()
+                .find(|r| r.definition.name == *name)
+                .unwrap()
+                .reference
+        })
+        .collect();
+    let task = host.store.create_git_task_with_roles(
+        "Run the full eval",
+        &p.workspace,
+        "main",
+        &selected,
+        Some(selected[0].id),
+    )?;
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!([
+            {"text":"Coding runs the eval.", "calls":[
+                {"name":"team_call","arguments":{"role":"Coding","instructions":"Run the full eval.","purpose":"work"}}
+            ]},
+            {"text":"", "kill":true},
+            {"text":"Coding was killed.", "calls":[{"name":"team_finish","arguments":{}}]}
+        ]))?,
+    )?;
+    host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    run(&mut host)?;
+    approve_fixture_file(&mut host)?;
+    wait(&host, |s| !s.running)?;
+    // The row of the killed call says how its process ended, as a shell does.
+    let page = serde_json::to_value(host.store.thread_open(task.id, 200)?)?;
+    let rows = page.to_string();
+    assert!(rows.contains("\"exitCode\":137"), "{rows}");
+    let recap = &host.store.task_recaps(&[task.id])?[0];
+    assert_eq!(
+        recap.failed.as_ref().map(|r| r.name.as_str()),
+        Some("Coding")
+    );
+    assert_eq!(recap.failed_exit, Some(137));
+    Ok(())
+}

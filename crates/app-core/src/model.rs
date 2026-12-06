@@ -658,6 +658,27 @@ pub struct ProcessRecord {
     pub members: Vec<ProcessIdentity>,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
+    /// The leader exited before Bremen signaled its group, so the code or
+    /// signal is the call's own rather than Bremen's stop. Records saved
+    /// before this was kept read as Bremen's.
+    #[serde(default)]
+    pub exited_alone: bool,
+}
+
+impl ProcessRecord {
+    /// The call's own exit as a shell reports it: a nonzero code, or 128 plus
+    /// the signal that ended it. None for a clean exit or Bremen's stop.
+    #[must_use]
+    pub fn call_exit(&self) -> Option<i32> {
+        if !self.exited_alone {
+            return None;
+        }
+        match (self.exit_code, self.exit_signal) {
+            (Some(code), _) if code != 0 => Some(code),
+            (None, Some(signal)) => Some(128 + signal),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -38,7 +38,7 @@ test("rows summarize the result, the question and the failure, with the roles th
         review: { attempt_id: 6, role: review, open: 0, fixed: 2 },
       }) },
       { task_id: 2, roles: [lead], failed: null, alone: null, pull_request: null, checks: checks() },
-      { task_id: 3, roles: [lead, coding], failed: coding, alone: null, pull_request: null, checks: checks() },
+      { task_id: 3, roles: [lead, coding], failed: coding, failed_exit: 137, alone: null, pull_request: null, checks: checks() },
     ],
   });
   const model = await opened(host, home({ tasks }));
@@ -49,7 +49,7 @@ test("rows summarize the result, the question and the failure, with the roles th
   assert.deepEqual(rows.map((r) => text(r.querySelector(".home-since-summary"))), [
     "PR #631 · tests pass · 2 Review blocks fixed",
     "Lead: Use another role?",
-    "Coding failed",
+    "Coding failed · exit 137",
   ]);
   assert.deepEqual(rows.map((r) => r.querySelectorAll(".home-since-roles > *").length), [3, 1, 2]);
   assert.deepEqual(host.sent.filter((r) => r.op === "task_recaps").at(-1)?.task_ids, [1, 2, 3]);

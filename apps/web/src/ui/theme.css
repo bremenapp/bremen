@@ -7,46 +7,75 @@
    Product decision: text is drawn with grayscale antialiasing, as the design
    canvas draws it. WebKit's default on macOS thickens strokes until 600 reads
    as 700. */
+/* Design tokens from the canvas (T1 and T2 on page 07): warm, crisp grays,
+   not beige, with Bremen ink and brass. The dark appearance follows the same
+   direction. Colors resolve per appearance.
+   Status marks differ by shape first: an arc turns while work moves, an amber
+   dot waits for the user, and nothing shows when there is nothing to look at.
+   Ink marks actions, never a status. Provider colors appear only beside model
+   names and usage meters.
+   Product decision: text is drawn with grayscale antialiasing, as the design
+   canvas draws it. WebKit's default on macOS thickens strokes until 600 reads
+   as 700. */
 :root {
   color-scheme: light dark;
   /* The sidebar's ground and the recessed fill of code, output and table
      blocks; the sheet the screen lies on; and the white of cards, composers
      and popovers on it.
-     Product decision: the light grays lean slightly cool, blue a few steps
-     above red, so the sheet never reads as yellowed paper beside the brass.
-     The sidebar is the only painted ground and sits a step below the sheet in
-     both appearances; opaque, so it never changes with the desktop behind. */
-  --paper: #F3F4F6;
-  --sheet: #FBFBFC;
+     Product decision: the grays are warm and crisp (#F4F3F0, #FCFCFB, #FFFFFF
+     in light; #111110, #181716, #201F1D in dark). The sidebar is the only
+     painted ground and sits a step below the sheet in both appearances;
+     opaque, so it never changes with the desktop behind. */
+  --paper: #F4F3F0;
+  --sheet: #FCFCFB;
   --card: #FFFFFF;
-  --ink: #18191C;
-  /* Product decision: secondary text and lines are the ink at a fixed alpha, so
-     they keep one strength on paper, sheet, card and selection in both
-     appearances. Second-level text: what a role is doing, a choice's note. */
-  --quiet: color-mix(in srgb, var(--ink) 74%, transparent);
+  --ink: #1C1B1A;
+  /* Product decision: secondary text and lines are opaque warm grays, as the
+     canvas draws them. Second-level text: what a role is doing, a choice's note. */
+  --quiet: #54514C;
   /* Third-level text: labels, times and placeholders. */
-  --fog: color-mix(in srgb, var(--ink) 62%, transparent);
-  --rule: color-mix(in srgb, var(--ink) 10%, transparent);
+  --fog: #74706A;
+  --rule: #E4E2DD;
   /* Lines between rows, lighter than the rule. */
-  --hair: color-mix(in srgb, var(--ink) 6%, transparent);
+  --hair: #EDEBE7;
   /* Below fog: facts about the conversation rather than its content.
      Product decision: 55% in light and 42% in dark, about 3.9 and 3.6 to 1 on
      the sheet, so these facts stay readable while sitting below fog. */
   --faint: color-mix(in srgb, var(--ink) 55%, transparent);
   /* A text field's edge, darker than the rule so the field reads as a field. */
   --field-edge: color-mix(in srgb, var(--ink) 30%, transparent);
-  /* Keyboard focus. Product decision: at least 3 to 1 on the sheet in both appearances. */
+  /* Keyboard focus: a 2pt ring 2pt outside the control, so the ground shows
+     between them. Product decision: the ink at 55% in light (E82) and 50% in
+     dark (E83), at least 3 to 1 on the sheet in both appearances. */
   --focus-ring: color-mix(in srgb, var(--ink) 55%, transparent);
-  --soft: #EFF0F3;
-  /* The chosen row in the sidebar, and a quieter one inside a screen on the
-     sheet. Product decision: the sidebar's sits one step below the paper in
-     each appearance (#E2E4E8, #202227), as the canvas draws it. */
-  --selection: #E2E4E8;
-  --sheet-selection: #E1E3E8;
+  /* Raised: a soft ring and a 1pt shadow. Only what holds something takes it:
+     the result card, the message box, settings groups, menus and the chosen
+     task in the sidebar. Inputs, chips and buttons keep a 1pt border. */
+  --lift: 0 0 0 1px rgba(40, 34, 26, 0.075), 0 1px 2px rgba(40, 34, 26, 0.04);
+  /* The fill under a Lead's role calls in the conversation. */
+  --group: #F5F4F1;
+  /* The user's message. */
+  --bubble: #F1F0EC;
+  /* Hover and pressed fills over any ground. Product decision: #F2F1ED and
+     #E6E4DF on the sheet in light, #2A2927 and #34332F in dark (E82, E83). */
+  --hover: color-mix(in srgb, var(--ink) 4.5%, transparent);
+  --pressed: color-mix(in srgb, var(--ink) 9.5%, transparent);
+  /* A solid ink button under the pointer and pressed: a step lighter, then
+     black, in light; brighter, then a step dimmer, in dark (E82, E83). */
+  --brand-hover: #33312E;
+  --brand-pressed: #000000;
+  /* A text field's edge under the pointer. */
+  --field-hover: color-mix(in srgb, var(--ink) 45%, transparent);
+  --soft: #F2F1ED;
+  /* A chosen fill on the paper (the sidebar's tools, the Archive all bar, an
+     unlit usage dot), and a quieter one inside a screen on the sheet. The
+     chosen task row is raised instead (--lift on the card). */
+  --selection: #E9E7E2;
+  --sheet-selection: #E8E6E1;
   /* The chosen segment, raised over the soft track. */
   --segment-pill: var(--card);
   /* An unlit usage cell. */
-  --gauge: #E5E7EB;
+  --gauge: #E7E5E0;
   /* Product decision: red text stays at 4.5 to 1 or more on the paper, sheet,
      card and soft fill in both appearances, and --on-red, the text on a red
      button, at 4.5 to 1 or more on the red. */
@@ -68,7 +97,7 @@
   --added-text: #237A4B;
   --removed-text: #B4361F;
   /* Ink for primary actions and recommendations, so color is left to status. */
-  --brand: #18191C;
+  --brand: #1C1B1A;
   --on-brand: #FFFFFF;
   /* Bremen's brass, from the statue's donkey legs rubbed gold by visitors. Only
      the mark, what Bremen recommends, Auto and the record calendar on Teams use
@@ -78,7 +107,7 @@
   /* The mark's tiles on the new task screen and in dialogs match the light app
      icon: porcelain with a deeper brass B. The dark appearance keeps each one's
      ink tile. */
-  --mark-tile: linear-gradient(160deg, #FFFFFF, #E4E6EA);
+  --mark-tile: linear-gradient(160deg, #FFFFFF, #E9E7E2);
   --mark-edge: rgba(0, 0, 0, 0.1);
   --badge-tile: var(--mark-tile);
   --badge-edge: var(--mark-edge);
@@ -92,7 +121,7 @@
      sheet and 3.3 to 1 on the sidebar; #EAAA40 in dark. */
   --turn: #B87A12;
   /* Lines under folded detail. */
-  --trunk: #18191C;
+  --trunk: #1C1B1A;
   --branch: color-mix(in srgb, var(--ink) 20%, transparent);
   /* Brand keys come from the host. A new brand needs no UI provider-list change.
      Product decision: the Anthropic and OpenAI colors are at least 3 to 1 on
@@ -100,10 +129,10 @@
   --provider-anthropic: #C8694A;
   --provider-openai: #6255CC;
 
-  /* Depth: the window is flat, split by hairlines, and cards on the sheet
-     take a rule, not a shadow. Only what floats (menus, popovers) and modals
-     cast one, each a tight contact shadow with a soft ambient one, both
-     falling downward. The dark sheet swallows shadows, so they deepen there. */
+  /* Depth: the window is split by hairlines; what holds something is raised
+     by --lift. What floats (menus, popovers) and modals cast a deeper shadow,
+     each a tight contact shadow with a soft ambient one, both falling
+     downward. The dark sheet swallows shadows, so they deepen there. */
   --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.06), 0 8px 16px rgba(0, 0, 0, 0.1);
   --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.08), 0 14px 24px rgba(0, 0, 0, 0.18);
 
@@ -139,44 +168,56 @@
   --radius-xl: 12px;
   /* Every font goes through these tokens: the system's own, as macOS apps use,
      so text looks and weighs like the rest of the Mac; numbers are tabular.
-     Product decision: text uses three sizes, 12 for secondary lines, 14 for
-     body and 16 for headings; 18 and 22 are only for screen, empty-state and
-     error titles. Mono uses 12 everywhere: commands, paths, output and logs.
-     Names, emphasis and an unread task's title in the sidebar are medium.
-     Semibold is only for titles of 18pt and up. */
+     Product decision: 12 for secondary lines, 13 for the sidebar, 14 for
+     controls and body, 15 for the conversation (the user's and the Lead's
+     words, 1.65 leading) and 16 for headings; 18 and 22 are only for screen,
+     empty-state and error titles. Times, tokens and percentages stay in this
+     font with tabular figures. Names, emphasis and an unread task's title in
+     the sidebar are medium. Semibold is only for titles of 18pt and up. */
   --text: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
-  /* Paths, commands and numbers only, never Korean prose. */
+  /* Code, commands and paths only, at 12, never Korean prose or numbers. */
   --mono: ui-monospace, "SF Mono", Menlo, "Apple SD Gothic Neo", monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #0F1012;
-    --sheet: #17181B;
-    --card: #1E1F23;
-    --ink: #ECECEA;
-    --soft: #24262B;
-    --selection: #202227;
+    --paper: #111110;
+    --sheet: #181716;
+    --card: #201F1D;
+    --ink: #ECEBE8;
+    --quiet: #B6B3AD;
+    --fog: #8C8881;
+    --rule: #2D2C29;
+    --hair: #252422;
+    --soft: #272623;
+    --group: #1E1D1B;
+    --bubble: #272623;
+    --lift: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.45);
+    --hover: rgba(255, 255, 255, 0.07);
+    --pressed: rgba(255, 255, 255, 0.11);
+    --brand-hover: #FFFFFF;
+    --brand-pressed: #D3D1CC;
+    --focus-ring: color-mix(in srgb, var(--ink) 50%, transparent);
+    --selection: #22211F;
     --turn: #EAAA40;
-    --sheet-selection: #313236;
-    --segment-pill: #404145;
-    --gauge: #303135;
+    --sheet-selection: #2D2C29;
+    --segment-pill: #3A3936;
+    --gauge: #2D2C29;
     --red: #F26A55;
-    --on-red: #18191C;
+    --on-red: #1C1B1A;
     --added: #52C985;
     --merged: #A371F7;
     --provider-openai: #7A6FE0;
     --faint: color-mix(in srgb, var(--ink) 42%, transparent);
-    --focus-ring: color-mix(in srgb, var(--ink) 40%, transparent);
     --added-fill: #1F3328;
     --removed-fill: #3A2326;
     --added-word: #33573F;
     --removed-word: #5A3134;
     --added-text: var(--added);
     --removed-text: #F07A68;
-    --brand: #ECECEA;
-    --on-brand: #18191C;
+    --brand: #ECEBE8;
+    --on-brand: #131416;
     --brass: #C79A4E;
-    --mark-tile: #2A2B2F;
+    --mark-tile: #262523;
     --mark-edge: transparent;
     --badge-tile: linear-gradient(#30343B, #1B1E23);
     --badge-edge: rgba(255, 255, 255, 0.1);
@@ -184,8 +225,8 @@
     --brass-stop-0: #F3D99A;
     --brass-stop-1: #D4A65A;
     --brass-stop-2: #A9783A;
-    --tile-ink: #74777E;
-    --trunk: #C6C8CC;
+    --tile-ink: #77736C;
+    --trunk: #C9C6C0;
     --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.5), 0 8px 16px rgba(0, 0, 0, 0.45);
     --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.6), 0 14px 24px rgba(0, 0, 0, 0.55);
     --role-lead-mark: var(--brass-fill);
@@ -217,4 +258,4 @@ body {
 /* Prose and code can be selected; chrome cannot. */
 .selectable { -webkit-user-select: text; user-select: text; cursor: auto; }
 button { font: inherit; color: inherit; }
-:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }

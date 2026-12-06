@@ -147,7 +147,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
       {confirming ? (
         <div class="card-actions limit-confirm">
           <span class="limit-confirm-text">Use up to 100% of {span ? `the ${span} window` : "this window"} until {stamped}?</span>
-          <Button tactile="solid" class="card-primary" disabled={!canAct}
+          <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()}
             onClick={() => { setConfirming(false); choose({ kind: "continueTo100" }); }}>Continue</Button>
           <Button tactile="ghost" class="card-secondary" onClick={() => setConfirming(false)}>Cancel</Button>
         </div>
@@ -161,14 +161,14 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
         ) : null}
         {!facts.waitingNow ? (
           <Button tactile={others.length > 0 ? "ghost" : "solid"} class={others.length > 0 ? "card-secondary" : "card-primary"}
-            disabled={!canAct} onClick={() => choose({ kind: "wait" })}>Wait until {stamped}</Button>
+            disabled={!canAct} why={task.whyNot()} onClick={() => choose({ kind: "wait" })}>Wait until {stamped}</Button>
         ) : null}
         <span class="card-quiet">
           {below ? (
-            <Button tactile="ghost" class="card-tertiary" disabled={!canAct} tip={used !== null ? `Current ${named}usage ${used}%` : undefined}
+            <Button tactile="ghost" class="card-tertiary" disabled={!canAct} why={task.whyNot()} tip={used !== null ? `Current ${named}usage ${used}%` : undefined}
               onClick={() => { if (canAct) task.action({ kind: "answerLimit", choice: { choice: "retry" } }); }}>Check and continue</Button>
           ) : question.can_continue ? (
-            <Button tactile="ghost" class="card-tertiary" disabled={!canAct}
+            <Button tactile="ghost" class="card-tertiary" disabled={!canAct} why={task.whyNot()}
               tip={used !== null ? `${named}${used}% → 100%. Your saved cap stays the same` : "Your saved cap stays the same"}
               onClick={() => setConfirming(true)}>Continue to 100%</Button>
           ) : null}

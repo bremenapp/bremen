@@ -237,6 +237,16 @@ pub(crate) enum Request {
     CancelConnection {
         provider: Provider,
     },
+    /// Run the CLI's own sign-in for a saved account, or for the CLI's
+    /// default login when none is saved, then check that account again.
+    SignIn {
+        provider: Provider,
+        account: Option<String>,
+    },
+    /// Stop the provider's sign-in, or forget its failure.
+    CancelSignIn {
+        provider: Provider,
+    },
     RemoveAccount {
         provider: Provider,
         account: Option<String>,
@@ -543,6 +553,7 @@ pub(crate) struct AppHost {
     pub(super) closing: bool,
     pub(super) creation: Option<crate::task_creation::Creation>,
     pub(super) connection: crate::connections::Connection,
+    pub(super) sign_in: crate::sign_in::SignIn,
     pub(super) cli_checks: crate::cli_checks::Checks,
     pub(super) usage_refresh: crate::usage_refresh::UsageRefresh,
     pub(super) pull_requests: crate::pull_requests::PullRequests,
@@ -760,6 +771,7 @@ impl AppHost {
         )?);
         let mut host = Self {
             connection: Default::default(),
+            sign_in: Default::default(),
             cli_checks: Default::default(),
             usage_refresh: Default::default(),
             pull_requests: Default::default(),
@@ -948,7 +960,8 @@ impl AppHost {
             "connection_checks": self.connection.snapshots().into_iter().map(|mut snapshot| {
                 snapshot.inheritance = snapshot.provider.inheritance(self.settings.task_execution.inherit_cli_extensions);
                 snapshot
-            }).collect::<Vec<_>>(), "storage": self.maintenance.as_ref().map(|m|m.status()),
+            }).collect::<Vec<_>>(), "sign_in": self.sign_in.progress(),
+            "storage": self.maintenance.as_ref().map(|m|m.status()),
             "usage_failures": self.usage_refresh.failures(),
             "pull_request_jobs": self.pull_requests.jobs(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
@@ -1404,6 +1417,58 @@ impl AppHost {
             self.directory.join("tasks.sqlite"),
         )?;
         self.home(None)
+    }
+
+    /// Start the CLI's sign-in for `account`, saved, or the CLI's default
+    /// login when none is given.
+    pub(super) fn sign_in(&mut self, provider: Provider, account: Option<String>) -> Result<Value> {
+        let saved = self.settings.runtime.clients.iter().find(|c| {
+            c.provider == provider
+                && match account.as_deref() {
+                    Some(id) => c.account.as_deref() == Some(id),
+                    None => c.profile.is_none(),
+                }
+        });
+        ensure!(
+            account.is_none() || saved.is_some(),
+            "The registered account was not found"
+        );
+        let client = match saved {
+            Some(saved) => {
+                let mut client = saved.clone();
+                if let Some(executable) =
+                    crate::connections::launcher(None, Some(saved.executable.clone()))
+                {
+                    client.executable = executable;
+                }
+                client
+            }
+            None => Client::new(
+                provider,
+                crate::connections::find_executable(provider, None)?,
+            ),
+        };
+        let workspace = self.directory.join("discovery");
+        fs::create_dir_all(&workspace)?;
+        self.sign_in.start(&client, &workspace)?;
+        self.home(None)
+    }
+
+    /// A finished sign-in checks its account again, as I've signed in does.
+    pub(super) fn finish_sign_in(&mut self) {
+        let Some(signed_in) = self.sign_in.poll() else {
+            return;
+        };
+        if let Err(error) = self.begin_connection(
+            signed_in.provider,
+            signed_in.account.clone(),
+            None,
+            None,
+            100.0,
+            BTreeMap::new(),
+        ) {
+            self.sign_in.fail(signed_in, &error);
+        }
     }
 
     pub(super) fn finish_connection(&mut self) {
@@ -1886,7 +1951,7 @@ impl AppHost {
             return Ok(json!({
                 "running_tasks": self.runtime.shutdown_task_count()?,
                 "creating_task": self.creation.as_ref().is_some_and(|c| c.response.is_none()),
-                "connecting": self.connection.busy(),
+                "connecting": self.connection.busy() || self.sign_in.busy(),
             }));
         }
         if matches!(request, Request::Shutdown {}) {
@@ -1907,10 +1972,12 @@ impl AppHost {
             // trash transition until cancellation has been durably saved.
             let runtime_stopped = self.runtime.shutdown();
             let connection_stopped = self.connection.stop();
+            let sign_in_stopped = self.sign_in.stop();
             self.cli_checks.stop();
             let task_id = creation_task?;
             runtime_stopped?;
             connection_stopped?;
+            sign_in_stopped?;
             if let Some(task_id) = task_id {
                 self.store.trash_task(task_id)?;
             }
@@ -1928,6 +1995,7 @@ impl AppHost {
         self.runtime
             .refresh_configuration(&mut self.settings.runtime)?;
         self.finish_connection();
+        self.finish_sign_in();
 
         // A failed account cleanup or settings save must not prevent observing
         // or stopping an existing worker. These requests cannot start a new
@@ -2414,6 +2482,11 @@ impl AppHost {
             ),
             Request::CancelConnection { provider } => {
                 self.connection.cancel_provider(provider);
+                self.home(None)
+            }
+            Request::SignIn { provider, account } => self.sign_in(provider, account),
+            Request::CancelSignIn { provider } => {
+                self.sign_in.cancel(provider)?;
                 self.home(None)
             }
             Request::RemoveAccount {

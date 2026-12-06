@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { usageFor } from "../src/app/effort";
 import { day } from "../src/app/format";
-import { connectionCheck, connectionProblem, connectionRunning } from "../src/app/model";
+import { connectionCheck, connectionProblem, connectionRunning, signInFor } from "../src/app/model";
 import { archiveNote } from "../src/app/text";
 import type { ClientConfiguration, TaskRow, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
@@ -389,6 +389,29 @@ test("a failed connection shows its reason on its own row until the user asks ag
   assert.equal(model.store.state.error, "Another connection check is running.");
 });
 
+test("Connect signs a signed-out CLI in through its own sign-in, once", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({}));
+  const signedOut = { ...progress("codex", "failed", "Codex is signed out."), failure: { kind: "signed_out", command: "codex login" } };
+  model.connect("codex");
+  await host.reply("begin_connection", home({ connection_checks: [progress("codex", "checking_login")] }));
+  host.auto.home = () => home({ connection_checks: [signedOut] });
+  model.refreshHome();
+  await waitFor(() => host.sentCount("sign_in") === 1, "the sign-in");
+  assert.equal(host.request("sign_in").provider, "codex");
+  assert.equal(host.request("sign_in").account, undefined);
+  await host.reply("sign_in", home({ connection_checks: [signedOut], sign_in: { provider: "codex", running: true } }));
+  assert.equal(signInFor(model.store.state.home, "codex", null)?.running, true);
+  // The failed check that started it does not start another.
+  model.refreshHome();
+  await sleep(20);
+  assert.equal(host.sentCount("sign_in"), 1);
+  // Check Again on its own never signs in.
+  model.beginConnection("codex");
+  await host.reply("begin_connection", home({ connection_checks: [signedOut] }));
+  assert.equal(host.sentCount("sign_in"), 1);
+});
+
 test("a check the app ran on its own shows its failure until a check of this session answers", async () => {
   const saved = "Claude Code signed out. Run \"claude auth login\" in Terminal, then connect again.";
   const client = (connection_error?: string) =>
@@ -539,4 +562,30 @@ test("an Archive row reads folder, Merged or the status, and the day it was arch
   await host.reply("archive", { tasks: [merged], archived_ms: { "1": archived } });
   assert.equal(model.store.state.archive?.tasks[0]?.project, "/projects/demo");
   assert.equal(model.store.state.archive?.archived_ms["1"], archived);
+});
+
+test("the first run opens Subscriptions, then the folder step, then New task in that folder", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ projects: ["/projects/demo"] }));
+  const state = () => model.store.state;
+  assert.equal(state().firstRun, "subscriptions");
+  assert.equal(state().screen, "settings");
+  assert.equal(state().settingsSection, "subscriptions");
+  model.chooseFirstFolder();
+  assert.equal(state().firstRun, "folder");
+  assert.equal(state().screen, "newTask");
+  model.useFirstFolder("/projects/demo");
+  assert.equal(state().firstRun, null);
+  assert.equal(state().project, "/projects/demo");
+});
+
+test("a launch with a saved account skips the first run, and leaving a step ends it", async () => {
+  const saved = { provider: "claude", executable: "/usr/local/bin/claude", account: "account" };
+  const returning = await opened(quiet(setup()), home({ clients: [saved] }));
+  assert.equal(returning.store.state.firstRun, null);
+  assert.notEqual(returning.store.state.screen, "settings");
+  const model = await opened(quiet(setup()), home());
+  model.chooseFirstFolder();
+  model.setScreen("teams");
+  assert.equal(model.store.state.firstRun, null);
 });

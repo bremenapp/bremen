@@ -271,6 +271,9 @@ fn stop_cleans_signal_resistant_children_before_releasing_workspace() {
     assert!(proof.confirmed());
     let record = p.store.process(p.attempt.id).unwrap().unwrap();
     assert_eq!(record.exit_signal, Some(libc::SIGKILL));
+    // Bremen's own stop is not the call's exit, so no row shows "exit 137".
+    assert!(!record.exited_alone);
+    assert_eq!(record.call_exit(), None);
     let before = fs::read(p.marker("writes")).unwrap();
     thread::sleep(Duration::from_millis(100));
     assert_eq!(before, fs::read(p.marker("writes")).unwrap());
@@ -550,10 +553,9 @@ fn nonzero_exit_keeps_failure_status() {
         .finish(&mut p.store, local_only(p.attempt.id))
         .unwrap()
         .confirmed());
-    assert_eq!(
-        p.store.process(p.attempt.id).unwrap().unwrap().exit_code,
-        Some(7)
-    );
+    let record = p.store.process(p.attempt.id).unwrap().unwrap();
+    assert_eq!(record.exit_code, Some(7));
+    assert_eq!(record.call_exit(), Some(7));
     assert_eq!(
         p.store.attempt(p.attempt.id).unwrap().outcome,
         Some(Outcome::Failed)

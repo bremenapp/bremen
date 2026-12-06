@@ -37,3 +37,16 @@ test("without the records the notification still posts its plain line", async ()
   await waitFor(() => posted().length === 1, "notify");
   assert.deepEqual(posted(), [["Show worktree steps", "Done · Pull request open"]]);
 });
+
+test("a failed task's notification names the role and the exit code its call ended with", async () => {
+  const host = setup();
+  const model = await opened(host, row(running));
+  shell.calls.length = 0;
+  model.refreshHome();
+  const failed = { kind: "stopped", reason: "error", label: null, detail: null, resets_ms: null };
+  await host.reply("home", row(failed));
+  const coding = { id: "role-6", name: "Coding", symbol: "code" };
+  await host.reply("task_recaps", [{ ...recap, failed: coding, failed_exit: 137 }]);
+  await waitFor(() => posted().length === 1, "notify");
+  assert.deepEqual(posted(), [["Show worktree steps", "Coding failed · exit 137"]]);
+});

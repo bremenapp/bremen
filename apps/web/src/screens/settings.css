@@ -12,7 +12,7 @@
   border-right: 1px solid var(--rule);
 }
 .settings-nav-row { height: 32px; padding: 0 12px; display: flex; align-items: center; gap: 10px; border-radius: var(--radius-s); font-size: 14px; color: var(--quiet); }
-.settings-nav-row.on { background-color: var(--sheet-selection); color: var(--ink); font-weight: 500; }
+.settings-nav-row.on { background-color: var(--card); box-shadow: var(--lift); color: var(--ink); font-weight: 500; }
 /* Product decision: a section is 680pt wide, Subscriptions 820pt for its
    usage, 40pt in from the list, with its title 36pt under the header. */
 .settings-page { box-sizing: content-box; max-width: 680px; padding: 36px 40px 40px; }
@@ -23,12 +23,12 @@
 .settings-title + .settings-heading, .settings-lead + .settings-notice { margin-top: 24px; }
 .settings-heading { margin: 32px 0 12px; font-size: 14px; font-weight: 500; }
 .settings-title + .settings-heading { margin-top: 28px; }
-/* Product decision: Settings groups its lines in boxes: the card on the sheet,
-   a rule around it and between its lines, 10pt corners, 15pt sides. */
-.settings-box { border: 1px solid var(--rule); border-radius: var(--radius-l); background: var(--card); overflow: hidden; }
+/* Product decision: Settings groups its lines in boxes: the card raised on
+   the sheet (--lift), a hairline between its lines, 12pt corners, 15pt sides. */
+.settings-box { border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--lift); overflow: hidden; }
 .settings-box + .settings-box { margin-top: 24px; }
 .settings-line { min-height: 54px; padding: 10px 15px; display: flex; align-items: center; gap: 12px; }
-.settings-line + .settings-line, .settings-box > * + .settings-line { border-top: 1px solid var(--rule); }
+.settings-line + .settings-line, .settings-box > * + .settings-line { border-top: 1px solid var(--hair); }
 .settings-line-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .settings-line-title { font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings-line-note { font-size: 12px; color: var(--quiet); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -45,8 +45,7 @@
   flex: none;
   border-radius: 9px;
   background: color-mix(in srgb, var(--ink) 16%, transparent);
-  transition: background-color 120ms ease;
-  cursor: default;
+  transition: background-color var(--quick) ease-out;
 }
 .settings-toggle::before {
   content: "";
@@ -58,9 +57,12 @@
   border-radius: 50%;
   background: var(--card);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
-  transition: transform 120ms ease;
 }
+.settings-toggle:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 22%, transparent); }
+.settings-toggle:active:not(:disabled) { background: color-mix(in srgb, var(--ink) 28%, transparent); }
 .settings-toggle:checked { background: var(--brand); }
+.settings-toggle:checked:hover:not(:disabled) { background: var(--brand-hover); }
+.settings-toggle:checked:active:not(:disabled) { background: var(--brand-pressed); }
 .settings-toggle:checked::before { transform: translateX(12px); }
 .settings-toggle:disabled { opacity: 0.4; }
 .settings-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -122,3 +124,4 @@
 .archive-empty-trash { font-size: 12px; font-weight: 500; color: var(--red); }
 
 .settings-box + .archive-head { margin-top: 36px; }
+.first-ready-go { flex: none; display: inline-flex; align-items: center; gap: 8px; }

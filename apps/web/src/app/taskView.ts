@@ -153,6 +153,12 @@ export class TaskView {
   canAct(state = this.s): boolean {
     return state.connected && !state.busy && this.app.canAct();
   }
+  // Why a control that needs canAct is off, for its tip (E82).
+  whyNot(state = this.s): string | undefined {
+    if (!state.connected) return "Reconnecting to the task";
+    if (state.busy) return "Saving the last change";
+    return this.app.whyNot();
+  }
   // A finished task that changed files ends on the file card.
   showsChangedFiles(state = this.s): boolean {
     return state.control?.running === false && this.app.taskRow(this.id)?.status?.kind === "done"

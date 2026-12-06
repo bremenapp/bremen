@@ -644,6 +644,9 @@ export interface TrunkBranch {
   readonly startedMs?: number | null;
   readonly endedMs?: number | null;
   readonly endReason?: AttemptEndReason | null;
+  // A failed call's own exit code (128 plus the signal that ended it); null when
+  // it exited cleanly, Bremen stopped it, or the record predates exit codes.
+  readonly exitCode?: number | null;
   readonly summary?: string | null;
   // Earlier attempts of the same role on the same assigned scope.
   readonly redo: number;
@@ -667,6 +670,7 @@ export const TrunkBranch: Schema<TrunkBranch> = obj({
   startedMs: optional(int),
   endedMs: optional(int),
   endReason: optional(AttemptEndReason),
+  exitCode: optional(int),
   summary: optional(str),
   redo: int,
   blocks: arr(TrunkBlock),
@@ -990,6 +994,19 @@ export const CLIConnectionProgress = obj({
 });
 export type CLIConnectionProgress = Infer<typeof CLIConnectionProgress>;
 
+// The CLI's own sign-in that Bremen runs, at most one at a time: running
+// while the CLI waits for the browser, else the last one that ended without
+// signing in, with error saying why. account is the saved account signing in
+// again, nil for a CLI not connected yet. A finished sign-in goes away and
+// that account's connection check starts.
+export const SignInProgress = obj({
+  provider: str,
+  account: optional(str),
+  running: bool,
+  error: optional(str),
+});
+export type SignInProgress = Infer<typeof SignInProgress>;
+
 // Keyed by the exact saved project folder path, never a task's worktree path.
 // A missing entry means display_name = nil and hidden = false. Use the folder
 // name when display_name is nil; renaming trims whitespace and clears empty names.
@@ -1192,6 +1209,7 @@ export const HomeReply = obj({
   // check replaces only its own provider's entry, so another provider's
   // failure stays. Removing the account drops its entry.
   connection_checks: optional(arr(CLIConnectionProgress)),
+  sign_in: optional(SignInProgress),
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   response_needed: int,
   // Live provider work across every task page. Use this for the sleep assertion
@@ -1574,7 +1592,8 @@ export const ResultChecks = obj({
 export type ResultChecks = Infer<typeof ResultChecks>;
 
 // What Since you left and a notification say about a task: the roles that ran
-// calls, first call first, its result checks and the role of its latest failed call.
+// calls, first call first, its result checks and the role and exit code of its
+// latest failed call.
 export const TaskRecap = obj({
   task_id: int,
   roles: arr(RoleIdentity),
@@ -1584,6 +1603,9 @@ export const TaskRecap = obj({
   pull_request: nullable(int),
   checks: ResultChecks,
   failed: nullable(RoleIdentity),
+  // That call's own exit code (128 plus the signal that ended it); null when it
+  // exited cleanly, Bremen stopped it, or the record predates exit codes.
+  failed_exit: optional(nullable(int)),
 });
 export type TaskRecap = Infer<typeof TaskRecap>;
 

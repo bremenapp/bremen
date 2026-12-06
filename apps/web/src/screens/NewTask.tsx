@@ -3,10 +3,10 @@
 // Under the box, Since you left lists finishes not yet seen, tasks waiting on
 // the user and failures; a folder with no tasks yet offers small first tries.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { AppModel, AUTO, checkForAccount, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
+import { AppModel, AUTO, checkForAccount, signInFor, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
-import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
+import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
 import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation, TaskRecap, TaskRow } from "../native/types";
 import { call } from "../native/host";
 import { requests } from "../native/requests";
@@ -16,7 +16,7 @@ import { Button, CopyButton, Glyph, Icon, IconAction, ProblemMark, ProviderMark,
 import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
 import { stamp } from "../app/format";
-import { resultParts, rowTitle, statusLabel } from "../app/text";
+import { failedLine, resultParts, rowTitle, statusLabel } from "../app/text";
 import { useSeenActivity } from "./Sidebar";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -26,6 +26,14 @@ import { MarkLine } from "../ui/MarkLine";
 function sendable(state: AppState): boolean {
   return state.opened && !state.busy && state.home !== null && state.home.clients.length !== 0
     && (state.project === "" || state.projectInfo?.git != null) && state.newRequest.trim() !== "";
+}
+// Why Send is off, for its tip (E82).
+function whyNotSend(model: AppModel, state: AppState): string | undefined {
+  const app = model.whyNot(state);
+  if (app) return app;
+  if (state.home === null || state.home.clients.length === 0) return "Connect Claude Code or Codex in Settings first";
+  if (state.project !== "" && state.projectInfo?.git == null) return "Choose a Git repository";
+  return state.newRequest.trim() === "" ? "Write the task first" : undefined;
 }
 
 // floating: the composer alone, without the mark and question, over the task on screen.
@@ -194,7 +202,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                   ) : null}
                 </span>
                 <span class="spacer" />
-                <Button tactile="solid" class="send" disabled={!sendable(s)} aria-label="Send" onClick={send}>
+                <Button tactile="solid" class="send" disabled={!sendable(s)} why={whyNotSend(model, s)} aria-label="Send" onClick={send}>
                   <SendButton on={sendable(s)} />
                 </Button>
               </div>
@@ -307,7 +315,8 @@ function sinceSummary(row: TaskRow, kind: "done" | "turn" | "failed" | null, rec
   if (kind === "turn" && row.status?.reason === "question" && row.status.detail) {
     return `${row.alone?.name ?? "Lead"}: ${row.status.detail}`;
   }
-  if (kind === "failed" && recap?.failed) return `${recap.failed.name} failed`;
+  const failed = kind === "failed" && recap ? failedLine(recap) : null;
+  if (failed) return failed;
   return statusLabel(row.status);
 }
 const FIRST_TRIES: readonly (readonly [string, string])[] = [
@@ -324,8 +333,8 @@ const CLIS = ["claude", "codex"];
 
 // Product decision: until one account works, New task lists each CLI under
 // the box with the one thing it needs: Connect, its check under way, or its
-// problem with the fix to copy. A first run starts here without a trip to
-// Settings, which stays the place for accounts.
+// problem with the fix to copy. A launch with no saved account opens
+// Subscriptions instead (the first run); these lines serve one that left it.
 function ConnectLines({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const infos = CLIS.flatMap((provider) => s.home?.connections?.find((c) => c.provider === provider) ?? []);
@@ -335,13 +344,16 @@ function ConnectLines({ model }: { model: AppModel }) {
         const client = s.home?.clients.find((c) => c.provider === info.provider) ?? null;
         const check = checkForAccount(connectionCheck(s.home, info.provider), client);
         const problem = connectionProblem(s, info.provider, client);
-        const connect = () => model.beginConnection(info.provider, client?.account ?? undefined);
+        const signIn = signInFor(s.home, info.provider, client);
+        const connect = () => model.connect(info.provider, client?.account ?? undefined);
         return (
           <div key={info.provider} class="connect-line">
             <ProviderMark provider={info.usage_provider} size={7} />
             <span class="connect-name">{info.cli_name}</span>
-            {check && connectionRunning(check) ? <ConnectionRunning model={model} check={check} /> : problem ? (
-              <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={connect} disabled={s.busy} />
+            {signIn ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
+              : check && connectionRunning(check) ? <ConnectionRunning model={model} check={check} /> : problem ? (
+              <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={connect}
+                signIn={() => model.signIn(info.provider, client?.account ?? undefined)} disabled={s.busy} />
             ) : (
               <Button tactile="ghost" class="settings-action" disabled={s.busy} onClick={connect}>Connect</Button>
             )}
