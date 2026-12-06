@@ -165,6 +165,11 @@ export const requests = {
   }),
   // Stops the provider's queued and running connection checks; see CLIConnectionProgress.
   cancelConnection: (provider: string) => request("cancel_connection", HomeReply, { provider }),
+  // Runs the CLI's sign-in for a saved account, or the CLI's own login when
+  // account is omitted, then checks that account again; see SignInProgress.
+  signIn: (provider: string, account?: string) => request("sign_in", HomeReply, { provider, account }),
+  // Stops the provider's sign-in, or forgets its failure.
+  cancelSignIn: (provider: string) => request("cancel_sign_in", HomeReply, { provider }),
   // Omitting confirmedUses only previews. After confirmation, echo uses
   // unchanged, including [].
   removeAccount: (a: { provider: string; account?: string; profile?: string; confirmedUses?: readonly AccountUse[] }) =>

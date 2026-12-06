@@ -78,10 +78,10 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("missing-stop-protocol", "background process cleanup"),
                 ("missing-usage-protocol", "termination and usage events"),
                 ("agents-enabled", "feature isolation"),
-                ("signed-out", "Codex is signed out. Run \"codex login\""),
+                ("signed-out", "Codex is signed out. Sign in to connect it."),
                 (
                     "apikey",
-                    "Codex is not using a ChatGPT subscription. Run \"codex login\"",
+                    "Codex is not using a ChatGPT subscription. Sign in with one.",
                 ),
                 ("wrong-account", "billing evidence"),
                 ("missing-reset", "billing evidence"),
@@ -95,11 +95,11 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             vec![
                 (
                     "signed-out",
-                    "Claude Code is signed out. Run \"claude auth login\"",
+                    "Claude Code is signed out. Sign in to connect it.",
                 ),
                 (
                     "apikey",
-                    "Claude Code is not using a Claude Pro or Max subscription. Run \"claude auth login\"",
+                    "Claude Code is not using a Claude Pro or Max subscription. Sign in with one.",
                 ),
                 (
                     "bedrock",
