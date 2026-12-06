@@ -10,7 +10,7 @@ import { actions, requests, type NativeRequest, type TaskAction } from "../nativ
 import type {
   ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
   BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
-  WorkspaceRestoreStatus,
+  PullRequestPlan, WorkspaceRestoreStatus,
 } from "../native/types";
 import { effortForModel } from "./effort";
 import { sameModel } from "./format";
@@ -68,6 +68,9 @@ export interface TaskState {
   readonly outgoing: { readonly text: string; readonly error: string | null; readonly queue?: boolean } | null;
   readonly chatSettings: ChatSettingsReply | null;
   readonly servers: TaskServersReply["servers"];
+  // Open PR's card above the box: what the push sends, and once allowed the
+  // job Home reports. Closed by Keep local, Close, an Ask or the PR showing.
+  readonly pullRequest: { readonly plan: PullRequestPlan; readonly job: number | null } | null;
 }
 
 let views = 0;
@@ -125,7 +128,7 @@ export class TaskView {
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [],
+      draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [], pullRequest: null,
     });
   }
   private get s(): TaskState {
@@ -921,6 +924,34 @@ export class TaskView {
         this.scheduleRefresh();
       },
     );
+  }
+
+  // ---- Open PR --------------------------------------------------------------
+
+  // Reads what the push would send and shows the card that asks to allow it.
+  openPullRequest(): void {
+    const control = this.s.control;
+    if (!this.canAct() || !control) return;
+    this.submit(requests.pullRequestPlan(this.id, control.session), {}, (plan) => this.set({ pullRequest: { plan, job: null } }));
+  }
+  // Allow push: Bremen commits the listed files with the task title, then
+  // pushes and opens the PR in the background.
+  allowPush(title: string): void {
+    const control = this.s.control;
+    const card = this.s.pullRequest;
+    if (!this.canAct() || !control || !card) return;
+    this.submit(requests.openPullRequest(this.id, control.session, card.plan, title), {}, (value) => {
+      this.set({ pullRequest: { plan: card.plan, job: value.job } });
+      this.app.refreshHome();
+    });
+  }
+  closePullRequest(): void {
+    this.set({ pullRequest: null });
+  }
+  // Ask <role>: a fixed message to the role with why the push stopped and
+  // Git's lines; its next turn ends with Open PR on the result card again.
+  askAboutPush(text: string): void {
+    this.send(text, undefined, () => this.set({ pullRequest: null }));
   }
 
   // ---- Workspace restore ------------------------------------------------------

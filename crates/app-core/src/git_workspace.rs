@@ -10,10 +10,14 @@ use anyhow::{ensure, Context, Result};
 use std::path::Path;
 mod creation;
 mod git_setup;
+mod pull_request_plan;
 mod task_objects;
 mod workspace_retry;
 pub use creation::*;
 pub use git_setup::GitSetup;
+pub use pull_request_plan::{
+    PullRequestOpening, PullRequestPlan, PullRequestStop, PullRequestTools,
+};
 pub(crate) use task_objects::{prepare_store, store_alternate};
 pub(crate) use workspace_retry::install as install_retries;
 pub use workspace_retry::{WorkspaceRetry, WorkspaceRetryInfo};
@@ -26,7 +30,7 @@ pub(crate) use workspace::{
     alternate_path, current_paths, current_status, ensure_no_nested_git, ensure_removable,
     for_workspace, open_regular, project, revision, validate_managed, GitWorkspaceBusy, Lock,
 };
-use workspace::{args, git_in, metadata, oid, GitContext};
+use workspace::{args, git_in, load, metadata, oid, GitContext};
 pub(crate) use workspace_snapshot::{
     capture_attempt_snapshot, ensure_no_workspace_restore, save_attempt_snapshot,
 };

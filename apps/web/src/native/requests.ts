@@ -5,7 +5,7 @@ import { json, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
-  ExecutionSnapshot, HomeReply, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
+  ExecutionSnapshot, HomeReply, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
   StartEmptyReply, StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
@@ -213,6 +213,12 @@ export const requests = {
   attemptDiff: (taskID: number, session: string, attemptID: number) =>
     request("attempt_diff", AttemptDiffReply, { task_id: taskID, session, attempt_id: attemptID }),
   diff: (taskID: number, session: string) => request("diff", WorkspaceChanges, { task_id: taskID, session }),
+  // Open PR, for a task where one role works alone: what the push sends, then
+  // commit those files with the task title and push and open the PR.
+  pullRequestPlan: (taskID: number, session: string) =>
+    request("pull_request_plan", PullRequestPlan, { task_id: taskID, session }),
+  openPullRequest: (taskID: number, session: string, plan: PullRequestPlan, title: string) =>
+    request("open_pull_request", OpenPullRequestReply, { task_id: taskID, session, plan, title }),
   detach: () => request("detach", DetachReply),
   closeView: (taskID: number) => request("close_view", CloseViewReply, { task_id: taskID }),
   shutdown: () => request("shutdown", ShutdownReply),

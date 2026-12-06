@@ -13,6 +13,7 @@ import { Caught } from "../ui/Caught";
 import { Button, Glyph, Icon } from "../ui/common";
 import { CallLinksContext, PathLinksContext, type CallLinks, type PathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
+import { PushCard } from "./PushCard";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { ColumnButtons, TaskPanel } from "./panel/Panel";
 import { Result } from "./thread/Result";
@@ -136,6 +137,7 @@ function TaskBottom({ task }: { task: TaskView }) {
         <LeadStopRow task={task} />
         {waits && !limitWaiting ? <WaitSheet task={task} /> : (
           <>
+            <PushCard task={task} />
             <Composer task={task} openCall={(entry) => task.openRole(entry)} back={() => task.closeRole()} />
             <UsageStrip task={task} />
           </>

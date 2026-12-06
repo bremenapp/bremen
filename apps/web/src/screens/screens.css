@@ -670,6 +670,11 @@
 .card-tertiary { margin-left: auto; flex: none; height: 28px; padding: 0 6px; font-size: 14px; color: var(--quiet); }
 .decision-card .sheet-block { margin: 10px 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .decision-card .usage-tile { margin-right: -2px; }
+/* Open PR's files to commit: one quiet line that opens to their paths. */
+.push-files { margin: 8px 6px 0; display: flex; flex-direction: column; }
+.push-files-head { all: unset; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); cursor: default; }
+.push-files-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.push-files-list { margin-top: 4px; max-height: 120px; overflow-y: auto; font: 12px/18px var(--mono); color: var(--quiet); }
 /* An approval with several allowing choices wraps its row rather than overflow. */
 .approval .card-actions { flex-wrap: wrap; row-gap: 8px; }
 .card-quiet { margin-left: auto; display: flex; align-items: center; gap: 2px; }

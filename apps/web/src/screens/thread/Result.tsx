@@ -49,8 +49,13 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const outcome = push?.outcome;
   const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
   if (prs.length === 0 && changed.length === 0 && !failedPush) return null;
+  // Product decision (E44): one role working alone in a worktree opens its own
+  // PR. Until one is open or merged, the branch heads the card, as in E33, and
+  // Open PR ends it; the PR line then takes the branch's place.
+  const opens = row.alone !== null && branch !== null && !prs.some((pr) => pr.state === "open" || pr.state === "merged");
   return (
     <div class="result-card">
+      {opens ? <BranchHead task={task} branch={branch} /> : null}
       {prs.map((pr) => (
         <button key={pr.url} type="button" class="tactile row result-pr" onClick={() => void native.openURL(pr.url)}
           aria-description="Opens on GitHub">
@@ -66,8 +71,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <PushLine outcome={failedPush.outcome} text={failedPush.text} />
         </div>
       ) : null}
-      {changed.length > 0 ? <ChangedFiles files={changed} branch={branch} shown={shown} open={openFile} /> : null}
-      <ResultFooter task={task} merged={prs.some((pr) => pr.state === "merged")} />
+      {changed.length > 0 ? <ChangedFiles files={changed} branch={opens ? null : branch} shown={shown} open={openFile} /> : null}
+      <ResultFooter task={task} merged={prs.some((pr) => pr.state === "merged")} opens={opens} />
     </div>
   );
 }
@@ -75,12 +80,15 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
 // Product decision: the card's last row. "Merged" with the merge glyph once a
 // PR merged; at the right, Save team for an Auto team the user has not saved,
 // and Archive once merged. Archiving leaves the same Undo line as the sidebar.
-function ResultFooter({ task, merged }: { task: TaskView; merged: boolean }) {
+function ResultFooter({ task, merged, opens }: { task: TaskView; merged: boolean; opens: boolean }) {
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const crew = useStore(task.store, (s) => s.taskCrew);
   const busy = useStore(task.app.store, (s) => s.busy);
+  const canAct = useCanAct(task);
+  const pushing = useStore(task.app.store, (s) => s.home?.pull_request_jobs?.some((j) => j.task_id === task.id && j.working) === true);
+  const asking = useStore(task.store, (s) => s.pullRequest !== null);
   const saveable = !row?.alone && crew !== null && crew.name === null;
-  if (!row || (!merged && !saveable)) return null;
+  if (!row || (!merged && !saveable && !opens)) return null;
   const archive = () => {
     task.app.archiveTasks([row.id]);
     task.app.setNote({ kind: "archived", ids: [row.id], name: rowTitle(row) });
@@ -94,11 +102,35 @@ function ResultFooter({ task, merged }: { task: TaskView; merged: boolean }) {
           <Icon name="plus" size={10} />Save team
         </Button>
       ) : null}
+      {opens ? (
+        <Button tactile="solid" class="result-open-pr" disabled={!canAct || pushing || asking}
+          onClick={() => task.openPullRequest()}>
+          {pushing ? <Spinner size={10} color="currentColor" /> : null}Open PR<Icon name="external" size={10} />
+        </Button>
+      ) : null}
       {merged ? (
         <Button tactile="ghost" class="result-archive" disabled={busy} onClick={archive}>
           <Icon name="archive" size={11} />Archive
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+// The task branch at the head of a one-role card before its PR: local until
+// pushed, then on the remote an Open PR pushed it to.
+function BranchHead({ task, branch }: { task: TaskView; branch: string }) {
+  const pushed = useStore(task.app.store, (s) => {
+    const job = s.home?.pull_request_jobs?.find((j) => j.task_id === task.id);
+    return job && !job.working && job.stop !== null && ["gh_missing", "gh_signed_out", "create_failed"].includes(job.stop)
+      ? job.remote : null;
+  });
+  return (
+    <div class="row result-branch">
+      <span class="fog"><Glyph kind="branch" size={13} /></span>
+      <span class="result-branch-name">{branch}</span>
+      <span class="spacer" />
+      <span class="result-branch-where">{pushed ? `on ${pushed}` : "local branch"}</span>
     </div>
   );
 }

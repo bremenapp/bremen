@@ -1,5 +1,7 @@
 //! Provider-observed PR results attached by the lead from any role's commands.
-//! Git/gh execution belongs to the lead's native tools.
+//! Git/gh execution belongs to the lead's native tools, except Open PR of a
+//! task where one role works alone (`git_workspace::pull_request_plan`),
+//! whose PR this module's parser reads the same way.
 use crate::store;
 use crate::{PublishedPullRequest, PullRequestObservation};
 use anyhow::{ensure, Context, Result};
@@ -95,7 +97,11 @@ fn merge(list: &mut Vec<PullRequestObservation>, value: PullRequestObservation) 
 
 /// Accept only a full, completed provider-observed command result. It does not
 /// authorize execution or certify remote CI/completion.
-fn observation(attempt_id: i64, tool_id: i64, raw: &str) -> Result<PullRequestObservation> {
+pub(crate) fn observation(
+    attempt_id: i64,
+    tool_id: i64,
+    raw: &str,
+) -> Result<PullRequestObservation> {
     // The rows come from this task's tool records from any role, since the role
     // that opened the PR usually checked it; never search prose or parse shell
     // text. Claude may omit the exit code. A returned PR object is
