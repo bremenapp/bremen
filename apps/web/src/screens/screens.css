@@ -750,7 +750,10 @@
 .home-since-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .home-since-title { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .home-since-summary { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--quiet); }
+/* Product decision (E14): the time, and under it the marks of the roles that worked. */
+.home-since-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .home-since-time { flex: none; font-size: 11px; color: var(--quiet); }
+.home-since-roles { display: inline-flex; gap: 5px; color: var(--quiet); }
 .new-task-column { width: 100%; max-width: 680px; padding: 0 28px; box-sizing: content-box; display: flex; flex-direction: column; gap: 10px; }
 .new-task-card { padding: 14px 10px 10px 14px; display: flex; flex-direction: column; gap: 12px; }
 .new-task-editor { margin-left: -5px; }

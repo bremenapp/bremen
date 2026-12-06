@@ -7,11 +7,13 @@ import { AppModel, AUTO, checkForAccount, hasWorkingAccount, connectionCheck, co
 import { useStore, useStoreKeys } from "../app/store";
 import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
 import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
-import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation, TaskRow } from "../native/types";
+import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation, TaskRecap, TaskRow } from "../native/types";
+import { call } from "../native/host";
+import { requests } from "../native/requests";
 import { showDialog } from "../ui/Modal";
 import { Chooser, folderChoice, openNext, type ChoiceSection } from "../ui/Chooser";
 import { Button, CopyButton, Glyph, Icon, IconAction, ProblemMark, ProviderMark, PullRequestGlyph, SendButton, Spinner, TurnDot } from "../ui/common";
-import { RoleTile } from "../ui/RoleTile";
+import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
 import { stamp } from "../app/format";
 import { rowTitle, statusLabel } from "../app/text";
@@ -213,10 +215,19 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
 // Product decision: a folder with no tasks yet offers three small first tries
 // that fill the box; otherwise Since you left lists, newest first, finishes
 // not yet seen, tasks waiting on the user and failures, each opening its task.
+// A row says what happened from the task's records (E14): the PR, the tests
+// and Review's fixes; the question and who asks; the role that failed. The
+// marks of the roles that worked sit under the time.
 function HomeBelow({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, ["home", "project"]);
   const { seen, loaded } = useSeenActivity();
   const rows = s.home?.tasks ?? [];
+  const kind = (row: TaskRow) => row.status?.kind === "response_needed" ? "turn"
+    : row.status?.kind === "stopped" && row.status.reason === "error" ? "failed"
+      : row.status?.kind === "done" && (row.last_activity_ms ?? 0) > (seen[String(row.id)] ?? 0) ? "done" : null;
+  const listed = loaded ? rows.filter((row) => kind(row) !== null)
+    .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN) : [];
+  const recaps = useRecaps(listed);
   if (s.project !== "" && !rows.some((row) => row.project === s.project)) {
     return (
       <div class="home-list">
@@ -233,12 +244,6 @@ function HomeBelow({ model }: { model: AppModel }) {
       </div>
     );
   }
-  if (!loaded) return null;
-  const kind = (row: TaskRow) => row.status?.kind === "response_needed" ? "turn"
-    : row.status?.kind === "stopped" && row.status.reason === "error" ? "failed"
-      : row.status?.kind === "done" && (row.last_activity_ms ?? 0) > (seen[String(row.id)] ?? 0) ? "done" : null;
-  const listed = rows.filter((row) => kind(row) !== null)
-    .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN);
   if (listed.length === 0) return null;
   const counts = (["done", "turn", "failed"] as const).map((k) => [k, listed.filter((row) => kind(row) === k).length] as const)
     .filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k === "turn" ? "your turn" : k}`).join(" · ");
@@ -249,16 +254,24 @@ function HomeBelow({ model }: { model: AppModel }) {
         {listed.map((row) => {
           const k = kind(row);
           const pr = row.pull_requests.at(-1);
+          const recap = recaps.get(row.id) ?? null;
           return (
             <button key={row.id} type="button" class="tactile row home-since" onClick={() => model.openTask(row.id)}>
               <span class="home-since-mark">{k === "turn" ? <TurnDot /> : k === "failed" ? <ProblemMark size={10} /> : null}</span>
               <span class="home-since-words">
                 <span class="home-since-title">{rowTitle(row)}</span>
                 <span class="home-since-summary">
-                  {pr ? <><PullRequestGlyph state={pr.state ?? null} size={10} />{`PR #${pr.number} · `}</> : null}{statusLabel(row.status)}
+                  {pr && k === "done" ? <PullRequestGlyph state={pr.state ?? null} size={10} /> : null}{sinceSummary(row, k, recap)}
                 </span>
               </span>
-              <span class="home-since-time">{row.last_activity_ms != null ? stamp(row.last_activity_ms) : ""}</span>
+              <span class="home-since-side">
+                <span class="home-since-time">{row.last_activity_ms != null ? stamp(row.last_activity_ms) : ""}</span>
+                {recap && recap.roles.length > 0 ? (
+                  <span class="home-since-roles">
+                    {recap.roles.map((role) => <RoleMark key={role.id} symbol={role.symbol} size={11} />)}
+                  </span>
+                ) : null}
+              </span>
             </button>
           );
         })}
@@ -268,6 +281,43 @@ function HomeBelow({ model }: { model: AppModel }) {
 }
 // Product decision: at most five rows; the sidebar holds the rest.
 const SINCE_SHOWN = 5;
+
+// The listed tasks' recaps, read again when the list or a task's activity changes.
+function useRecaps(listed: readonly TaskRow[]): ReadonlyMap<number, TaskRecap> {
+  const [recaps, setRecaps] = useState<ReadonlyMap<number, TaskRecap>>(new Map());
+  const key = listed.map((row) => `${row.id}:${row.last_activity_ms ?? 0}`).join(",");
+  useEffect(() => {
+    if (listed.length === 0) return;
+    let live = true;
+    call(requests.taskRecaps(listed.map((row) => row.id))).then(
+      (list) => { if (live) setRecaps(new Map(list.map((recap) => [recap.task_id, recap]))); },
+      () => {},
+    );
+    return () => { live = false; };
+  }, [key]);
+  return recaps;
+}
+
+// A Since you left row's line: what the records say, else the status.
+function sinceSummary(row: TaskRow, kind: "done" | "turn" | "failed" | null, recap: TaskRecap | null): string {
+  const blocks = (n: number) => (n === 1 ? "1 Review block" : `${n} Review blocks`);
+  if (kind === "done") {
+    const pr = row.pull_requests.at(-1);
+    const tests = recap?.checks.tests ?? [];
+    const review = recap?.checks.review ?? null;
+    const parts = [
+      pr ? `PR #${pr.number}` : null,
+      tests.length === 0 ? null : tests.every((t) => t.passed) ? "tests pass" : "tests fail",
+      !review ? null : review.open > 0 ? `${blocks(review.open)} open` : review.fixed > 0 ? `${blocks(review.fixed)} fixed` : null,
+    ].filter((part) => part !== null);
+    if (parts.length > 0) return parts.join(" · ");
+  }
+  if (kind === "turn" && row.status?.reason === "question" && row.status.detail) {
+    return `${row.alone?.name ?? "Lead"}: ${row.status.detail}`;
+  }
+  if (kind === "failed" && recap?.failed) return `${recap.failed.name} failed`;
+  return statusLabel(row.status);
+}
 const FIRST_TRIES: readonly (readonly [string, string])[] = [
   ["Explain how this repository is organized", "no files change"],
   ["Find one failing test and fix it", "small fix"],
