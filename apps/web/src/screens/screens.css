@@ -845,11 +845,12 @@
 /* ---- Auto's team proposal, in the question sheet ---- */
 .proposal-rows { display: flex; flex-direction: column; padding: 0 6px; }
 /* The Lead deals the rows in; WaitSheet.tsx moves them. Product decision: a
-   role is one 40pt line: its mark, its name in a 100pt column, the Lead's
-   reason, and its model and effort chips at the right, hairlines between. */
+   role is one 40pt line: its bare 14pt mark, its name in a 96pt column, the
+   Lead's reason, and its model and effort chip at the right, hairlines
+   between, the Lead's own row first (E08). */
 .proposal-row { min-height: 40px; display: flex; align-items: center; gap: 10px; }
 .proposal-row + .proposal-row { box-shadow: inset 0 1px 0 var(--hair); }
-.proposal-name { min-width: 100px; flex: none; white-space: nowrap; display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; }
+.proposal-name { min-width: 96px; flex: none; white-space: nowrap; display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; }
 .proposal-new { height: 18px; padding: 0 6px; border-radius: var(--radius-xs); font-size: 12px; font-weight: 500; line-height: 18px;
   color: var(--brass-stop-2); background: color-mix(in srgb, var(--brass) 12%, transparent); }
 /* The deeper brass reads at 4.5:1 on the light tint; the dark brass already does. */
@@ -862,13 +863,8 @@
   font-size: 14px; color: var(--quiet); }
 .proposal-push b { font-weight: 500; color: var(--ink); }
 .proposal-push .spacer { flex: 1; }
-.card-more { width: 28px; height: 28px; display: grid; place-items: center; color: var(--quiet); }
-/* A new role: a dashed brass edge, solid once approved. */
-.proposal-tile { position: relative; display: inline-flex; flex: none; }
-.proposal-edge { position: absolute; inset: 0; overflow: visible; }
-.proposal-edge rect { fill: none; stroke: var(--brass); stroke-width: 1.2; stroke-dasharray: 3 3; }
+.proposal-tile { display: inline-flex; flex: none; }
 .proposal-ghost { position: fixed; z-index: 30; pointer-events: none; margin: 0; }
-.proposal-ghost .proposal-edge rect { stroke-dasharray: none; transition: stroke-dasharray var(--quick) var(--ease); }
 
 /* A server the terminal started: the terminal's mark on a card tile, the size of a role tile. */
 .server-terminal { width: 22px; height: 22px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-s); background: var(--card); box-shadow: inset 0 0 0 1px var(--rule); color: var(--fog); }

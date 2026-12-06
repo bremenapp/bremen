@@ -4,7 +4,7 @@
 // one press of its buttons or keys 1–9.
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { answersInCard } from "../app/model";
+import { answersInCard, providers } from "../app/model";
 import { basename, stamp } from "../app/format";
 import { EASE, stillMotion } from "../app/flight";
 import {
@@ -15,8 +15,8 @@ import {
 import { DraftPreview } from "../ui/FilePreview";
 import { sameJSON, useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
-import type { ApprovalPrompt, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
-import { Chooser, chooserOpen, type ChoiceSection } from "../ui/Chooser";
+import type { ApprovalPrompt, Effort, ModelCapability, ModelIdentity, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
+import { chooserOpen } from "../ui/Chooser";
 import { ModelEffortChip, effortLevelsFor } from "../ui/RoleSettings";
 import { Button, Copyable, Icon, IconAction, PullRequestGlyph } from "../ui/common";
 import { modal } from "../ui/Modal";
@@ -55,23 +55,46 @@ export function WaitSheet({ task }: { task: TaskView }) {
   const queued = s.control?.queued_requests ?? 0;
   const verb = askVerb(s.control);
   const resets = s.control?.limit_question?.resets_ms;
+  // A team proposal is the whole decision and does not fold (E08).
+  const proposing = verb === PROPOSES;
+  const only = useStore(task.app.store, (state) => (proposing ? onlyProvider(task.app.modelChoices(state)) : null));
+  const head = (
+    <>
+      <span class="card-dot" />
+      <RoleTile symbol={who.symbol} size={14} bare />
+      <span class="card-who"><b>{who.name}</b> {verb}</span>
+      <span class="spacer" />
+      {resets != null ? <span class="card-meta"><Icon name="refresh" size={10} />resets {stamp(resets)}</span> : null}
+      {queued > 0 ? <span class="card-meta">1 of {queued + 1}</span> : null}
+    </>
+  );
   return (
     <div class="wait-sheet" ref={sheet}>
-      <button type="button" class="wait-head" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}
-        aria-label={`${who.name} ${verb}${queued > 0 ? `, 1 of ${queued + 1}` : ""}`}>
-        <span class="card-dot" />
-        <RoleTile symbol={who.symbol} size={14} bare />
-        <span class="card-who"><b>{who.name}</b> {verb}</span>
-        <span class="spacer" />
-        {resets != null ? <span class="card-meta"><Icon name="refresh" size={10} />resets {stamp(resets)}</span> : null}
-        {queued > 0 ? <span class="card-meta">1 of {queued + 1}</span> : null}
-        <span class={`wait-chevron${collapsed ? " collapsed" : ""}`}><Icon name="chevronDown" size={9} /></span>
-      </button>
-      {collapsed ? null : <SheetContent key={key} task={task} asker={who.name} />}
+      {proposing ? (
+        <div class="wait-head" aria-label={`${who.name} ${verb}${queued > 0 ? `, 1 of ${queued + 1}` : ""}`}>
+          {head}
+          {/* With one subscription every role runs on it (E80). */}
+          {only ? <span class="card-meta" {...tipped(`Only ${only} is connected, so every role runs on it.`)}>All on {only}</span> : null}
+        </div>
+      ) : (
+        <button type="button" class="wait-head" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}
+          aria-label={`${who.name} ${verb}${queued > 0 ? `, 1 of ${queued + 1}` : ""}`}>
+          {head}
+          <span class={`wait-chevron${collapsed ? " collapsed" : ""}`}><Icon name="chevronDown" size={9} /></span>
+        </button>
+      )}
+      {collapsed && !proposing ? null : <SheetContent key={key} task={task} asker={who.name} />}
     </div>
   );
 }
 
+// The one subscription the models come from, by name; null with none or several.
+function onlyProvider(models: readonly ModelCapability[]): string | null {
+  const ids = new Set(models.map((m) => m.model.provider));
+  return ids.size === 1 ? providers.name([...ids][0]!) : null;
+}
+
+const PROPOSES = "proposes this team";
 // The head's verb after the asker's name, for what the sheet holds.
 function askVerb(control: TaskView["store"]["state"]["control"]): string {
   const prompt = control?.pending ?? null;
@@ -81,7 +104,7 @@ function askVerb(control: TaskView["store"]["state"]["control"]): string {
   if (prompt) return "needs approval";
   if (control?.workspace_conflict != null) return "found changed files";
   if (control?.limit_question) return "hit a usage limit";
-  if (control?.team_proposal) return "proposes this team";
+  if (control?.team_proposal) return PROPOSES;
   return "asks";
 }
 
@@ -570,10 +593,11 @@ function UserInputCard({ task, claude, detail, respond, enabled }: {
 
 // ---- Team proposals ----
 // Auto's Lead proposes the whole team; once a team is set, any Lead may propose
-// roles it lacks, which join this task alone. Each role shows the Lead's reason
-// and its model and effort chips, which change for this task only; the ⋯ menu
-// adds and removes roles, and the main button approves them. Typing what to
-// change and sending it rejects the proposal. Nothing is approved by Return alone.
+// roles it lacks, which join this task alone. The Lead's own row comes first,
+// then each proposed role with the Lead's reason and its model and effort chip,
+// which changes for this task only (E08). Return approves; with words in the
+// field, Return sends them to the Lead instead, which rejects the proposal.
+// Saving the team and adding roles happen in the panel's Team tab.
 const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 
 // The rows start from the proposal; edits live in the sheet's draft until it is answered.
@@ -581,12 +605,11 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   const model = task.app;
   const app = useStoreKeys(model.store, ["crews"]);
   const question = useStore(task.store, (s) => s.control?.question);
-  const members = useStore(task.store, (s) => s.taskCrew?.members);
+  const lead = useStore(task.store, (s) => s.taskCrew?.members.find((m) => m.lead) ?? null, sameJSON);
   useEffect(() => { if (app.crews === null) model.loadCrews(); }, []);
   const [draft, change] = useSheetDraft(task);
   const rows = draft.team ?? proposalRows(proposal);
   const { typed } = draft;
-  const setRows = (update: (current: TeamRow[]) => TeamRow[]) => change((d) => { d.team = update(rows); });
   const setTyped = (value: string) => change((d) => { d.typed = value; });
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => dealFromLead(task, list.current), []);
@@ -599,7 +622,7 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   const team = rowsApproval && whole ? { ...rowsApproval, allow_push: !draft.askPush } : rowsApproval;
   const approvable = canAct && team !== null && shown.every(({ row, levels }) => row.effort !== null || levels.length === 0);
   const changeRow = (key: string, update: Partial<TeamRow>) =>
-    setRows((current) => current.map((row) => (row.key === key ? { ...row, ...update } : row)));
+    change((d) => { d.team = rows.map((row) => (row.key === key ? { ...row, ...update } : row)); });
   const approve = () => {
     if (!approvable) return;
     const landing = fallIntoWhoChip(list.current).then(() => {
@@ -611,42 +634,35 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   const reject = () => {
     if (canAct && typed.trim() !== "") task.answerText(typed.trim());
   };
-  const taken = new Set(rows.flatMap((row) => (row.role ? [row.role.id] : [])));
-  // Saved role names are unique, so a member's name finds its saved role.
-  const onTeam = new Set(members?.map((member) => member.name));
-  const library = model.roleList(app).filter((role) => role.definition.name !== "Lead"
-    && !taken.has(role.reference.id) && !onTeam.has(role.definition.name));
-  // Product decision: the ⋯ menu at the right adds a role from the library or
-  // removes one; a team keeps at least one role.
-  const edits = (): ChoiceSection[] => [
-    { choices: library.map((role) => ({
-      id: `add${role.reference.id}`, title: `Add ${role.definition.name}`,
-      pick: () => setRows((current) => [...current, {
-        key: `r${role.reference.id}`, role: role.reference, name: role.definition.name,
-        symbol: role.definition.symbol, reason: "",
-        model: role.definition.model ?? null, effort: role.definition.effort ?? null,
-      }]),
-    })) },
-    { choices: rows.length > 1 ? rows.map((row) => ({
-      id: `remove${row.key}`, title: `Remove ${row.name}`,
-      pick: () => setRows((current) => current.filter((r) => r.key !== row.key)),
-    })) : [] },
-  ];
+  // What the Lead does, as its saved role says it.
+  const leadWork = model.roleList(app).find((role) => role.definition.name === "Lead")?.definition.description ?? "";
+  const chip = (name: string, value: { model: ModelIdentity | null; effort: Effort | null },
+    choose: (chosen: ModelIdentity, effort: Effort | null) => void) => (
+    <span class="proposal-side">
+      <ModelEffortChip capabilities={capabilities} model={value.model} effort={value.effort}
+        label={`Model and effort for ${name}`} problem={model.accountProblemTitle}
+        waiting={model.waitingModels()} choose={choose} />
+    </span>
+  );
   return (
     <div class="sheet-body team-proposal">
-      <SheetTitle>{question}</SheetTitle>
       <div ref={list} class="proposal-rows">
-        {shown.map(({ row, levels }) => (
+        {lead ? (
+          // The Lead is already working: its chip changes it from its next
+          // call, as the Team tab's chip does.
+          <div class="proposal-row proposal-lead">
+            <RoleTile symbol={lead.symbol} size={14} bare />
+            <span class="proposal-name">{lead.name}</span>
+            <span class="proposal-reason" {...tipped(leadWork || undefined)}>{leadWork}</span>
+            {lead.model ? chip(lead.name, lead, (chosen, effort) => task.setRoleModel(lead.id, chosen, effort ?? undefined)) : null}
+          </div>
+        ) : null}
+        {shown.map(({ row }) => (
           <div key={row.key} class="proposal-row">
             <ProposalTile symbol={row.symbol} fresh={isNew(row)} />
             <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
             <span class="proposal-reason" {...tipped(row.reason || undefined)}>{row.reason}</span>
-            <span class="proposal-side">
-              <ModelEffortChip capabilities={capabilities} model={row.model} effort={row.effort}
-                label={`Model and effort for ${row.name}`} problem={model.accountProblemTitle}
-                waiting={model.waitingModels()}
-                choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })} />
-            </span>
+            {chip(row.name, row, (chosen, effort) => changeRow(row.key, { model: chosen, effort }))}
           </div>
         ))}
       </div>
@@ -659,42 +675,28 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
             options={[["ask", "Ask me"], ["allow", "Allow"]]} />
         </div>
       ) : null}
-      <div class="card-actions">
-        {/* The core titles a proposal for a team already working "Add to this team". */}
-        <Button tactile="solid" class="card-primary" disabled={!approvable} onClick={approve}>
-          {question === "Add to this team" ? "Add to team" : "Start with this team"}
-        </Button>
-        <OwnAnswerRow index={null} prompt="Tell Lead what to change" value={typed} set={setTyped} submit={reject} />
-        <Chooser width={220} tactile="ghost" label="Add or remove roles" disabled={!canAct} sections={edits}>
-          <span class="card-more"><Icon name="ellipsis" size={12} /></span>
-        </Chooser>
-      </div>
+      {/* The core titles a proposal for a team already working "Add to this team". */}
+      <SheetFooter title={whole ? "Start with this team" : "Add to team"} enabled={approvable} answer={approve}>
+        <OwnAnswerRow index={null} prompt="Tell Lead what to change" value={typed} set={setTyped}
+          submit={() => (typed.trim() !== "" ? reject() : approve())} />
+      </SheetFooter>
     </div>
   );
 }
 
-// A new role's tile has a dashed brass edge, drawn in after its mark when the
-// proposal arrives.
+// A proposed role's bare mark, as on a task's call rows; the Lead deals it in
+// and a new role's mark draws in (E08).
 function ProposalTile({ symbol, fresh }: { symbol: RoleSymbol; fresh: boolean }) {
-  return (
-    <span class={`proposal-tile${fresh ? " fresh" : ""}`}>
-      <RoleTile symbol={symbol} size={28} />
-      {fresh ? (
-        <svg class="proposal-edge" width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-          <rect x="0.6" y="0.6" width="26.8" height="26.8" rx="6.6" />
-        </svg>
-      ) : null}
-    </span>
-  );
+  return <span class={`proposal-tile${fresh ? " fresh" : ""}`}><RoleTile symbol={symbol} size={14} bare /></span>;
 }
 
-// Product decision: the Lead deals its team. Each proposed role's tile leaves
-// the Lead's tile in the sheet's head and lands in its row, 70ms apart on a
+// Product decision: the Lead deals its team. Each proposed role's mark leaves
+// the Lead's mark in the sheet's head and lands in its row, 70ms apart on a
 // 0.42s ease; the row's name, reason, model and hairline follow it in. A new
-// role lands as an empty tile, its mark draws in over 0.64s, then its dashed
-// brass edge. The rows and their order are the proposal's; nothing moves with
-// Reduce Motion, and a proposal deals once even if the sheet is hidden and
-// shown again.
+// role's mark lands empty and draws in over 0.64s. The Lead's own row is
+// already there. The rows and their order are the proposal's; nothing moves
+// with Reduce Motion, and a proposal deals once even if the sheet is hidden
+// and shown again.
 const DEAL_MS = 420;
 const DEAL_STAGGER_MS = 70;
 const DRAW_MS = 640;
@@ -747,17 +749,13 @@ function drawNewRole(tile: HTMLElement, delay: number): void {
       shape.style.strokeDasharray = "";
     });
   });
-  tile.querySelector(".proposal-edge rect")?.animate(
-    [{ strokeDashoffset: 30, opacity: 0 }, { strokeDashoffset: 0, opacity: 1 }],
-    { duration: 900, delay: delay + DRAW_MS * 0.7, easing: EASE, fill: "backwards" });
 }
 
-// Product decision: on Approve the tiles fall into the "who" chip under the
-// composer, 40ms apart on a 0.32s ease, and a new role's dashed edge turns
-// solid on the way. When the last lands, the chip's brass plate glints once
-// and Auto becomes Auto team; roles added to a set team land in its chip as it
-// is, with no glint. The composer, and its chip, replace the sheet
-// only once the core takes the approval, so the tiles wait where they were for
+// Product decision: on Approve the proposed marks fall into the "who" chip
+// under the composer, 40ms apart on a 0.32s ease. When the last lands, the
+// chip's brass plate glints once and Auto becomes Auto team; roles added to a
+// set team land in its chip as it is, with no glint. The composer, and its
+// chip, replace the sheet only once the core takes the approval, so the marks wait where they were for
 // up to 1.5s; without the pane's chip by then they fade where they are. With
 // Reduce Motion nothing moves and the chip changes at once.
 const FALL_MS = 320;
