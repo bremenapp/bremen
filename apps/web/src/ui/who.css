@@ -55,8 +55,8 @@
 .who-row .chip { height: 28px; font-size: 12px; }
 .who-row .chip.auto-plate, .who-row .chip.team-chip { padding: 0 10px; }
 /* Product decision (E09): the task's team under the message box has no
-   border: its roles' marks, the team's name and ⌄, filled only under the pointer. */
-.who-row .chooser-button:has(.task-team) { height: 28px; padding: 0 8px; border: 0; background-color: transparent; }
+   border: its roles' marks and the team's name, filled only under the pointer. */
+.who-row .task-team-button { height: 28px; padding: 0 8px; border: 0; background-color: transparent; }
 .task-team { position: relative; overflow: hidden; isolation: isolate; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); white-space: nowrap; }
 .task-team-marks { display: inline-flex; align-items: center; gap: 3px; color: var(--quiet); }
 .task-team .chip-title { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }

@@ -6,7 +6,7 @@ import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, dayTime, duration, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { limitWindow } from "../app/effort";
-import { recall, rowTitle, STATUS_LABEL } from "../app/text";
+import { recall, STATUS_LABEL } from "../app/text";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
@@ -24,7 +24,6 @@ import { canRewind } from "../app/attemptFiles";
 import { useAttemptFiles } from "./thread/RoleConversation";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
-import { askSaveTeam } from "./thread/Result";
 import { attachedMessage } from "./thread/rows";
 import { tipped } from "../ui/tips";
 import { ContextMeter } from "./ContextMeter";
@@ -394,26 +393,20 @@ function WhoRow({ task }: { task: TaskView }) {
   // A saved team keeps its name. Auto's team is ad hoc and has no name; it
   // shows as approved once the core says so and its tiles have landed.
   if (crew.name === null && !plate.approved) return <AutoChip menu={false} />;
-  // Product decision (E09): the task's team as its roles' marks, its name and
-  // ⌄, without a border. The list shows the team in the panel, and an approved
-  // Auto team can be saved to reuse in later tasks.
+  // Product decision (E09): while the task works, its team is a button without
+  // a border: its roles' marks and name, opening the panel's Team tab. Picking a
+  // team (⌄) is New task's; Save team is on the result card and the panel.
   const name = crew.name ?? "Auto team";
-  const save = () => askSaveTeam(task, crew, row ? rowTitle(row) : "");
   return (
-    <Chooser width={200} tactile="ghost" label={name} sections={() => [{
-      choices: [
-        { id: "show", title: "Show team", pick: () => showPaneTab(task.panel, "team") },
-        ...(crew.name === null ? [{ id: "save", title: "Save team…", pick: save }] : []),
-      ],
-    }]}>
+    <Button tactile="ghost" class="task-team-button" tip="Show team ⌥⌘0" aria-label={`${name}, show team`}
+      onClick={() => showPaneTab(task.panel, "team")}>
       <span class={`task-team${plate.glint && crew.name === null ? " glint" : ""}`} data-who-chip="team">
         <span class="task-team-marks">
           {[...crew.members].sort((a, b) => Number(b.lead) - Number(a.lead)).map((m) => <RoleTile key={m.id} symbol={m.symbol} size={12} bare />)}
         </span>
         <span class="chip-title">{name}</span>
-        <Icon name="chevronDown" size={8} />
       </span>
-    </Chooser>
+    </Button>
   );
 }
 
