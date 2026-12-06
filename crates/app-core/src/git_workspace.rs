@@ -10,11 +10,13 @@ use anyhow::{ensure, Context, Result};
 use std::path::Path;
 mod creation;
 mod git_setup;
+mod local_merge;
 mod pull_request_plan;
 mod task_objects;
 mod workspace_retry;
 pub use creation::*;
 pub use git_setup::GitSetup;
+pub use local_merge::{LocalMerge, MergeOutcome, MergePlan, MergeStop};
 pub use pull_request_plan::{
     PullRequestOpening, PullRequestPlan, PullRequestStop, PullRequestTools,
 };

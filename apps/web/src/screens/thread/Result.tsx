@@ -43,6 +43,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const branch = useStore(task.store, (s) => s.workspace?.branch ?? null);
   const shown = useStore(task.panel, (p) => (p.open && p.file && "path" in p.file ? p.file.path : null));
   const push = useStore(task.store, (s) => s.control?.push ?? null);
+  const local = useStore(task.store, (s) => s.control?.local_merge ?? null);
+  const noRemote = useStore(task.store, (s) => s.merge?.plan.remote === null);
   if (!stopped || row?.status?.kind !== "done") return null;
   const prs = row.pull_requests;
   const changed = files ?? [];
@@ -52,10 +54,22 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   // Product decision (E44): one role working alone in a worktree opens its own
   // PR. Until one is open or merged, the branch heads the card, as in E33, and
   // Open PR ends it; the PR line then takes the branch's place.
-  const opens = row.alone !== null && branch !== null && !prs.some((pr) => pr.state === "open" || pr.state === "merged");
+  // Without a remote the branch merges locally instead (E33), and the head
+  // says so; after the merge it says where the branch went.
+  const opens = row.alone !== null && branch !== null && !noRemote && local === null
+    && !prs.some((pr) => pr.state === "open" || pr.state === "merged");
+  const headed = branch !== null && (opens || noRemote || local !== null);
   return (
     <div class="result-card">
-      {opens ? <BranchHead task={task} branch={branch} /> : null}
+      {headed ? <BranchHead task={task} branch={branch} where={local ? `merged into ${local.base}` : noRemote ? "local branch · no remote" : null} /> : null}
+      {local?.rebased ? (
+        <div class="row result-rebased">
+          <span class="fog"><Glyph kind="branch" size={13} /></span>
+          <span>Rebased onto {local.base}</span>
+          <span class="spacer" />
+          <span class="result-branch-where">tests ran before the rebase</span>
+        </div>
+      ) : null}
       {prs.map((pr) => (
         <button key={pr.url} type="button" class="tactile row result-pr" onClick={() => void native.openURL(pr.url)}
           aria-description="Opens on GitHub">
@@ -71,8 +85,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <PushLine outcome={failedPush.outcome} text={failedPush.text} />
         </div>
       ) : null}
-      {changed.length > 0 ? <ChangedFiles files={changed} branch={opens ? null : branch} shown={shown} open={openFile} /> : null}
-      <ResultFooter task={task} merged={prs.some((pr) => pr.state === "merged")} opens={opens} />
+      {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile} /> : null}
+      <ResultFooter task={task} merged={local !== null || prs.some((pr) => pr.state === "merged")} opens={opens} />
     </div>
   );
 }
@@ -117,9 +131,10 @@ function ResultFooter({ task, merged, opens }: { task: TaskView; merged: boolean
   );
 }
 
-// The task branch at the head of a one-role card before its PR: local until
-// pushed, then on the remote an Open PR pushed it to.
-function BranchHead({ task, branch }: { task: TaskView; branch: string }) {
+// The task branch at the head of the card: before a one-role task's PR, local
+// until pushed, then on the remote an Open PR pushed it to; without a remote,
+// local, then merged into the starting branch.
+function BranchHead({ task, branch, where }: { task: TaskView; branch: string; where: string | null }) {
   const pushed = useStore(task.app.store, (s) => {
     const job = s.home?.pull_request_jobs?.find((j) => j.task_id === task.id);
     return job && !job.working && job.stop !== null && ["gh_missing", "gh_signed_out", "create_failed"].includes(job.stop)
@@ -130,7 +145,7 @@ function BranchHead({ task, branch }: { task: TaskView; branch: string }) {
       <span class="fog"><Glyph kind="branch" size={13} /></span>
       <span class="result-branch-name">{branch}</span>
       <span class="spacer" />
-      <span class="result-branch-where">{pushed ? `on ${pushed}` : "local branch"}</span>
+      <span class="result-branch-where">{where ?? (pushed ? `on ${pushed}` : "local branch")}</span>
     </div>
   );
 }

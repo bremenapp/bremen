@@ -1,11 +1,11 @@
 // Host requests. Each operation fixes its reply schema, so a caller cannot pair
 // a request with an unrelated reply or build action permissions from arbitrary
 // keys. Fields left undefined are omitted from the JSON, as the host expects.
-import { json, str, type JSONValue, type Schema } from "./schema";
+import { json, nullable, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
-  ExecutionSnapshot, HomeReply, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
+  ExecutionSnapshot, HomeReply, MergeOutcome, MergePlan, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
   StartEmptyReply, StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
@@ -219,6 +219,14 @@ export const requests = {
     request("pull_request_plan", PullRequestPlan, { task_id: taskID, session }),
   openPullRequest: (taskID: number, session: string, plan: PullRequestPlan, title: string) =>
     request("open_pull_request", OpenPullRequestReply, { task_id: taskID, session, plan, title }),
+  // Merge into main, for a task whose repository has no remote: what it would
+  // bring, then merge it, or Keep the branch until it moves.
+  mergePlan: (taskID: number, session: string) =>
+    request("merge_plan", nullable(MergePlan), { task_id: taskID, session }),
+  mergeIntoMain: (taskID: number, session: string, plan: MergePlan, title: string) =>
+    request("merge_into_main", MergeOutcome, { task_id: taskID, session, plan, title }),
+  keepBranch: (taskID: number, session: string, head: string) =>
+    request("keep_branch", json, { task_id: taskID, session, head }),
   detach: () => request("detach", DetachReply),
   closeView: (taskID: number) => request("close_view", CloseViewReply, { task_id: taskID }),
   shutdown: () => request("shutdown", ShutdownReply),

@@ -679,6 +679,8 @@ impl Store {
             pull_requests: vec![],
             observed_through: 0,
             push: None,
+            local_merge: None,
+            kept_branch: None,
             title: None,
             question_options: vec![],
             next_instruction: None,

@@ -166,6 +166,9 @@ pub struct Snapshot {
     pub pending_messages: usize,
     /// The last `git push` in the task's app-managed worktree.
     pub push: Option<crate::PushResult>,
+    /// Merge into main brought the branch into the local starting branch;
+    /// cleared once the next message continues on a new branch.
+    pub local_merge: Option<crate::LocalMerge>,
     pub pull_requests: Vec<PullRequestObservation>,
     /// While set, the worker waits for this reported quota reset (ms) and then
     /// retries in this app session. Closing the app abandons the wait.
@@ -688,6 +691,7 @@ impl TaskController {
             paused_for: flow.paused_for,
             direct_exchanges: flow::direct_exchanges(&flow),
             push: flow.push,
+            local_merge: flow.local_merge.filter(|m| !m.continued),
             pull_requests: flow.pull_requests,
         })
     }

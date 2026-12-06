@@ -82,7 +82,7 @@ impl PullRequestTools {
             env: Vec::new(),
         }
     }
-    fn git(&self, directory: &Path, args: &[&str]) -> Result<Output> {
+    pub(super) fn git(&self, directory: &Path, args: &[&str]) -> Result<Output> {
         let mut command = Command::new(&self.git);
         command
             .current_dir(directory)
@@ -118,7 +118,7 @@ impl PullRequestTools {
 }
 
 /// Git's or gh's last lines, as the card shows them.
-fn tail(output: &Output) -> Option<String> {
+pub(super) fn tail(output: &Output) -> Option<String> {
     let text = String::from_utf8_lossy(&output.stderr);
     let text = text.trim();
     let text = if text.is_empty() {
@@ -129,13 +129,65 @@ fn tail(output: &Output) -> Option<String> {
     (!text.is_empty()).then(|| crate::timeline::clip(&text, 2048).0)
 }
 
-fn stdout(output: &Output, what: &str) -> Result<String> {
+pub(super) fn stdout(output: &Output, what: &str) -> Result<String> {
     ensure!(
         output.status.success(),
         "{what} failed: {}",
         tail(output).unwrap_or_default()
     );
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// The remote a task branch goes to: the branch's own, then the base
+/// branch's, then origin, then the only one; none without remotes.
+pub(super) fn branch_remote(
+    directory: &Path,
+    branch: &str,
+    base: &str,
+    tools: &PullRequestTools,
+) -> Result<Option<String>> {
+    let remotes = stdout(&tools.git(directory, &["remote"])?, "Listing remotes")?;
+    let remotes: Vec<&str> = remotes.lines().filter(|r| !r.is_empty()).collect();
+    let configured = |name: &str| -> Result<Option<String>> {
+        let out = tools.git(
+            directory,
+            &["config", "--get", &format!("branch.{name}.remote")],
+        )?;
+        Ok(out
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .filter(|r| remotes.contains(&r.as_str())))
+    };
+    Ok(match configured(branch)?.or(configured(base)?) {
+        Some(remote) => Some(remote),
+        None if remotes.contains(&"origin") => Some("origin".to_owned()),
+        None if remotes.len() == 1 => Some(remotes[0].to_owned()),
+        None => None,
+    })
+}
+
+/// Changed, deleted or new files Git does not ignore, sorted.
+pub(super) fn uncommitted(directory: &Path, tools: &PullRequestTools) -> Result<Vec<String>> {
+    let status = tools.git(
+        directory,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )?;
+    stdout(&status, "Reading uncommitted files")?;
+    // Each entry starts with two status columns, the first often a space.
+    let status = String::from_utf8_lossy(&status.stdout);
+    let mut paths = Vec::new();
+    let mut entries = status.split('\0').filter(|e| !e.is_empty());
+    while let Some(entry) = entries.next() {
+        let (code, path) = entry.split_at(entry.len().min(3));
+        // A rename names its old path next; the new one is enough.
+        if code.starts_with('R') || code.starts_with('C') {
+            entries.next();
+        }
+        paths.push(path.to_owned());
+    }
+    paths.sort();
+    Ok(paths)
 }
 
 /// Fields `gh pr view` and `gh pr list` give, the ones Bremen observes from
@@ -188,27 +240,7 @@ impl Store {
             current == format!("refs/heads/{branch}"),
             "The worktree is not on {branch}"
         );
-        let remotes = stdout(&tools.git(directory, &["remote"])?, "Listing remotes")?;
-        let remotes: Vec<&str> = remotes.lines().filter(|r| !r.is_empty()).collect();
-        // The branch's own remote, then the base branch's, then origin, then
-        // the only one.
-        let configured = |name: &str| -> Result<Option<String>> {
-            let out = tools.git(
-                directory,
-                &["config", "--get", &format!("branch.{name}.remote")],
-            )?;
-            Ok(out
-                .status
-                .success()
-                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-                .filter(|r| remotes.contains(&r.as_str())))
-        };
-        let remote = match configured(&branch)?.or(configured(&base)?) {
-            Some(remote) => Some(remote),
-            None if remotes.contains(&"origin") => Some("origin".to_owned()),
-            None if remotes.len() == 1 => Some(remotes[0].to_owned()),
-            None => None,
-        };
+        let remote = branch_remote(directory, &branch, &base, tools)?;
         // Commits the remote branch lacks; before the first push, the ones
         // the starting branch lacks.
         let pushed = remote.as_ref().and_then(|remote| {
@@ -237,24 +269,7 @@ impl Store {
         } else {
             Vec::new()
         };
-        let status = tools.git(
-            directory,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-        )?;
-        stdout(&status, "Reading uncommitted files")?;
-        // Each entry starts with two status columns, the first often a space.
-        let status = String::from_utf8_lossy(&status.stdout);
-        let mut uncommitted = Vec::new();
-        let mut entries = status.split('\0').filter(|e| !e.is_empty());
-        while let Some(entry) = entries.next() {
-            let (code, path) = entry.split_at(entry.len().min(3));
-            // A rename names its old path next; the new one is enough.
-            if code.starts_with('R') || code.starts_with('C') {
-                entries.next();
-            }
-            uncommitted.push(path.to_owned());
-        }
-        uncommitted.sort();
+        let uncommitted = uncommitted(directory, tools)?;
         Ok(PullRequestPlan {
             branch,
             base,

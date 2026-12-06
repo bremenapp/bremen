@@ -13,6 +13,7 @@ import { Caught } from "../ui/Caught";
 import { Button, Glyph, Icon } from "../ui/common";
 import { CallLinksContext, PathLinksContext, type CallLinks, type PathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
+import { MergeCard, useMergeAsks } from "./MergeCard";
 import { PushCard } from "./PushCard";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { ColumnButtons, TaskPanel } from "./panel/Panel";
@@ -128,6 +129,7 @@ function TaskBottom({ task }: { task: TaskView }) {
   const limitWaiting = useStore(task.store, (s) => s.control?.limit_question?.waiting === true);
   // The task's own failures sit under it; the app's sit under the focused pane.
   const focused = useStore(model.store, (s) => model.focused(s) === task);
+  const merging = useMergeAsks(task);
   return (
     <div class={`task-bottom${waits ? " waits" : ""}`}>
       <div class="task-bottom-column">
@@ -135,7 +137,7 @@ function TaskBottom({ task }: { task: TaskView }) {
         {focused ? <ErrorLine model={model} /> : null}
         {waits ? null : <ServerStrip task={task} />}
         <LeadStopRow task={task} />
-        {waits && !limitWaiting ? <WaitSheet task={task} /> : (
+        {waits && !limitWaiting ? <WaitSheet task={task} /> : merging ? <MergeCard task={task} /> : (
           <>
             <PushCard task={task} />
             <Composer task={task} openCall={(entry) => task.openRole(entry)} back={() => task.closeRole()} />

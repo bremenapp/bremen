@@ -50,8 +50,9 @@ mod git_workspace;
 #[cfg(target_os = "macos")]
 pub use git_workspace::{
     GitCommandError, GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitCreationStage,
-    GitFailure, GitSetup, GitStart, PullRequestOpening, PullRequestPlan, PullRequestStop,
-    PullRequestTools, WorkspaceRetry, WorkspaceRetryInfo,
+    GitFailure, GitSetup, GitStart, LocalMerge, MergeOutcome, MergePlan, MergeStop,
+    PullRequestOpening, PullRequestPlan, PullRequestStop, PullRequestTools, WorkspaceRetry,
+    WorkspaceRetryInfo,
 };
 #[cfg(target_os = "macos")]
 pub mod identity;

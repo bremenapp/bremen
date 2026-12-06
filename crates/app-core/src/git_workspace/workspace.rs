@@ -1841,15 +1841,20 @@ impl Store {
             value.phase != GitWorkspacePhase::Restoring,
             "Worktree restoration was interrupted; inspect the partial files before recovery"
         );
-        let merged = self
-            .workflow(task_id)?
-            .into_iter()
-            .flat_map(|flow| flow.pull_requests)
+        let flow = self.workflow(task_id)?;
+        let merged = flow
+            .iter()
+            .flat_map(|flow| &flow.pull_requests)
             .filter(|pr| pr.pr.state == "merged")
             .map(|pr| pr.tool_id)
             .max()
             .unwrap_or(0);
-        if merged > value.continued_after_merge {
+        // Merge into main brought the branch into the local starting branch.
+        let merged_locally = flow
+            .as_ref()
+            .and_then(|flow| flow.local_merge.as_ref())
+            .is_some_and(|m| !m.continued);
+        if merged > value.continued_after_merge || merged_locally {
             let base = value
                 .base_reference
                 .as_deref()
@@ -1893,7 +1898,7 @@ impl Store {
             value.git_identity = None;
             value.worktree = None;
             value.retired = false;
-            value.continued_after_merge = merged;
+            value.continued_after_merge = merged.max(value.continued_after_merge);
             value.session_boundary = self.db.query_row(
                 "SELECT coalesce(max(id),0) FROM attempts WHERE task_id=?1",
                 [task_id],
@@ -1914,6 +1919,14 @@ impl Store {
             save(&tx, &value)?;
             if kept {
                 super::workspace_retry::keep_previous(&tx, &old)?;
+            }
+            if merged_locally {
+                if let Some(mut flow) = crate::orchestration::storage::read(&tx, task_id)? {
+                    if let Some(local) = flow.local_merge.as_mut() {
+                        local.continued = true;
+                    }
+                    crate::orchestration::storage::update(&tx, &mut flow)?;
+                }
             }
             store::audit(
                 &tx,
