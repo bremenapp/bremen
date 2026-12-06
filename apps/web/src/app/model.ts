@@ -13,7 +13,7 @@ import type {
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
-  StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
+  SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
   NotificationPreferences,
 } from "../native/types";
@@ -697,6 +697,7 @@ export class AppModel {
   private updateHome(home: HomeReply): void {
     providers.connections = home.connections ?? [];
     this.set({ home, storage: home.storage });
+    this.signInIfSignedOut(home);
     const who = home.new_task_defaults?.who;
     if (!this.whoChosen && who) this.set({ newChoice: who });
     if (!this.projectChosen) {
@@ -1149,6 +1150,28 @@ export class AppModel {
     if (this.submit(requests.beginConnection({ provider, account, executable, maxPercent: 100 }), { settled }, (home) => this.updateHome(home))) {
       this.set({ connectionAsked: provider });
     }
+  }
+  // Connect: check the CLI, and when it turns out signed out, run its
+  // sign-in in the browser (E84, E85); the check runs again once it ends.
+  connect(provider: string, account?: string): void {
+    this.signInWhenSignedOut.add(provider);
+    this.beginConnection(provider, account);
+  }
+  private readonly signInWhenSignedOut = new Set<string>();
+  private signInIfSignedOut(home: HomeReply): void {
+    for (const provider of this.signInWhenSignedOut) {
+      const check = connectionCheck(home, provider);
+      if (connectionRunning(check)) continue;
+      this.signInWhenSignedOut.delete(provider);
+      if (check?.stage === "failed" && check.failure?.kind === "signed_out") this.signIn(provider, check.account ?? undefined);
+    }
+  }
+  // The CLI's own sign-in; asked again while it waits, the CLI opens the browser again.
+  signIn(provider: string, account?: string): void {
+    this.submit(requests.signIn(provider, account), {}, (home) => this.updateHome(home));
+  }
+  cancelSignIn(provider: string): void {
+    this.submit(requests.cancelSignIn(provider), {}, (home) => this.updateHome(home));
   }
   // A queued check stops at once; a running one when the CLI's current read returns.
   cancelConnection(provider: string): void {
@@ -1655,6 +1678,13 @@ export function connectionRunning(connection: CLIConnectionProgress | null | und
 }
 export function connectionCheck(home: HomeReply | null, provider: string): CLIConnectionProgress | null {
   return home?.connection_checks?.find((check) => check.provider === provider) ?? null;
+}
+// The provider's sign-in, when it is about this account line: one for no
+// saved account covers the provider's line before any account is saved.
+export function signInFor(home: HomeReply | null, provider: string, client: ClientConfiguration | null): SignInProgress | null {
+  const progress = home?.sign_in;
+  if (!progress || progress.provider !== provider) return null;
+  return client === null || progress.account == null || progress.account === client.account ? progress : null;
 }
 // Some saved account is signed in and passed its last check.
 export function hasWorkingAccount(home: HomeReply): boolean {
