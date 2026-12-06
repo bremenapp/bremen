@@ -45,8 +45,9 @@
   flex: none;
   border-radius: 9px;
   background: color-mix(in srgb, var(--ink) 16%, transparent);
-  transition: background-color var(--quick) ease-out;
 }
+/* Eased only under the pointer, as every fill is (common.css). */
+.settings-toggle:is(:hover, :active) { transition: background-color var(--quick) ease-out; }
 .settings-toggle::before {
   content: "";
   position: absolute;
