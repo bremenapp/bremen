@@ -10,7 +10,8 @@
 //! worktree is removed after the merge, and the next message continues on a
 //! new branch from the starting branch.
 use super::pull_request_plan::{branch_remote, stdout, tail, uncommitted};
-use super::{load, workspace::Lock, PullRequestTools};
+use super::workspace::Lock;
+use super::{load, PullRequestTools};
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
