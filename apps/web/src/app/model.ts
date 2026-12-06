@@ -104,6 +104,10 @@ export interface AppState {
   // The error is about folder access, which System Settings grants.
   readonly errorOpensSettings: boolean;
   readonly screen: Screen;
+  // The first run (E84–E87): a launch with no saved account opens
+  // Subscriptions; once one works, Choose a folder asks where the team works,
+  // then New task opens there. Leaving the folder step ends it.
+  readonly firstRun: "subscriptions" | "folder" | null;
   // The section Settings shows; it stays when Settings closes.
   readonly settingsSection: SettingsSection;
   // The team Teams opens on, from a task's "Saved as"; Teams takes it once.
@@ -262,7 +266,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", firstRun: null, settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -273,6 +277,12 @@ export class AppModel {
   private set(patch: Partial<AppState>): void {
     const before = this.s;
     this.store.set(patch);
+    // Going anywhere else ends the first run's step: Subscriptions for
+    // another place to work, the folder step for anything but New task.
+    const firstRun = this.s.firstRun;
+    if ((firstRun === "subscriptions" && this.newTaskOpen(this.s)) || (firstRun === "folder" && !this.newTaskOpen(this.s))) {
+      this.store.set({ firstRun: null });
+    }
     // The tasks shown to an active app clear their delivered notifications as
     // soon as they show, not at the next Home read.
     const seen = (["visible", "screen", "panes", "active"] as const).some((key) => before[key] !== this.s[key]);
@@ -570,6 +580,7 @@ export class AppModel {
       this.finishedRequest();
       this.set({ opened: true, startupFailure: null });
       this.updateHome(home);
+      if (home.clients.length === 0) this.set({ firstRun: "subscriptions", screen: "settings", settingsSection: "subscriptions", floatNew: false });
       this.refreshUsage(this.scheduledUsage(), true);
       // The reply is Home, storage included; only a task being created reads on.
       this.requestRefresh(Scope.task);
@@ -797,6 +808,15 @@ export class AppModel {
   }
   openSettings(section: SettingsSection = this.s.settingsSection): void {
     this.set({ screen: "settings", settingsSection: section, floatNew: false });
+  }
+  // E86's Choose a folder: the folder step on the New task screen.
+  chooseFirstFolder(): void {
+    this.set({ firstRun: "folder", screen: "newTask", floatNew: false });
+  }
+  // E87's Use this folder: New task opens in it.
+  useFirstFolder(path: string): void {
+    this.set({ firstRun: null });
+    this.selectProject(path);
   }
   // New task from anywhere, by button or ⌘N: no request and the default branch,
   // with the last team, in the given folder ("" for none) or else the last one.

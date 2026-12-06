@@ -1,7 +1,7 @@
 //! What Home's Since you left and a task's notification say about a task
 //! beside its status: the roles that ran calls, the role working alone, the
-//! latest PR, the result card's test and review checks, and the role of the
-//! latest call that failed. Read for the few listed or alerting tasks only, so
+//! latest PR, the result card's test and review checks, and the role and
+//! exit of the latest call that failed. Read for the few listed or alerting tasks only, so
 //! the Home overview stays a scan of compact task facts.
 use crate::{ResultChecks, RoleIdentity, Store};
 use anyhow::Result;
@@ -20,6 +20,9 @@ pub struct TaskRecap {
     pub checks: ResultChecks,
     /// The role of the latest call that failed, if any did.
     pub failed: Option<RoleIdentity>,
+    /// That call's own exit code (128 plus the signal that ended it); none
+    /// when it exited cleanly or Bremen stopped it.
+    pub failed_exit: Option<i32>,
 }
 
 impl Store {
@@ -41,14 +44,19 @@ impl Store {
                 roles.push(identity);
             }
         }
-        let failed: Option<String> = self
+        let failed: Option<(i64, String)> = self
             .db
             .query_row(
-                "SELECT json_extract(data,'$.assignment.role') FROM attempts WHERE task_id=?1 AND json_extract(data,'$.outcome')='Failed' ORDER BY id DESC LIMIT 1",
+                "SELECT id,json_extract(data,'$.assignment.role') FROM attempts WHERE task_id=?1 AND json_extract(data,'$.outcome')='Failed' ORDER BY id DESC LIMIT 1",
                 [task_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let failed_exit = failed
+            .as_ref()
+            .map(|(attempt, _)| crate::store::call_exit(&self.db, *attempt))
+            .transpose()?
+            .flatten();
         Ok(TaskRecap {
             task_id,
             roles,
@@ -58,9 +66,10 @@ impl Store {
                 .and_then(|flow| flow.pull_requests.last().map(|o| o.pr.number)),
             checks: self.result_checks(task_id)?,
             failed: failed
-                .map(|role| self.task_role_identity(task_id, &role))
+                .map(|(_, role)| self.task_role_identity(task_id, &role))
                 .transpose()?
                 .flatten(),
+            failed_exit,
         })
     }
 }
