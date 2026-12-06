@@ -10,7 +10,7 @@ import { previewKind } from "../../app/preview";
 import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL, native } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
-import type { BlockingProblem, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
+import type { BlockingProblem, Effort, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
 import { Button, Chevron, Copyable, CopyButton, Icon, IconAction, TurnDot } from "../../ui/common";
 import { MarkLine } from "../../ui/MarkLine";
 import { PaneContext, useClock } from "../paneHooks";
@@ -291,7 +291,11 @@ function firstLine(text: string): string | undefined {
 // A work call that starts when the role changing files finishes: the next row
 // of the card, dimmed whole. It has no conversation yet, so nothing opens; its
 // tip says when it starts.
-export function QueuedView({ call, card }: { call: QueuedRoleData; card: string }) {
+// A role call Lead asked for that has not started. It has no call record yet,
+// so its model and effort are the task's team setting, drawn as faint as the row.
+export function QueuedView({ call, card, model, effort }: {
+  call: QueuedRoleData; card: string; model?: string | null; effort?: Effort | null;
+}) {
   const name = call.role?.name ?? "Role";
   const first = firstLine(call.instructions);
   return (
@@ -302,6 +306,9 @@ export function QueuedView({ call, card }: { call: QueuedRoleData; card: string 
           <span class="relay-role">{name}</span>
           <span class="relay-question">{first ?? ""}</span>
         </div>
+        <span class="relay-model"><ModelEffort model={model} effort={effort} /></span>
+        <span class="relay-time" />
+        <span class="relay-status" />
       </div>
     </div></div>
   );

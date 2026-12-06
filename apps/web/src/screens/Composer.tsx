@@ -17,7 +17,8 @@ import { focusMessageBox } from "../ui/dropTarget";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
 import { RoleTile } from "../ui/RoleTile";
-import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
+import { AutoChip, RoleChip } from "../ui/Who";
+import { showPaneTab } from "../app/pane";
 import type { ControlSnapshot, LeadStopReason, RoleIdentity, TaskStatus } from "../native/types";
 import { canRewind } from "../app/attemptFiles";
 import { useAttemptFiles } from "./thread/RoleConversation";
@@ -392,15 +393,26 @@ function WhoRow({ task }: { task: TaskView }) {
   if (!crew) return null;
   // A saved team keeps its name. Auto's team is ad hoc and has no name; it
   // shows as approved once the core says so and its tiles have landed.
-  if (crew.name !== null) return <TeamChip name={crew.name} menu={false} />;
-  if (!plate.approved) return <AutoChip menu={false} />;
-  // An approved Auto team can be saved to reuse in later tasks.
+  if (crew.name === null && !plate.approved) return <AutoChip menu={false} />;
+  // Product decision (E09): the task's team as its roles' marks, its name and
+  // ⌄, without a border. The list shows the team in the panel, and an approved
+  // Auto team can be saved to reuse in later tasks.
+  const name = crew.name ?? "Auto team";
   const save = () => askSaveTeam(task, crew, row ? rowTitle(row) : "");
   return (
-    <Chooser width={200} tactile="plain" label="Auto team" sections={() => [{
-      choices: [{ id: "save", title: "Save team…", pick: save }],
+    <Chooser width={200} tactile="ghost" label={name} sections={() => [{
+      choices: [
+        { id: "show", title: "Show team", pick: () => showPaneTab(task.panel, "team") },
+        ...(crew.name === null ? [{ id: "save", title: "Save team…", pick: save }] : []),
+      ],
     }]}>
-      <AutoChip approved glint={plate.glint} />
+      <span class={`task-team${plate.glint && crew.name === null ? " glint" : ""}`} data-who-chip="team">
+        <span class="task-team-marks">
+          {[...crew.members].sort((a, b) => Number(b.lead) - Number(a.lead)).map((m) => <RoleTile key={m.id} symbol={m.symbol} size={12} bare />)}
+        </span>
+        <span class="chip-title">{name}</span>
+        <Icon name="chevronDown" size={8} />
+      </span>
     </Chooser>
   );
 }

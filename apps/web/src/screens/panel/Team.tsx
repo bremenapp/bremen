@@ -65,8 +65,11 @@ export function TeamPanel({ view }: { view: TaskView }) {
               <button type="button" class="team-open" aria-label={label} data-tip={`Open ${role.name}'s latest call`}
                 onClick={() => open(role)}>{line}</button>
             ) : <span class="team-open" aria-label={label}>{line}</span>}
-            {changeable(role) ? <ModelChip view={view} role={role} /> : role.model ? (
-              <span class="team-model"><ModelLabel role={role} /></span>
+            {role.model ? (
+              <span class="team-model-line">
+                {changeable(role) ? <ModelChip view={view} role={role} /> : <span class="team-model"><ModelLabel role={role} /></span>}
+                <ModelScope scope={crew?.members.find((m) => m.id === role.id)?.scope} />
+              </span>
             ) : null}
           </div>
         );
@@ -83,6 +86,12 @@ export function TeamPanel({ view }: { view: TaskView }) {
       ) : null}
     </div>
   );
+}
+
+// Where the chip's model comes from, beside it (E09).
+function ModelScope({ scope }: { scope: "role" | "team" | "this task" | undefined }) {
+  if (!scope) return null;
+  return <span class="team-scope" data-tip="Where this model comes from">{scope}</span>;
 }
 
 function ModelLabel({ role }: { role: TeamRole }) {

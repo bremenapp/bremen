@@ -12,7 +12,7 @@
 .plate-word { font-weight: 500; color: var(--ink); }
 .auto-plate .icon, .auto-plate .chooser-check { color: var(--quiet); }
 /* The glint passes once when Auto is chosen or its team is approved; never as an idle loop. */
-.auto-plate.glint::after {
+.auto-plate.glint::after, .task-team.glint::after {
   content: "";
   position: absolute;
   z-index: -1;
@@ -26,7 +26,7 @@
 }
 @keyframes plate-glint { from { left: -40%; } to { left: 120%; } }
 @media (prefers-reduced-motion: reduce) {
-  .auto-plate.glint::after { animation: none; display: none; }
+  .auto-plate.glint::after, .task-team.glint::after { animation: none; display: none; }
 }
 
 .team-glyph { flex: none; display: block; }
@@ -54,3 +54,9 @@
 .who-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .who-row .chip { height: 28px; font-size: 12px; }
 .who-row .chip.auto-plate, .who-row .chip.team-chip { padding: 0 10px; }
+/* Product decision (E09): the task's team under the message box has no
+   border: its roles' marks, the team's name and ⌄, filled only under the pointer. */
+.who-row .chooser-button:has(.task-team) { height: 28px; padding: 0 8px; border: 0; background-color: transparent; }
+.task-team { position: relative; overflow: hidden; isolation: isolate; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); white-space: nowrap; }
+.task-team-marks { display: inline-flex; align-items: center; gap: 3px; color: var(--quiet); }
+.task-team .chip-title { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
