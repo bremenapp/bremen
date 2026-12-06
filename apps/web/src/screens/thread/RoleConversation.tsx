@@ -1,4 +1,4 @@
-// A role's conversation in the panel's role tab, in the order E41 draws it:
+// A role's conversation in the panel's role tab, in the order E23 draws it:
 // the Lead's ask, the model with the call's tokens and time, then one flat
 // list of what the role did (files read, the files it changed as one line,
 // commands, its last words), then the user's direct conversation with it.
@@ -113,7 +113,7 @@ function Conversation({ task, branch, render, openFile, back }: {
                 // Product decision: a text button at the top of the call; its
                 // tip says in one sentence what goes back.
                 <Button tactile="ghost" class="call-rewind" disabled={!task.canAct()}
-                  tip="Puts the task's files back to just before this call, with later calls and your edits."
+                  tip="Later changes go back too. You can undo."
                   onClick={() => { task.rewindFiles(branch.attemptID, branch.role, checkpoint!); back(); }}>
                   <Icon name="rewind" size={11} />Rewind files
                 </Button>
@@ -145,7 +145,7 @@ function Conversation({ task, branch, render, openFile, back }: {
               <CallRow key={`read:${path}`} mark={<Icon name="doc" size={12} />} main={<span class="mono">{relative(path, s.workspace?.path ?? null)}</span>} sub="read" />
             ))}
             {changed ? (
-              // Product decision: the changed files are one line, as E41 draws
+              // Product decision: the changed files are one line, as E23 draws
               // it; a recorded diff opens it into a row per file, each opening
               // the call's diff of that file.
               <>
@@ -267,7 +267,7 @@ function RoleWords({ branch, rowState }: { branch: TrunkBranch; rowState: RowSta
         <div class="call-list">{answers.map((answer) => <ApprovalLine key={answer.id} answer={answer} />)}</div>
       ) : null}
       {words.length > 0 ? (
-        // Product decision: a direct answer is the role's mark beside its words (E41).
+        // Product decision: a direct answer is the role's mark beside its words (E23).
         <div class="call-answer">
           <span class="call-answer-mark"><RoleTile symbol={branch.symbol} size={14} working={branch.state === "now"} bare /></span>
           <div class="call-answer-words">

@@ -13,7 +13,7 @@
   border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12px; }
 .limit-swap-to > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .limit-effort { padding: 0 0 10px 132px; font-size: 12px; }
-/* Product decision (E20): the switch that sends the answer to the other tasks
+/* Product decision (E40): the switch that sends the answer to the other tasks
    stopped by the same cause sits under the model rows, names them in one fog
    line, and once a model is chosen says which of them switch and which wait. */
 .limit-others { margin: 10px 6px 0; font-size: 12px; }

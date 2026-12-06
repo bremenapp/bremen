@@ -143,7 +143,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
     <div class={floating ? "new-task floating" : "new-task sheet-screen"} data-drop-zone>
       <div class="new-task-stack">
         <div class="new-task-column">
-          {floating ? null : <h1 class="new-task-question">What should we work on?</h1>}
+          {floating ? null : <h1 class="new-task-question">New task</h1>}
           <ErrorLine model={model} />
           {s.creation ? (
             <div class="input-card creation">

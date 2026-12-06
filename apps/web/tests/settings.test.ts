@@ -554,7 +554,7 @@ test("an Archive row reads folder, Merged or the status, and the day it was arch
   assert.equal(archiveNote(merged, "graphic-ml", archived), `graphic-ml · Merged · Archived ${day(archived)}`);
   const stopped = task(2, { last_activity_ms: at, status: { kind: "stopped", reason: "error", label: null, detail: null, resets_ms: null } }) as TaskRow;
   // Archived before Bremen recorded the time: the day it was last active.
-  assert.equal(archiveNote(stopped, "No folder", undefined), `No folder · Stopped on an error · ${day(at)}`);
+  assert.equal(archiveNote(stopped, "No folder", undefined), `No folder · Stopped with an error · ${day(at)}`);
   assert.equal(archiveNote(task(3, { last_activity_ms: null }) as TaskRow, "demo", undefined), "demo");
   const host = quiet(setup());
   const model = await opened(host);

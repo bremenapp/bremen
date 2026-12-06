@@ -61,7 +61,7 @@ test("a Lead signed out waits for the user with its own words", () => {
 });
 
 test("an error alert names a labelled stop by its label", () => {
-  assert.equal(TaskAlerts.body(failed), "Stopped on an error");
+  assert.equal(TaskAlerts.body(failed), "Stopped with an error");
   assert.equal(TaskAlerts.body({ ...failed, label: "message_not_started", detail: "disk I/O error" }),
     "Message saved, not sent yet");
 });
@@ -225,7 +225,7 @@ test("the records name who asks, the PR and tests, and the role that failed", ()
     "Done · PR #631 · tests pass");
   assert.equal(TaskAlerts.recorded(done, recap()), "Done");
   assert.equal(TaskAlerts.recorded(failed, recap({ failed: coding })), "Coding failed");
-  assert.equal(TaskAlerts.recorded(failed, recap()), "Stopped on an error");
+  assert.equal(TaskAlerts.recorded(failed, recap()), "Stopped with an error");
   // A labelled stop keeps its label.
   assert.equal(TaskAlerts.recorded({ ...failed, label: "message_not_started" }, recap({ failed: coding })),
     "Message saved, not sent yet");

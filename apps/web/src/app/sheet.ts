@@ -73,7 +73,7 @@ export class SheetDraft {
   // A usage limit question's pick and the effort for another model.
   pick: LimitPick | null = null;
   effort: Effort | null = null;
-  // The limit answer also goes to the tasks stopped by the same cause (E20).
+  // The limit answer also goes to the tasks stopped by the same cause (E40).
   sameCause = true;
   // The sheet is folded under its head.
   collapsed = false;

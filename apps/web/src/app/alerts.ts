@@ -134,7 +134,7 @@ export class TaskAlerts {
       }
     }
     if (kind === "done") return reason === "pull_request_open" ? "Done · Pull request open" : "Done";
-    if (kind === "stopped" && reason === "error") return status.label ? STATUS_LABEL[status.label].title : "Stopped on an error";
+    if (kind === "stopped" && reason === "error") return status.label ? STATUS_LABEL[status.label].title : "Stopped with an error";
     if (kind === "waiting") {
       if (status.resets_ms == null) return "Hit a usage limit · Resumes after the reset";
       const date = new Date(status.resets_ms);

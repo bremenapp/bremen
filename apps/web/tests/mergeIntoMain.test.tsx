@@ -1,4 +1,4 @@
-// Merge into main (E33): a finished task in a repository without a remote
+// Merge into main (E28): a finished task in a repository without a remote
 // asks, in place of the message box, to bring its branch into the starting
 // branch. A merge says on the result card where the branch went and that it
 // was rebased; a stop says why, with Ask Lead for the branch and Keep the
@@ -47,7 +47,7 @@ test("a task without a remote asks to merge into main instead of the message box
   assert.match(text(card.querySelector(".result-branch")), /bremen\/1\s*local branch · no remote/);
   const ask = card.querySelector(".decision-card");
   assert.match(text(ask), /Bring it into main\?\s*no remote, so no PR/);
-  assert.match(text(ask), /fast-forwards your local main and removes the task's worktree\. Bremen first rebases the branch onto main, which moved on\./);
+  assert.match(text(ask), /Bremen first rebases the branch onto main, which moved on\./);
   assert.match(text(ask), /1 file not committed · Bremen commits them as “Add a greeting”/);
   assert.equal(card.querySelector(".message-box"), null);
 

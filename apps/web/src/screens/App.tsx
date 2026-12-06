@@ -6,7 +6,7 @@ import { useStore } from "../app/store";
 import { FirstFolderScreen } from "./FirstFolder";
 import { NewTaskScreen } from "./NewTask";
 import { SettingsScreen } from "./Settings";
-import { Sidebar } from "./Sidebar";
+import { Sidebar, SidebarToggle } from "./Sidebar";
 import { TaskPanes } from "./TaskScreen";
 import { useDetailCard } from "./DetailCard";
 import { TeamsScreen } from "./Teams";
@@ -23,6 +23,7 @@ export function App({ model }: { model: AppModel }) {
   const failure = useStore(model.store, (s) => s.startupFailure);
   const floating = useStore(model.store, (s) => model.newTaskFloats(s));
   const visible = useStore(model.store, (s) => s.visible);
+  const sidebarHidden = useStore(model.store, (s) => s.sidebarHidden);
   // WebKit marks the page hidden when the window is minimized or fully covered,
   // which the app's own visible (a shown window) still counts as shown.
   const [pageHidden, setPageHidden] = useState(document.hidden);
@@ -49,8 +50,10 @@ export function App({ model }: { model: AppModel }) {
     content = <TaskPanes model={model} />;
   }
   return (
-    <div class={visible && !pageHidden ? "window" : "window asleep"}>
-      <Caught title="Couldn't show the sidebar"><Sidebar model={model} /></Caught>
+    <div class={`window${visible && !pageHidden ? "" : " asleep"}${sidebarHidden ? " sidebar-hidden" : ""}`}>
+      {sidebarHidden
+        ? <div class="title-lights"><SidebarToggle model={model} /></div>
+        : <Caught title="Couldn't show the sidebar"><Sidebar model={model} /></Caught>}
       <main class="screens">
         <Caught key={place} screen title="Couldn't show this screen">{content}</Caught>
       </main>

@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, Wry};
 //   ⌘1–⌘9 the first nine tasks the sidebar shows, by title · ⌘L the message box
 //   ⇧⌘[ and ⇧⌘] the previous and next task the sidebar shows · ⌥⌘] the next task that needs the user
 //   ⌘K a loaded task by name
-//   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⌥⌘3 Record · ⌃` Terminal · ⇧⌘B Browser
+//   ⌘\ sidebar · ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⌥⌘3 Record · ⌃` Terminal · ⇧⌘B Browser
 //   ⌥⌘↓ and ⌥⌘↑ the next and previous changed file
 //   ⌘F Find, in the terminal while it has the keyboard · ⌘G and ⇧⌘G next and previous · ⌘E use selection
 // None takes a key that macOS or WebKit text editing uses, and menu keys act
@@ -24,6 +24,7 @@ use tauri::{AppHandle, Emitter, Wry};
 // Items whose id the page receives as a command.
 const PAGE_COMMANDS: &[&str] = &[
     "newTask",
+    "toggleSidebar",
     "togglePane",
     "toggleTerminal",
     "showTeam",
@@ -96,6 +97,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&find)
         .build()?;
     let view = SubmenuBuilder::new(app, "View")
+        .item(&item("toggleSidebar", "Sidebar", "CmdOrCtrl+\\")?)
         .item(&item("togglePane", "Right Panel", "CmdOrCtrl+Alt+0")?)
         .item(&item("showTeam", "Team", "CmdOrCtrl+Alt+1")?)
         .item(&item("showPlan", "Plan", "CmdOrCtrl+Alt+2")?)

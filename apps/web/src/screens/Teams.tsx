@@ -254,7 +254,7 @@ function TeamRow({ model, team, custom, role, capabilities, on, open }: {
           <RoleTile symbol={role.definition.symbol} size={16} bare />
           <span class="team-role-name" {...described(role)}>{role.definition.name}</span>
           {custom?.instructions != null || custom?.added != null ? (
-            <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
+            <span class="team-role-own" {...tipped("Has instructions for this team")}><Icon name="doc" size={11} /></span>
           ) : null}
         </Button>
         <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={run.model} effort={run.effort}
@@ -332,8 +332,7 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
         <Button tactile="ghost" class="page-head-icon" aria-label="Close" onClick={close}><Icon name="xmark" size={11} /></Button>
       </div>
       <div class="team-sheet-label">
-        <b>This team only</b>
-        <span>{replaces ? "replaces the role's instructions" : "added after the role's instructions"}</span>
+        <b {...tipped(replaces ? "Replaces the role's instructions." : "Added after the role's instructions. Later wins: repo file, role, team, task.")}>This team only</b>
       </div>
       <textarea class="role-instructions" aria-label="Instructions in this team" value={draft}
         placeholder={replaces ? "Empty: the role's instructions apply" : "Empty: only the role's instructions apply"}
@@ -385,9 +384,6 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
           }}>Remove from team</Button>
         ) : null}
       </div>
-      {!replaces ? (
-        <p class="team-sheet-order">Order: the repo's files, then the role, then this team, then what you say in the task. When they disagree, the later one wins.</p>
-      ) : null}
     </aside>
   );
 }
@@ -514,7 +510,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
         maxLength={DESCRIPTION_CHARS} value={draft.description ?? ""}
         onInput={(event) => edit({ description: event.currentTarget.value })}
         onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
-      <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes</span></div>
+      <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes, in every team</span></div>
       <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
         onInput={(event) => edit({ instructions: event.currentTarget.value })} />
       {builtIn ? (
@@ -548,7 +544,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
               </Button>
             ))}
             {replacing.length > 0 ? <span>· {replacing.join(", ")} {replacing.length > 1 ? "replace" : "replaces"} these instructions</span> : null}
-            {adding.length > 0 ? <span>· {adding.join(", ")} {adding.length > 1 ? "add their" : "adds its"} own after them</span> : null}
+            {adding.length > 0 ? <span>· {adding.join(", ")} {adding.length > 1 ? "add their" : "adds its"} own lines</span> : null}
           </div>
         </>
       ) : null}

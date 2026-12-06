@@ -1,4 +1,4 @@
-// The result card's test and review rows (E06, E07): the tests roles ran, by
+// The result card's test and review rows (E12, E13): the tests roles ran, by
 // runner with their passed counts, and Review's result, each opening the call
 // it comes from. Nothing in them comes from a model's summary.
 import { all, click, draw, text } from "./support/dom";

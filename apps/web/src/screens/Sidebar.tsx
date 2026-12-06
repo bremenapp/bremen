@@ -94,6 +94,19 @@ function needingYou(model: AppModel, state = model.store.state, keep: number | n
   return [...loaded.filter((id) => waiting.has(id) || id === keep), ...later].map((id) => ({ id }));
 }
 
+// Product decision (E81): the button beside the traffic lights hides and
+// shows the sidebar, as ⌘\ does. Hidden, it stays beside the lights in the
+// title bar.
+export function SidebarToggle({ model }: { model: AppModel }) {
+  const hidden = useStore(model.store, (s) => s.sidebarHidden);
+  return (
+    <Button tactile="ghost" class="sidebar-tool sidebar-toggle" tip={hidden ? "Show sidebar ⌘\\" : "Hide sidebar ⌘\\"}
+      aria-label={hidden ? "Show Sidebar" : "Hide Sidebar"} aria-expanded={!hidden} onClick={() => model.toggleSidebar()}>
+      <Glyph kind="panel" size={16} />
+    </Button>
+  );
+}
+
 // ⌥⌘] and Needs you: the next task that needs the user after the one shown.
 export function nextTaskNeedingYou(model: AppModel): void {
   const state = model.store.state;
@@ -328,13 +341,15 @@ export function Sidebar({ model }: { model: AppModel }) {
   return (
     <nav class="sidebar" onKeyDown={stepRows}>
       <div class="sidebar-lights">
-        <Button tactile="ghost" class="sidebar-tool" tip="Go to task, ⌘K" aria-label="Go to task" onClick={() => goToTask(model)}>
+        <SidebarToggle model={model} />
+        <span class="spacer" />
+        <Button tactile="ghost" class="sidebar-tool" tip="Search ⌘K" aria-label="Search" onClick={() => goToTask(model)}>
           <Icon name="magnifier" size={14} />
         </Button>
         <Button
           tactile="ghost"
           class={`sidebar-tool${s.screen === "settings" ? " on" : ""}`}
-          tip="Settings, ⌘,"
+          tip="Settings ⌘,"
           aria-label="Settings"
           onClick={() => model.setScreen("settings")}
         >
@@ -348,7 +363,7 @@ export function Sidebar({ model }: { model: AppModel }) {
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       {needed > 0 ? (
         <Button class="nav-row needs-you" disabled={disabled} onClick={() => nextTaskNeedingYou(model)}
-          tip="Next task that needs you, ⌥⌘]" aria-label={`Needs you, ${needed} waiting`}>
+          tip="Next task that needs you ⌥⌘]" aria-label={`Needs you, ${needed} waiting`}>
           <span class="nav-glyph"><TurnDot /></span>
           <span class="nav-title">Needs you</span>
           <span class="spacer" />

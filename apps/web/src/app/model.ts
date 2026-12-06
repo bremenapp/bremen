@@ -50,6 +50,16 @@ export interface TaskAttachment {
 
 export const AUTO: Who = { kind: "auto" };
 
+// A choice of the window's own, such as a hidden sidebar, kept in the page's
+// storage rather than the core: it is not the user's data.
+const SIDEBAR_HIDDEN = "sidebarHidden";
+function remembered(key: string): boolean {
+  try { return globalThis.localStorage?.getItem(key) === "1"; } catch { return false; }
+}
+function remember(key: string, on: boolean): void {
+  try { globalThis.localStorage?.setItem(key, on ? "1" : "0"); } catch { /* A page without storage forgets it. */ }
+}
+
 export interface TaskCrew {
   // The task's pinned team revision.
   readonly reference: ExecutionReference;
@@ -105,6 +115,8 @@ export interface AppState {
   // The error is about folder access, which System Settings grants.
   readonly errorOpensSettings: boolean;
   readonly screen: Screen;
+  // The sidebar is hidden (⌘\); the window remembers it across launches.
+  readonly sidebarHidden: boolean;
   // The first run (E84–E87): a launch with no saved account opens
   // Subscriptions; once one works, Choose a folder asks where the team works,
   // then New task opens there. Leaving the folder step ends it.
@@ -267,7 +279,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", firstRun: null, settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -823,6 +835,11 @@ export class AppModel {
   // Teams took the team to open.
   teamOpened(): void {
     if (this.s.teamsOpen !== null) this.set({ teamsOpen: null });
+  }
+  toggleSidebar(): void {
+    const hidden = !this.s.sidebarHidden;
+    this.set({ sidebarHidden: hidden });
+    remember(SIDEBAR_HIDDEN, hidden);
   }
   openSettings(section: SettingsSection = this.s.settingsSection): void {
     this.set({ screen: "settings", settingsSection: section, floatNew: false });

@@ -61,12 +61,12 @@ function HandBack({ task, to, back }: { task: TaskView; to: RoleCallEntry | null
   const messages = control.direct_exchanges.find((e) => e.call === call.attempt)?.messages ?? 0;
   return (
     <div class="hand-back">
-      {/* Product decision: one box over the message box (E41): what the Lead
+      {/* Product decision: one box over the message box (E23): what the Lead
           has not seen, then Send to Lead with the Lead's mark. */}
       <span class="hand-back-text">
         {paused === call.attempt
           ? <>Lead paused for {call.role} and waits until you send this conversation.</>
-          : <>{counted(messages, "message")} Lead hasn't seen. {call.role} talks to you directly; Lead stays asleep.</>}
+          : <>{counted(messages, "message")} Lead hasn't seen.</>}
       </span>
       <Button tactile="ghost" class="hand-back-send" disabled={!canAct} why={task.whyNot()}
         onClick={() => task.sendToLead(call.role, back)}><RoleTile symbol="compass" size={12} bare />Send to Lead</Button>
@@ -219,33 +219,26 @@ function MessageField({ task, to, openCall }: {
       {mentions.pills(draft)}
     </div>
   );
-  // Product decision (E16): Send is always there; while work can be stopped,
-  // Stop sits beside it. While the task works, the Lead's box offers two
-  // ways: Queue (↩) holds the message until the Lead wakes, and the send
-  // button (⌥↩) has the Lead read it at its next safe point. Roles keep working
-  // either way.
+  // Product decision (E18, R2): while work can be stopped, a quiet Stop sits
+  // before the send button. While the task works, the Lead's box sends with
+  // Queue (↩), which holds the message until the Lead wakes; ⌥↩ has the Lead
+  // read it at its next safe point instead, as Queue's tip says. Roles keep
+  // working either way. The Lead's context shows under the box (UsageStrip).
   const queues = !to && s.control?.running === true;
   const button = (
     <>
-      {to ? null : <ContextMeter task={task} />}
       {stoppable ? (
-        <Button tactile="ghost" class="stop" disabled={!canAct} why={task.whyNot()} tip="Stop, ⌘." aria-label="Stop"
+        <Button tactile="ghost" class="stop" disabled={!canAct} why={task.whyNot()} tip="Stop ⌘." aria-label="Stop"
           onClick={() => task.action({ kind: "cancel" })}>
           <span class="stop-square" />
         </Button>
       ) : null}
       {queues ? (
-        <>
-          <Button tactile="ghost" class="queue-send" disabled={!sendable} why={why} tip="Lead reads it when its turn ends"
-            onClick={() => task.sendMessage(undefined, false)}>
-            <Icon name="queue" size={12} />Queue<span class="key">↩</span>
-          </Button>
-          <Button tactile="solid" class={`send-now${sendable ? " on" : ""}`} disabled={!sendable} why={why}
-            tip="Send now: Lead reads it at its next step" aria-label="Send now"
-            onClick={() => task.sendMessage(undefined, true)}>
-            <Icon name="arrowUp" size={12} /><span class="key">⌥↩</span>
-          </Button>
-        </>
+        <Button tactile="solid" class={`queue-send${sendable ? " on" : ""}`} disabled={!sendable} why={why}
+          tip="Lead reads it when its turn ends. ⌥⏎ sends it now, for Lead's next step"
+          onClick={() => task.sendMessage(undefined, false)}>
+          <Icon name="arrowUp" size={12} />Queue<span class="key">⏎</span>
+        </Button>
       ) : (
         <Button tactile="solid" class="send" disabled={!sendable} why={why} tip="↩ to send, ⇧↩ for a new line"
           aria-label={to ? `Send to ${to.role}` : "Send"} onClick={() => task.sendMessage(to?.attempt)}>
@@ -440,7 +433,7 @@ function AloneActions({ task, role }: { task: TaskView; role: RoleIdentity }) {
   const idle = s.control?.running !== true;
   return (
     <>
-      <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
+      <Chooser width={260} filterPrompt="Search models" disabled={!idle} tactile="plain"
         label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
         sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c), model.accountProblemTitle, model.waitingModels())}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
@@ -462,13 +455,12 @@ export function UsageStrip({ task }: { task: TaskView }) {
     <div class="usage-strip">
       <span class="who-row"><WhoRow task={task} /></span>
       <span class="spacer" />
-      {/* Product decision: time and tokens in one quiet mono line, apart by a dot. */}
-      {totals ? (
-        <span class="usage-strip-figures">
-          {[duration(activeMs(totals, now)),
-            totals.total_tokens ? `${tokenCount(totals.total_tokens)}${totals.tokens_incomplete ? "+" : ""} tokens` : null,
-          ].filter(Boolean).join(" · ")}
-        </span>
+      {/* Product decision (R2, T1): the Lead's context, then time and tokens,
+          one quiet line of tabular figures. */}
+      <ContextMeter task={task} />
+      {totals ? <span class="usage-strip-figures">{duration(activeMs(totals, now))}</span> : null}
+      {totals?.total_tokens ? (
+        <span class="usage-strip-figures">{`${tokenCount(totals.total_tokens)}${totals.tokens_incomplete ? "+" : ""} tokens`}</span>
       ) : null}
     </div>
   );
@@ -576,7 +568,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   }
   return null;
 }
-// E23: Bremen closed (a quit or a crash) while the task worked. Resume starts
+// E52: Bremen closed (a quit or a crash) while the task worked. Resume starts
 // the stopped role calls again with the same instructions; Hand back to Lead
 // lets the Lead re-plan instead, and needs a role call to hand back. Rewind
 // its changes puts the files back to before the first stopped call, when that
@@ -602,8 +594,8 @@ function QuitCard({ task, stop }: { task: TaskView; stop: NonNullable<ControlSna
     : reading ? undefined
     : changed
       ? one
-        ? `Its changes so far are kept in the worktree. Resuming starts a new ${names[0]} call that picks up from them; Lead can also re-plan the rest.`
-        : "Their changes so far are kept in the worktree. Resuming starts new calls that pick up from them; Lead can also re-plan the rest."
+        ? "Its changes are kept."
+        : "Their changes are kept."
       : one
         ? `Resuming starts a new ${names[0]} call with the same instructions; Lead can also re-plan the rest.`
         : "Resuming starts the calls again with the same instructions; Lead can also re-plan the rest.";
@@ -624,7 +616,7 @@ function QuitCard({ task, stop }: { task: TaskView; stop: NonNullable<ControlSna
       {rewindable ? (
         <span class="card-quiet">
           <Button tactile="ghost" class="card-tertiary" disabled={!task.canAct()} why={task.whyNot()}
-            tip="Puts the task's files back to just before this call, with later calls and your edits."
+            tip="Later changes go back too. You can undo."
             onClick={() => task.rewindFiles(first!.attempt_id, first!.role?.name ?? "", checkpoint!)}>Rewind its changes</Button>
         </span>
       ) : null}
