@@ -3,7 +3,7 @@
 // Merge into <base>, Keep the branch, Open in editor. A merge that stopped
 // names why on the same card, with Ask Lead (or the role working alone) for
 // what the branch needs and Try again for what the user fixes.
-import { rowTitle } from "../app/text";
+import { commitTitle } from "../app/text";
 import type { TaskView } from "../app/taskView";
 import { useStore } from "../app/store";
 import { native } from "../native/host";
@@ -27,7 +27,7 @@ export function MergeCard({ task }: { task: TaskView }) {
   const canAct = useCanAct(task);
   const title = useStore(task.app.store, (s) => {
     const row = task.app.taskRow(task.id, s);
-    return row ? rowTitle(row) : "";
+    return row ? commitTitle(row) : "";
   });
   const asked = useStore(task.app.store, (s) => task.app.aloneRole(task.id, s)?.name ?? "Lead");
   const path = useStore(task.store, (s) => s.workspace?.path ?? null);
@@ -88,7 +88,7 @@ function MergeStopped({ task, plan, stop, asked, keep, editor, ask }: {
   const canAct = useCanAct(task);
   const title = useStore(task.app.store, (s) => {
     const row = task.app.taskRow(task.id, s);
-    return row ? rowTitle(row) : "";
+    return row ? commitTitle(row) : "";
   });
   const files = stop.files.join(", ");
   const again = <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} onClick={() => task.mergeIntoMain(title)}>Try again</Button>;

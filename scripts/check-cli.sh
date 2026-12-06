@@ -4,9 +4,10 @@ set -eu
 # Usage: scripts/check-cli.sh [--prepare | --tests]
 #
 # Install the locked Codex and Claude CLIs, compare their text with the
-# committed CLI contract, then run only the offline sandbox and approval
-# compatibility tests listed below. check.sh --all includes this
-# stage; ordinary Cargo tests report these cases as ignored with this command.
+# committed CLI contract, then run only the offline sandbox, approval and
+# code-mode host handshake compatibility tests listed below. check.sh --all
+# includes this stage; ordinary Cargo tests report these cases as ignored with
+# this command.
 # No account or model calls: both drivers use isolated homes and loopback APIs.
 # The explicit --ignored list excludes subscription and account-metadata tests.
 # Node.js and npm are required. Update tools/test-cli through the weekly Dependabot PR.
@@ -44,6 +45,7 @@ fi
 [ -n "$run_tests" ] || exit 0
 
 tests='codex::isolation::tests::saved_command_allows_cannot_bypass_role_write_boundaries
+codex::runtime::tests::locked_code_mode_host_opens_a_session
 codex::tests::conformance::codex_a_outside_writes_ask_or_fail
 codex::tests::conformance::codex_b_foreign_signals_fail
 codex::tests::conformance::codex_c_cli_settings_ask_or_fail

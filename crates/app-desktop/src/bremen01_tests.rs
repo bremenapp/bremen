@@ -2040,3 +2040,38 @@ fn a_chat_waiting_on_a_usage_limit_keeps_its_model_until_answered() -> Result<()
         .answer_limit(id, revision, app_core::LimitChoice::Stop)?;
     Ok(())
 }
+
+#[test]
+fn a_role_working_alone_names_its_task_at_the_start() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!([
+            {"text":"Here is the greeting.", "calls":[
+                {"name":"team_title","arguments":{"title":"Release greeting"}}
+            ]}
+        ]))?,
+    )?;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        who: lead_alone(&host)?,
+        request: "Write a short greeting for the release notes that thanks everyone who reported bugs this month\nKeep it under ten words.".into(),
+        attachments: vec![],
+    })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    let id = created["result"]["task_id"].as_i64().unwrap();
+    approve_fixture_file(&mut host)?;
+    wait(&host, |s| !s.running)?;
+    assert!(host.store.is_standalone_chat(id)?);
+    let home = host.home(None)?;
+    let task = home["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap();
+    assert_eq!(task["title"], "Release greeting", "{task}");
+    Ok(())
+}
