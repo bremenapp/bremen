@@ -220,6 +220,16 @@ pub struct CrewConfig {
 pub struct CrewRevision {
     pub reference: CrewRef,
     pub config: CrewConfig,
+    /// When the saved team was first saved, read from its row with any of its
+    /// revisions. None for a task's private team and for teams saved before
+    /// Bremen recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_ms: Option<i64>,
+}
+
+/// Adds the column that records when a team was saved.
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    store::add_column_if_missing(db, "teams", "saved_ms", "INTEGER")
 }
 
 /// Function selection within a pinned crew execution. Omission on a new proposal means the primary
@@ -537,7 +547,11 @@ pub(crate) fn same_role_name(a: &str, b: &str) -> bool {
 
 pub(crate) fn insert(db: &Connection, config: CrewConfig) -> Result<CrewRevision> {
     config.validate()?;
-    db.execute("INSERT INTO teams(revision) VALUES(1)", [])?;
+    let saved_ms = store::now()?;
+    db.execute(
+        "INSERT INTO teams(revision,saved_ms) VALUES(1,?1)",
+        [saved_ms],
+    )?;
     let reference = CrewRef {
         id: db.last_insert_rowid(),
         revision: 1,
@@ -546,14 +560,22 @@ pub(crate) fn insert(db: &Connection, config: CrewConfig) -> Result<CrewRevision
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
         params![reference.id, reference.revision, encode_config(&config)?],
     )?;
-    Ok(CrewRevision { reference, config })
+    Ok(CrewRevision {
+        reference,
+        config,
+        saved_ms: Some(saved_ms),
+    })
 }
 
 /// A team only one task uses: Auto, roles picked for a task, or a task's copy
 /// of a saved team. Trash removes it with the task.
 pub(crate) fn insert_private(db: &Connection, config: CrewConfig) -> Result<CrewRevision> {
-    let crew = insert(db, config)?;
-    db.execute("UPDATE teams SET ad_hoc=1 WHERE id=?1", [crew.reference.id])?;
+    let mut crew = insert(db, config)?;
+    db.execute(
+        "UPDATE teams SET ad_hoc=1,saved_ms=NULL WHERE id=?1",
+        [crew.reference.id],
+    )?;
+    crew.saved_ms = None;
     Ok(crew)
 }
 
@@ -581,7 +603,11 @@ pub(crate) fn write_revision(
         )? == 1,
         "team changed; reload before editing"
     );
-    let crew = CrewRevision { reference, config };
+    let crew = CrewRevision {
+        reference,
+        config,
+        saved_ms: saved_ms(db, reference.id)?,
+    };
     crate::roles::index_crew(db, &crew)?;
     Ok(crew)
 }
@@ -598,13 +624,26 @@ fn active(db: &Connection, id: i64) -> Result<CrewRef> {
 }
 
 pub(crate) fn revision(db: &Connection, reference: CrewRef) -> Result<CrewRevision> {
-    let data: String = db.query_row(
-        "SELECT data FROM team_revisions WHERE team_id=?1 AND revision=?2",
+    let (data, saved_ms): (String, Option<i64>) = db.query_row(
+        "SELECT r.data,t.saved_ms FROM team_revisions r JOIN teams t ON t.id=r.team_id WHERE r.team_id=?1 AND r.revision=?2",
         params![reference.id, reference.revision],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let config = decode_config(db, &data)?;
-    Ok(CrewRevision { reference, config })
+    Ok(CrewRevision {
+        reference,
+        config,
+        saved_ms,
+    })
+}
+
+/// When a team was first saved; None for a private team or an older one.
+fn saved_ms(db: &Connection, team: i64) -> Result<Option<i64>> {
+    Ok(
+        db.query_row("SELECT saved_ms FROM teams WHERE id=?1", [team], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 fn decode_config(db: &Connection, data: &str) -> Result<CrewConfig> {
@@ -726,7 +765,7 @@ pub(crate) fn bind_assignment(
 
 impl Store {
     pub fn saved_crews(&self) -> Result<Vec<CrewRevision>> {
-        let mut query = self.db.prepare("SELECT t.id,t.revision,r.data FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 ORDER BY t.id")?;
+        let mut query = self.db.prepare("SELECT t.id,t.revision,r.data,t.saved_ms FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 ORDER BY t.id")?;
         let rows = query.query_map([], |row| {
             Ok((
                 CrewRef {
@@ -734,13 +773,15 @@ impl Store {
                     revision: row.get(1)?,
                 },
                 row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
             ))
         })?;
         rows.map(|row| {
-            let (reference, data) = row?;
+            let (reference, data, saved_ms) = row?;
             Ok(CrewRevision {
                 reference,
                 config: decode_config(&self.db, &data)?,
+                saved_ms,
             })
         })
         .collect()

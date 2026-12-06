@@ -53,6 +53,8 @@ export const AUTO: Who = { kind: "auto" };
 // A choice of the window's own, such as a hidden sidebar, kept in the page's
 // storage rather than the core: it is not the user's data.
 const SIDEBAR_HIDDEN = "sidebarHidden";
+// Set once a task's team was first saved; Save team then drops its hint (E57).
+const TEAM_SAVED = "teamSaved";
 function remembered(key: string): boolean {
   try { return globalThis.localStorage?.getItem(key) === "1"; } catch { return false; }
 }
@@ -1458,8 +1460,13 @@ export class AppModel {
     this.submit(requests.setTeamRole(team.reference, role, custom), { formError }, () => this.crewEdited());
   }
   // Saves a task's team as it runs, the models changed in the task included.
+  // The first Save team says where team instructions go; later ones don't.
+  firstTeamSave(): boolean {
+    return !remembered(TEAM_SAVED);
+  }
   saveTaskTeam(task: number, name: string): void {
     this.submit(requests.saveTaskTeam(task, name), {}, (home) => {
+      remember(TEAM_SAVED, true);
       this.updateHome(home);
       this.loadCrews();
       // Its panes read the task's team again, to say "Saved as".

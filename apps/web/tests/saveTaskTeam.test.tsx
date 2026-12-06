@@ -65,14 +65,18 @@ test("a saved team used as it is offers no Save team", async () => {
 });
 
 test("an Auto team offers Save team, saves the task's team, and then says Saved as", async () => {
-  const { host, screen } = await card(team("auto", null));
+  globalThis.localStorage.removeItem("teamSaved");
+  const { host, screen, model } = await card(team("auto", null));
   await click(saveButton(screen));
+  // The first save says where team instructions go (E57).
+  assert.equal(text(screen.querySelector(".dialog .save-team-later")), "Add team instructions later in Teams.");
   await click([...all(screen, ".dialog button")].find((b) => text(b) === "Save"));
   assert.equal(field(host.request("save_task_team"), "task_id"), 1);
   // The task's team reads again after saving.
   host.auto.task_execution = () => team("auto", null, { team_id: 7, name: "Fix the refund rounding" });
   await host.reply("save_task_team", home({ tasks: [task(1, { status: done, title: "Fix the refund rounding" })] }));
   await waitFor(() => [...all(screen, "button")].some((b) => text(b) === "Saved as Fix the refund rounding"), "Saved as");
+  assert.equal(model.firstTeamSave(), false);
 });
 
 test("a saved task team says Saved as the team and opens it in Teams", async () => {

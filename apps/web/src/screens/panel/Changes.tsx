@@ -226,8 +226,8 @@ function FileBar({ path, context, back, patch, children }: {
       {patch == null ? <CopyButton text={() => path} tip="Copy path" /> : (
         <Button tactile="ghost" class="copy-button" tip="Copy path or diff" aria-label="Copy"
           onClick={(event) => showMenu(event, [
-            { title: "Copy Path", run: () => void native.copy(path) },
-            { title: "Copy Diff", run: () => void native.copy(patch) },
+            { title: "Copy path", run: () => void native.copy(path) },
+            { title: "Copy diff", run: () => void native.copy(patch) },
           ])}>
           <Icon name="copy" size={12} />
         </Button>

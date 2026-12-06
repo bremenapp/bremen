@@ -548,6 +548,28 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_team_lists_the_day_it_was_saved_and_older_teams_list_none() -> Result<()> {
+        let mut f = fixture()?;
+        let saved = f.store.save_task_team(f.task, "Inspect team".into())?;
+        let listed = |f: &Fixture| -> Result<Option<i64>> {
+            Ok(f.store
+                .saved_crews()?
+                .into_iter()
+                .find(|crew| crew.reference.id == saved.reference.id)
+                .context("listed")?
+                .saved_ms)
+        };
+        assert!(listed(&f)?.is_some_and(|ms| ms > 0));
+        // A team saved before Bremen recorded the day keeps its row as it was.
+        f.store.db.execute(
+            "UPDATE teams SET saved_ms=NULL WHERE id=?1",
+            [saved.reference.id],
+        )?;
+        assert_eq!(listed(&f)?, None);
+        Ok(())
+    }
+
+    #[test]
     fn each_role_says_whether_its_model_is_the_roles_the_teams_or_this_tasks() -> Result<()> {
         let mut f = fixture()?;
         let lead = lead(&f);

@@ -46,6 +46,7 @@
 /* The roles a saved team keeps, under the name field. */
 .save-team-roles { display: flex; flex-direction: column; margin-top: 10px; }
 .save-team-role { height: 28px; display: grid; grid-template-columns: 16px 1fr 1fr auto; align-items: center; gap: 8px; font-size: 13px; }
+.save-team-later { margin: 8px 0 0; font-size: 12px; color: var(--fog); }
 .save-team-model { color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .save-team-effort { color: var(--fog); font-size: 12px; }
 .restore-card .comment-card { max-width: none; }

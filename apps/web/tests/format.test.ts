@@ -1,7 +1,7 @@
 // Sent message parts, clocks, token counts, model and task titles.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, countdown, duration, effortTitle, modelTitle, serverEndpoints, tokenCount } from "../src/app/format";
+import { ago, clock, countdown, duration, effortTitle, modelTitle, serverEndpoints, tokenCount } from "../src/app/format";
 import { taskTitle } from "../src/app/text";
 import { attachedMessage } from "../src/screens/thread/rows";
 
@@ -55,4 +55,10 @@ test("usage was last read when its newest window was", async () => {
 
 test("effort levels read in lower case, as every model chip writes them", () => {
   assert.deepEqual(["low", "High", "max", "xhigh"].map(effortTitle), ["low", "high", "max", "xhigh"]);
+});
+
+test("ago reads how long since, in the largest whole unit", () => {
+  const now = 10 * 86_400_000;
+  assert.deepEqual([now - 30_000, now - 2 * 60_000, now - 3 * 3_600_000, now - 4 * 86_400_000].map((ms) => ago(ms, now)),
+    ["just now", "2m ago", "3h ago", "4d ago"]);
 });
