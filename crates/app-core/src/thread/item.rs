@@ -283,6 +283,9 @@ pub struct Branch {
     pub started_ms: Option<i64>,
     pub ended_ms: Option<i64>,
     pub end_reason: Option<AttemptEndReason>,
+    /// A failed call's own exit code, as the call row shows it.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
     pub summary: Option<String>,
     pub redo: usize,
     pub blocks: Vec<Block>,

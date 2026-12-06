@@ -1320,6 +1320,7 @@ impl Store {
             members: Vec::new(),
             exit_code: None,
             exit_signal: None,
+            exited_alone: false,
         };
         tx.execute(
             "INSERT INTO processes(attempt_id,data) VALUES(?1,?2)",
@@ -2273,4 +2274,20 @@ pub(crate) fn create_task_in(
     let value = task(db, id)?;
     audit(db, id, None, "created", &value)?;
     Ok(value)
+}
+
+/// The exit a failed call's process ended with on its own, as
+/// `ProcessRecord::call_exit` reads it; none without a process record.
+pub(crate) fn call_exit(db: &Connection, attempt_id: i64) -> Result<Option<i32>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM processes WHERE attempt_id=?1",
+            [attempt_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .map(decode::<ProcessRecord>)
+        .transpose()?
+        .and_then(|record| record.call_exit()))
 }

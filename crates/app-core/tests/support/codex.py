@@ -627,6 +627,8 @@ for line in sys.stdin:
                 remaining = plan; plan = remaining.pop(0)
                 (root/'workflow.json').write_text(json.dumps(remaining))
             final_answer = plan['text']
+            # The process dies mid-turn as the kernel kills it when memory runs out.
+            if plan.get('kill'): os.kill(os.getpid(), 9)
             if plan.get('interim'):
                 if plan.get('interim_kind') == 'commentary':
                     notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'commentary-'+turn,'text':plan['interim'],'phase':'commentary'}})
