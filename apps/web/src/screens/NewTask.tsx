@@ -15,7 +15,7 @@ import { Chooser, folderChoice, openNext, type ChoiceSection } from "../ui/Choos
 import { Button, CopyButton, Glyph, Icon, IconAction, ProblemMark, ProviderMark, PullRequestGlyph, SendButton, Spinner, TurnDot } from "../ui/common";
 import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
-import { stamp } from "../app/format";
+import { day, stamp } from "../app/format";
 import { resultParts, rowTitle, statusLabel } from "../app/text";
 import { useSeenActivity } from "./Sidebar";
 import { useMentions } from "../ui/Mentions";
@@ -77,7 +77,8 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
   const team = who.kind === "team" ? teams.find((t) => t.reference.id === who.id) : undefined;
   const role = who.kind === "role" ? roles.find((r) => r.reference.id === who.id) : undefined;
   const whoName = team?.config.name ?? role?.definition.name ?? "Auto";
-  // The folder's remembered team reads "Last used in" in the list.
+  // The folder's remembered team reads "Last used in" in the list, other
+  // teams the day they were saved (E07), or their roles when that is unknown.
   const remembered = s.project === "" ? null : s.home?.project_preferences[s.project]?.who ?? null;
   const roleChoices = (): ChoiceSection[] => [
     {
@@ -107,7 +108,8 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
       title: "Saved teams",
       choices: teams.map((t) => ({
         id: `team-${t.reference.id}`, title: t.config.name, leading: <Glyph kind="people" size={13} />,
-        note: remembered?.kind === "team" && remembered.id === t.reference.id ? `Last used in ${model.projectName(s.project)}` : teamMembers(t.config),
+        note: remembered?.kind === "team" && remembered.id === t.reference.id ? `Last used in ${model.projectName(s.project)}`
+          : t.saved_ms != null ? `Saved ${day(t.saved_ms)}` : teamMembers(t.config),
         selected: who.kind === "team" && who.id === t.reference.id,
         pick: () => model.setNewChoice({ kind: "team", id: t.reference.id }),
       })),
