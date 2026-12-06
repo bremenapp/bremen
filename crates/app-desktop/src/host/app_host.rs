@@ -916,6 +916,8 @@ impl AppHost {
             .map(|client| {
                 let mut value = serde_json::to_value(client)?;
                 if let Some(failure) = &client.connection_failure {
+                    let mut failure = failure.clone();
+                    self.copy_login(client.provider, &mut failure);
                     value["connection_failure"] = serde_json::to_value(failure)?;
                 }
                 Ok(value)
@@ -982,6 +984,9 @@ impl AppHost {
             }))),
             "connection_checks": self.connection.snapshots().into_iter().map(|mut snapshot| {
                 snapshot.inheritance = snapshot.provider.inheritance(self.settings.task_execution.inherit_cli_extensions);
+                if let Some(failure) = snapshot.failure.as_mut() {
+                    self.copy_login(snapshot.provider, failure);
+                }
                 snapshot
             }).collect::<Vec<_>>(), "storage": self.maintenance.as_ref().map(|m|m.status()),
             "usage_failures": self.usage_refresh.failures(),

@@ -386,7 +386,6 @@ fn curl(
         "The address is not on the vendor's release server"
     );
     let mut command = curl_command(sources);
-    command.args(["--max-filesize", &METADATA_LIMIT.to_string()]);
     configure(&mut command);
     command.arg(url);
     let output = watch(command, cancel, Duration::from_secs(40), || {})?;
@@ -398,8 +397,15 @@ fn curl(
 }
 
 fn fetch_small(url: &str, sources: &Sources, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    // Only here: curl applies --max-filesize to a HEAD answer's
+    // Content-Length too, which would hide the size of the file itself.
     curl(sources, url, cancel, |command| {
-        command.args(["--max-time", "30"]);
+        command.args([
+            "--max-time",
+            "30",
+            "--max-filesize",
+            &METADATA_LIMIT.to_string(),
+        ]);
     })
 }
 

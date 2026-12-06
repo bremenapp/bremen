@@ -160,6 +160,9 @@ export function cliCopyLine(copy: CliCopy | null | undefined, cli: string, autom
     parts.push(`Bremen hasn't verified ${cli} ${copy.unverified} yet`);
   } else if (copy.version && automatic) {
     parts.push("updates itself");
+  } else if (!copy.version) {
+    // Bremen downloads one CLI at a time; the other waits its turn.
+    parts.push("Waiting to install");
   }
   return parts.join(" · ");
 }

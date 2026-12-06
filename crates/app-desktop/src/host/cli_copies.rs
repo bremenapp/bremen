@@ -1,6 +1,6 @@
 use super::{AppHost, Result};
 use crate::cli_copies::Verifier;
-use app_core::providers::Provider;
+use app_core::providers::{ConnectionFailure, Provider};
 
 impl AppHost {
     /// Collect the copy worker's results, switch a ready copy in when nothing
@@ -141,6 +141,14 @@ impl AppHost {
                 )
             }
             None => command.into(),
+        }
+    }
+
+    /// A check's fix names the bare `claude` or `codex` login; the copy chip
+    /// gets Bremen's copy instead, since the user may have no CLI of their own.
+    pub(super) fn copy_login(&self, provider: Provider, failure: &mut ConnectionFailure) {
+        if failure.command.as_deref() == Some(provider.login_command()) {
+            failure.command = Some(self.login_command(provider));
         }
     }
 }

@@ -32,6 +32,7 @@ test("Subscriptions names the CLI copy Bremen runs and what happens to the next 
   assert.equal(cliCopyLine(copy({ version: null, installing: { version: "0.173.0", received: 180_000_000, total: 290_000_000 } }), "Codex", true),
     "Installing 0.173.0 · 180 of 290 MB");
   assert.equal(cliCopyLine(copy({}), "Codex", true), "0.173.0 · updates itself");
+  assert.equal(cliCopyLine(copy({ version: null }), "Codex", true), "Waiting to install");
   assert.equal(cliCopyLine(copy({}), "Codex", false), "0.173.0");
   assert.equal(cliCopyLine(copy({ ready: "0.174.0" }), "Codex", true), "0.173.0 · 0.174.0 is ready · installs when no Codex role is working");
   assert.equal(cliCopyLine(copy({ ready: "0.174.0" }), "Codex", false), "0.173.0 · 0.174.0 is ready");

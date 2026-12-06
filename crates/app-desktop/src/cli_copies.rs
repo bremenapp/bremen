@@ -998,4 +998,42 @@ mod tests {
         );
         assert!(!folder.join("2.1.335").exists(), "the old copy is deleted");
     }
+
+    #[test]
+    fn a_release_that_failed_the_check_is_not_downloaded_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sources = releases(
+            &root.join("releases"),
+            &root.join("home"),
+            "2.1.340",
+            "0.174.0",
+        );
+        let copies = CliCopies::open(&root.join("data"), sources.clone());
+        copies
+            .lock()
+            .get_mut(&Provider::Claude)
+            .unwrap()
+            .status
+            .unverified = Some("2.1.340".into());
+        let verifier = Verifier {
+            client: Client::new(Provider::Claude, root.join("unused")),
+            database: root.join("tasks.sqlite"),
+            workspace: root.join("discovery"),
+            catalog: Vec::new(),
+            policy: None,
+        };
+        let folder = root.join("data/clis/claude");
+        let outcome = run(
+            Want::Newer(Provider::Claude, Box::new(verifier)),
+            Some("2.1.335".into()),
+            &folder,
+            &sources,
+            &copies.entries,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(matches!(outcome, Outcome::UpToDate));
+        assert!(!folder.join("2.1.340").exists(), "nothing was downloaded");
+    }
 }
