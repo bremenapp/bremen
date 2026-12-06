@@ -1,6 +1,7 @@
 //! What a native approval request shows on the page and which answers it
 //! accepts. The prompt kind and detail are the Native contract; the provider
-//! wire names behind them stay here and in the adapters.
+//! wire names behind them stay here and in the adapters. A push or PR request
+//! is the one kind a task's push permission answers without asking.
 use super::{ApprovalDecision, ApprovalRequest, ApprovalResponse, NativeApproval};
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -26,6 +27,7 @@ impl NativeApproval {
                 "params": r.params,
                 "request": ApprovalRequest::codex(&r.method, &r.params),
                 "choices": crate::codex::approval_choices(&r.method, &r.params),
+                "pushes": self.allowed_for_task().is_some(),
             }),
             Self::Claude(r) => json!({
                 "attempt_id": r.attempt_id,
@@ -33,8 +35,35 @@ impl NativeApproval {
                 "params": r.params,
                 "request": ApprovalRequest::claude(&r.params),
                 "choices": crate::claude::approval_choices(&r.params),
+                "pushes": self.allowed_for_task().is_some(),
             }),
         }
+    }
+
+    /// The platform's allow-once reply to a push or PR request, recorded as
+    /// allowed for the task; None for any other request, or when the platform
+    /// offers no allow-once reply.
+    pub(crate) fn allowed_for_task(&self) -> Option<ApprovalResponse> {
+        let (command, once) = match self {
+            Self::Codex(r) if r.method == "item/commandExecution/requestApproval" => (
+                r.params["command"].as_str()?,
+                crate::codex::approval_choices(&r.method, &r.params)
+                    .into_iter()
+                    .find(|c| c.response == serde_json::json!({"decision":"accept"}))?,
+            ),
+            Self::Claude(r) if r.params["tool_name"] == "Bash" => (
+                r.params["input"]["command"].as_str()?,
+                crate::claude::approval_choices(&r.params)
+                    .into_iter()
+                    .find(|c| c.response == serde_json::json!({"behavior":"allow"}))?,
+            ),
+            _ => return None,
+        };
+        crate::push_permission::covers(command).then_some(ApprovalResponse {
+            decision: ApprovalDecision::Approve,
+            content: Some(once.response),
+            answered: Some(crate::push_permission::ANSWERED),
+        })
     }
 
     /// Whether the page answers with a form instead of an approval choice.

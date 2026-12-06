@@ -953,19 +953,21 @@ impl NativeSession {
         response: &ApprovalResponse,
     ) -> Result<()> {
         if let (Self::Codex(s, _), NativeApproval::Codex(r)) = (&mut *self, request) {
-            return s.answer_approval_content(
+            return s.answer_approval_labeled(
                 store,
                 r,
                 response.decision,
                 response.content.as_ref(),
+                response.answered,
             );
         }
         if let (Self::Claude(s, _), NativeApproval::Claude(r)) = (&mut *self, request) {
-            return s.answer_approval_content(
+            return s.answer_approval_labeled(
                 store,
                 r,
                 response.decision,
                 response.content.as_ref(),
+                response.answered,
             );
         }
         anyhow::ensure!(

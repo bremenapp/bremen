@@ -411,6 +411,8 @@ impl Store {
             "task_limits",
             "task_model_changes",
             "task_quota_grants",
+            "task_saved_teams",
+            "task_push_permissions",
             "task_teams",
             "task_account_labels",
             "task_trash",
@@ -1209,6 +1211,21 @@ mod tests {
             0
         );
     }
+    #[test]
+    fn purging_a_task_whose_team_was_saved_keeps_the_saved_team() {
+        let (_root, mut store, task) = fixture();
+        let saved = store.save_task_team(task.id, "Kept".into()).unwrap();
+        store.trash_task(task.id).unwrap();
+        expire(&store, task.id);
+        store.purge_task_with_clients(task.id, &[]).unwrap();
+        assert!(store.task(task.id).is_err());
+        assert!(store
+            .saved_crews()
+            .unwrap()
+            .iter()
+            .any(|c| c.reference.id == saved.reference.id));
+    }
+
     #[test]
     fn purging_an_ad_hoc_task_removes_its_private_snapshot_but_keeps_roles() {
         let (_root, mut store, task) = fixture();
