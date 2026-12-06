@@ -182,22 +182,21 @@ impl CompatibilityError {
 impl std::fmt::Display for CompatibilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = self.provider.properties().cli_name;
-        let login = self.provider.login_command();
         let subscription = self.provider.subscription_name();
         // An account the user must change needs that remedy, not a closer
         // look at the feature the check stopped on.
         match self.cause {
             FailureCause::SignedOut => write!(
                 f,
-                "{name} is signed out. Run \"{login}\" in Terminal."
+                "{name} is signed out. Sign in to connect it."
             ),
             FailureCause::Refused(Refusal::SignInMethod) => write!(
                 f,
-                "{name} is not using a {subscription} subscription. Run \"{login}\" in Terminal to sign in with one."
+                "{name} is not using a {subscription} subscription. Sign in with one."
             ),
             FailureCause::Refused(Refusal::Plan) => write!(
                 f,
-                "{name} is signed in with a plan Bremen does not support. Run \"{login}\" in Terminal with a {subscription} account."
+                "{name} is signed in with a plan Bremen does not support. Sign in with a {subscription} account."
             ),
             FailureCause::Refused(Refusal::UsageLimit) => write!(
                 f,
@@ -875,17 +874,17 @@ mod tests {
             (
                 Provider::Claude,
                 Refusal::SignInMethod,
-                "Claude Code is not using a Claude Pro or Max subscription. Run \"claude auth login\" in Terminal to sign in with one.",
+                "Claude Code is not using a Claude Pro or Max subscription. Sign in with one.",
             ),
             (
                 Provider::Codex,
                 Refusal::SignInMethod,
-                "Codex is not using a ChatGPT subscription. Run \"codex login\" in Terminal to sign in with one.",
+                "Codex is not using a ChatGPT subscription. Sign in with one.",
             ),
             (
                 Provider::Claude,
                 Refusal::Plan,
-                "Claude Code is signed in with a plan Bremen does not support. Run \"claude auth login\" in Terminal with a Claude Pro or Max account.",
+                "Claude Code is signed in with a plan Bremen does not support. Sign in with a Claude Pro or Max account.",
             ),
             (
                 Provider::Codex,
@@ -914,11 +913,11 @@ mod tests {
         for (provider, expected) in [
             (
                 Provider::Claude,
-                "Claude Code is signed out. Run \"claude auth login\" in Terminal.",
+                "Claude Code is signed out. Sign in to connect it.",
             ),
             (
                 Provider::Codex,
-                "Codex is signed out. Run \"codex login\" in Terminal.",
+                "Codex is signed out. Sign in to connect it.",
             ),
         ] {
             let error = Check::new(provider, "0.1.0")

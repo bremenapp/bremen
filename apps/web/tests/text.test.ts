@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cliCopyLine, newerCliReason, recall, taskTitle } from "../src/app/text";
+import { cliCopyLine, cliLoginLine, newerCliReason, recall, taskTitle } from "../src/app/text";
 import type { CliCopy } from "../src/native/types";
 
 test("a task is named by its first line of prose, not a heading", () => {
@@ -47,4 +47,10 @@ test("a model only a newer CLI offers says what it waits for", () => {
   assert.equal(newerCliReason(copy({ ready: "0.174.0" }), "Codex", true), "Needs Codex 0.174.0 · installs when no Codex role is working");
   assert.equal(newerCliReason(copy({ ready: "0.174.0", requested: true }), "Codex", false), "Needs Codex 0.174.0 · installs when no Codex role is working");
   assert.equal(newerCliReason(copy({ unverified: "0.174.0" }), "Codex", true), "Bremen hasn't verified Codex 0.174.0 yet");
+});
+
+test("E84: an unconnected CLI says whether its copy finds a sign-in on this Mac", () => {
+  assert.equal(cliLoginLine({ signed_in: true, account: "a@b.c", plan: "max" }), "Signed in on this Mac · a@b.c · Max");
+  assert.equal(cliLoginLine({ signed_in: true, account: null, plan: null }), "Signed in on this Mac");
+  assert.equal(cliLoginLine({ signed_in: false, account: null, plan: null }), "Not signed in · you sign in once in your browser");
 });

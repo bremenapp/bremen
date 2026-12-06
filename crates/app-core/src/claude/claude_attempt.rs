@@ -174,6 +174,14 @@ pub(super) fn command(
     s.env_remove.retain(|key| !s.env.contains_key(key));
     Ok(s)
 }
+/// The CLI's own subscription sign-in for this profile, with the same
+/// environment as every other Claude run.
+pub(crate) fn sign_in_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
+    let mut spec = command(executable, None, None)?;
+    spec.args = ["auth", "login", "--claudeai"].map(Into::into).to_vec();
+    apply_profile(&mut spec, profile);
+    Ok(spec)
+}
 pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
     let profile = profile
         .map(Path::to_path_buf)

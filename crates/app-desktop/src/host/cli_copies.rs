@@ -31,6 +31,18 @@ impl AppHost {
                 self.point_clients_at_copy(provider)?;
                 self.cli_copies.prune_unused(provider);
             }
+            // E84: a CLI not connected yet says whether its copy finds a sign-in.
+            let connected = self
+                .settings
+                .runtime
+                .clients
+                .iter()
+                .any(|c| c.provider == provider);
+            if let Some(executable) = self.cli_copies.executable(provider) {
+                if !connected && !self.sign_in.busy() {
+                    self.cli_logins.read(provider, &executable);
+                }
+            }
         }
         if self.cli_copies_scheduled {
             let verifier = |provider| self.cli_verifier(provider);
@@ -45,10 +57,11 @@ impl AppHost {
         Ok(())
     }
 
-    /// No task, connection check or usage read is running this CLI.
+    /// No task, connection check, sign-in or usage read is running this CLI.
     fn cli_idle(&self, provider: Provider) -> Result<bool> {
         Ok(!self.store.cli_running(provider.identity().0)?
             && !self.connection.busy()
+            && !self.sign_in.busy()
             && !self.cli_checks.busy()
             && self
                 .usage_refresh

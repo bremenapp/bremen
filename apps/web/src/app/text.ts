@@ -1,5 +1,5 @@
-import { day } from "./format";
-import type { CliCopy, CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
+import { capitalized, day } from "./format";
+import type { CliCopy, CliLogin, CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -178,6 +178,19 @@ export function cliCopyLine(copy: CliCopy | null | undefined, cli: string, autom
     parts.push("Waiting to install");
   }
   return parts.join(" · ");
+}
+
+// The copy is installed and nothing is downloading, failing or waiting for it.
+export function cliCopySettled(copy: CliCopy | null | undefined): boolean {
+  return Boolean(copy?.version && !copy.installing && !copy.failure);
+}
+
+// E84: whether the copy finds a sign-in on this Mac, from the CLI's own status
+// command. Codex's names no account or plan, so its line has neither.
+export function cliLoginLine(login: CliLogin): string {
+  if (!login.signed_in) return "Not signed in · you sign in once in your browser";
+  return ["Signed in on this Mac", login.account, login.plan ? capitalized(login.plan) : null]
+    .filter((part) => part).join(" · ");
 }
 
 // Why a model only a newer CLI copy offers is not selectable yet.

@@ -36,6 +36,12 @@ mod cli_copies;
 mod cli_checks;
 
 #[cfg(target_os = "macos")]
+mod cli_login;
+
+#[cfg(target_os = "macos")]
+mod sign_in;
+
+#[cfg(target_os = "macos")]
 mod usage_refresh;
 
 #[cfg(target_os = "macos")]

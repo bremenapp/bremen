@@ -367,6 +367,9 @@ impl CliCopies {
                         entry.next_check_ms = now + CHECK_INTERVAL_MS;
                         match outcome {
                             Outcome::Installed { version } => {
+                                // The pinned copy may already be old: look for a
+                                // newer one as soon as an account can check it.
+                                entry.next_check_ms = now;
                                 entry.status.version = Some(version.clone());
                                 changed_current = Some(version);
                                 first.push(provider);
@@ -1145,6 +1148,29 @@ mod tests {
             copies.status(Provider::Claude).unverified,
             None,
             "a newer release that passed replaces the failed one"
+        );
+    }
+
+    #[test]
+    fn a_first_copy_looks_for_a_newer_release_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sources = releases(
+            &root.join("releases"),
+            &root.join("home"),
+            "2.1.340",
+            "0.174.0",
+        );
+        let mut copies = CliCopies::open(&root.join("data"), sources);
+        finish(
+            &mut copies,
+            Outcome::Installed {
+                version: "2.1.335".into(),
+            },
+        );
+        assert!(
+            copies.lock()[&Provider::Claude].next_check_ms <= now_ms(),
+            "a CLI connected right after its first install is not left on it for six hours"
         );
     }
 }

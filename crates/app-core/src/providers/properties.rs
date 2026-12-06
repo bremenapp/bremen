@@ -36,8 +36,8 @@ impl Provider {
         }
     }
 
-    /// What the user runs in a terminal to sign the CLI in. Bremen never
-    /// signs in on the user's behalf.
+    /// The CLI's own sign-in command. Bremen runs it for the user, who
+    /// finishes in the browser; a failed sign-in offers it to copy.
     #[must_use]
     pub fn login_command(self) -> &'static str {
         match self {
@@ -46,24 +46,22 @@ impl Provider {
         }
     }
 
-    /// A run found the CLI signed out. The user signs in; Bremen never does.
+    /// A run found the CLI signed out. The user signs in again from Bremen.
     #[must_use]
     pub fn signed_out(self) -> String {
         format!(
-            "{} signed out. Run \"{}\" in Terminal.",
-            self.properties().cli_name,
-            self.login_command()
+            "{} signed out. Sign in again in Settings, Subscriptions.",
+            self.properties().cli_name
         )
     }
 
     /// The connection check found the CLI signed in to another account than
-    /// the one Bremen registered. The user signs back in; Bremen never does.
+    /// the one Bremen registered. The user signs back in from Bremen.
     #[must_use]
     pub fn changed_account(self) -> String {
         format!(
-            "{} is signed in to a different account than the one Bremen connected. Run \"{}\" in Terminal with that account.",
-            self.properties().cli_name,
-            self.login_command()
+            "{} is signed in to a different account than the one Bremen connected. Sign in again with that account.",
+            self.properties().cli_name
         )
     }
 

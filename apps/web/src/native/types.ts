@@ -963,6 +963,13 @@ export const CliCopy = obj({
 });
 export type CliCopy = Infer<typeof CliCopy>;
 
+// Whether Bremen's copy finds a sign-in on this Mac, read with the CLI's own
+// status command before the CLI is connected; no model is called. account and
+// plan come from Claude Code's status only. Null until the copy is installed
+// and read, and for a connected CLI.
+export const CliLogin = obj({ signed_in: bool, account: nullable(str), plan: nullable(str) });
+export type CliLogin = Infer<typeof CliLogin>;
+
 export const ProviderConnectionInfo = obj({
   provider: str,
   usage_provider: str,
@@ -973,6 +980,7 @@ export const ProviderConnectionInfo = obj({
   cli_name: str,
   login_command: str,
   cli: optional(CliCopy),
+  cli_login: optional(nullable(CliLogin)),
   brand_key: str,
   model_menu_order: int,
   multiple_accounts: bool,
@@ -1007,6 +1015,19 @@ export const CLIConnectionProgress = obj({
   inheritance: arr(CLIInheritance),
 });
 export type CLIConnectionProgress = Infer<typeof CLIConnectionProgress>;
+
+// The CLI's own sign-in that Bremen runs, at most one at a time: running
+// while the CLI waits for the browser, else the last one that ended without
+// signing in, with error saying why. account is the saved account signing in
+// again, nil for a CLI not connected yet. A finished sign-in goes away and
+// that account's connection check starts.
+export const SignInProgress = obj({
+  provider: str,
+  account: optional(str),
+  running: bool,
+  error: optional(str),
+});
+export type SignInProgress = Infer<typeof SignInProgress>;
 
 // Keyed by the exact saved project folder path, never a task's worktree path.
 // A missing entry means display_name = nil and hidden = false. Use the folder
@@ -1210,6 +1231,7 @@ export const HomeReply = obj({
   // check replaces only its own provider's entry, so another provider's
   // failure stays. Removing the account drops its entry.
   connection_checks: optional(arr(CLIConnectionProgress)),
+  sign_in: optional(SignInProgress),
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   response_needed: int,
   // Live provider work across every task page. Use this for the sleep assertion
