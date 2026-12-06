@@ -324,8 +324,8 @@ const CLIS = ["claude", "codex"];
 
 // Product decision: until one account works, New task lists each CLI under
 // the box with the one thing it needs: Connect, its check under way, or its
-// problem with the fix to copy. A first run starts here without a trip to
-// Settings, which stays the place for accounts.
+// problem with the fix to copy. A launch with no saved account opens
+// Subscriptions instead (the first run); these lines serve one that left it.
 function ConnectLines({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const infos = CLIS.flatMap((provider) => s.home?.connections?.find((c) => c.provider === provider) ?? []);

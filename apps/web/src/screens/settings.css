@@ -122,3 +122,4 @@
 .archive-empty-trash { font-size: 12px; font-weight: 500; color: var(--red); }
 
 .settings-box + .archive-head { margin-top: 36px; }
+.first-ready-go { flex: none; display: inline-flex; align-items: center; gap: 8px; }
