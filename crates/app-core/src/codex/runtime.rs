@@ -162,6 +162,24 @@ fn host_program(executable: &Path, home: &Path, managed: bool) -> Result<PathBuf
     Ok(dir.join("codex-code-mode-host"))
 }
 
+/// The host serves one HTTP/2 gRPC connection on its stdin and stdout. The
+/// check opens a session on `codex.code_mode.v1.CodeModeHost`: the first event
+/// of that stream is always `SessionOpened`, so a reply proves the transport,
+/// the service version and a working host. The client writes HPACK literals and
+/// never decodes the host's headers, so it needs no HTTP/2 or gRPC library.
+const OPEN_SESSION: &str = "/codex.code_mode.v1.CodeModeHost/OpenSession";
+/// HTTP/2's default frame size. This client never advertises a larger one.
+const MAX_FRAME: usize = 16 * 1024;
+const DATA: u8 = 0;
+const HEADERS: u8 = 1;
+const RST_STREAM: u8 = 3;
+const SETTINGS: u8 = 4;
+const GOAWAY: u8 = 7;
+const END_STREAM: u8 = 0x1;
+const ACK: u8 = 0x1;
+const END_HEADERS: u8 = 0x4;
+const PADDED: u8 = 0x8;
+
 fn handshake(host: &Path, workspace: &Path, timeout: Duration) -> Result<()> {
     ensure!(host.is_file(), "codex-code-mode-host is missing");
     let mut cmd = Command::new(host);
@@ -180,32 +198,145 @@ fn handshake(host: &Path, workspace: &Path, timeout: Duration) -> Result<()> {
     let guard = MetadataProcess::new(child);
     let mut stdin = stdin.context("missing host input")?;
     let mut stdout = stdout.context("missing host output")?;
-    let hello = serde_json::to_vec(&json!({"type":"connection/hello", "supportedVersions":[1],
-        "requiredCapabilities":[], "optionalCapabilities":[]}))?;
-    // This fixed, small message fits in a fresh pipe even if the host never reads.
-    stdin.write_all(&(hello.len() as u32).to_le_bytes())?;
-    stdin.write_all(&hello)?;
+    // This fixed, small request fits in a fresh pipe even if the host never reads.
+    stdin.write_all(&open_session_request())?;
     let deadline = Instant::now() + timeout;
-    let mut prefix = [0u8; 4];
-    read_frame_bytes(&mut stdout, &mut prefix, deadline)?;
-    let length = u32::from_le_bytes(prefix) as usize;
-    ensure!(
-        length <= 16 * 1024,
-        "code-mode host handshake exceeds the size limit"
-    );
-    let mut body = vec![0u8; length];
-    read_frame_bytes(&mut stdout, &mut body, deadline)?;
-    let reply: Value = serde_json::from_slice(&body).context("invalid code-mode host handshake")?;
-    ensure!(
-        reply.get("type").and_then(Value::as_str) == Some("connection/ready")
-            && reply.get("selectedVersion").and_then(Value::as_u64) == Some(1)
-            && reply
-                .get("capabilities")
-                .and_then(Value::as_array)
-                .is_some(),
-        "code-mode host did not accept the supported protocol"
-    );
-    guard.stop()
+    let mut message = Vec::new();
+    loop {
+        let mut header = [0u8; 9];
+        read_frame_bytes(&mut stdout, &mut header, deadline)?;
+        let length = u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize;
+        let (kind, flags) = (header[3], header[4]);
+        let stream = u32::from_be_bytes([header[5], header[6], header[7], header[8]]) & 0x7fff_ffff;
+        ensure!(
+            length <= MAX_FRAME,
+            "code-mode host handshake exceeds the size limit"
+        );
+        let mut payload = vec![0u8; length];
+        read_frame_bytes(&mut stdout, &mut payload, deadline)?;
+        match (kind, stream) {
+            (SETTINGS, 0) if flags & ACK == 0 => stdin.write_all(&frame(SETTINGS, ACK, 0, &[]))?,
+            (GOAWAY, _) => {
+                anyhow::bail!("code-mode host closed the connection during its handshake")
+            }
+            (RST_STREAM, 1) => anyhow::bail!("code-mode host reset its handshake"),
+            // Trailers before any session event: an unknown service or method.
+            (HEADERS, 1) if flags & END_STREAM != 0 => {
+                anyhow::bail!("code-mode host did not accept the supported protocol")
+            }
+            (DATA, 1) => {
+                message.extend_from_slice(unpadded(flags, &payload)?);
+                ensure!(
+                    message.len() <= MAX_FRAME,
+                    "code-mode host handshake exceeds the size limit"
+                );
+                if session_opened(&message)? {
+                    return guard.stop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let mut frame = (payload.len() as u32).to_be_bytes()[1..].to_vec();
+    frame.extend([kind, flags]);
+    frame.extend(stream.to_be_bytes());
+    frame.extend(payload);
+    frame
+}
+
+/// The client preface, empty settings, and one unary-to-stream gRPC call with
+/// an empty `OpenSessionRequest`.
+fn open_session_request() -> Vec<u8> {
+    // Indexed :method POST and :scheme http, then literals without indexing.
+    let mut headers = vec![0x83, 0x86, 0x04, OPEN_SESSION.len() as u8];
+    headers.extend(OPEN_SESSION.as_bytes());
+    for (name, value) in [("content-type", "application/grpc"), ("te", "trailers")] {
+        headers.extend([0x00, name.len() as u8]);
+        headers.extend(name.as_bytes());
+        headers.push(value.len() as u8);
+        headers.extend(value.as_bytes());
+    }
+    let mut request = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    request.extend(frame(SETTINGS, 0, 0, &[]));
+    request.extend(frame(HEADERS, END_HEADERS, 1, &headers));
+    // An uncompressed, empty gRPC message.
+    request.extend(frame(DATA, END_STREAM, 1, &[0; 5]));
+    request
+}
+
+fn unpadded(flags: u8, payload: &[u8]) -> Result<&[u8]> {
+    if flags & PADDED == 0 {
+        return Ok(payload);
+    }
+    let (&pad, rest) = payload
+        .split_first()
+        .context("invalid code-mode host frame")?;
+    rest.get(..rest.len().saturating_sub(pad as usize))
+        .filter(|_| pad as usize <= rest.len())
+        .context("invalid code-mode host frame")
+}
+
+/// Whether `message` holds a complete first gRPC message, and that message is
+/// a `SessionEvent` whose `opened` event carries a session ID.
+fn session_opened(message: &[u8]) -> Result<bool> {
+    let Some((&compressed, rest)) = message.split_first() else {
+        return Ok(false);
+    };
+    let Some(length) = rest.get(..4) else {
+        return Ok(false);
+    };
+    ensure!(compressed == 0, "invalid code-mode host handshake");
+    let length = u32::from_be_bytes(length.try_into().expect("four bytes")) as usize;
+    let Some(event) = rest[4..].get(..length) else {
+        return Ok(false);
+    };
+    let opened = field(event, 1)?.context("code-mode host did not open a session")?;
+    field(opened, 1)?
+        .filter(|id| !id.is_empty() && std::str::from_utf8(id).is_ok())
+        .context("code-mode host opened a session without an ID")?;
+    Ok(true)
+}
+
+/// The first length-delimited protobuf field numbered `number`.
+fn field(mut message: &[u8], number: u64) -> Result<Option<&[u8]>> {
+    while !message.is_empty() {
+        let key = varint(&mut message)?;
+        let length = match key & 7 {
+            0 => {
+                varint(&mut message)?;
+                0
+            }
+            1 => 8,
+            2 => usize::try_from(varint(&mut message)?)?,
+            5 => 4,
+            _ => anyhow::bail!("invalid code-mode host handshake"),
+        };
+        ensure!(length <= message.len(), "invalid code-mode host handshake");
+        let (value, rest) = message.split_at(length);
+        if key == number << 3 | 2 {
+            return Ok(Some(value));
+        }
+        message = rest;
+    }
+    Ok(None)
+}
+
+fn varint(message: &mut &[u8]) -> Result<u64> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let (&byte, rest) = message
+            .split_first()
+            .context("invalid code-mode host handshake")?;
+        *message = rest;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    anyhow::bail!("invalid code-mode host handshake")
 }
 
 fn read_frame_bytes(

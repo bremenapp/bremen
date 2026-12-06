@@ -875,7 +875,7 @@ impl ClaudeAttempt {
             None => native::disallowed_tools(lead_tools_restricted, role_tools_restricted),
         };
         let addition = native::system_prompt_addition(
-            &crate::orchestration::session_instructions(store, &attempt)?,
+            &crate::orchestration::session_instructions(store, &attempt, &tools)?,
             &disallowed,
         );
         native::configure(&mut spec, &addition)?;

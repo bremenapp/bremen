@@ -1104,9 +1104,17 @@ pub(crate) struct Prompt {
     /// The finished role calls whose reports this Lead input carries.
     pub reports: Vec<i64>,
 }
-pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
+pub(crate) fn session_instructions(
+    store: &Store,
+    attempt: &Attempt,
+    tools: &crate::role_tools::Tools,
+) -> Result<String> {
     let crew = store.task_crew_revision(attempt.task_id)?;
-    session_instructions_in(store, attempt.task_id, &attempt.assignment, &crew.config)
+    let rules = session_instructions_in(store, attempt.task_id, &attempt.assignment, &crew.config)?;
+    Ok(match tools.session_rule() {
+        Some(rule) => format!("{rule}\n{rules}"),
+        None => rules,
+    })
 }
 
 /// The rules a session of `assignment` gets under one revision of the team.

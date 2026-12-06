@@ -6,6 +6,19 @@ export function rowTitle(row: { readonly title?: string | null; readonly request
   return row.title ?? taskTitle(row.request);
 }
 
+// Product decision: a task's commit and PR title. A title the role set or the
+// user renamed is used as it is; without one, the request's first line is cut
+// at a word within 72 characters, the ellipsis included.
+const COMMIT_TITLE_CHARACTERS = 72;
+export function commitTitle(row: { readonly title?: string | null; readonly request: string }): string {
+  if (row.title != null) return row.title;
+  const line = [...taskTitle(row.request)];
+  if (line.length <= COMMIT_TITLE_CHARACTERS) return line.join("");
+  const room = line.slice(0, COMMIT_TITLE_CHARACTERS - 1).join("");
+  const space = room.search(/\s\S*$/);
+  return `${(space > 0 ? room.slice(0, space) : room).trimEnd()}…`;
+}
+
 // A request's name in lists and alerts: its first line of prose. Markdown
 // headings like "## Goal" label sections, so they name the task only when
 // nothing else is written.

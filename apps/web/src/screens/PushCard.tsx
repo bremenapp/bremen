@@ -5,7 +5,7 @@
 // stopped with what to do: a command to copy, Try again, or Ask <role>.
 import { useEffect, useState } from "preact/hooks";
 import { counted } from "../app/format";
-import { rowTitle } from "../app/text";
+import { commitTitle } from "../app/text";
 import type { TaskView } from "../app/taskView";
 import { useStore } from "../app/store";
 import type { PullRequestJob, PullRequestPlan, PullRequestStop } from "../native/types";
@@ -41,7 +41,7 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
   const canAct = useCanAct(task);
   const title = useStore(task.app.store, (s) => {
     const row = task.app.taskRow(task.id, s);
-    return row ? rowTitle(row) : "";
+    return row ? commitTitle(row) : "";
   });
   const commits = plan.commits.length + (plan.uncommitted.length > 0 ? 1 : 0);
   const allow = () => { if (canAct) task.allowPush(title); };
