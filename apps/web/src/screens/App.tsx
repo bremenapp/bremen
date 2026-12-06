@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
+import { FirstFolderScreen } from "./FirstFolder";
 import { NewTaskScreen } from "./NewTask";
 import { SettingsScreen } from "./Settings";
 import { Sidebar, SidebarToggle } from "./Sidebar";
@@ -18,6 +19,7 @@ import { useLayerFocus } from "../ui/focus";
 export function App({ model }: { model: AppModel }) {
   const screen = useStore(model.store, (s) => s.screen);
   const selected = useStore(model.store, (s) => s.selected);
+  const firstFolder = useStore(model.store, (s) => s.firstRun === "folder");
   const failure = useStore(model.store, (s) => s.startupFailure);
   const floating = useStore(model.store, (s) => model.newTaskFloats(s));
   const visible = useStore(model.store, (s) => s.visible);
@@ -42,7 +44,8 @@ export function App({ model }: { model: AppModel }) {
     content = <TeamsScreen model={model} />;
   } else if (screen === "newTask" || selected === null) {
     place = "newTask";
-    content = <NewTaskScreen model={model} />;
+    // E87: the first run asks for the folder before New task opens in it.
+    content = firstFolder ? <FirstFolderScreen model={model} /> : <NewTaskScreen model={model} />;
   } else {
     content = <TaskPanes model={model} />;
   }

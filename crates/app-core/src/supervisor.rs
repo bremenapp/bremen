@@ -819,7 +819,13 @@ fn retry_denied<T>(deadline: Instant, mut observe: impl FnMut() -> Result<T>) ->
         }
     }
 }
-fn remember_exit(store: &mut Store, record: &mut ProcessRecord, status: ExitStatus) -> Result<()> {
+/// `alone`: the leader exited before Bremen signaled the group.
+fn remember_exit(
+    store: &mut Store,
+    record: &mut ProcessRecord,
+    status: ExitStatus,
+    alone: bool,
+) -> Result<()> {
     crate::diagnostic!(
         "process",
         "{} exited code={:?} signal={:?}",
@@ -829,6 +835,7 @@ fn remember_exit(store: &mut Store, record: &mut ProcessRecord, status: ExitStat
     );
     record.exit_code = status.code();
     record.exit_signal = status.signal();
+    record.exited_alone = alone;
     store.save_process(record)
 }
 
@@ -911,6 +918,14 @@ fn cleanup_group(
         }
         return Ok(true);
     }
+    // A leader that already exited did so on its own, before any signal.
+    if let Some(child) = child.as_deref_mut() {
+        if let Some(status) = peek_exit(child)? {
+            if record.exit_code.is_none() && record.exit_signal.is_none() {
+                remember_exit(store, record, status, true)?;
+            }
+        }
+    }
     for (signal, wait) in [(libc::SIGTERM, TERM_WAIT), (libc::SIGKILL, KILL_WAIT)] {
         let deadline = Instant::now() + wait;
         retry_denied(deadline, || refresh(store, record, child.as_deref()))?;
@@ -927,7 +942,7 @@ fn cleanup_group(
                 if let Some(status) = peek_exit(child)? {
                     leader_finished = true;
                     if record.exit_code.is_none() && record.exit_signal.is_none() {
-                        remember_exit(store, record, status)?;
+                        remember_exit(store, record, status, false)?;
                     }
                 }
             }
@@ -1229,7 +1244,7 @@ impl RunningProcess {
         };
         if let Some(status) = status {
             if self.record.exit_code.is_none() && self.record.exit_signal.is_none() {
-                remember_exit(store, &mut self.record, status)?;
+                remember_exit(store, &mut self.record, status, true)?;
             }
         }
         Ok(status)
