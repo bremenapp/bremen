@@ -7,12 +7,13 @@ import { activeMs, clock, countdown, counted, dayTime, duration, modelTitle, ser
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { limitWindow } from "../app/effort";
 import { recall, STATUS_LABEL } from "../app/text";
-import { creationActive, providers, type QueuedMessage } from "../app/model";
+import { creationActive, providers, signInFor, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections } from "../ui/Chooser";
 import { Button, Copyable, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, providerLetter } from "../ui/common";
 import { MarkLine } from "../ui/MarkLine";
+import { SignInLine } from "../ui/ConnectionProblemLine";
 import { focusMessageBox } from "../ui/dropTarget";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
@@ -544,15 +545,19 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.quit_stop) return <QuitCard task={view} stop={control.quit_stop} />;
   if (control?.lead_stop_reason === "signed_out") {
     const info = provider ? providers.info(provider) : undefined;
-    // Bremen never signs in for the user: the card names the command to run,
-    // and "I've signed in" checks the account again.
+    const account = control.lead_account ?? undefined;
+    // E41: Sign in again runs the CLI's own sign-in in the browser; once it
+    // ends, the account is checked again and the task waits for Resume.
+    const signIn = info ? signInFor(s.home, info.provider, null) : null;
+    const signing = signIn && (signIn.account == null || signIn.account === account) ? signIn : null;
     return (
       <StopCard head={<>{provider ? <span class="usage-tile">{providerLetter(provider)}</span> : null}
         <span class="card-who"><b>{providerName}</b> needs you to sign in again</span></>}
-        text="Lead waits until you sign in; nothing is lost. Run this in Terminal, then come back."
-        block={info ? info.login_command : undefined}>
-        <Button tactile="solid" class="card-primary" disabled={!info}
-          onClick={() => { if (info) model.beginConnection(info.provider, control.lead_account ?? undefined); }}>I've signed in</Button>
+        text="Lead waits until you sign in; nothing is lost.">
+        {signing ? <SignInLine model={model} progress={signing} disabled={s.busy} /> : (
+          <Button tactile="solid" class="card-primary" disabled={!info || s.busy}
+            onClick={() => { if (info) model.signIn(info.provider, account); }}>Sign in again</Button>
+        )}
       </StopCard>
     );
   }

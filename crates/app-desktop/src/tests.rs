@@ -3498,6 +3498,49 @@ fn cancelling_a_queued_check_ends_only_that_provider() -> Result<()> {
 }
 
 #[test]
+fn sign_in_runs_the_clis_own_login_then_checks_the_account_again() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (_p, mut host) = fixture()?;
+    let client = host.settings.runtime.clients[0].clone();
+    let root = client
+        .executable
+        .parent()
+        .context("the fixture CLI has a folder")?;
+    fs::write(root.join("mode"), "signed-out")?;
+    // The CLI's own login signs it in; everything else is the fixture.
+    let wrapper = root.join("codex-with-login");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = login ] && {{ : > '{}'; exit 0; }}\nexec '{}' \"$@\"\n",
+            root.join("mode").display(),
+            client.executable.display()
+        ),
+    )?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+    host.settings.runtime.clients[0].executable = wrapper;
+    // An account Bremen does not have is refused before any CLI starts.
+    assert!(host
+        .dispatch(Request::SignIn {
+            provider: Provider::Codex,
+            account: Some("missing".into()),
+        })
+        .is_err());
+    let home = host.dispatch(Request::SignIn {
+        provider: Provider::Codex,
+        account: client.account.clone(),
+    })?;
+    assert_eq!(home["sign_in"]["running"], true);
+    let home = until(&mut host, |_, home| {
+        home["sign_in"].is_null()
+            && home["connection_checks"][0]["stage"].as_str() == Some("connected")
+    })?;
+    assert!(home["clients"][0]["connection_error"].is_null());
+    assert!(!host.sign_in.busy());
+    Ok(())
+}
+
+#[test]
 fn a_failed_connection_names_its_kind_and_the_command_that_fixes_it() -> Result<()> {
     let (_p, mut host) = fixture()?;
     let client = host.settings.runtime.clients[0].clone();

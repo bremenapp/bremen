@@ -139,6 +139,17 @@ pub(super) fn command(executable: &Path, probe: bool) -> Result<ProcessCommand> 
     Ok(spec)
 }
 
+/// The CLI's own subscription sign-in for this profile, with the same environment
+/// as every other Codex run.
+pub(crate) fn sign_in_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
+    let mut spec = command(executable, false)?;
+    spec.args = ["login", "-c", "forced_login_method=\"chatgpt\""]
+        .map(Into::into)
+        .to_vec();
+    apply_profile(&mut spec, profile);
+    Ok(spec)
+}
+
 pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
     if let Some(profile) = profile {
         spec.env
