@@ -33,12 +33,12 @@ test("rows summarize the result, the question and the failure, with the roles th
   ];
   Object.assign(host.auto, {
     task_recaps: () => [
-      { task_id: 1, roles: [lead, coding, review], failed: null, checks: checks({
+      { task_id: 1, roles: [lead, coding, review], failed: null, alone: null, pull_request: null, checks: checks({
         tests: [{ label: "cargo test", passed: true, count: 14, attempt_id: 4, role: coding }],
         review: { attempt_id: 6, role: review, open: 0, fixed: 2 },
       }) },
-      { task_id: 2, roles: [lead], failed: null, checks: checks() },
-      { task_id: 3, roles: [lead, coding], failed: coding, checks: checks() },
+      { task_id: 2, roles: [lead], failed: null, alone: null, pull_request: null, checks: checks() },
+      { task_id: 3, roles: [lead, coding], failed: coding, alone: null, pull_request: null, checks: checks() },
     ],
   });
   const model = await opened(host, home({ tasks }));
