@@ -293,6 +293,8 @@ function AddLine({ model, info, firstRun = false }: { model: AppModel; info: Pro
         <CliCopyHead model={model} info={info} note={firstRun && info.cli_login && cliCopySettled(info.cli) ? cliLoginLine(info.cli_login) : undefined}>
           {signIn?.running ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
             : connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
+            // E85: while the copy installs, its Cancel is the line's only button.
+            : info.cli?.installing ? null
             : <Button tactile={signedIn ? "solid" : "row"} class={`settings-button${signedIn ? " primary" : ""}`}
               disabled={s.busy || !info.cli?.version} onClick={check_}>Connect</Button>}
         </CliCopyHead>
