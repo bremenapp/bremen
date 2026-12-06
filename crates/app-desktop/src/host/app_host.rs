@@ -1827,6 +1827,13 @@ impl AppHost {
             .as_ref()
             .map(app_core::TaskReport::display_value)
             .transpose()?;
+        // The result card's test and review rows, read only while the task
+        // does no work, when the card shows.
+        let checks = if control.running {
+            None
+        } else {
+            Some(self.store.result_checks(task_id)?)
+        };
         let thread = match since_revision {
             Some(revision) => serde_json::to_value(self.store.thread_changes(task_id, revision)?)?,
             None => serde_json::to_value(self.store.thread_open(task_id, 40)?)?,
@@ -1836,6 +1843,7 @@ impl AppHost {
             "workspace": self.store.workspace_location(task_id)?,
             "workspace_restore": self.store.workspace_restore_status(task_id)?,
             "blocking_problems": self.store.blocking_problems(task_id)?,
+            "result_checks": checks,
             "storage": self.maintenance.as_ref().map(|m|m.status()), "thread": thread }),
         )
     }

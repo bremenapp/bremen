@@ -140,6 +140,8 @@ pub use speed::*;
 mod role_identity;
 pub use role_identity::RoleIdentity;
 
+mod result_checks;
+pub use result_checks::{ResultChecks, ReviewCheck, TestRun};
 mod running_command;
 pub use running_command::RunningCommand;
 mod lead_stop_reason;

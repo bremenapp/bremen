@@ -18,6 +18,13 @@ pub(super) fn summary(command: &str) -> String {
     fit(&steps(&script))
 }
 
+/// The steps of a command, its `<shell> -c` script unwrapped, without separators.
+pub(crate) fn command_steps(command: &str) -> Vec<String> {
+    let command = command.trim();
+    let script = unwrap_shell(command).unwrap_or_else(|| command.to_owned());
+    steps(&script).into_iter().map(|(_, step)| step).collect()
+}
+
 /// The script of `sh -c '...'`, `/bin/zsh -lc "..."` and the like, unquoted.
 fn unwrap_shell(command: &str) -> Option<String> {
     let (program, rest) = command.split_once(' ')?;

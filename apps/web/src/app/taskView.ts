@@ -10,7 +10,7 @@ import { actions, requests, type NativeRequest, type TaskAction } from "../nativ
 import type {
   ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
   BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
-  MergeOutcome, MergePlan, PullRequestPlan, WorkspaceRestoreStatus,
+  MergeOutcome, MergePlan, PullRequestPlan, ResultChecks, WorkspaceRestoreStatus,
 } from "../native/types";
 import { effortForModel } from "./effort";
 import { sameModel } from "./format";
@@ -74,6 +74,8 @@ export interface TaskState {
   // What Merge into main would bring, read when a run ends, and where the
   // last merge stopped. Null while the task works or has nothing to merge.
   readonly merge: { readonly plan: MergePlan; readonly stop: MergeOutcome | null } | null;
+  // The result card's test and review rows; null while the task works.
+  readonly resultChecks: ResultChecks | null;
 }
 
 let views = 0;
@@ -131,7 +133,7 @@ export class TaskView {
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [], pullRequest: null, merge: null,
+      draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [], pullRequest: null, merge: null, resultChecks: null,
     });
   }
   private get s(): TaskState {
@@ -500,6 +502,7 @@ export class TaskView {
       workspace: sameJSON(this.s.workspace, value.workspace) ? this.s.workspace : value.workspace,
       workspaceRestore: sameJSON(this.s.workspaceRestore, restore) ? this.s.workspaceRestore : restore,
       blockingProblems: key(value.blocking_problems) === key(this.s.blockingProblems) ? this.s.blockingProblems : value.blocking_problems,
+      resultChecks: sameJSON(this.s.resultChecks, value.result_checks ?? null) ? this.s.resultChecks : value.result_checks ?? null,
     });
     // Keep recovery actions unavailable until the post-action read has told us
     // whether a backup was saved, including after a failed native action.

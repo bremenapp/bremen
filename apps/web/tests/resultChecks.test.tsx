@@ -1,0 +1,80 @@
+// The result card's test and review rows (E06, E07): the tests roles ran, by
+// runner with their passed counts, and Review's result, each opening the call
+// it comes from. Nothing in them comes from a model's summary.
+import { all, click, draw, text } from "./support/dom";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { opened, pane, setup, changes } from "./support/app";
+import { execution, home, storage, task, view, waitFor } from "./support/shell";
+import { Result } from "../src/screens/thread/Result";
+
+const done = { kind: "done", reason: "completed", label: null, detail: null, resets_ms: null };
+const code = { id: "role-2", name: "Code", symbol: "code" };
+const review = { id: "role-3", name: "Review", symbol: "shield_check" };
+
+async function card(checks: Record<string, unknown> | null, file = "README.md", row: Record<string, unknown> = {}) {
+  const host = setup();
+  const shown = view([], { result_checks: checks });
+  Object.assign(host.auto, {
+    home: () => home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }),
+    storage: () => storage(), task_execution: () => execution(), diff: () => changes(file),
+    merge_plan: () => null, pull_request_plan: () => null, poll: () => shown,
+  });
+  const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }));
+  model.openTask(1);
+  await host.reply("open_task", shown);
+  if (file) await waitFor(() => (pane(model).store.state.changes?.files.length ?? 0) > 0, "changes");
+  const opened_: number[] = [];
+  pane(model).openCall = (attempt: number) => { opened_.push(attempt); };
+  const screen = await draw(<Result task={pane(model)} openFile={() => {}} />);
+  return { screen, opened: opened_ };
+}
+
+test("passing tests and a passed review each take a row that opens the role's call", async () => {
+  const { screen, opened } = await card({
+    tests: [
+      { label: "cargo test", passed: true, count: 14, attempt_id: 7, role: code },
+      { label: "npm test", passed: true, count: 212, attempt_id: 9, role: code },
+    ],
+    review: { attempt_id: 11, role: review, open: 0, fixed: 2 },
+  });
+  const rows = [...all(screen, ".result-check")];
+  assert.deepEqual(rows.map((r) => text(r)), ["Tests pass · cargo test 14, npm test 212", "Review passed · 2 blocks fixed"]);
+  assert.ok(rows.every((r) => r.classList.contains("passed")));
+  await click(rows[0]);
+  await click(rows[1]);
+  assert.deepEqual(opened, [9, 11]);
+});
+
+test("a failed runner comes first and open review blocks say so", async () => {
+  const { screen } = await card({
+    tests: [
+      { label: "cargo test", passed: true, count: 14, attempt_id: 7, role: code },
+      { label: "go test", passed: false, count: null, attempt_id: 8, role: code },
+    ],
+    review: { attempt_id: 11, role: review, open: 1, fixed: 0 },
+  });
+  const rows = [...all(screen, ".result-check")];
+  assert.deepEqual(rows.map((r) => text(r)), ["Tests fail · go test, cargo test 14", "Review: 1 block open"]);
+  assert.ok(rows.every((r) => r.classList.contains("failed")));
+});
+
+test("changed files with no test run say Tests not run, and no review adds no row", async () => {
+  const { screen } = await card({ tests: [], review: null });
+  assert.deepEqual([...all(screen, ".result-check")].map((r) => text(r)), ["—Tests not run"]);
+});
+
+test("a task that changed nothing and ran nothing shows no check rows", async () => {
+  const { screen } = await card({ tests: [], review: null }, "");
+  assert.equal(all(screen, ".result-check").length, 0);
+});
+
+test("a role working alone shows the rows without opening a call, since its turns are the conversation", async () => {
+  const quick = { id: "role-1", name: "Quick", symbol: "cursor" };
+  const { screen } = await card({
+    tests: [{ label: "node --test", passed: true, count: 1, attempt_id: 4, role: quick }],
+    review: null,
+  }, "README.md", { alone: quick });
+  const rows = [...all(screen, ".result-check")];
+  assert.deepEqual(rows.map((r) => [text(r), r.tagName]), [["Tests pass · node --test 1", "DIV"]]);
+});

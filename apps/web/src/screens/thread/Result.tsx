@@ -14,7 +14,7 @@ import { useCanAct } from "../paneHooks";
 import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
-import type { FileChange, PushResult, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
+import type { FileChange, PushResult, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
@@ -45,6 +45,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const push = useStore(task.store, (s) => s.control?.push ?? null);
   const local = useStore(task.store, (s) => s.control?.local_merge ?? null);
   const noRemote = useStore(task.store, (s) => s.merge?.plan.remote === null);
+  const checks = useStore(task.store, (s) => s.resultChecks);
   if (!stopped || row?.status?.kind !== "done") return null;
   const prs = row.pull_requests;
   const changed = files ?? [];
@@ -85,7 +86,9 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <PushLine outcome={failedPush.outcome} text={failedPush.text} />
         </div>
       ) : null}
-      {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile} /> : null}
+      <CheckRows task={task} changed={changed.length > 0} />
+      {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile}
+        checked={checks !== null} /> : null}
       <ResultFooter task={task} merged={local !== null || prs.some((pr) => pr.state === "merged")} opens={opens} />
     </div>
   );
@@ -187,15 +190,65 @@ function PushLine({ outcome, text }: { outcome: keyof typeof PUSH_FAILED; text: 
 
 // Product decision: up to five files show; the rest wait in Changes.
 const SHOWN_FILES = 5;
-function ChangedFiles({ files, branch, shown, open }: {
+// Product decision (E06): the tests roles ran and Review's result each take a
+// row above the files, with the check on them; each row opens the role call
+// it comes from, except for a role working alone, whose turns are the
+// conversation itself. Without a test run, a task that changed files says
+// Tests not run. Nothing here comes from a model's words.
+function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
+  const checks = useStore(task.store, (s) => s.resultChecks);
+  const alone = useStore(task.app.store, (s) => task.app.isAlone(task.id, s));
+  if (!checks) return null;
+  const open = (attempt: number) => (alone ? null : () => task.openCall(attempt));
+  const { tests, review } = checks;
+  const failed = tests.filter((t) => !t.passed);
+  const runs = [...failed, ...tests.filter((t) => t.passed)]
+    .map((t) => (t.count !== null ? `${t.label} ${t.count}` : t.label)).join(", ");
+  const latest = tests.reduce<(typeof tests)[number] | null>((last, t) => (last === null || t.attempt_id > last.attempt_id ? t : last), null);
+  const blocks = (n: number) => (n === 1 ? "1 block" : `${n} blocks`);
+  return (
+    <div class="result-checks">
+      {latest ? (
+        <CheckRow open={open(latest.attempt_id)} symbol={latest.role?.symbol ?? null}
+          state={failed.length > 0 ? "failed" : "passed"} text={`${failed.length > 0 ? "Tests fail" : "Tests pass"} · ${runs}`} />
+      ) : changed ? (
+        <div class="row result-check"><span class="result-check-mark fog">—</span><span>Tests not run</span></div>
+      ) : null}
+      {review ? (
+        <CheckRow open={open(review.attempt_id)} symbol={review.role?.symbol ?? null}
+          state={review.open > 0 ? "failed" : "passed"}
+          text={review.open > 0 ? `Review: ${blocks(review.open)} open` : `Review passed${review.fixed > 0 ? ` · ${blocks(review.fixed)} fixed` : ""}`} />
+      ) : null}
+    </div>
+  );
+}
+
+function CheckRow({ open, symbol, state, text }: {
+  open: (() => void) | null; symbol: RoleSymbol | null; state: "passed" | "failed"; text: string;
+}) {
+  const body = (
+    <>
+      <span class="result-check-mark">{state === "passed" ? <Icon name="checkmark" size={10} /> : <ProblemMark />}</span>
+      <span class="result-check-text">{text}</span>
+      <span class="spacer" />
+      {symbol ? <span class="fog"><RoleMark symbol={symbol} size={12} /></span> : null}
+    </>
+  );
+  return open ? (
+    <button type="button" class={`tactile row result-check ${state}`} onClick={open} aria-description="Opens the role call">{body}</button>
+  ) : <div class={`row result-check ${state}`}>{body}</div>;
+}
+
+function ChangedFiles({ files, branch, shown, open, checked }: {
   files: readonly FileChange[]; branch: string | null; shown: string | null; open: (path: string | null) => void;
+  checked: boolean;
 }) {
   const lines = lineCounts(files);
   const count = files.length === 1 ? "1 file" : `${files.length} files`;
   return (
     <div class="changed-files">
       <button type="button" class="tactile row changed-head" onClick={() => open(null)} aria-description="Opens Changes">
-        <Icon name="checkmark" size={10} />
+        {checked ? <span class="fog"><Icon name="doc" size={11} /></span> : <Icon name="checkmark" size={10} />}
         <span class="changed-count"><span class="hidden-label">Task complete, </span>{count}</span>
         <FileCounts file={lines} />
         <span class="spacer" />
