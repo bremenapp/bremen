@@ -4257,14 +4257,7 @@ fn a_lead_model_changed_while_the_proposal_waits_runs_the_lead_turns_after_appro
             )
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        ran,
-        [
-            (saved.clone(), Some(high.clone())),
-            (other.clone(), Some(low.clone()))
-        ],
-        "{ran:?}"
-    );
+    assert_eq!(ran, [(saved, Some(high)), (other, Some(low))], "{ran:?}");
     let sources = p.store.task_model_sources(p.task.id)?;
     assert_eq!(sources[&lead_id], app_core::ModelSource::Task);
     Ok(())
