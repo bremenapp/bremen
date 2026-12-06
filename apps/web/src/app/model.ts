@@ -530,7 +530,7 @@ export class AppModel {
     const cli = providers.info(client.provider)?.cli_name ?? providers.name(usageProvider);
     return { client, problem, title: connectionProblemTitle(problem.failure, cli) };
   }
-  // Models a newer CLI copy adds, for the model choosers (E79). Picking one
+  // Models a newer CLI copy adds, for the model choosers (E61). Picking one
   // asks for the update while automatic updates are off; otherwise it waits
   // for no role of that CLI to be working. A release that failed Bremen's
   // check offers no Update.

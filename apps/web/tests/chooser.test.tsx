@@ -42,7 +42,7 @@ test("⌘K again starts with an empty search", async () => {
   assert.deepEqual(rows(screen), ["New task", "Pick a saved team"]);
 });
 
-// E79: a model a newer CLI adds stays in its account's list, greyed with why.
+// E61: a model a newer CLI adds stays in its account's list, greyed with why.
 // Picking it asks for the update when there is one to ask for.
 test("a model waiting for a newer CLI is listed greyed, and Update is its pick", async () => {
   const model = (name: string) => ({ provider: "codex", account: "default", product: "codex", model: name });

@@ -155,7 +155,7 @@ export function folderChoice(path: string, title: string, missing: boolean, pick
   return { id: path, title, ...(missing ? { detail: "Locate…", pick: locate } : { pick }) };
 }
 
-// A model only a newer CLI copy offers (E79): listed greyed with why, and
+// A model only a newer CLI copy offers (E61): listed greyed with why, and
 // `update` when picking it should ask Bremen to install that copy now.
 export interface WaitingModel {
   readonly model: ModelIdentity;

@@ -194,7 +194,7 @@ function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectio
   );
 }
 
-// The CLI's name with the copy Bremen runs under it (E77, E78): a download's
+// The CLI's name with the copy Bremen runs under it (E04, E05): a download's
 // progress and Cancel, a failed one's Try again, a ready one's Update when
 // automatic updates are off. `children` follow the copy's own button.
 function CliCopyHead({ model, info, children }: { model: AppModel; info: ProviderConnectionInfo; children?: ComponentChildren }) {
@@ -223,7 +223,7 @@ function CliCopyHead({ model, info, children }: { model: AppModel; info: Provide
   );
 }
 
-// One switch for every CLI copy (E77).
+// One switch for every CLI copy (E05).
 function AutomaticUpdates({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, ["home", "busy"]);
   return (

@@ -123,7 +123,7 @@
 .archive-empty-trash { font-size: 12px; font-weight: 500; color: var(--red); }
 
 .settings-box + .archive-head { margin-top: 36px; }
-/* Product decision: E78 draws a download as a 260x3pt ink bar under its line
+/* Product decision: E04 draws a download as a 260x3pt ink bar under its line
    and Cancel as plain text. */
 .settings-progress {
   appearance: none;
