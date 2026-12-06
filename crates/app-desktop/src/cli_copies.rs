@@ -6,9 +6,10 @@
 //! and runs the same model-free connection check a new account gets. A
 //! release that passes is ready; the host switches to it when no task runs
 //! that CLI (always, or only on Update when automatic updates are off). A
-//! release that fails the check stays unused. A failed download keeps the
-//! current copy and tries again later, waiting longer each time. Only one
-//! download or check runs at a time.
+//! release that fails the check stays unused, and `state.json` remembers it so a
+//! restart does not download it again. A failed download keeps the current
+//! copy and tries again later, waiting longer each time. Only one download or
+//! check runs at a time.
 use crate::cli_release::{self, Release, Sources};
 use anyhow::{Context, Result};
 use app_core::providers::{Client, CompatibilityError, Provider};
@@ -59,7 +60,7 @@ pub(crate) struct Failure {
 }
 
 /// A model only a newer release offers.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct NewModel {
     pub model: app_core::ModelId,
 }
@@ -91,6 +92,16 @@ struct Entry {
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     current: BTreeMap<String, String>,
+    /// The newest release that failed the check, kept so a restart does not
+    /// download it again.
+    #[serde(default)]
+    unverified: BTreeMap<String, Unverified>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Unverified {
+    version: String,
+    new_models: Vec<NewModel>,
 }
 
 /// What a check of a downloaded release needs: an account the CLI is signed
@@ -179,11 +190,17 @@ impl CliCopies {
                 .get(cli_release::key(provider))
                 .filter(|v| cli_release::executable(provider, &folder.join(v)).is_file())
                 .cloned();
+            let unverified = saved
+                .unverified
+                .get(cli_release::key(provider))
+                .filter(|u| cli_release::newer(&u.version, version.as_deref().unwrap_or("0")));
             entries.insert(
                 provider,
                 Entry {
                     status: CopyStatus {
                         version,
+                        unverified: unverified.map(|u| u.version.clone()),
+                        new_models: unverified.map(|u| u.new_models.clone()).unwrap_or_default(),
                         ..CopyStatus::default()
                     },
                     ..Entry::default()
@@ -335,6 +352,7 @@ impl CliCopies {
             let cancelled = job.cancel.load(Ordering::Acquire);
             let provider = job.provider;
             let mut changed_current = None;
+            let mut changed_unverified = None;
             {
                 let mut entries = self.lock();
                 let entry = entries
@@ -359,15 +377,21 @@ impl CliCopies {
                                 new_models,
                             } => {
                                 entry.status.ready = Some(version);
-                                entry.status.unverified = None;
+                                if entry.status.unverified.take().is_some() {
+                                    changed_unverified = Some(None);
+                                }
                                 entry.status.new_models = new_models;
                             }
                             Outcome::Unverified {
                                 version,
                                 new_models,
                             } => {
-                                entry.status.unverified = Some(version);
-                                entry.status.new_models = new_models;
+                                entry.status.unverified = Some(version.clone());
+                                entry.status.new_models = new_models.clone();
+                                changed_unverified = Some(Some(Unverified {
+                                    version,
+                                    new_models,
+                                }));
                             }
                         }
                     }
@@ -391,6 +415,20 @@ impl CliCopies {
             if let Some(version) = changed_current {
                 if let Err(error) = self.save(provider, &version) {
                     app_core::diagnostic!("cli copy", "could not save the copy version: {error:#}");
+                }
+            }
+            if let Some(unverified) = changed_unverified {
+                let key = cli_release::key(provider);
+                let saved = self.change_saved(|saved| match unverified {
+                    Some(u) => {
+                        saved.unverified.insert(key.into(), u);
+                    }
+                    None => {
+                        saved.unverified.remove(key);
+                    }
+                });
+                if let Err(error) = saved {
+                    app_core::diagnostic!("cli copy", "could not save the failed check: {error:#}");
                 }
             }
             crate::bridge::changed();
@@ -479,14 +517,20 @@ impl CliCopies {
     }
 
     fn save(&self, provider: Provider, version: &str) -> Result<()> {
+        self.change_saved(|saved| {
+            saved
+                .current
+                .insert(cli_release::key(provider).into(), version.into());
+        })
+    }
+
+    fn change_saved(&self, change: impl FnOnce(&mut Saved)) -> Result<()> {
         let path = self.root.join("state.json");
         let mut saved: Saved = fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        saved
-            .current
-            .insert(cli_release::key(provider).into(), version.into());
+        change(&mut saved);
         fs::create_dir_all(&self.root)?;
         app_core::durable_file::replace(&path, &serde_json::to_vec_pretty(&saved)?)
     }
@@ -1035,5 +1079,72 @@ mod tests {
         .unwrap();
         assert!(matches!(outcome, Outcome::UpToDate));
         assert!(!folder.join("2.1.340").exists(), "nothing was downloaded");
+    }
+
+    /// Hand `poll` a finished job with `outcome`, as the worker would.
+    fn finish(copies: &mut CliCopies, outcome: Outcome) {
+        let (sender, result) = mpsc::channel();
+        sender.send(Ok(outcome)).unwrap();
+        copies.job = Some(Job {
+            provider: Provider::Claude,
+            cancel: Arc::new(AtomicBool::new(false)),
+            worker: thread::spawn(|| {}),
+            result,
+        });
+        copies.poll();
+    }
+
+    #[test]
+    fn a_failed_check_is_remembered_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let sources = releases(
+            &root.join("releases"),
+            &root.join("home"),
+            "2.1.340",
+            "0.174.0",
+        );
+        let model = || NewModel {
+            model: app_core::ModelId {
+                provider: "anthropic".into(),
+                account: "personal".into(),
+                product: "claude-code".into(),
+                model: "claude-new".into(),
+            },
+        };
+        let mut copies = CliCopies::open(&data, sources.clone());
+        finish(
+            &mut copies,
+            Outcome::Unverified {
+                version: "2.1.340".into(),
+                new_models: vec![model()],
+            },
+        );
+        drop(copies);
+
+        let mut copies = CliCopies::open(&data, sources.clone());
+        let status = copies.status(Provider::Claude);
+        assert_eq!(status.unverified.as_deref(), Some("2.1.340"));
+        assert_eq!(
+            status.new_models.len(),
+            1,
+            "the menu still says why the model waits"
+        );
+
+        finish(
+            &mut copies,
+            Outcome::Ready {
+                version: "2.1.341".into(),
+                new_models: Vec::new(),
+            },
+        );
+        drop(copies);
+        let copies = CliCopies::open(&data, sources);
+        assert_eq!(
+            copies.status(Provider::Claude).unverified,
+            None,
+            "a newer release that passed replaces the failed one"
+        );
     }
 }
