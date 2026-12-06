@@ -6,7 +6,6 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { answersInCard } from "../app/model";
 import { basename, stamp } from "../app/format";
-import { effortLevel, level } from "../app/effort";
 import { EASE, stillMotion } from "../app/flight";
 import {
   answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, numberChoice, parseFields,
@@ -18,7 +17,7 @@ import { sameJSON, useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption, RoleSymbol, TeamProposal } from "../native/types";
 import { Chooser, chooserOpen, type ChoiceSection } from "../ui/Chooser";
-import { EffortControl, ModelChooser, effortLevelsFor } from "../ui/RoleSettings";
+import { ModelEffortChip, effortLevelsFor } from "../ui/RoleSettings";
 import { Button, Copyable, Icon, IconAction } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
@@ -629,13 +628,9 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
             <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
             <span class="proposal-reason" {...tipped(row.reason || undefined)}>{row.reason}</span>
             <span class="proposal-side">
-              <ModelChooser capabilities={capabilities} model={row.model} effort={row.effort} label={`Model for ${row.name}`}
-                choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })}
-                problem={model.accountProblemTitle} />
-              {levels.length > 1 ? (
-                <EffortControl compact label={`Effort for ${row.name}`} levels={levels} model={row.model} value={effortLevel(row.effort)}
-                  choose={(value) => changeRow(row.key, { effort: level(value) })} />
-              ) : null}
+              <ModelEffortChip capabilities={capabilities} model={row.model} effort={row.effort}
+                label={`Model and effort for ${row.name}`} problem={model.accountProblemTitle}
+                choose={(chosen, effort) => changeRow(row.key, { model: chosen, effort })} />
             </span>
           </div>
         ))}

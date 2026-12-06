@@ -331,18 +331,23 @@
 .call-card.card-bottom { border-bottom-left-radius: var(--radius-xl); border-bottom-right-radius: var(--radius-xl); }
 /* A notice in a card lines up with the calls' names. */
 .call-card > .notice-line { padding: 8px 14px 8px 38px; }
-.relay { padding: 10px 14px; border-radius: inherit; }
+.relay { padding: 11px 14px; border-radius: inherit; }
 /* The call open in the panel's role tab, filled as a file row the panel shows is. */
 .relay.selected { background: var(--soft); }
-.relay-head { display: flex; gap: 10px; align-items: flex-start; }
-.relay-tile { width: 14px; height: 21px; flex: none; display: grid; place-items: center; }
+/* Product decision (T1): a row's columns line up across the card, 44pt for a
+   one-line row: mark, name in 96pt, what it was asked, "model · effort", the
+   time in 56pt and a 12pt status. */
+.relay-head { display: flex; gap: 10px; align-items: flex-start; line-height: 22px; }
+.relay-tile { width: 14px; height: 22px; flex: none; display: grid; place-items: center; }
 /* Product decision: what a call does and reports sits under its name, 24pt in. */
 .relay-body { padding-left: 24px; display: flex; flex-direction: column; gap: 4px; }
 .relay-body:empty { display: none; }
-.relay-ask { all: unset; flex: 1; min-width: 0; font-size: 14px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.relay-role { font-weight: 500; }
-.relay-question { color: var(--fog); white-space: pre-wrap; }
-.relay-time { flex: none; font-size: 12px; line-height: 21px; color: var(--fog); font-variant-numeric: tabular-nums; }
+.relay-ask { all: unset; flex: 1; min-width: 0; display: flex; gap: 10px; font-size: 14px; line-height: 22px; }
+.relay-role { width: 96px; flex: none; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.relay-question { flex: 1; min-width: 0; color: var(--quiet); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.relay-model { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.relay-time { width: 56px; flex: none; text-align: right; font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
+.relay-status { width: 12px; flex: none; height: 22px; display: inline-flex; align-items: center; color: var(--quiet); }
 /* The copy button takes the time's corner while it shows. */
 .relay.copy-host .relay-time { transition: opacity var(--quick); }
 .relay.copy-host:is(:hover, :focus-within) .relay-time { opacity: 0; }
@@ -359,9 +364,8 @@
 .relay.rewound .relay-report, .relay.rewound .relay-question, .relay.rewound .mark-text { color: var(--fog); }
 .relay-rewound { font-size: 12px; color: var(--quiet); }
 /* Product decision (E23): a call Bremen's quit stopped says so in the mono
-   sub-line, with a pause mark after its time. */
+   sub-line, with a pause mark in its status column. */
 .relay-quit { font: 12px/18px var(--mono); color: var(--quiet); }
-.relay-paused { flex: none; margin-left: 8px; display: inline-flex; align-items: center; color: var(--quiet); }
 .relay-replies { all: unset; align-self: flex-start; margin-top: 4px; font-size: 12px; color: var(--quiet); cursor: default; }
 /* What a Review call caught: lines and type only, no box. An open problem is
    a red ring that turns into a check when fixed; a fix's line counts take the

@@ -17,7 +17,7 @@ import type { TaskView } from "../../app/taskView";
 import { rowTitle } from "../../app/text";
 import type { AccountLabel } from "../../native/types";
 import { modelSections, openUnder } from "../../ui/Chooser";
-import { EffortControl, effortLevelsFor } from "../../ui/RoleSettings";
+import { EffortRow, effortLevelsFor } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Glyph, Icon, providerLetter } from "../../ui/common";
 import { SaveTeam, saveState } from "../thread/Result";
@@ -120,7 +120,7 @@ function ModelChip({ view, role }: { view: TaskView; role: TeamRole }) {
     open();
   }, [asked, app.crews]);
   return (
-    <button ref={button} type="button" class="team-model team-chip" aria-haspopup="listbox"
+    <button ref={button} type="button" class="tactile row team-model team-chip" aria-haspopup="listbox"
       aria-label={`${role.name}'s model in this task`} onClick={open}>
       <ModelLabel role={role} />
       <span class="quiet"><Icon name="chevronDown" size={8} /></span>
@@ -128,21 +128,16 @@ function ModelChip({ view, role }: { view: TaskView; role: TeamRole }) {
   );
 }
 
-// The chip list's foot: the effort levels the role's current model offers,
-// read live so a pick shows at once, and when a change applies.
+// The chip list's foot: the effort levels the role's current model offers
+// and when a change applies.
 function ChipEffort({ view, role }: { view: TaskView; role: string }) {
   const member = useStore(view.store, (s) => s.taskCrew?.members.find((m) => m.id === role) ?? null);
   const app = useStoreKeys(view.app.store, ["crews"]);
   const model = member?.model ?? null;
-  const levels = effortLevelsFor(view.app.modelChoices(app), model);
   return (
-    <>
-      {model && levels.length > 1 ? (
-        <EffortControl compact levels={levels} model={model} value={effortLevel(member?.effort)}
-          label={`${member?.name ?? "Role"}'s effort`} choose={(value) => view.setRoleModel(role, model, level(value))} />
-      ) : null}
-      <span class="chooser-foot-note">From the next call, this task only.</span>
-    </>
+    <EffortRow levels={effortLevelsFor(view.app.modelChoices(app), model)} value={effortLevel(member?.effort)}
+      note="From the next call, this task only."
+      choose={model ? (value) => view.setRoleModel(role, model, level(value)) : undefined} />
   );
 }
 
