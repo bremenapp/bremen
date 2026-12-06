@@ -3,10 +3,10 @@
 // Under the box, Since you left lists finishes not yet seen, tasks waiting on
 // the user and failures; a folder with no tasks yet offers small first tries.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { AppModel, AUTO, checkForAccount, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
+import { AppModel, AUTO, checkForAccount, signInFor, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
-import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
+import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
 import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation, TaskRecap, TaskRow } from "../native/types";
 import { call } from "../native/host";
 import { requests } from "../native/requests";
@@ -335,13 +335,16 @@ function ConnectLines({ model }: { model: AppModel }) {
         const client = s.home?.clients.find((c) => c.provider === info.provider) ?? null;
         const check = checkForAccount(connectionCheck(s.home, info.provider), client);
         const problem = connectionProblem(s, info.provider, client);
-        const connect = () => model.beginConnection(info.provider, client?.account ?? undefined);
+        const signIn = signInFor(s.home, info.provider, client);
+        const connect = () => model.connect(info.provider, client?.account ?? undefined);
         return (
           <div key={info.provider} class="connect-line">
             <ProviderMark provider={info.usage_provider} size={7} />
             <span class="connect-name">{info.cli_name}</span>
-            {check && connectionRunning(check) ? <ConnectionRunning model={model} check={check} /> : problem ? (
-              <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={connect} disabled={s.busy} />
+            {signIn ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
+              : check && connectionRunning(check) ? <ConnectionRunning model={model} check={check} /> : problem ? (
+              <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={connect}
+                signIn={() => model.signIn(info.provider, client?.account ?? undefined)} disabled={s.busy} />
             ) : (
               <Button tactile="ghost" class="settings-action" disabled={s.busy} onClick={connect}>Connect</Button>
             )}

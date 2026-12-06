@@ -284,6 +284,17 @@ impl Client {
         Ok(())
     }
 
+    /// The CLI's own sign-in for this account's profile, so it signs in the
+    /// login this account runs on. The CLI opens the browser and keeps the
+    /// credentials.
+    pub fn sign_in_command(&self) -> Result<crate::supervisor::ProcessCommand> {
+        self.validate()?;
+        match self.provider {
+            Provider::Codex => codex::sign_in_command(&self.executable, self.profile.as_deref()),
+            Provider::Claude => claude::sign_in_command(&self.executable, self.profile.as_deref()),
+        }
+    }
+
     pub fn validate_login_support(&self, version: &str, help: Result<String>) -> Result<()> {
         let check = compatibility::Check::new(self.provider, version);
         let help = check.require("subscription sign-in options", help)?;
