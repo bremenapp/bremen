@@ -6,7 +6,6 @@
 // the page beside it shows the one selected, and a team's role opens in a side
 // sheet.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { effortLevel, level } from "../app/effort";
 import { counted, day, duration, modelTitle, tokenCount } from "../app/format";
 import { wordRuns } from "../app/diff";
 import { type AppModel, bindingsOf } from "../app/model";
@@ -21,7 +20,7 @@ import { RoleGrass } from "../ui/Grass";
 import { showMenu } from "../ui/menu";
 import { ErrorLine } from "../ui/messageBox";
 import { askName, confirm } from "../ui/Modal";
-import { EffortControl, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
+import { ModelEffortChip, ModelName } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
 import { tipped } from "../ui/tips";
 
@@ -151,7 +150,7 @@ function AutoDetail({ model, open }: { model: AppModel; open: (next: Selection) 
         <div class="team-table">
           <div class="team-table-head">
             <span class="team-cell-role">Role</span>
-            <span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span>
+            <span class="team-cell-model">Model · effort</span>
           </div>
           <div class="team-table-row">
             <Button tactile="plain" class="team-cell-role team-role-open" onClick={() => open({ kind: "role", id: lead.reference.id })}>
@@ -215,7 +214,7 @@ function TeamDetail({ model, team, remove, sheet, setSheet, newRole }: {
       <div class="team-table">
         <div class="team-table-head">
           <span class="team-cell-role">Role</span>
-          <span class="team-cell-model">Model</span><span class="team-cell-effort">Effort</span>
+          <span class="team-cell-model">Model · effort</span>
         </div>
         {members.map(({ member, role }) => (
           <TeamRow key={role.reference.id} model={model} team={team} custom={member.custom ?? null} role={role}
@@ -258,7 +257,7 @@ function TeamRow({ model, team, custom, role, capabilities, on, open }: {
             <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
           ) : null}
         </Button>
-        <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={run.model} effort={run.effort} plain
+        <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={run.model} effort={run.effort}
           choose={(change) => {
             const nextModel = change.model ?? run.model;
             const nextEffort = change.effort ?? (change.model ? null : run.effort);
@@ -280,26 +279,17 @@ function described(role: RoleRevision) {
   return role.definition.description ? tipped(role.definition.description) : {};
 }
 
-// The model chooser and effort segments of one table row.
-function RunCells({ capabilities, waiting, model, effort, choose, plain = false }: {
+// The model chip of one table row.
+function RunCells({ capabilities, waiting, model, effort, choose }: {
   capabilities: readonly ModelCapability[]; waiting: readonly WaitingModel[]; model: ModelIdentity | null; effort: Effort | null;
-  choose: (change: { model?: ModelIdentity; effort: Effort | null }) => void; plain?: boolean;
+  choose: (change: { model?: ModelIdentity; effort: Effort | null }) => void;
 }) {
-  const levels = effortLevelsFor(capabilities, model);
   return (
-    <>
-      <span class="team-cell-model">
-        <ModelChooser capabilities={capabilities} waiting={waiting} model={model} effort={effort} plain={plain}
-          label={`Model, ${model ? modelTitle(model.model) : "none"}`}
-          choose={(model, effort) => choose({ model, effort })} />
-      </span>
-      <span class="team-cell-effort">
-        {levels.length > 1 ? (
-          <EffortControl compact levels={levels} model={model}
-            value={effortLevel(effort)} choose={(value) => choose({ effort: level(value) })} />
-        ) : null}
-      </span>
-    </>
+    <span class="team-cell-model">
+      <ModelEffortChip capabilities={capabilities} waiting={waiting} model={model} effort={effort}
+        label={`Model and effort, ${model ? modelTitle(model.model) : "none"}`}
+        choose={(model, effort) => choose({ model, effort })} />
+    </span>
   );
 }
 
@@ -492,7 +482,6 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
   const unsaved = draft !== role.definition && JSON.stringify(draft) !== saved && draft.name.trim() !== "";
   const { error, setError } = useAutosave(draft, unsaved, (failed) => model.updateRole(role, draft, failed));
   const edit = (change: Partial<RoleDefinition>) => setDraft((current) => ({ ...current, ...change }));
-  const levels = effortLevelsFor(capabilities, draft.model ?? null);
   const edits = useMemo(() => roleEdits(draft, role.default), [draft, role.default]);
   const note = editNote(draft, role.default);
   const [comparing, setComparing] = useState(false);
@@ -544,17 +533,10 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
       <div class="role-fields">
         <div class="role-field">
           <span class="role-label">Model</span>
-          <ModelChooser capabilities={capabilities} waiting={model.waitingModels()} model={draft.model ?? null} effort={draft.effort ?? null}
-            label={`Model, ${draft.model ? modelTitle(draft.model.model) : "none"}`}
+          <ModelEffortChip capabilities={capabilities} waiting={model.waitingModels()} model={draft.model ?? null} effort={draft.effort ?? null}
+            label={`Model and effort, ${draft.model ? modelTitle(draft.model.model) : "none"}`}
             choose={(model, effort) => edit({ model, effort: effort ?? undefined })} />
         </div>
-        {levels.length > 1 ? (
-          <div class="role-field">
-            <span class="role-label">Effort</span>
-            <EffortControl levels={levels} model={draft.model ?? null}
-              value={effortLevel(draft.effort ?? null)} choose={(value) => edit({ effort: level(value) ?? undefined })} />
-          </div>
-        ) : null}
       </div>
       {usedIn.length > 0 ? (
         <>

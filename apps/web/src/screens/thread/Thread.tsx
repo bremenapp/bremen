@@ -46,6 +46,7 @@ export function Thread({ task, alone, openRole, result }: {
   const choosingTeam = useStore(task.store, (s) => s.control?.awaiting_team === true);
   // Work calls waiting for the role that is changing files.
   const queued = useStore(task.store, (s) => s.control?.queued_roles ?? NONE, sameQueue);
+  const crew = useStore(task.store, (s) => s.taskCrew);
   // A message to the Lead on its way, shown at the end while the task is idle;
   // a running task shows it in the queue over the message box.
   const outgoing = useStore(task.store, (s) => s.control?.running ? null : s.outgoing);
@@ -583,7 +584,10 @@ export function Thread({ task, alone, openRole, result }: {
           {span.end < items.length
             ? <div ref={below} aria-hidden="true" style={{ height: spacer(tops[items.length]! - tops[span.end]!) }} />
             : null}
-          {queued.map((waiting, index) => <QueuedView key={index} call={waiting} card={cards[items.length + index]!} />)}
+          {queued.map((waiting, index) => {
+            const member = crew?.members.find((m) => m.id === waiting.role?.id || m.name === waiting.role?.name);
+            return <QueuedView key={index} call={waiting} card={cards[items.length + index]!} model={member?.model?.model} effort={member?.effort} />;
+          })}
           {outgoing ? (
             <UserBubble text={outgoing.text} delivery={null} flight={false} outgoing
               failed={outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} /> : undefined} />

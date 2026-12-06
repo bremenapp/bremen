@@ -53,6 +53,6 @@ test("usage was last read when its newest window was", async () => {
   assert.equal(observedAt({ windows: [{ observed_ms: 5 }, { observed_ms: 9 }] }), 9);
 });
 
-test("effort levels read as names, with xhigh as XHigh", () => {
-  assert.deepEqual(["low", "high", "max", "xhigh"].map(effortTitle), ["Low", "High", "Max", "XHigh"]);
+test("effort levels read in lower case, as every model chip writes them", () => {
+  assert.deepEqual(["low", "High", "max", "xhigh"].map(effortTitle), ["low", "high", "max", "xhigh"]);
 });

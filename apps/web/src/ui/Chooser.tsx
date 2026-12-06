@@ -39,7 +39,7 @@ export interface Choice {
   readonly description?: string;
   // Content at the end of the row, before the check.
   readonly trailing?: ComponentChildren;
-  // Auto's brass plate: a taller row with the note under the title.
+  // Auto's plate: a taller row with the note under the title.
   readonly plate?: boolean;
   // The menu shortcut for the same action, at the end of the row.
   readonly shortcut?: string;
@@ -131,6 +131,7 @@ export function Chooser(props: {
   disabled?: boolean;
   label?: string;
   sections: () => readonly ChoiceSection[];
+  footer?: ComponentChildren;
   children: ComponentChildren;
 }) {
   return (
@@ -364,7 +365,7 @@ function ChoiceList({ open }: { open: Open }) {
                   aria-selected={choice.selected === true}
                   data-choice={choice.id}
                   disabled={choice.enabled === false}
-                  class={choice.plate ? `${row} brass-plate` : row}
+                  class={choice.plate ? `${row} auto-plate` : row}
                   onMouseEnter={() => choice.enabled !== false && setActive(choice.id)}
                   onClick={() => choose(choice)}
                 >

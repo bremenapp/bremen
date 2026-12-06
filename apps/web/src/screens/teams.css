@@ -38,23 +38,16 @@
 .team-foot { margin: 14px 0 0; font-size: 12px; color: var(--fog); }
 
 /* Product decision: a team's roles sit in one box: a 34pt line of column
-   names, then a 55pt row per role with its model chooser box 180pt wide and
-   its effort segments; hairlines part the rows. What a role does is the tip on
-   its name, not a column or a line, so rows keep one height; Add role lists it. */
+   names, then a 55pt row per role with its model chip in a 220pt column (E58,
+   E61); hairlines part the rows. What a role does is the tip on its name, not
+   a column or a line, so rows keep one height; Add role lists it. */
 .team-table { border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--lift); overflow: hidden; }
 .team-table-head, .team-table-row { display: flex; align-items: center; gap: 16px; padding: 0 16px; }
 .team-table-head { height: 34px; font-size: 12px; color: var(--fog); }
-.team-table-row { min-height: 55px; border-top: 1px solid var(--rule); }
+.team-table-row { min-height: 55px; border-top: 1px solid var(--hair); }
 .team-table-row.on { background: var(--soft); }
 .team-cell-role { flex: 1; min-width: 0; }
-.team-cell-model { width: 180px; flex: none; display: flex; }
-.team-cell-model > * { width: 100%; }
-/* Product decision: in the Teams tables the model chooser is a bordered box,
-   26pt high, the name on the left and the chevron on the right (E58). */
-.team-cell-model .chooser-button { box-sizing: border-box; height: 26px; padding: 0 8px 0 10px; border: 1px solid var(--rule); border-radius: var(--radius-s); background: var(--card); }
-.team-cell-model .chooser-button::before { inset: 0; }
-.team-cell-model .model-choice { width: 100%; justify-content: space-between; }
-.team-cell-effort { width: 236px; flex: none; display: flex; }
+.team-cell-model { width: 220px; flex: none; display: flex; min-width: 0; }
 .team-role-open { height: 55px; display: flex; align-items: center; gap: 8px; text-align: left; }
 .team-role-name { min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The team's own instructions: a page mark after the name. */
@@ -171,16 +164,12 @@
 .grass-step-3 { background: var(--grass-3); }
 .grass-step-4 { background: var(--grass-4); }
 
-/* Product decision: the page follows the window. Under 760pt effort
-   narrows; under 560pt the model column narrows, the sides tighten and the
-   sheet takes the whole width. */
+/* Product decision: the page follows the window. Under 560pt the model
+   column narrows, the sides tighten and the sheet takes the whole width. */
 .teams-screen > .page-scroll { container-type: inline-size; }
-@container (max-width: 760px) {
-  .team-cell-effort { width: auto; }
-}
 @container (max-width: 560px) {
   .team-page, .role-page, .teams-error:not(:empty) { padding-left: 20px; padding-right: 20px; }
-  .team-cell-model { width: 140px; }
+  .team-cell-model { width: 160px; }
   .role-field { flex-wrap: wrap; row-gap: 8px; padding: 10px 0; }
   .role-label { width: 100%; }
 }
