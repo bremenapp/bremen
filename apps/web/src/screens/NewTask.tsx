@@ -16,7 +16,7 @@ import { Button, CopyButton, Glyph, Icon, IconAction, ProblemMark, ProviderMark,
 import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
 import { day, stamp } from "../app/format";
-import { resultParts, rowTitle, statusLabel } from "../app/text";
+import { failedLine, resultParts, rowTitle, statusLabel } from "../app/text";
 import { useSeenActivity } from "./Sidebar";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -317,7 +317,8 @@ function sinceSummary(row: TaskRow, kind: "done" | "turn" | "failed" | null, rec
   if (kind === "turn" && row.status?.reason === "question" && row.status.detail) {
     return `${row.alone?.name ?? "Lead"}: ${row.status.detail}`;
   }
-  if (kind === "failed" && recap?.failed) return `${recap.failed.name} failed`;
+  const failed = kind === "failed" && recap ? failedLine(recap) : null;
+  if (failed) return failed;
   return statusLabel(row.status);
 }
 const FIRST_TRIES: readonly (readonly [string, string])[] = [
@@ -334,8 +335,8 @@ const CLIS = ["claude", "codex"];
 
 // Product decision: until one account works, New task lists each CLI under
 // the box with the one thing it needs: Connect, its check under way, or its
-// problem with the fix to copy. A first run starts here without a trip to
-// Settings, which stays the place for accounts.
+// problem with the fix to copy. A launch with no saved account opens
+// Subscriptions instead (the first run); these lines serve one that left it.
 function ConnectLines({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const infos = CLIS.flatMap((provider) => s.home?.connections?.find((c) => c.provider === provider) ?? []);

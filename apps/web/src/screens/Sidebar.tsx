@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { runCommand } from "../app/commands";
 import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, providers, SETTINGS_SECTIONS, type AppState, type SidebarNote } from "../app/model";
+import { AppModel, hasWorkingAccount, providers, SETTINGS_SECTIONS, type AppState, type SidebarNote } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle, statusLabel } from "../app/text";
@@ -266,7 +266,7 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "selected", "panes", "creation",
-  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted",
+  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted", "firstRun",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar. Rows sit 8pt in from its edges and
@@ -356,8 +356,10 @@ export function Sidebar({ model }: { model: AppModel }) {
           <Icon name="gear" size={14} />
         </Button>
       </div>
+      {/* E84: New task waits for the first subscription. */}
       <NavRow glyph="plus" title="New task" shortcut="⌘N" selected={newTaskOpen}
-        disabled={!s.opened || s.closing} action={() => model.startNewTask()} />
+        disabled={!s.opened || s.closing || (s.firstRun === "subscriptions" && s.home !== null && !hasWorkingAccount(s.home))}
+        action={() => model.startNewTask()} />
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       {needed > 0 ? (
         <Button class="nav-row needs-you" disabled={disabled} onClick={() => nextTaskNeedingYou(model)}

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
 import { userItem, view } from "./support/shell";
 import { Thread } from "../src/screens/thread/Thread";
+import { PaneContext } from "../src/screens/paneHooks";
 
 roughLayout();
 
@@ -84,4 +85,30 @@ test("a team switch while the Lead's question waits sits under that turn's foote
   const screen = await draw(<Thread task={pane(model)} alone={null} openRole={() => {}} />);
   assert.deepEqual(order(screen),
     ["Say hello", "Looking.", "Hello! Anything else?", "footer", "line: Switched to Helpers"]);
+});
+
+// A failed call names how its process ended (E43): "exit 137" when the kernel
+// killed it, and Failed alone when it ended cleanly or Bremen stopped it.
+const failedCall = (id: string, ordinal: number, exitCode: number | null) => ({
+  id, ordinal, revision: 1, summary_text: null,
+  value: { branch: { _0: { attemptID: ordinal, title: "Run the full eval", role: "Coding", symbol: "code", model: "m",
+    provider: "codex", state: "done", startedMs: 1_000, endedMs: 9_000, endReason: "error", exitCode,
+    summary: "Killed", redo: 0, blocks: [] } } },
+  render: { activity: [], work: {}, files: [], streaming: false },
+});
+
+test("a failed call row names the exit code its process ended with", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([
+    userItem("u1", 1, "Run the eval"),
+    failedCall("b1", 2, 137),
+    failedCall("b2", 3, null),
+  ]));
+  const task = pane(model);
+  const screen = await draw(<PaneContext.Provider value={task}><Thread task={task} alone={null} openRole={() => {}} /></PaneContext.Provider>);
+  const [killed, stopped] = all(screen, ".relay-body").map(text);
+  assert.match(killed ?? "", /^Failed · exit 137/);
+  assert.match(stopped ?? "", /^Failed(?! ·)/);
 });
