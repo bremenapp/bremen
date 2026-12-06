@@ -2,9 +2,9 @@
 //! agents, and the saved thread a run resumes. A read-only Lead resumes its
 //! thread like a work role; Review starts a new one each time.
 use super::{
-    ensure, json, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision, Attempt,
-    CodexAttempt, CodexEvent, CodexState, Context, Duration, HashSet, Instant, Outcome, Result,
-    StopEvidence, StopScope, Store, TurnStatus, Usage, Value, RPC_WAIT,
+    ensure, json, rpc_wait, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision,
+    Attempt, CodexAttempt, CodexEvent, CodexState, Context, Duration, HashSet, Instant, Outcome,
+    Result, StopEvidence, StopScope, Store, TurnStatus, Usage, Value,
 };
 use crate::codex::{protocol, wire};
 
@@ -419,7 +419,7 @@ impl CodexAttempt {
                     "turn/interrupt",
                     json!({"threadId":child,"turnId":turn}),
                 ))?;
-                let deadline = Instant::now() + RPC_WAIT;
+                let deadline = Instant::now() + rpc_wait();
                 loop {
                     let current = self.rpc(
                         store,

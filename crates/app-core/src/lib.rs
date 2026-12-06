@@ -79,6 +79,8 @@ mod native_plan;
 pub mod preview;
 #[cfg(target_os = "macos")]
 mod provider_io;
+#[cfg(all(target_os = "macos", any(test, feature = "short-waits")))]
+pub use provider_io::shorten_rpc_wait;
 #[cfg(target_os = "macos")]
 pub mod providers;
 #[cfg(target_os = "macos")]
