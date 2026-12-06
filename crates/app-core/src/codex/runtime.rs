@@ -2,8 +2,8 @@
 //! turns Codex subagents and the shell off for the Task Lead and checks that
 //! before input.
 use super::{
-    ensure, json, Command, CommandExt, Context, Duration, Instant, MetadataProcess, Path, PathBuf,
-    Result, Stdio, Value, Wire, DISABLED, RPC_WAIT,
+    ensure, json, rpc_wait, Command, CommandExt, Context, Duration, Instant, MetadataProcess, Path,
+    PathBuf, Result, Stdio, Value, Wire, DISABLED,
 };
 use crate::codex::protocol;
 use crate::provider_io;
@@ -59,7 +59,7 @@ pub(super) fn check_with_rehearsal(
     let (runtime, host) = identity(wire, initialized, launcher)?;
     // The host handshake depends only on these resolved executables and their version.
     if saved != Some(&runtime.rehearsal) {
-        handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
+        handshake(&host, workspace, rpc_wait()).with_context(|| format!(
             "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))?;
     }
     Ok(runtime)

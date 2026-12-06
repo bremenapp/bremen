@@ -84,7 +84,7 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
         let timeout = if mode == "normal" {
             Duration::from_secs(20)
         } else {
-            RPC_WAIT
+            Duration::from_secs(4)
         };
         let started = Instant::now();
         let result = super::handshake(&host, root.path(), timeout);
@@ -116,12 +116,12 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
 fn missing_and_non_executable_hosts_fail_without_a_handshake() {
     let root = tempfile::tempdir().unwrap();
     let host = root.path().join("codex-code-mode-host");
-    assert!(super::handshake(&host, root.path(), RPC_WAIT)
+    assert!(super::handshake(&host, root.path(), Duration::from_secs(4))
         .unwrap_err()
         .to_string()
         .contains("missing"));
     fs::write(&host, "not executable").unwrap();
-    assert!(super::handshake(&host, root.path(), RPC_WAIT)
+    assert!(super::handshake(&host, root.path(), Duration::from_secs(4))
         .unwrap_err()
         .to_string()
         .contains("cannot start"));
@@ -141,7 +141,7 @@ fn manager_override_uses_the_sibling_only_for_metadata_free_standalone_installs(
     let expected = release.canonicalize().unwrap().join("codex-code-mode-host");
     let host = super::host_program(&cli, root.path(), true).unwrap();
     assert_eq!(host, expected);
-    assert!(super::handshake(&host, root.path(), RPC_WAIT)
+    assert!(super::handshake(&host, root.path(), Duration::from_secs(4))
         .unwrap_err()
         .to_string()
         .contains("missing"));

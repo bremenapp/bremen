@@ -1,5 +1,5 @@
+pub(super) use crate::provider_io::rpc_wait;
 use crate::provider_io::JsonLines;
-pub(super) use crate::provider_io::RPC_WAIT;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::ops::{Deref, DerefMut};
@@ -43,7 +43,7 @@ impl Wire {
         data: Value,
         event: impl FnMut(&mut Self, Value) -> Result<()>,
     ) -> Result<Value> {
-        self.call_with_timeout(subtype, data, RPC_WAIT, event)
+        self.call_with_timeout(subtype, data, rpc_wait(), event)
     }
     /// Starts a metadata process's session. These processes never send a
     /// model request, so an unanswered initialize is a session-start stall.
@@ -139,7 +139,7 @@ pub(super) fn tool_metadata(wire: &mut Wire, value: &Value, specs: &[Value]) -> 
 /// SDK registration may not appear in `mcp_status` yet, including on resume.
 /// Service its MCP requests until it connects, fails, or the wait expires.
 pub(super) fn wait_tools(initial: &Value, refresh: impl FnMut() -> Result<Value>) -> Result<()> {
-    wait_tools_until(initial, refresh, Instant::now() + RPC_WAIT)
+    wait_tools_until(initial, refresh, Instant::now() + rpc_wait())
 }
 
 fn wait_tools_until(

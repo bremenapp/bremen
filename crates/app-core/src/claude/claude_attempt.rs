@@ -16,7 +16,7 @@ use super::runtime_directory::RuntimeDirectory;
 use super::sandbox;
 use super::session;
 use super::wire;
-use super::wire::{Wire, RPC_WAIT};
+use super::wire::{rpc_wait, Wire};
 use crate::providers::compatibility::Check;
 use crate::providers::{ChangedConnection, Client, Provider};
 use crate::supervisor::{ProcessCommand, ProviderStop, RunningProcess};
@@ -69,7 +69,7 @@ pub(crate) fn read_usage(
         if for_screen {
             SCREEN_USAGE_WAIT
         } else {
-            RPC_WAIT
+            rpc_wait()
         },
         wire::metadata,
     )?;
@@ -1062,7 +1062,7 @@ impl ClaudeAttempt {
         data: Value,
     ) -> Result<Value> {
         let id = self.wire.request(name, data)?;
-        let deadline = Instant::now() + RPC_WAIT;
+        let deadline = Instant::now() + rpc_wait();
         while let Some(v) = self
             .wire
             .next(deadline.saturating_duration_since(Instant::now()))?
@@ -1077,7 +1077,7 @@ impl ClaudeAttempt {
         }
         Err(self
             .wire
-            .no_answer(name, RPC_WAIT, "Timed out waiting for Claude"))
+            .no_answer(name, rpc_wait(), "Timed out waiting for Claude"))
     }
     pub(super) fn refresh(&mut self, store: &mut Store) -> Result<()> {
         store.refresh_policy(
@@ -1899,7 +1899,7 @@ impl ClaudeAttempt {
             self.wire.close_input();
             self.closing = true;
         }
-        let deadline = Instant::now() + RPC_WAIT;
+        let deadline = Instant::now() + rpc_wait();
         loop {
             let running = self.running.as_mut().context("missing provider process")?;
             let exited = running.poll(store)?.is_some();

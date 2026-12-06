@@ -28,7 +28,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use wire::{Wire, RPC_WAIT};
+use wire::{rpc_wait, Wire};
 mod codex_attempt;
 #[cfg(test)]
 mod tests;

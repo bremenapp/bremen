@@ -5,9 +5,9 @@
 //! again without dropping the turn or its pending approvals; a real quota
 //! denial is recorded before the stop.
 use super::{
-    ensure, json, subagents, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision,
-    BTreeMap, ClaudeAttempt, ClaudeEvent, Context, Instant, Outcome, ProcessCommand, Result,
-    StopScope, Store, TurnStatus, Value, VecDeque, RPC_WAIT,
+    ensure, json, rpc_wait, subagents, AgentStop, AgentTool, AgentToolRun, AgentToolStatus,
+    ApprovalDecision, BTreeMap, ClaudeAttempt, ClaudeEvent, Context, Instant, Outcome,
+    ProcessCommand, Result, StopScope, Store, TurnStatus, Value, VecDeque,
 };
 use crate::claude::protocol;
 
@@ -1179,7 +1179,7 @@ impl ClaudeAttempt {
         self.interrupt_children()?;
         let reply = self.rpc(store, "interrupt", json!({"cancel_queued":true}))?;
         self.check_receipt(&reply)?;
-        let deadline = Instant::now() + RPC_WAIT;
+        let deadline = Instant::now() + rpc_wait();
         while !self.native.children.is_empty()
             || !self.native.unlinked_tasks.is_empty()
             || !self.native.stop_requests.is_empty()
@@ -1194,7 +1194,7 @@ impl ClaudeAttempt {
                 .ok_or_else(|| {
                     self.wire.no_answer(
                         "task termination",
-                        RPC_WAIT,
+                        rpc_wait(),
                         "Timed out waiting for Claude task termination",
                     )
                 })?;
@@ -1206,7 +1206,7 @@ impl ClaudeAttempt {
             if Instant::now() >= deadline {
                 return Err(self.wire.no_answer(
                     "task termination",
-                    RPC_WAIT,
+                    rpc_wait(),
                     "Timed out waiting for Claude task termination",
                 ));
             }

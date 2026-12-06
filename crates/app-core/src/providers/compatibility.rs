@@ -567,7 +567,7 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
     )?;
     wire.read_text_lines();
     wire.close_input();
-    let deadline = Instant::now() + crate::provider_io::RPC_WAIT;
+    let deadline = Instant::now() + crate::provider_io::rpc_wait();
     let mut output = String::new();
     loop {
         match wire.next(deadline.saturating_duration_since(Instant::now())) {
@@ -587,7 +587,7 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
         if Instant::now() >= deadline {
             return Err(wire.no_answer(
                 "metadata",
-                crate::provider_io::RPC_WAIT,
+                crate::provider_io::rpc_wait(),
                 "metadata timed out",
             ));
         }

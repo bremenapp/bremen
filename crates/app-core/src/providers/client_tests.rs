@@ -127,6 +127,8 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
 
 #[test]
 fn claude_screen_usage_has_its_own_budget_and_recovery_keeps_the_normal_deadline() -> Result<()> {
+    // One request here is never answered, so this test waits the short time.
+    crate::shorten_rpc_wait();
     let mut project = Project::try_new()?;
     let fixture = project.fixture(Provider::Claude)?;
     let mut client = fixture.configured();

@@ -1,7 +1,7 @@
 //! Codex JSON-RPC envelopes over the shared bounded transport.
 use super::cli_text::{CliText, RpcError};
+pub(super) use crate::provider_io::rpc_wait;
 use crate::provider_io::JsonLines;
-pub(super) use crate::provider_io::RPC_WAIT;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::ops::{Deref, DerefMut};
@@ -43,7 +43,7 @@ impl Wire {
         mut event: impl FnMut(&mut Self, Value) -> Result<()>,
     ) -> Result<Value> {
         let id = self.request(method, params)?;
-        let deadline = Instant::now() + RPC_WAIT;
+        let deadline = Instant::now() + rpc_wait();
         while let Some(value) = self.next(deadline.saturating_duration_since(Instant::now()))? {
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
             {
@@ -54,7 +54,7 @@ impl Wire {
                 break;
             }
         }
-        Err(self.no_answer(method, RPC_WAIT, "Codex RPC response timed out"))
+        Err(self.no_answer(method, rpc_wait(), "Codex RPC response timed out"))
     }
 
     pub fn deny_request(&mut self, value: &Value) -> Result<bool> {
