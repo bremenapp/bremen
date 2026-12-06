@@ -33,6 +33,9 @@ mod cli_checks;
 mod usage_refresh;
 
 #[cfg(target_os = "macos")]
+mod pull_requests;
+
+#[cfg(target_os = "macos")]
 mod folder_probe;
 
 #[cfg(target_os = "macos")]

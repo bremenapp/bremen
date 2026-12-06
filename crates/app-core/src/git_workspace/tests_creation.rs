@@ -662,7 +662,9 @@ fn cleanup_retains_uncommitted_worktrees_even_when_records_are_trashed() {
 }
 
 /// A task with a saved workflow, which is where an observed pull request lives.
-fn task_with_workflow(p: &mut Project) -> Result<(Task, crate::orchestration::Workflow)> {
+pub(super) fn task_with_workflow(
+    p: &mut Project,
+) -> Result<(Task, crate::orchestration::Workflow)> {
     fixed_models(p)?;
     let selected = start(p, "main");
     let task = create(p, &selected, &control())?;

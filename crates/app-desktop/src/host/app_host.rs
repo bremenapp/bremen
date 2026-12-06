@@ -367,6 +367,21 @@ pub(crate) enum Request {
         task_id: i64,
         session: String,
     },
+    /// What Open PR would push for a task where one role works alone.
+    PullRequestPlan {
+        task_id: i64,
+        session: String,
+    },
+    /// Commits the files the plan named with the task title, then pushes and
+    /// opens the PR in the background; answers the job's id, which Home's
+    /// `pull_request_jobs` then reports.
+    #[serde(rename = "open_pull_request")]
+    PullRequestOpen {
+        task_id: i64,
+        session: String,
+        plan: app_core::PullRequestPlan,
+        title: String,
+    },
     ShutdownStatus {},
     Shutdown {},
 }
@@ -499,6 +514,7 @@ pub(crate) struct AppHost {
     pub(super) connection: crate::connections::Connection,
     pub(super) cli_checks: crate::cli_checks::Checks,
     pub(super) usage_refresh: crate::usage_refresh::UsageRefresh,
+    pub(super) pull_requests: crate::pull_requests::PullRequests,
     pub(super) folder_probe: crate::folder_probe::FolderProbe,
     pub(super) maintenance: Option<crate::storage::Maintenance>,
     pub(super) _changes: app_core::changes::ChangeSubscription,
@@ -715,6 +731,7 @@ impl AppHost {
             connection: Default::default(),
             cli_checks: Default::default(),
             usage_refresh: Default::default(),
+            pull_requests: Default::default(),
             folder_probe: Default::default(),
             _changes: changes,
             maintenance,
@@ -902,6 +919,7 @@ impl AppHost {
                 snapshot
             }).collect::<Vec<_>>(), "storage": self.maintenance.as_ref().map(|m|m.status()),
             "usage_failures": self.usage_refresh.failures(),
+            "pull_request_jobs": self.pull_requests.jobs(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
         )
     }
@@ -1801,6 +1819,21 @@ impl AppHost {
         )
     }
 
+    /// Open PR commits and pushes only while the task does no work and no
+    /// other push of it runs.
+    fn ensure_idle_for_pull_request(&self, task_id: i64) -> Result<()> {
+        let snapshot = self.view(task_id)?.snapshot()?;
+        ensure!(
+            !snapshot.running && snapshot.pending.is_none() && snapshot.recovery.is_none(),
+            "Open PR when the task finishes its turn"
+        );
+        ensure!(
+            !self.pull_requests.working(task_id),
+            "Bremen is already opening this task's PR"
+        );
+        Ok(())
+    }
+
     pub(super) fn check_view(&self, task_id: i64, session: &str) -> Result<()> {
         ensure!(
             self.view(task_id)?.session() == session,
@@ -2505,6 +2538,16 @@ impl AppHost {
                 self.current(task_id, since_revision, report_revision)
             }
             Request::Action { task_id, action } => {
+                // Stopping and answering stay open; new work waits for the push.
+                ensure!(
+                    matches!(
+                        action,
+                        interactive::Action::Cancel { .. }
+                            | interactive::Action::Recover { .. }
+                            | interactive::Action::Respond { .. }
+                    ) || !self.pull_requests.working(task_id),
+                    "Bremen is opening the PR. Try again when it finishes."
+                );
                 let controller = view_mut(&mut self.views, task_id)?;
                 self.runtime.apply(controller, action)?;
                 Ok(json!({ "control": controller.snapshot()? }))
@@ -2538,6 +2581,41 @@ impl AppHost {
                 Ok(serde_json::to_value(
                     self.store.attempt_diff(task_id, attempt_id)?,
                 )?)
+            }
+            Request::PullRequestPlan { task_id, session } => {
+                self.check_view(task_id, &session)?;
+                self.ensure_idle_for_pull_request(task_id)?;
+                Ok(serde_json::to_value(self.store.pull_request_plan(
+                    task_id,
+                    &app_core::PullRequestTools::user(),
+                )?)?)
+            }
+            Request::PullRequestOpen {
+                task_id,
+                session,
+                plan,
+                title,
+            } => {
+                self.check_view(task_id, &session)?;
+                self.ensure_idle_for_pull_request(task_id)?;
+                let tools = app_core::PullRequestTools::user();
+                let plan = self
+                    .store
+                    .commit_for_pull_request(task_id, &plan, &title, &tools)?;
+                let directory = self
+                    .store
+                    .git_workspace(task_id)?
+                    .context("This task has no Git worktree")?
+                    .directory;
+                let job = self.pull_requests.start(
+                    task_id,
+                    self.directory.join("tasks.sqlite"),
+                    directory,
+                    plan,
+                    title,
+                    tools,
+                );
+                Ok(json!({ "job": job }))
             }
             Request::Diff { task_id, session } => {
                 self.check_view(task_id, &session)?;

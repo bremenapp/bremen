@@ -52,3 +52,12 @@
 /* Sending the reason is the card's one action, so it is the ink button. */
 .restore-card .comment-card-add { background: var(--ink); border-color: var(--ink); color: var(--sheet); }
 .restore-card .comment-card-add:disabled { background: var(--soft); border-color: var(--rule); color: var(--fog); }
+/* Product decision (E44): a one-role card before its PR starts with the task
+   branch, 40pt like a PR row, and where it is at the right; Open PR is the
+   footer's solid ink step. */
+.result-branch { height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 12px; font-size: 14px; }
+.result-branch-name { min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.result-branch-where { flex: none; font-size: 12px; color: var(--fog); }
+.result-open-pr { height: 26px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border-radius: var(--radius-s);
+  background: var(--brand); color: var(--on-brand); font-size: 13px; font-weight: 500; }
+.result-open-pr:disabled { background: color-mix(in srgb, var(--ink) 22%, transparent); }

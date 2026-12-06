@@ -38,6 +38,8 @@ use tempfile::TempDir;
 mod creation;
 #[path = "tests_objects.rs"]
 mod objects;
+#[path = "tests_pull_request.rs"]
+mod pull_request;
 #[path = "tests_snapshot.rs"]
 pub(super) mod snapshots;
 
