@@ -1,4 +1,4 @@
-// The project's browser in a task's column (E49, E50): its controls, a line
+// The project's browser in a task's column (E33, E34): its controls, a line
 // saying whose browser it is and which role uses it, then the page. The page
 // is the shell's web view, laid over the box this column keeps for it; the
 // page reaches none of Bremen's commands. While a layer of this page overlaps
@@ -80,7 +80,7 @@ function BrowserView({ view, state }: { view: TaskView; state: BrowserState }) {
           <span class="browser-zoom" data-tip="The page is drawn as wide as roles see it, then shrunk to fit">{zoom}%</span>
         </label>
         <Button tactile="ghost" class={`browser-point${state.picking ? " on" : ""}`} aria-pressed={state.picking}
-          tip="Point at something on the page to note it for Lead"
+          tip="Point at something and add a note for Lead"
           onClick={() => void native.browserPoint(label, !state.picking).catch((error) => model.failed(error))}>
           <Icon name="magnifier" size={12} />Point
         </Button>
@@ -91,7 +91,7 @@ function BrowserView({ view, state }: { view: TaskView; state: BrowserState }) {
           {symbol ? <RoleTile symbol={symbol} size={12} bare /> : null}
           <Icon name={state.paused ? "play" : "stop"} size={10} />
         </Button>
-        <Button tactile="ghost" class="browser-icon" tip="Open in its own window" aria-label="Open in its own window"
+        <Button tactile="ghost" class="browser-icon" tip="Pop out to its own window" aria-label="Pop out to its own window"
           onClick={() => void native.browserDetach(label).catch((error) => model.failed(error))}>
           <Icon name="external" size={12} />
         </Button>

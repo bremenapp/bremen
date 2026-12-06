@@ -1,10 +1,10 @@
-// The usage-limit question (E18): what stopped and until when, and for the
+// The usage-limit question (E38): what stopped and until when, and for the
 // stopped role another connected model to continue with. The sheet head
 // already names the role, so the card names it again only when another role
 // hit the limit; other models show an account's usage once, not on every model
 // of that account. The card also offers waiting for the reset, checking again
 // after usage falls, or continuing to 100% at a Bremen cap. The composer's stop
-// button stops the task. When other tasks wait on the same cause (E20), a
+// button stops the task. When other tasks wait on the same cause (E40), a
 // switch, on by default, sends the switch or the wait to them too, and a line
 // says beforehand which of them switch and which wait.
 import { useState } from "preact/hooks";
@@ -96,7 +96,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
     <div class="limit-card">
       <div class="card-text">
         {facts.waitingNow ? `Waiting for the reset at ${stamped}. ${role.name} continues on its own.`
-          : others.length > 0 ? `${ownRole ? role.name : "This role"} stops until then. Pick another model to keep going; only this task changes.`
+          : others.length > 0 ? `${ownRole ? role.name : "This role"} stops until then. Only this task changes.`
             : `${ownRole ? role.name : "This role"} stops until then.`}
       </div>
       {question.reason ? <Copyable class="limit-reason" text={question.reason} /> : null}

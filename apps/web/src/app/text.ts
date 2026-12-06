@@ -128,7 +128,7 @@ export function statusLabel(status: TaskStatus | null): string {
         default: return "Needs response";
       }
     case "waiting": return "Waiting for reset";
-    case "stopped": return status.reason === "error" ? "Stopped on an error" : "Stopped";
+    case "stopped": return status.reason === "error" ? "Stopped with an error" : "Stopped";
     case "done": return status.reason === "pull_request_open" ? "Done, PR open" : "Done";
     default: return "Unknown status";
   }

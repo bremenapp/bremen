@@ -115,7 +115,7 @@ function ModelChip({ view, role }: { view: TaskView; role: TeamRole }) {
   const open = () => {
     if (!button.current) return;
     openUnder(button.current, {
-      width: 260, filterPrompt: "Filter models",
+      width: 260, filterPrompt: "Search models",
       sections: modelSections(view.app.modelChoices(), role.model,
         (chosen) => view.setRoleModel(role.id, chosen.model, effortForModel(chosen, role.effort) ?? undefined),
         view.app.accountProblemTitle),

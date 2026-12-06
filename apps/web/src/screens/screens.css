@@ -246,7 +246,7 @@
    viewport's. Floating layers (tips, ghosts, popovers) live on the body. */
 .task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; contain: strict; }
 /* Product decision: the pane the sidebar and shortcuts act on keeps its title
-   in ink and a 2pt ink line along its top edge (E47). */
+   in ink and a 2pt ink line along its top edge (E31). */
 .task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }
 .task-panes.split .task-pane.focused::before { content: ""; position: absolute; z-index: 3; top: 0; left: 0; right: 0; height: 2px; background: var(--ink); pointer-events: none; }
 /* A pane too narrow for its center and panel side by side lays the panel over
@@ -270,14 +270,18 @@
    end the reader has reached shows nothing faded. */
 .thread-scroll { mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 16px), transparent); }
 /* Product decision: spacing moves in 4pt steps and is wider between pieces than
-   inside them: entries 24pt apart, a Lead's blocks 16pt, a name and its text 4pt. */
+   inside them: entries 24pt apart, a Lead's blocks 16pt, a name and its text 4pt.
+   A conversation shorter than the view sits on the message box, so the last
+   words and a decision card meet it; the space goes above (R1). */
 .thread-column {
   box-sizing: content-box;
   max-width: 680px;
+  min-height: calc(100% - 44px);
   margin: 0 auto;
   padding: 28px var(--column-margin) 16px;
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   gap: 24px;
 }
 
@@ -374,7 +378,7 @@
 /* A call whose file changes a rewind took back. */
 .relay.rewound .relay-report, .relay.rewound .relay-question, .relay.rewound .mark-text { color: var(--fog); }
 .relay-rewound { font-size: 12px; color: var(--quiet); }
-/* Product decision (E23): a call Bremen's quit stopped says so in the mono
+/* Product decision (E52): a call Bremen's quit stopped says so in the mono
    sub-line, with a pause mark in its status column. */
 .relay-quit { font: 12px/18px var(--mono); color: var(--quiet); }
 .relay-replies { all: unset; align-self: flex-start; margin-top: 4px; font-size: 12px; color: var(--quiet); cursor: default; }
@@ -547,24 +551,24 @@
 .suggestion-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tab-key { font: 12px var(--mono); padding: 0 4px; border-radius: var(--radius-xs); box-shadow: inset 0 0 0 1px var(--rule); }
 .send { border-radius: var(--radius-s); flex: none; }
-/* Product decision (E16): while the task works, Queue is a quiet outlined
-   pill and send-now a solid ink pill, each naming its key. */
-.queue-send { flex: none; height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px;
-  border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12px; color: var(--ink); }
-.send-now { flex: none; height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px;
-  border-radius: var(--radius-s); background: var(--brand); color: var(--on-brand); opacity: 0.35; }
-.send-now.on { opacity: 1; }
-.queue-send .key, .send-now .key { font: 12px var(--mono); opacity: 0.7; }
+/* Product decision (R2, T1): while the task works, Queue is the solid ink
+   button, an arrow, "Queue" and its key. */
+.queue-send { flex: none; height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;
+  border-radius: var(--radius-s); background: var(--brand); color: var(--on-brand); font-size: 13px; font-weight: 500; }
+.queue-send .key { font-size: 12px; opacity: 0.7; }
 /* Stop beside Send while work can be stopped: a soft square with an ink stop. */
-.stop { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--ink); }
-/* The Lead's context, E42: a pie button and its popover above it. */
+.stop { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--quiet); }
+/* The Lead's context, E20, under the message box (R2): the pie and how full
+   it is, then the popover above it at the right edge. */
 .context-meter { position: relative; flex: none; }
-.context-button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--ink); }
+.context-button { height: 20px; padding: 0 4px; display: inline-flex; align-items: center; gap: 5px; border-radius: var(--radius-s);
+  font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
+.context-button .context-pie { color: var(--quiet); }
 .context-button.open { background: var(--soft); }
 .context-pie circle { fill: none; stroke: var(--faint); stroke-width: 1; }
 .context-pie .used { fill: currentColor; stroke: currentColor; }
 .context-popover {
-  position: absolute; right: -150px; bottom: calc(100% + 14px); z-index: 30; width: 340px; padding: 14px 14px 12px;
+  position: absolute; right: -6px; bottom: calc(100% + 8px); z-index: 30; width: 340px; padding: 14px 14px 12px;
   background: var(--card); border-radius: var(--radius-m); box-shadow: var(--elevation-floating), var(--lift);
   font-size: 12px; color: var(--ink);
 }

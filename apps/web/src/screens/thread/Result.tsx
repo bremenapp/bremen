@@ -53,10 +53,10 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const outcome = push?.outcome;
   const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
   if (prs.length === 0 && changed.length === 0 && !failedPush) return null;
-  // Product decision (E44): one role working alone in a worktree opens its own
-  // PR. Until one is open or merged, the branch heads the card, as in E33, and
+  // Product decision (E26): one role working alone in a worktree opens its own
+  // PR. Until one is open or merged, the branch heads the card, as in E28, and
   // Open PR ends it; the PR line then takes the branch's place.
-  // Without a remote the branch merges locally instead (E33), and the head
+  // Without a remote the branch merges locally instead (E28), and the head
   // says so; after the merge it says where the branch went.
   const opens = row.alone !== null && branch !== null && !noRemote && local === null
     && !prs.some((pr) => pr.state === "open" || pr.state === "merged");
@@ -215,7 +215,7 @@ function PushLine({ outcome, text }: { outcome: keyof typeof PUSH_FAILED; text: 
 
 // Product decision: up to five files show; the rest wait in Changes.
 const SHOWN_FILES = 5;
-// Product decision (E06, T2): the tests roles ran and Review's result each
+// Product decision (E12, T2): the tests roles ran and Review's result each
 // take a row above the files, with the check on them, signed at the right
 // with the role and the model of the call it comes from (G1). Each row opens
 // that call, except for a role working alone, whose turns are the
@@ -343,7 +343,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
     body = (
       <>
         {/* Product decision: the rewind as one sentence in a quiet card
-            (E46): whose call it went back before and how many later write
+            (E25): whose call it went back before and how many later write
             calls went back too; why it failed is the tip. */}
         <span class="restore-what" {...tipped(`${restoreText(status, alone)}. ${tip}`, true)}>
           {failed ? <ProblemMark size={10} /> : <Icon name="rewind" size={12} />}
@@ -363,7 +363,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
       <div class="restore-line">{body}</div>
       {explainable ? (
         <Button tactile="ghost" class="restore-reason" tip={`Tell ${reader} why you rewound`}
-          onClick={() => setExplaining(status.checkpoint.id)}>Add reason</Button>
+          onClick={() => setExplaining(status.checkpoint.id)}>Add reason for Lead</Button>
       ) : null}
       {writing ? (
         <>
@@ -376,12 +376,12 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   );
 }
 
-// "Rewound files to before Coding's call · 1 later write call went back too".
+// "Rewound to before Coding's call · 1 later call undone".
 function rewoundSentence(status: WorkspaceRestoreStatus, alone: boolean, failed: boolean): string {
   const point = `before ${status.role}'s ${alone ? "turn" : "call"}`;
   if (failed) return `Rewind ${point} unfinished`;
   if (status.checkpoint.workspace_snapshot?.phase === "undo") return `Rewind ${point} undone`;
   const later = alone || status.later_calls === 0 ? ""
-    : ` · ${counted(status.later_calls, "later write call")} went back too`;
-  return `Rewound files to ${point}${later}`;
+    : ` · ${counted(status.later_calls, "later call")} undone`;
+  return `Rewound to ${point}${later}`;
 }

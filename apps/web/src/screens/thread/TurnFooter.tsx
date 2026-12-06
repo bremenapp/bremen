@@ -63,7 +63,7 @@ export function RewindTurn({ task, attempt, role, asked }: { task: TaskView; att
   if (!task.canRestoreFiles(s) || !task.rewindsTurn(attempt, s)) return null;
   const named = asked ? `Rewind files to before your message: ${asked.length > NAMED ? `${asked.slice(0, NAMED)}…` : asked}` : undefined;
   return (
-    <Button tactile="ghost" class="line-icon" tip="Rewind files to before this turn, including later turns and your edits"
+    <Button tactile="ghost" class="line-icon" tip="Rewind files to before this turn"
       aria-label={named ?? "Rewind files"} onClick={() => task.rewindTurn(attempt, role)}>
       <Icon name="rewind" size={12} />
     </Button>

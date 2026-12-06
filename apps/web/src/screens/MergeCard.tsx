@@ -1,4 +1,4 @@
-// Merge into main (E33), in place of the message box when a finished task's
+// Merge into main (E28), in place of the message box when a finished task's
 // repository has no remote and its branch has work the starting branch lacks:
 // Merge into <base>, Keep the branch, Open in editor. A merge that stopped
 // names why on the same card, with Ask Lead (or the role working alone) for
@@ -62,12 +62,11 @@ export function MergeCard({ task }: { task: TaskView }) {
     );
   }
   if (stop !== null && stop.stop !== null) return <MergeStopped task={task} plan={plan} stop={stop} asked={asked} keep={keep} editor={editor} ask={ask} />;
-  const rebase = plan.moved_on ? ` Bremen first rebases the branch onto ${plan.base}, which moved on.` : "";
   return (
     <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Bring it into {plan.base}?</span><span class="spacer" /><span class="card-meta">no remote, so no PR</span></>}
-      text={`Merging fast-forwards your local ${plan.base} and removes the task's worktree.${rebase} Keeping it leaves the branch for you to push or open later.`}
+      text={plan.moved_on ? `Bremen first rebases the branch onto ${plan.base}, which moved on.` : undefined}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
-      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip={`Merge into ${plan.base}, ↩`} onClick={merge}>
+      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip={`Merge into ${plan.base} ↩`} onClick={merge}>
         <span>Merge into {plan.base}</span>
         <Icon name="return" size={10} />
       </Button>

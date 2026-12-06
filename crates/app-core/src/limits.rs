@@ -1,7 +1,7 @@
 //! Durable usage-limit questions. Only an explicit user decision authorizes a
 //! wait or a model change; runtime policy and stop evidence still gate execution.
 //! One answer may also go to the other tasks stopped by the same cause: the
-//! same provider, account and window (E20).
+//! same provider, account and window (E40).
 use crate::store;
 use crate::store::Store;
 use crate::{

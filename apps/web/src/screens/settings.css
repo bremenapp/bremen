@@ -35,7 +35,7 @@
 .settings-box-head { min-height: 52px; }
 .settings-mark { margin-right: 2px; }
 /* Product decision: a 30x18pt switch drawn here rather than by WebKit, so it
-   stays ink when on whether or not the window is in front, as E63 draws it. */
+   stays ink when on whether or not the window is in front, as E62 draws it. */
 .settings-toggle {
   appearance: none;
   position: relative;

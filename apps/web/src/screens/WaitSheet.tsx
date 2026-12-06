@@ -203,7 +203,7 @@ function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answ
   });
   return (
     <div class="card-actions">
-      <Button tactile="solid" class="card-primary" disabled={!enabled} tip={`${title}, ↩`} onClick={answer}>
+      <Button tactile="solid" class="card-primary" disabled={!enabled} tip={`${title} ↩`} onClick={answer}>
         <span>{title}</span>
         <Icon name="return" size={10} />
       </Button>

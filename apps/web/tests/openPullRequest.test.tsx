@@ -1,5 +1,5 @@
-// Open PR on a one-role task's result card (E44): the branch heads the card,
-// Open PR asks to push like a role's push (E05) with the files Bremen commits
+// Open PR on a one-role task's result card (E26): the branch heads the card,
+// Open PR asks to push like a role's push (E11) with the files Bremen commits
 // first, and the card follows the push until the PR line replaces the branch,
 // or says why it stopped with what to do.
 import { all, click, draw, text, update } from "./support/dom";
@@ -41,7 +41,7 @@ test("Open PR asks to push the branch, lists the files Bremen commits, and follo
   await host.reply("pull_request_plan", plan);
   const push = card.querySelector(".push-card");
   assert.match(text(push), /Push to origin and open a PR/);
-  assert.match(text(push), /1 commit goes to bremen\/1 on origin, and Bremen opens a PR into main/);
+  assert.match(text(push), /Pushes 1 commit and opens a PR\./);
   assert.match(text(push), /git push -u origin bremen\/1/);
   // The uncommitted files are one line that opens to their paths.
   assert.match(text(push), /2 files not committed · Bremen commits them as “Add a greeting”/);

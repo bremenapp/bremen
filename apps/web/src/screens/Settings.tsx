@@ -114,12 +114,12 @@ function General() {
         <Row title="Appearance">
           <Segments value={appearance} width={102} choose={(value) => { setAppearance(value); void native.setAppearance(value); }}
             options={[["light", <Icon name="sun" size={12} />, "Light"], ["dark", <Icon name="moon" size={12} />, "Dark"],
-              ["system", <Icon name="display" size={12} />, "Same as the Mac"]]} />
+              ["system", <Icon name="display" size={12} />, "System"]]} />
         </Row>
-        <Row title="Show in menu bar" note="Tasks waiting on you and running tasks, one click away">
+        <Row title="Show in menu bar" note="Waiting and running tasks">
           <Switch label="Show in menu bar" on={menuBar} change={(shown) => { setMenuBar(shown); void native.setMenuBarShown(shown); }} />
         </Row>
-        <Row title="Open at login" note={loginError ?? "So notifications keep coming after a restart"}>
+        <Row title="Open at login" note={loginError}>
           <Switch label="Open at login" on={login} change={(on) => {
             setLogin(on);
             setLoginError(null);
@@ -147,7 +147,7 @@ function Subscriptions({ model }: { model: AppModel }) {
   const open = connections.filter((c) => !connected.includes(c));
   return (
     <>
-      <Heading title="Subscriptions">The plans Bremen runs on and the accounts on each.</Heading>
+      <Heading title="Subscriptions" />
       {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
       {open.length > 0 ? (
         <>
@@ -278,10 +278,10 @@ function AccountLine({ model, info, client, many, running }: {
 // Product decision: one switch per kind of alert. On restores the kind's
 // default delivery (a sound for your turn and a finished task, silent for a
 // failure), off stops that kind; Bremen keeps no other choice.
-const ALERTS: readonly { kind: keyof NotificationPreferences; on: NotificationPreferences[keyof NotificationPreferences]; title: string; note: string }[] = [
-  { kind: "response_needed", on: "sound", title: "It's my turn", note: "Questions, approvals, team proposals and limits" },
-  { kind: "completed", on: "sound", title: "A task finishes", note: "When its result card is ready" },
-  { kind: "failed", on: "silent", title: "Something fails", note: "When a task stops on an error" },
+const ALERTS: readonly { kind: keyof NotificationPreferences; on: NotificationPreferences[keyof NotificationPreferences]; title: string; note?: string }[] = [
+  { kind: "response_needed", on: "sound", title: "It's my turn", note: "Approvals, questions, team proposals, limits" },
+  { kind: "completed", on: "sound", title: "A task finishes" },
+  { kind: "failed", on: "silent", title: "Something fails" },
 ];
 
 // macOS decides whether Bremen may post; the line says which and how to change
@@ -299,7 +299,7 @@ function Notifications({ model }: { model: AppModel }) {
     line = (
       <div class="settings-notice">
         <Icon name="bell" size={13} />
-        <span class="settings-line-title">macOS notifications are on</span>
+        <span class="settings-line-title">macOS notifications allowed</span>
       </div>
     );
   } else if (permission === "denied") {
@@ -307,7 +307,7 @@ function Notifications({ model }: { model: AppModel }) {
       <div class="settings-notice off">
         <Icon name="bell" size={13} />
         <span class="settings-notice-text">
-          <b>macOS notifications are off for Bremen.</b> Until they're on, your turn shows only in the sidebar and the Dock badge.
+          <b>macOS notifications are off for Bremen.</b> Until then, only the sidebar and Dock badge show your turn.
         </span>
         <Button class="settings-button" onClick={() => void native.openPrivacySettings("notifications")}>Open System Settings</Button>
       </div>
@@ -323,9 +323,7 @@ function Notifications({ model }: { model: AppModel }) {
   }
   return (
     <>
-      <Heading title="Notifications">
-        Bremen tells you when it's your turn, a task finishes or something fails. It stays quiet about the task you're looking at.
-      </Heading>
+      <Heading title="Notifications" />
       {line}
       <h2 class="settings-heading">Notify me when</h2>
       <div class="settings-box">
@@ -358,9 +356,7 @@ function ArchiveSection({ model }: { model: AppModel }) {
   const matches = (row: { title?: string | null; request: string }) => needle === "" || (row.title ?? row.request).toLocaleLowerCase().includes(needle);
   return (
     <>
-      <Heading title="Archive">
-        Archived tasks leave the sidebar and keep their history and branch. A clean task copy is removed, and continuing the task makes it again.
-      </Heading>
+      <Heading title="Archive" />
       <div class="settings-lists">
         <Segments value={list} choose={setList}
           options={[["archive", `Archived ${archived}`], ["trash", `Trash ${trashed === 50 ? "50+" : trashed}`]]} />
@@ -400,7 +396,7 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
             <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span>
             <span class="settings-line-note">{archiveNote(task, folderName(model, task), archive?.archived_ms[String(task.id)])}</span>
           </span>
-          <IconAction icon="refresh" title="Restore" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
+          <IconAction icon="refresh" title="Unarchive" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
           <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />
         </div>
       ))}

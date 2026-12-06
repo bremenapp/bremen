@@ -1,8 +1,8 @@
-// The half-moon in the Lead's message box: how full the Lead's context is,
-// as a pie. Pressing it opens a popover with every role's context grouped by
-// platform: the latest call's last reported prompt over the model's window,
-// or "not started". Each role keeps its own conversation, so the numbers do
-// not add up.
+// The half-moon under the Lead's message box: how full the Lead's context
+// is, as a pie and a percentage. Pressing it opens a popover with every
+// role's context grouped by platform: the latest call's last reported prompt
+// over the model's window, or "not started". Each role keeps its own
+// conversation, so the numbers do not add up.
 //
 // It reads only the usage report the task view already keeps.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -28,7 +28,8 @@ export function ContextMeter({ task }: { task: TaskView }) {
       <Button tactile="ghost" class={`context-button${open ? " open" : ""}`} aria-expanded={open}
         aria-label={fill === null ? "Context" : `Context, Lead ${Math.round(fill * 100)}% full`} tip={open ? undefined : "Context"}
         onClick={() => setOpen(!open)}>
-        <Pie fill={fill} size={14} />
+        <Pie fill={fill} size={12} />
+        {fill === null ? null : <span>{`${Math.round(fill * 100)}%`}</span>}
       </Button>
       {open ? <ContextPopover roles={roles} close={() => setOpen(false)} host={host} /> : null}
     </span>
@@ -80,7 +81,7 @@ function ContextPopover({ roles, close, host }: { roles: readonly TeamRole[]; cl
   }
   return (
     <div class="context-popover" role="dialog" aria-label="Context">
-      <div class="context-title"><span>Context</span><span class="fog">each role keeps its own, on its platform</span></div>
+      <div class="context-title"><span>Context</span></div>
       {[...groups].map(([provider, members]) => (
         <div key={provider} class="context-group">
           {provider ? (
@@ -99,7 +100,6 @@ function ContextPopover({ roles, close, host }: { roles: readonly TeamRole[]; cl
           ))}
         </div>
       ))}
-      <div class="context-foot">Lead holds the thread, so a long conversation fills Lead first. Updated after each turn.</div>
     </div>
   );
 }
