@@ -33,7 +33,7 @@ use claude_attempt::now;
 pub(crate) use claude_attempt::CLI_VERSION;
 pub use claude_attempt::{ClaudeAttempt, ClaudeDiscovery};
 
-pub(crate) use claude_attempt::read_usage;
+pub(crate) use claude_attempt::{read_usage, sign_in_command};
 
 mod approval_choice;
 pub(crate) use approval_choice::{

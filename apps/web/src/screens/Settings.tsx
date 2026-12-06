@@ -7,7 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
-  type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers,
+  type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, hasWorkingAccount, providers, signInFor,
 } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, connectionProblemTitle, rowTitle } from "../app/text";
@@ -16,7 +16,7 @@ import type { CLIConnectionProgress, ClientConfiguration, NotificationPreference
 import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
-import { ConnectionProblemLine, ConnectionRunning } from "../ui/ConnectionProblemLine";
+import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
 import { MarkLine } from "../ui/MarkLine";
 import { showMenu } from "../ui/menu";
 import { Segments } from "../ui/Segments";
@@ -140,16 +140,21 @@ function General() {
 // Product decision: a box per connected CLI, its accounts one line each with
 // the plan under the name and the shortest window's domino, figure and reset
 // at the end. A CLI not connected yet is one line under Add a subscription.
+// The first run (E84, E86) gives each CLI not connected yet its own box,
+// and once one works, a box that names it with Choose a folder.
 function Subscriptions({ model }: { model: AppModel }) {
   const home = useStore(model.store, (s) => s.home);
+  const firstRun = useStore(model.store, (s) => s.firstRun === "subscriptions");
   const connections = home?.connections ?? [];
   const connected = connections.filter((c) => home?.clients.some((client) => client.provider === c.provider));
   const open = connections.filter((c) => !connected.includes(c));
   return (
     <>
-      <Heading title="Subscriptions">The plans Bremen runs on and the accounts on each.</Heading>
+      <Heading title="Subscriptions">{firstRun ? "Connect one to start." : "The plans Bremen runs on and the accounts on each."}</Heading>
       {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
-      {open.length > 0 ? (
+      {open.length > 0 && firstRun ? (
+        open.map((info) => <div key={info.provider} class="settings-box"><AddLine model={model} info={info} /></div>)
+      ) : open.length > 0 ? (
         <>
           <h2 class="settings-heading">Add a subscription</h2>
           <div class="settings-box">
@@ -157,7 +162,42 @@ function Subscriptions({ model }: { model: AppModel }) {
           </div>
         </>
       ) : null}
+      {firstRun && home && hasWorkingAccount(home) ? <ReadyBox model={model} /> : null}
     </>
+  );
+}
+
+// E86: the first subscription works. Choose a folder (or ⏎) goes on to the
+// folder step; the CLIs not connected can be added here later.
+function ReadyBox({ model }: { model: AppModel }) {
+  const home = useStore(model.store, (s) => s.home);
+  const working = (home?.clients ?? []).filter((c) => c.account != null && !c.connection_error);
+  const names = (providers: readonly string[]) => providers.map((p) => home?.connections?.find((c) => c.provider === p)?.cli_name ?? p);
+  const ready = names([...new Set(working.map((c) => c.provider))]);
+  const waiting = names((home?.connections ?? []).map((c) => c.provider).filter((p) => !home?.clients.some((c) => c.provider === p)));
+  useEffect(() => {
+    const enter = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" || event.defaultPrevented || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("input, textarea, button, [contenteditable]")) return;
+      event.preventDefault();
+      model.chooseFirstFolder();
+    };
+    window.addEventListener("keydown", enter);
+    return () => window.removeEventListener("keydown", enter);
+  }, []);
+  return (
+    <div class="settings-box">
+      <div class="settings-line first-ready">
+        <div class="settings-line-text">
+          <div class="settings-line-title">{ready.join(" and ")} {ready.length > 1 ? "are" : "is"} ready</div>
+          {waiting.length > 0 ? <div class="settings-line-note">{waiting.join(" and ")} can wait. Add it here any time.</div> : null}
+        </div>
+        <Button tactile="solid" class="card-button primary first-ready-go" tip="Choose a folder, ↩" onClick={() => model.chooseFirstFolder()}>
+          <span>Choose a folder</span><Icon name="return" size={10} />
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -197,19 +237,24 @@ function AddLine({ model, info }: { model: AppModel; info: ProviderConnectionInf
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const check = connectionCheck(s.home, info.provider);
   const problem = connectionProblem(s, info.provider, null);
-  const check_ = () => model.beginConnection(info.provider);
+  const signIn = signInFor(s.home, info.provider, null);
+  const check_ = () => model.connect(info.provider);
   return (
     <>
       <div class="settings-line">
         <PlatformMark provider={info.provider} />
         <span class="settings-line-title">{info.cli_name}</span>
         <span class="spacer" />
-        {connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
+        {signIn?.running ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
+          : connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
           : <Button class="settings-button" disabled={s.busy} onClick={check_}>Connect</Button>}
       </div>
-      {problem ? (
+      {signIn && !signIn.running ? (
+        <div class="account-failure"><SignInLine model={model} progress={signIn} disabled={s.busy} /></div>
+      ) : problem && !signIn ? (
         <div class="account-failure">
-          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={check_} disabled={s.busy} />
+          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={check_}
+            signIn={() => model.signIn(info.provider)} disabled={s.busy} />
         </div>
       ) : null}
     </>
@@ -228,6 +273,7 @@ function AccountLine({ model, info, client, many, running }: {
     ? model.activeUsage(s).find((u) => u.provider === info.usage_provider && u.account === client.account) : undefined;
   const window = usage ? model.sharedWindows(usage)[0] : undefined;
   const problem = connectionProblem(s, info.provider, client);
+  const signIn = signInFor(s.home, info.provider, client);
   const check = () => model.beginConnection(info.provider, client.account ?? undefined);
   // The core first lists the roles that would lose their model; removal echoes
   // that list. The CLI itself stays signed in.
@@ -246,7 +292,8 @@ function AccountLine({ model, info, client, many, running }: {
           <div class="settings-line-title">{title}</div>
           {usage?.plan ? <div class="settings-line-note">{capitalized(usage.plan)}</div> : null}
         </div>
-        {running ? <ConnectionRunning model={model} check={running} /> : (
+        {signIn?.running ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
+          : running ? <ConnectionRunning model={model} check={running} /> : (
           <>
             {usage && window ? (
               <span class="account-usage" {...tipped(window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : null)}>
@@ -264,9 +311,12 @@ function AccountLine({ model, info, client, many, running }: {
           </>
         )}
       </div>
-      {problem ? (
+      {signIn && !signIn.running ? (
+        <div class="account-failure"><SignInLine model={model} progress={signIn} disabled={s.busy} /></div>
+      ) : problem && !signIn ? (
         <div class="account-failure">
-          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, name)} check={check} disabled={s.busy} />
+          <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, name)} check={check}
+            signIn={() => model.signIn(info.provider, client.account ?? undefined)} disabled={s.busy} />
         </div>
       ) : null}
     </>
