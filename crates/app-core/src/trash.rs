@@ -412,6 +412,7 @@ impl Store {
             "task_model_changes",
             "task_quota_grants",
             "task_saved_teams",
+            "task_push_permissions",
             "task_teams",
             "task_account_labels",
             "task_trash",

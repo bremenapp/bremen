@@ -262,7 +262,9 @@ export type ElicitationDecision = "accept" | "decline";
 // turn/session grants or decline through this contract. A permission decline has empty permissions, without a
 // decision string. Question kinds use respondElicitation instead:
 // codex_user_input answers by question ID, claude_user_input by the exact
-// question text. Both retain params.
+// question text. Both retain params. detail.pushes is true for one plain
+// `git push` or `gh pr create`, which respondNative's forTask may allow for
+// the rest of the task.
 export const ApprovalPrompt = obj({ id: int, kind: str, detail: json });
 export type ApprovalPrompt = Infer<typeof ApprovalPrompt>;
 
