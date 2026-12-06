@@ -110,11 +110,12 @@
 .team-role.working { background: var(--soft); }
 .team-line { width: 100%; display: flex; align-items: center; gap: 10px; }
 .team-name { font-size: 14px; font-weight: 500; }
-.team-tokens { font: 12px var(--mono); color: var(--quiet); }
+.team-tokens { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--quiet); }
 .team-model { margin-left: 24px; height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--rule);
-  border-radius: var(--radius-s); background: var(--card); font-size: 12px; }
+  border-radius: var(--radius-s); background-color: var(--card); font-size: 12px; }
 .team-chip { color: var(--ink); font: inherit; font-size: 12px; }
-.team-chip:hover { border-color: var(--fog); }
+.team-model-line { display: flex; align-items: center; gap: 8px; }
+.team-scope { font-size: 12px; color: var(--fog); }
 .team-accounts { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 12px 0; font-size: 12px; color: var(--fog); }
 .team-account { display: inline-flex; align-items: center; gap: 6px; }
 

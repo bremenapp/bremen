@@ -93,9 +93,10 @@ export function stamp(ms: number): string {
 export function capitalized(text: string): string {
   return text.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
-// An effort level as people read it: "High", "Max", "XHigh".
+// An effort level as every model chip and "model · effort" line writes it:
+// lower case, "high", "xhigh".
 export function effortTitle(level: string): string {
-  return level.toLowerCase() === "xhigh" ? "XHigh" : capitalized(level);
+  return level.toLowerCase();
 }
 
 // "Nov 7": a day without the time.

@@ -21,6 +21,7 @@ import type { Effort, LimitQuestion, ModelIdentity, ProviderUsage } from "../nat
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
 import { Button, Copyable, Icon, UsageRefreshButton } from "../ui/common";
 import { RoleMark } from "../ui/RoleTile";
+import { EffortRow } from "../ui/RoleSettings";
 
 // A changed question starts over with nothing picked; the pick lives in the
 // sheet's draft until then.
@@ -105,28 +106,18 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
             <span class="limit-swap-role">{role.symbol ? <RoleMark symbol={role.symbol} size={14} /> : null}{role.name}</span>
             <span class="limit-swap-from">{modelTitle(question.model.model)}</span>
             <span class="fog"><Icon name="arrowRight" size={10} /></span>
-            <Chooser width={260} tactile="plain" label={`Model for ${role.name}`} disabled={!canAct} sections={models}>
+            <Chooser width={260} tactile="plain" label={`Model and effort for ${role.name}`} disabled={!canAct} sections={models}
+              footer={chosen ? <EffortRow levels={effortLevels(chosen.effort)} value={effortLevel(effort)}
+                choose={(value) => setEffort(level(value))} /> : undefined}>
               <span class="limit-swap-to">
                 <span class={chosen ? undefined : "fog"}>{chosen ? modelTitle(chosen.model.model) : "Choose a model"}</span>
+                {effortLevel(effort) ? <span class="fog">{effortTitle(effortLevel(effort)!)}</span> : null}
                 <span class="fog"><Icon name="chevronDown" size={8} /></span>
               </span>
             </Chooser>
           </div>
-          {chosen?.effort.kind === "levels" ? (
-            <div class="limit-effort">
-              <span class="limit-effort-label">effort</span>
-              <Chooser width={180} tactile="plain" sections={() => [{
-                choices: effortLevels(chosen.effort).map((value) => ({
-                  id: value, title: effortTitle(value), selected: effortLevel(effort) === value, pick: () => setEffort(level(value)),
-                })),
-              }]}>
-                <span class="limit-effort-chip">
-                  <span class={effort === null ? "fog" : undefined}>{effortTitle(effortLevel(effort) ?? "") || "Choose"}</span>
-                  <span class="fog"><Icon name="chevronUpDown" size={9} /></span>
-                </span>
-              </Chooser>
-              {effort === null ? <span class="fog">Choose an effort this model supports</span> : null}
-            </div>
+          {chosen?.effort.kind === "levels" && effort === null ? (
+            <div class="limit-effort fog">Choose an effort this model supports</div>
           ) : null}
         </div>
       ) : null}

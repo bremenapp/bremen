@@ -100,7 +100,7 @@
   --brand: #1C1B1A;
   --on-brand: #FFFFFF;
   /* Bremen's brass, from the statue's donkey legs rubbed gold by visitors. Only
-     the mark, what Bremen recommends, Auto and the record calendar on Teams use
+     the app mark, what Bremen recommends and the record calendar on Teams use
      it, so it stays an accent. */
   --brass: #A2742A;
   --brass-fill: #D9B26B;
@@ -136,8 +136,8 @@
   --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.06), 0 8px 16px rgba(0, 0, 0, 0.1);
   --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.08), 0 14px 24px rgba(0, 0, 0, 0.18);
 
-  /* Role tiles: the Lead's brass B, and the quiet inks of role marks. */
-  --role-lead-mark: var(--brass);
+  /* Role tiles: the Lead's B in ink (D3), and the quiet inks of role marks. */
+  --role-lead-mark: var(--ink);
   --role-tile: var(--card);
   --role-edge: color-mix(in srgb, var(--ink) 13%, transparent);
   /* A role's record calendar: no calls, then four steps of brass.
@@ -229,7 +229,6 @@
     --trunk: #C9C6C0;
     --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.5), 0 8px 16px rgba(0, 0, 0, 0.45);
     --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.6), 0 14px 24px rgba(0, 0, 0, 0.55);
-    --role-lead-mark: var(--brass-fill);
     --role-tile: var(--soft);
     --role-edge: transparent;
     --grass-0: color-mix(in srgb, var(--ink) 8%, transparent);

@@ -42,3 +42,16 @@ export function sameCalls(a: ReadonlyMap<number, CitedCall>, b: ReadonlyMap<numb
   }
   return true;
 }
+
+// The model a loaded role call, or a direct reply to one, ran on; null when
+// the call is not loaded.
+export function callModel(items: readonly TrunkEntry[], attempt: number): string | null {
+  for (const item of items) {
+    if (!("branch" in item.value)) continue;
+    const branch = item.value.branch._0;
+    if (branch.attemptID === attempt) return branch.model;
+    const reply = replyAttempts(branch).find((r) => r.attemptID === attempt);
+    if (reply) return reply.model;
+  }
+  return null;
+}

@@ -3,16 +3,16 @@
 .limit-reason { padding: 4px 6px 0; font-size: 12px; color: var(--quiet); -webkit-user-select: text; user-select: text; }
 /* Product decision: the stopped role and the model it continues with sit in one
    outlined box, a 40pt row each: the role in a 120pt column, its model struck
-   out, an arrow, and the model chooser at the right. */
+   out, an arrow, and the model chip at the right, whose list ends with the
+   Effort row (E61). */
 .limit-swaps { margin: 10px 6px 0; padding: 0 12px; border-radius: var(--radius-m); box-shadow: inset 0 0 0 1px var(--rule); }
 .limit-swap { min-height: 40px; display: flex; align-items: center; gap: 12px; font-size: 14px; }
 .limit-swap-role { width: 120px; flex: none; display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
 .limit-swap-from { flex: 1; min-width: 0; color: var(--fog); text-decoration: line-through; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.limit-swap-to { width: 200px; height: 28px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+.limit-swap-to { width: 200px; height: 28px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px;
   border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12px; }
-.limit-effort { padding: 0 0 10px 132px; display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.limit-effort-label { font-weight: 500; }
-.limit-effort-chip { height: 26px; padding: 0 9px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule); border-radius: var(--radius-s); }
+.limit-swap-to > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.limit-effort { padding: 0 0 10px 132px; font-size: 12px; }
 /* Product decision (E20): the switch that sends the answer to the other tasks
    stopped by the same cause sits under the model rows, names them in one fog
    line, and once a model is chosen says which of them switch and which wait. */
