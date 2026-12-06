@@ -101,7 +101,7 @@ mod task_chat;
 mod task_team;
 #[cfg(target_os = "macos")]
 pub use task_chat::ChatSettings;
-pub use task_team::SavedTaskTeam;
+pub use task_team::{ModelSource, SavedTaskTeam};
 mod task_settings;
 pub use task_settings::TaskSettings;
 mod task_plan;
@@ -142,7 +142,7 @@ mod role_identity;
 pub use role_identity::RoleIdentity;
 
 mod result_checks;
-pub use result_checks::{ResultChecks, ReviewCheck, TestRun};
+pub use result_checks::{CallRun, ResultChecks, ReviewCheck, TestRun};
 mod task_recap;
 pub use task_recap::TaskRecap;
 mod running_command;
