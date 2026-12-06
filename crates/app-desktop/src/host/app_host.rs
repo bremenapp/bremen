@@ -2539,6 +2539,7 @@ impl AppHost {
                 self.check_view(task_id, &session)?;
                 let mut value = self.store.task_crew_revision(task_id)?.display_value()?;
                 value["saved_as"] = json!(self.store.task_saved_team(task_id)?);
+                value["model_sources"] = json!(self.store.task_model_sources(task_id)?);
                 Ok(value)
             }
             Request::CopyCrew { source, name } => {

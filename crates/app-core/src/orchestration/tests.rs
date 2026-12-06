@@ -2867,6 +2867,13 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         ]
     );
     assert_eq!(checks.review, None);
+    // Each row carries the model and effort its call ran on.
+    let run = |a: &Attempt| crate::CallRun {
+        model: a.assignment.model.model.clone(),
+        effort: a.assignment.selection.as_ref().map(|s| s.effort.clone()),
+    };
+    assert!(!run(&work).model.is_empty() && run(&work).effort.is_some());
+    assert!(checks.tests.iter().all(|t| t.run == run(&work)));
 
     f.store
         .finish_attempt(work.id, Outcome::Succeeded, stopped())?;
@@ -2899,6 +2906,7 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         (review.attempt_id, review.open, review.fixed),
         (second.id, 1, 1)
     );
+    assert_eq!(review.run, run(&second));
     Ok(())
 }
 
