@@ -1,7 +1,9 @@
 // Save team (E57): the result card saves a task's team as it ran. An Auto
 // team offers it until saved; a saved team offers it once this task changed a
 // role's model or effort, and the new team keeps those changes. The dialog
-// lists the roles with the models and effort the new team keeps.
+// lists the roles with the models and effort the new team keeps, marked as the
+// Team tab marks them. Once saved, the card says "Saved as <team>", which opens
+// that team in Teams, until this task's team changes again.
 import { all, click, draw, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -14,7 +16,7 @@ const done = { kind: "done", reason: "completed", label: null, detail: null, res
 const sonnet = { provider: "anthropic", account: "a", product: "claude", model: "claude-sonnet-5-5" };
 const haiku = { provider: "anthropic", account: "a", product: "claude", model: "claude-haiku-5-5" };
 
-function team(composition: string, runtime: Record<string, unknown> | null) {
+function team(composition: string, runtime: Record<string, unknown> | null, savedAs: Record<string, unknown> | null = null) {
   const snapshot = execution("Payments", [{ id: "lead", name: "Lead" }, { id: "coding", name: "Coding" }]);
   const config = snapshot.config as Record<string, unknown>;
   config.composition = composition;
@@ -22,7 +24,7 @@ function team(composition: string, runtime: Record<string, unknown> | null) {
     ...role, execution: { model: { mode: "fixed", value: sonnet }, effort: { mode: "fixed", value: "high" } },
   }));
   config.runtime_models = runtime;
-  return snapshot;
+  return { ...snapshot, saved_as: savedAs };
 }
 
 async function card(snapshot: Record<string, unknown>) {
@@ -38,7 +40,7 @@ async function card(snapshot: Record<string, unknown>) {
   await host.reply("open_task", shown);
   await waitFor(() => pane(model).store.state.taskCrew !== null, "task team");
   const screen = await draw(<><Result task={pane(model)} openFile={() => {}} /><ModalHost /></>);
-  return { host, screen };
+  return { host, screen, model };
 }
 
 const saveButton = (screen: Element) => [...all(screen, "button")].find((b) => text(b) === "Save team");
@@ -50,6 +52,8 @@ test("a saved team whose model changed in this task saves as a new team with the
   const dialog = screen.querySelector(".dialog");
   assert.match(text(dialog), /Save this team/);
   assert.match(text(dialog?.querySelector(".save-team-roles")), /LeadSonnet 5\.5HighCodingHaiku 5\.5Low/);
+  // The same marks as the Team tab.
+  assert.equal(all(dialog!, ".save-team-role .role-tile.bare").length, 2);
   await click([...all(screen, ".dialog button")].find((b) => text(b) === "Save"));
   const sent = host.request("save_task_team");
   assert.deepEqual([field(sent, "task_id"), field(sent, "name")], [1, "Fix the refund rounding"]);
@@ -60,9 +64,24 @@ test("a saved team used as it is offers no Save team", async () => {
   assert.equal(saveButton(screen), undefined);
 });
 
-test("an Auto team offers Save team and saves the task's team", async () => {
+test("an Auto team offers Save team, saves the task's team, and then says Saved as", async () => {
   const { host, screen } = await card(team("auto", null));
   await click(saveButton(screen));
   await click([...all(screen, ".dialog button")].find((b) => text(b) === "Save"));
   assert.equal(field(host.request("save_task_team"), "task_id"), 1);
+  // The task's team reads again after saving.
+  host.auto.task_execution = () => team("auto", null, { team_id: 7, name: "Fix the refund rounding" });
+  await host.reply("save_task_team", home({ tasks: [task(1, { status: done, title: "Fix the refund rounding" })] }));
+  await waitFor(() => [...all(screen, "button")].some((b) => text(b) === "Saved as Fix the refund rounding"), "Saved as");
+});
+
+test("a saved task team says Saved as the team and opens it in Teams", async () => {
+  const changed = { coding: { speed: "standard", model: { mode: "fixed", value: haiku }, effort: { mode: "fixed", value: "low" } } };
+  const { screen, model } = await card(team("saved_team", changed, { team_id: 42, name: "Refunds" }));
+  assert.equal(saveButton(screen), undefined);
+  const saved = [...all(screen, "button")].find((b) => text(b) === "Saved as Refunds");
+  assert.ok(saved, "Saved as link");
+  await click(saved);
+  assert.equal(model.store.state.screen, "teams");
+  assert.equal(model.store.state.teamsOpen, 42);
 });
