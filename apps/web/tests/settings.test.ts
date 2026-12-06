@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { usageFor } from "../src/app/effort";
 import { day } from "../src/app/format";
-import { connectionCheck, connectionProblem, connectionRunning } from "../src/app/model";
+import { connectionCheck, connectionProblem, connectionRunning, signInFor } from "../src/app/model";
 import { archiveNote } from "../src/app/text";
 import type { ClientConfiguration, TaskRow, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
@@ -387,6 +387,29 @@ test("a failed connection shows its reason on its own row until the user asks ag
   await host.fail("begin_connection", "Another connection check is running.");
   assert.equal(reason("claude"), verified);
   assert.equal(model.store.state.error, "Another connection check is running.");
+});
+
+test("Connect signs a signed-out CLI in through its own sign-in, once", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({}));
+  const signedOut = { ...progress("codex", "failed", "Codex is signed out."), failure: { kind: "signed_out", command: "codex login" } };
+  model.connect("codex");
+  await host.reply("begin_connection", home({ connection_checks: [progress("codex", "checking_login")] }));
+  host.auto.home = () => home({ connection_checks: [signedOut] });
+  model.refreshHome();
+  await waitFor(() => host.sentCount("sign_in") === 1, "the sign-in");
+  assert.equal(host.request("sign_in").provider, "codex");
+  assert.equal(host.request("sign_in").account, undefined);
+  await host.reply("sign_in", home({ connection_checks: [signedOut], sign_in: { provider: "codex", running: true } }));
+  assert.equal(signInFor(model.store.state.home, "codex", null)?.running, true);
+  // The failed check that started it does not start another.
+  model.refreshHome();
+  await sleep(20);
+  assert.equal(host.sentCount("sign_in"), 1);
+  // Check Again on its own never signs in.
+  model.beginConnection("codex");
+  await host.reply("begin_connection", home({ connection_checks: [signedOut] }));
+  assert.equal(host.sentCount("sign_in"), 1);
 });
 
 test("a check the app ran on its own shows its failure until a check of this session answers", async () => {
