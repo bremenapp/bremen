@@ -1527,7 +1527,31 @@ export const BlockingProblem = obj({
 });
 export type BlockingProblem = Infer<typeof BlockingProblem>;
 
+// The result card's test and review rows, from what happened, not a model's
+// words. tests: one per test runner a role ran (label such as "cargo test"),
+// its latest run; passed when that command exited 0; count of passed tests
+// when the runner's summary line was in the output. review: the latest
+// finished Review call with the blocking problems still open and fixed.
+export const ResultChecks = obj({
+  tests: arr(obj({
+    label: str,
+    passed: bool,
+    count: nullable(int),
+    attempt_id: int,
+    role: nullable(RoleIdentity),
+  })),
+  review: nullable(obj({
+    attempt_id: int,
+    role: nullable(RoleIdentity),
+    open: int,
+    fixed: int,
+  })),
+});
+export type ResultChecks = Infer<typeof ResultChecks>;
+
 export const TaskViewReply = obj({
+  // Null while the task works.
+  result_checks: optional(nullable(ResultChecks)),
   workspace_restore: optional(WorkspaceRestoreStatus),
   // Every problem of the task, read on each poll; no diff runs on this read.
   blocking_problems: arr(BlockingProblem),

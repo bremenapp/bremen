@@ -2773,3 +2773,86 @@ fn a_saved_teams_own_instructions_now_follow_the_roles() -> Result<()> {
     assert_eq!(added.matches(TEAM_WIDE).count(), 1);
     Ok(())
 }
+
+#[test]
+fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let work = f.child(parent.id)?;
+    let done = AgentToolStatus::Completed;
+    f.command(
+        work.id,
+        "a",
+        done.clone(),
+        "cargo test",
+        Some(101),
+        "test result: FAILED. 3 passed; 1 failed",
+    )?;
+    f.command(
+        work.id,
+        "b",
+        done.clone(),
+        "npm test",
+        Some(0),
+        "Tests:  212 passed, 212 total",
+    )?;
+    // A later run of the same runner decides it, here inside a shell chain.
+    f.command(
+        work.id,
+        "c",
+        done.clone(),
+        "/bin/zsh -lc 'cargo build && cargo test -p core'",
+        Some(0),
+        "test result: ok. 4 passed; 0 failed\ntest result: ok. 10 passed; 0 failed",
+    )?;
+    f.command(work.id, "d", done.clone(), "git status", Some(0), "")?;
+    f.command(work.id, "e", done, "go test ./...", Some(1), "FAIL\tpkg")?;
+    let checks = f.store.result_checks(f.flow.task_id)?;
+    let shown: Vec<_> = checks
+        .tests
+        .iter()
+        .map(|t| (t.label.as_str(), t.passed, t.count))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("cargo test", true, Some(14)),
+            ("npm test", true, Some(212)),
+            ("go test", false, None)
+        ]
+    );
+    assert_eq!(checks.review, None);
+
+    f.store
+        .finish_attempt(work.id, Outcome::Succeeded, stopped())?;
+    let first = f.role(parent.id, Purpose::Review)?;
+    f.store
+        .block(&first, json!({"problem": "The count is off by one"}))?;
+    f.store
+        .block(&first, json!({"problem": "No test for an empty list"}))?;
+    f.store
+        .finish_attempt(first.id, Outcome::Succeeded, stopped())?;
+    let second = f.role(parent.id, Purpose::Review)?;
+    let fixed = f.store.blocking_problems(f.flow.task_id)?[0].id;
+    f.store.block(&second, json!({"fixed": fixed}))?;
+    f.store
+        .finish_attempt(second.id, Outcome::Succeeded, stopped())?;
+    for attempt in [first.id, second.id] {
+        f.flow.calls.push(RoleCall {
+            question_for: None,
+            role: "verification".into(),
+            purpose: Purpose::Review,
+            instructions: "Review".into(),
+            attempt_id: attempt,
+            report: Some("Reviewed".into()),
+            undelivered: false,
+        });
+    }
+    storage::update(&f.store.db, &mut f.flow)?;
+    let review = f.store.result_checks(f.flow.task_id)?.review.unwrap();
+    assert_eq!(
+        (review.attempt_id, review.open, review.fixed),
+        (second.id, 1, 1)
+    );
+    Ok(())
+}

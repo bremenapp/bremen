@@ -1,0 +1,269 @@
+//! The result card's test and review rows, from what happened rather than from
+//! what a model said. Tests are the commands roles ran with a known test
+//! runner as one of their steps: the latest run of each runner, passing when
+//! its command exited 0, with the count of passed tests when the runner's own
+//! summary line is in the kept output. Review is the latest finished Review
+//! call with the blocking problems Review recorded and later marked fixed.
+use crate::{store, AgentTool, AgentToolRun, AgentToolStatus, Purpose, RoleIdentity, Store};
+use anyhow::Result;
+use serde::Serialize;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ResultChecks {
+    /// One per test runner, in the order each first ran.
+    pub tests: Vec<TestRun>,
+    pub review: Option<ReviewCheck>,
+}
+
+/// The latest run of one test runner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TestRun {
+    /// The runner as a short command, such as `cargo test` or `pytest`.
+    pub label: String,
+    /// The command that ran it exited 0.
+    pub passed: bool,
+    /// Tests the runner's summary says passed; none without that line.
+    pub count: Option<u64>,
+    pub attempt_id: i64,
+    pub role: Option<RoleIdentity>,
+}
+
+/// The latest finished Review call and the blocking problems Review recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReviewCheck {
+    pub attempt_id: i64,
+    pub role: Option<RoleIdentity>,
+    /// Problems still open.
+    pub open: usize,
+    /// Problems a later Review marked fixed.
+    pub fixed: usize,
+}
+
+impl Store {
+    /// The rows for the task's result card. Reads the task's finished
+    /// commands; call it while the task is not working.
+    pub fn result_checks(&self, task_id: i64) -> Result<ResultChecks> {
+        let mut query = self.db.prepare(
+            "SELECT data FROM agent_tools WHERE task_id=?1 AND json_extract(data,'$.tool.Command') IS NOT NULL ORDER BY id",
+        )?;
+        let rows = query
+            .query_map([task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut tests: Vec<TestRun> = Vec::new();
+        for raw in rows {
+            let run: AgentToolRun = store::decode(raw)?;
+            let AgentTool::Command {
+                command,
+                exit_code,
+                output,
+                ..
+            } = run.tool
+            else {
+                continue;
+            };
+            if !matches!(
+                run.status,
+                AgentToolStatus::Completed | AgentToolStatus::Failed
+            ) {
+                continue;
+            }
+            let passed = run.status == AgentToolStatus::Completed && exit_code == Some(0);
+            for label in crate::orchestration::command_steps(&command)
+                .iter()
+                .filter_map(|step| test_label(step))
+            {
+                let value = TestRun {
+                    count: output
+                        .as_deref()
+                        .and_then(|text| passed_count(&label, text)),
+                    label,
+                    passed,
+                    attempt_id: run.attempt_id,
+                    role: None,
+                };
+                match tests.iter_mut().find(|t| t.label == value.label) {
+                    Some(old) => *old = value,
+                    None => tests.push(value),
+                }
+            }
+        }
+        for test in &mut tests {
+            test.role = self.attempt_role_identity(test.attempt_id)?;
+        }
+        let review = match self.workflow(task_id)?.and_then(|flow| {
+            flow.calls
+                .into_iter()
+                .filter(|call| call.purpose == Purpose::Review && call.report.is_some())
+                .map(|call| call.attempt_id)
+                .max()
+        }) {
+            Some(attempt_id) => {
+                let problems = self.blocking_problems(task_id)?;
+                let fixed = problems.iter().filter(|p| p.fixed_in.is_some()).count();
+                Some(ReviewCheck {
+                    attempt_id,
+                    role: self.attempt_role_identity(attempt_id)?,
+                    open: problems.len() - fixed,
+                    fixed,
+                })
+            }
+            None => None,
+        };
+        Ok(ResultChecks { tests, review })
+    }
+}
+
+/// The test runner a command step runs, as a short label; none for any other
+/// step. Leading variable assignments and `env`, `time` and `caffeinate`
+/// (with its flags) are skipped.
+fn test_label(step: &str) -> Option<String> {
+    let mut words = step.split_whitespace().peekable();
+    while let Some(word) = words.peek() {
+        let wrapper = matches!(*word, "env" | "time" | "caffeinate" | "nice");
+        if word.contains('=') || wrapper || (word.starts_with('-') && word.len() > 1) {
+            words.next();
+        } else {
+            break;
+        }
+    }
+    let program = words.next()?;
+    let name = program.rsplit('/').next().unwrap_or(program);
+    let rest: Vec<&str> = words.filter(|w| !w.starts_with('-')).collect();
+    let first = rest.first().copied().unwrap_or("");
+    let label = match name {
+        "cargo" if first == "test" || first == "nextest" => format!("cargo {first}"),
+        "npm" | "pnpm" | "yarn" | "bun" if first == "test" || first == "t" => {
+            format!("{name} test")
+        }
+        "npm" | "pnpm" | "yarn" | "bun"
+            if first == "run" && rest.get(1).is_some_and(|s| s.starts_with("test")) =>
+        {
+            format!("{name} {}", rest[1])
+        }
+        "npx" | "pnpx" | "bunx" if matches!(first, "jest" | "vitest" | "pytest") => {
+            first.to_owned()
+        }
+        "pytest" | "py.test" | "jest" | "vitest" | "rspec" => name.to_owned(),
+        "python" | "python3" if step.contains("-m pytest") || step.contains("-m unittest") => {
+            if step.contains("-m pytest") {
+                "pytest".to_owned()
+            } else {
+                "unittest".to_owned()
+            }
+        }
+        "node" if step.split_whitespace().any(|w| w == "--test") => "node --test".to_owned(),
+        "go" | "swift" | "deno" | "mix" | "dotnet" | "mvn" | "gradle" | "gradlew" | "make"
+            if first == "test" =>
+        {
+            format!("{name} test")
+        }
+        "xcodebuild" if rest.contains(&"test") => "xcodebuild test".to_owned(),
+        "bundle" if first == "exec" && rest.get(1) == Some(&"rspec") => "rspec".to_owned(),
+        // A project's own test script, such as `./run-tests.sh`.
+        _ if program.contains('/') && is_test_script(name) => name.to_owned(),
+        _ => return None,
+    };
+    Some(label)
+}
+
+fn is_test_script(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let stem = stem
+        .strip_prefix("run-")
+        .or_else(|| stem.strip_prefix("run_"))
+        .unwrap_or(stem);
+    stem == "test" || stem == "tests"
+}
+
+/// Tests passed, from the runner's own summary line in its output.
+fn passed_count(label: &str, output: &str) -> Option<u64> {
+    let lines = output.lines().map(str::trim);
+    match label {
+        // `test result: ok. 14 passed; 0 failed; …`, one per test binary.
+        "cargo test" => {
+            let counts: Vec<u64> = lines
+                .filter(|l| l.starts_with("test result:"))
+                .filter_map(|l| number_before(l, "passed"))
+                .collect();
+            (!counts.is_empty()).then(|| counts.iter().sum())
+        }
+        // `ℹ pass 9` or `# pass 9`.
+        "node --test" => lines
+            .filter_map(|l| {
+                l.strip_prefix("ℹ pass ")
+                    .or_else(|| l.strip_prefix("# pass "))
+            })
+            .filter_map(|n| n.trim().parse().ok())
+            .next_back(),
+        // pytest's `== 14 passed in 0.2s ==`, jest's `Tests: 212 passed, 212
+        // total`, vitest's `Tests  212 passed (212)`, and npm scripts running
+        // one of them.
+        _ => lines
+            .filter(|l| l.contains(" passed"))
+            .filter(|l| l.starts_with("Tests") || l.starts_with('=') || label == "pytest")
+            .filter_map(|l| number_before(l, "passed"))
+            .next_back(),
+    }
+}
+
+/// The number written just before `word` in `line`.
+fn number_before(line: &str, word: &str) -> Option<u64> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    words
+        .iter()
+        .position(|w| w.trim_end_matches([',', ';', '.']) == word)
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| words[i].trim_start_matches(['(', '=']).parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_runners_are_named_and_other_steps_are_not() {
+        let cases = [
+            ("cargo test -p app-core", Some("cargo test")),
+            ("RUST_LOG=1 cargo test", Some("cargo test")),
+            ("npm test", Some("npm test")),
+            ("pnpm run test:unit", Some("pnpm test:unit")),
+            ("python -m pytest tests/", Some("pytest")),
+            ("python3 -m unittest -v", Some("unittest")),
+            ("npx vitest run", Some("vitest")),
+            ("node --test --test-force-exit a.mjs", Some("node --test")),
+            ("go test ./...", Some("go test")),
+            (
+                "caffeinate -is ./scripts/run-tests.py",
+                Some("run-tests.py"),
+            ),
+            ("./run-tests.sh", Some("run-tests.sh")),
+            ("cargo build", None),
+            ("git commit -m test", None),
+            ("echo pytest", None),
+        ];
+        for (step, label) in cases {
+            assert_eq!(test_label(step).as_deref(), label, "{step}");
+        }
+    }
+
+    #[test]
+    fn counts_come_from_the_runners_summary_lines() {
+        let cargo = "running 3 tests\ntest result: ok. 3 passed; 0 failed\n\nrunning 11 tests\ntest result: ok. 11 passed; 0 failed; 0 ignored";
+        assert_eq!(passed_count("cargo test", cargo), Some(14));
+        assert_eq!(
+            passed_count("pytest", "==== 14 passed in 0.21s ===="),
+            Some(14)
+        );
+        assert_eq!(
+            passed_count("npm test", "Tests:       212 passed, 212 total"),
+            Some(212)
+        );
+        assert_eq!(passed_count("vitest", " Tests  12 passed (12)"), Some(12));
+        assert_eq!(
+            passed_count("node --test", "ℹ tests 9\nℹ pass 9\nℹ fail 0"),
+            Some(9)
+        );
+        assert_eq!(passed_count("go test", "ok  \tpkg\t0.1s"), None);
+        assert_eq!(passed_count("npm test", "all good"), None);
+    }
+}
