@@ -40,6 +40,22 @@ pub(crate) enum Request {
     SetTaskExtensions {
         enabled: bool,
     },
+    /// Turns automatic CLI updates on or off; answers with Home.
+    SetCliAutoUpdate {
+        enabled: bool,
+    },
+    /// Stops a CLI download and deletes what it received; answers with Home.
+    CancelCliDownload {
+        provider: Provider,
+    },
+    /// Downloads a CLI again after a failure or Cancel; answers with Home.
+    RetryCliDownload {
+        provider: Provider,
+    },
+    /// Switches to the ready CLI release once no task runs that CLI.
+    UpdateCli {
+        provider: Provider,
+    },
     /// Saves which kinds of task alert Bremen posts; answers with Home.
     SetNotifications {
         notifications: NotificationPreferences,
@@ -465,6 +481,12 @@ pub(super) struct Settings {
     pub(super) project_preferences: BTreeMap<PathBuf, ProjectPreferences>,
     #[serde(default)]
     pub(super) notifications: NotificationPreferences,
+    /// Bremen switches its CLI copies to newer releases that pass its check.
+    #[serde(default = "enabled")]
+    pub(super) cli_auto_update: bool,
+}
+fn enabled() -> bool {
+    true
 }
 /// Who works on a new task: Auto, a saved team, or one saved role alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,6 +537,7 @@ impl Default for Settings {
             projects: vec![],
             project_preferences: BTreeMap::new(),
             notifications: NotificationPreferences::default(),
+            cli_auto_update: true,
         }
     }
 }
@@ -543,6 +566,9 @@ pub(crate) struct AppHost {
     pub(super) closing: bool,
     pub(super) creation: Option<crate::task_creation::Creation>,
     pub(super) connection: crate::connections::Connection,
+    pub(super) cli_copies: crate::cli_copies::CliCopies,
+    /// Tests start no downloads unless they ask for them.
+    pub(super) cli_copies_scheduled: bool,
     pub(super) cli_checks: crate::cli_checks::Checks,
     pub(super) usage_refresh: crate::usage_refresh::UsageRefresh,
     pub(super) pull_requests: crate::pull_requests::PullRequests,
@@ -568,6 +594,7 @@ impl Drop for AppHost {
         let _ = self.runtime.shutdown();
         let _ = self.connection.stop();
         self.cli_checks.stop();
+        self.cli_copies.stop();
         self.maintenance.take();
         // A forked child may still hold this file description before exec.
         // Release the claim after execution workers stop and metadata settings
@@ -759,6 +786,13 @@ impl AppHost {
             crate::bridge::storage_changed,
         )?);
         let mut host = Self {
+            cli_copies: crate::cli_copies::CliCopies::open(
+                &directory,
+                crate::cli_release::Sources::official(),
+            ),
+            // DESKTOP_CLI_DOWNLOADS=off keeps test runs of the real host offline.
+            cli_copies_scheduled: !cfg!(test)
+                && std::env::var_os("DESKTOP_CLI_DOWNLOADS").is_none_or(|v| v != "off"),
             connection: Default::default(),
             cli_checks: Default::default(),
             usage_refresh: Default::default(),
@@ -923,7 +957,7 @@ impl AppHost {
         let mut policy = serde_json::to_value(&current_policy)?;
         policy["windows"] = serde_json::to_value(current_policy.windows())?;
         Ok(
-            json!({ "tasks": tasks, "next_before": next_before, "working_roles": working_roles, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
+            json!({ "tasks": tasks, "next_before": next_before, "working_roles": working_roles, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "cli_auto_update": self.settings.cli_auto_update, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "clients": self.clients_value()?, "catalog": self.catalog_value()?,
             "new_task_defaults": {"who": self.settings.new_task_defaults.who(), "project": self.settings.new_task_defaults.project},
             "task_execution": self.settings.task_execution,
@@ -938,7 +972,8 @@ impl AppHost {
                 "usage_provider": provider.identity().0,
                 "display_name": provider.properties().display_name,
                 "cli_name": provider.properties().cli_name,
-                "login_command": provider.login_command(),
+                "login_command": self.login_command(provider),
+                "cli": self.cli_copies.status(provider),
                 "brand_key": provider.properties().brand_key,
                 "model_menu_order": provider.properties().model_menu_order,
                 "multiple_accounts": provider.properties().multiple_accounts,
@@ -1390,10 +1425,18 @@ impl AppHost {
                 account: saved.and_then(|c| c.account.clone()),
                 profile: saved.and_then(|c| c.profile.clone()),
                 label: saved.and_then(|c| c.label.clone()),
-                executable: crate::connections::launcher(
-                    executable,
-                    saved.map(|c| c.executable.clone()),
-                ),
+                // Tasks run Bremen's copy. Tests connect fixture CLIs by path.
+                executable: Some(match executable.filter(|_| cfg!(test)) {
+                    Some(chosen) => chosen,
+                    None => match (self.cli_copies.executable(provider), saved) {
+                        (Some(copy), _) => copy,
+                        (None, Some(saved)) if cfg!(test) => saved.executable.clone(),
+                        (None, _) => bail!(
+                            "Bremen is still installing {}. Try again when it finishes.",
+                            provider.properties().cli_name
+                        ),
+                    },
+                }),
                 workspace,
                 max_percent,
                 limits,
@@ -1908,6 +1951,7 @@ impl AppHost {
             let runtime_stopped = self.runtime.shutdown();
             let connection_stopped = self.connection.stop();
             self.cli_checks.stop();
+            self.cli_copies.stop();
             let task_id = creation_task?;
             runtime_stopped?;
             connection_stopped?;
@@ -1928,6 +1972,10 @@ impl AppHost {
         self.runtime
             .refresh_configuration(&mut self.settings.runtime)?;
         self.finish_connection();
+        // A copy that cannot be tended now is tended at the next request.
+        if let Err(error) = self.tend_cli_copies() {
+            app_core::diagnostic!("cli copy", "could not tend CLI copies: {error:#}");
+        }
 
         // A failed account cleanup or settings save must not prevent observing
         // or stopping an existing worker. These requests cannot start a new
@@ -1969,6 +2017,23 @@ impl AppHost {
                 next.task_execution.inherit_cli_extensions = enabled;
                 self.save_settings(&next)?;
                 self.replace_settings(next)?;
+                self.home(None)
+            }
+            Request::SetCliAutoUpdate { enabled } => {
+                self.set_cli_auto_update(enabled)?;
+                self.home(None)
+            }
+            Request::CancelCliDownload { provider } => {
+                self.cli_copies.cancel(provider);
+                self.home(None)
+            }
+            Request::RetryCliDownload { provider } => {
+                self.retry_cli_copy(provider);
+                self.home(None)
+            }
+            Request::UpdateCli { provider } => {
+                self.cli_copies.request(provider);
+                self.tend_cli_copies()?;
                 self.home(None)
             }
             Request::SetNotifications { notifications } => {

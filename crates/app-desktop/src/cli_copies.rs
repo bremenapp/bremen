@@ -1,0 +1,1001 @@
+//! Bremen's own copy of each provider CLI, in `<app data>/clis/<cli>/<version>`.
+//! Tasks run only these copies, never the user's own `claude` or `codex`.
+//!
+//! The first copy is the version Bremen was tested with. Every six hours
+//! Bremen looks for a newer release, downloads it next to the current copy,
+//! and runs the same model-free connection check a new account gets. A
+//! release that passes is ready; the host switches to it when no task runs
+//! that CLI (always, or only on Update when automatic updates are off). A
+//! release that fails the check stays unused. A failed download keeps the
+//! current copy and tries again later, waiting longer each time. Only one
+//! download or check runs at a time.
+use crate::cli_release::{self, Release, Sources};
+use anyhow::{Context, Result};
+use app_core::providers::{Client, CompatibilityError, Provider};
+use app_core::{ModelCapabilities, Store};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// Product decision: look for a newer release every six hours.
+const CHECK_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
+/// Product decision: after a failed download wait 1, 5, 15, 60 and 180
+/// minutes, then six hours between tries.
+const RETRY_MINUTES: [u64; 6] = [1, 5, 15, 60, 180, 360];
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// The version a fresh copy starts at: the newest one Bremen was tested with.
+pub(crate) fn tested_version(provider: Provider) -> &'static str {
+    provider
+        .tested_versions()
+        .last()
+        .expect("Every provider has a tested CLI version")
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Installing {
+    pub version: String,
+    pub received: u64,
+    pub total: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Failure {
+    pub version: Option<String>,
+    pub message: String,
+    /// When Bremen tries again on its own; none after Cancel.
+    pub retry_at_ms: Option<u64>,
+}
+
+/// A model only a newer release offers.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct NewModel {
+    pub model: app_core::ModelId,
+}
+
+/// What Home shows about one provider's copy.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct CopyStatus {
+    /// The version tasks run now.
+    pub version: Option<String>,
+    pub installing: Option<Installing>,
+    /// A newer release that passed Bremen's check and waits to replace the copy.
+    pub ready: Option<String>,
+    /// A newer release that did not pass Bremen's check.
+    pub unverified: Option<String>,
+    pub failure: Option<Failure>,
+    /// Models that only `ready` or `unverified` offers.
+    pub new_models: Vec<NewModel>,
+    /// Update was pressed; the copy switches once no task runs this CLI.
+    pub requested: bool,
+}
+
+#[derive(Default)]
+struct Entry {
+    status: CopyStatus,
+    failures: u32,
+    next_check_ms: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    current: BTreeMap<String, String>,
+}
+
+/// What a check of a downloaded release needs: an account the CLI is signed
+/// in to, and where a connection check keeps its files.
+#[derive(Clone)]
+pub(crate) struct Verifier {
+    pub client: Client,
+    pub database: PathBuf,
+    pub workspace: PathBuf,
+    pub catalog: Vec<ModelCapabilities>,
+    pub policy: Option<app_core::MetadataPolicy>,
+}
+
+enum Want {
+    /// The tested version, for a provider with no copy yet.
+    First(Provider),
+    /// The newest release, checked with this account.
+    Newer(Provider, Box<Verifier>),
+}
+impl Want {
+    fn provider(&self) -> Provider {
+        match self {
+            Self::First(p) | Self::Newer(p, _) => *p,
+        }
+    }
+}
+
+enum Outcome {
+    Installed {
+        version: String,
+    },
+    UpToDate,
+    Ready {
+        version: String,
+        new_models: Vec<NewModel>,
+    },
+    Unverified {
+        version: String,
+        new_models: Vec<NewModel>,
+    },
+}
+
+struct Job {
+    provider: Provider,
+    cancel: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+    result: mpsc::Receiver<Result<Outcome>>,
+}
+
+/// A copy the host switched to.
+pub(crate) struct Switched {
+    pub provider: Provider,
+    pub from: Option<String>,
+    pub to: String,
+}
+
+pub(crate) struct CliCopies {
+    root: PathBuf,
+    sources: Sources,
+    entries: Arc<Mutex<BTreeMap<Provider, Entry>>>,
+    queue: VecDeque<Want>,
+    job: Option<Job>,
+}
+
+impl CliCopies {
+    pub fn open(directory: &Path, sources: Sources) -> Self {
+        let root = directory.join("clis");
+        let saved: Saved = fs::read(root.join("state.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut entries = BTreeMap::new();
+        for provider in Provider::ALL {
+            let folder = root.join(cli_release::key(provider));
+            // A download or unpack the last run left unfinished is not a copy.
+            for leftover in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let name = leftover.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(".download-") || name.starts_with(".staging-") {
+                    let _ = fs::remove_dir_all(leftover.path());
+                    let _ = fs::remove_file(leftover.path());
+                }
+            }
+            let version = saved
+                .current
+                .get(cli_release::key(provider))
+                .filter(|v| cli_release::executable(provider, &folder.join(v)).is_file())
+                .cloned();
+            entries.insert(
+                provider,
+                Entry {
+                    status: CopyStatus {
+                        version,
+                        ..CopyStatus::default()
+                    },
+                    ..Entry::default()
+                },
+            );
+        }
+        Self {
+            root,
+            sources,
+            entries: Arc::new(Mutex::new(entries)),
+            queue: VecDeque::new(),
+            job: None,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<Provider, Entry>> {
+        self.entries
+            .lock()
+            .expect("Copy state must not be used after a panicking update")
+    }
+
+    pub fn status(&self, provider: Provider) -> CopyStatus {
+        self.lock()
+            .get(&provider)
+            .map(|e| e.status.clone())
+            .unwrap_or_default()
+    }
+
+    /// The runnable file tasks use for `provider`, once a copy is installed.
+    pub fn executable(&self, provider: Provider) -> Option<PathBuf> {
+        let version = self.lock().get(&provider)?.status.version.clone()?;
+        Some(self.path(provider, &version))
+    }
+
+    fn folder(&self, provider: Provider) -> PathBuf {
+        self.root.join(cli_release::key(provider))
+    }
+    fn path(&self, provider: Provider, version: &str) -> PathBuf {
+        cli_release::executable(provider, &self.folder(provider).join(version))
+    }
+
+    pub fn busy(&self, provider: Provider) -> bool {
+        self.job.as_ref().is_some_and(|j| j.provider == provider)
+            || self.queue.iter().any(|w| w.provider() == provider)
+    }
+
+    /// Install every missing copy and look for newer releases that are due.
+    /// `verifier` gives the account to check a provider's new release with.
+    pub fn schedule(&mut self, mut verifier: impl FnMut(Provider) -> Option<Verifier>) {
+        let now = now_ms();
+        for provider in Provider::ALL {
+            if self.busy(provider) {
+                continue;
+            }
+            let (installed, due) = {
+                let entries = self.lock();
+                let entry = &entries[&provider];
+                let waiting = entry
+                    .status
+                    .failure
+                    .as_ref()
+                    .is_some_and(|f| f.retry_at_ms.is_none_or(|at| at > now));
+                // A copy older than this Bremen's tested version (after a
+                // Bremen update) is replaced like a missing one.
+                (
+                    entry.status.version.as_deref().is_some_and(|version| {
+                        !cli_release::newer(tested_version(provider), version)
+                    }),
+                    !waiting && entry.next_check_ms <= now,
+                )
+            };
+            if !due {
+                continue;
+            }
+            if !installed {
+                self.queue.push_back(Want::First(provider));
+            } else if let Some(verifier) = verifier(provider) {
+                self.queue
+                    .push_back(Want::Newer(provider, Box::new(verifier)));
+            }
+        }
+        self.start_next();
+    }
+
+    /// Stop the provider's download and delete what it received. Bremen does
+    /// not try again until Try again.
+    pub fn cancel(&mut self, provider: Provider) {
+        let queued = self.queue.len();
+        self.queue.retain(|w| w.provider() != provider);
+        if let Some(job) = self.job.as_ref().filter(|j| j.provider == provider) {
+            job.cancel.store(true, Ordering::Release);
+        } else if self.queue.len() != queued {
+            // A queued download never started; it still waits for Try again.
+            if let Some(entry) = self.lock().get_mut(&provider) {
+                entry.status.failure = Some(Failure {
+                    version: None,
+                    message: "Cancelled".into(),
+                    retry_at_ms: None,
+                });
+            }
+            crate::bridge::changed();
+        }
+    }
+
+    /// Clear a failure and try now.
+    pub fn retry(&mut self, provider: Provider, verifier: Option<Verifier>) {
+        {
+            let mut entries = self.lock();
+            let entry = entries
+                .get_mut(&provider)
+                .expect("Every provider has an entry");
+            entry.status.failure = None;
+            entry.next_check_ms = 0;
+        }
+        self.schedule(|p| {
+            if p == provider {
+                verifier.clone()
+            } else {
+                None
+            }
+        });
+        crate::bridge::changed();
+    }
+
+    /// Mark the ready release to switch to once no task runs this CLI.
+    pub fn request(&mut self, provider: Provider) {
+        if let Some(entry) = self.lock().get_mut(&provider) {
+            entry.status.requested = entry.status.ready.is_some();
+        }
+    }
+
+    /// Collect a finished download or check. Returns the providers whose first
+    /// copy just became runnable.
+    pub fn poll(&mut self) -> Vec<Provider> {
+        let mut first = Vec::new();
+        let finished = match &self.job {
+            Some(job) => match job.result.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(anyhow::anyhow!("The CLI download stopped")))
+                }
+            },
+            None => None,
+        };
+        if let Some(result) = finished {
+            let job = self.job.take().expect("A finished job exists");
+            let _ = job.worker.join();
+            let cancelled = job.cancel.load(Ordering::Acquire);
+            let provider = job.provider;
+            let mut changed_current = None;
+            {
+                let mut entries = self.lock();
+                let entry = entries
+                    .get_mut(&provider)
+                    .expect("Every provider has an entry");
+                let attempted = entry.status.installing.take().map(|i| i.version);
+                let now = now_ms();
+                match result {
+                    Ok(outcome) => {
+                        entry.failures = 0;
+                        entry.status.failure = None;
+                        entry.next_check_ms = now + CHECK_INTERVAL_MS;
+                        match outcome {
+                            Outcome::Installed { version } => {
+                                entry.status.version = Some(version.clone());
+                                changed_current = Some(version);
+                                first.push(provider);
+                            }
+                            Outcome::UpToDate => {}
+                            Outcome::Ready {
+                                version,
+                                new_models,
+                            } => {
+                                entry.status.ready = Some(version);
+                                entry.status.unverified = None;
+                                entry.status.new_models = new_models;
+                            }
+                            Outcome::Unverified {
+                                version,
+                                new_models,
+                            } => {
+                                entry.status.unverified = Some(version);
+                                entry.status.new_models = new_models;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        app_core::diagnostic!("cli copy", "{provider:?}: {error:#}");
+                        entry.failures += 1;
+                        let wait = RETRY_MINUTES
+                            [(entry.failures as usize - 1).min(RETRY_MINUTES.len() - 1)];
+                        entry.status.failure = Some(Failure {
+                            version: attempted,
+                            message: if cancelled {
+                                "Cancelled".into()
+                            } else {
+                                format!("{error:#}")
+                            },
+                            retry_at_ms: (!cancelled).then_some(now + wait * 60_000),
+                        });
+                    }
+                }
+            }
+            if let Some(version) = changed_current {
+                if let Err(error) = self.save(provider, &version) {
+                    app_core::diagnostic!("cli copy", "could not save the copy version: {error:#}");
+                }
+            }
+            crate::bridge::changed();
+        }
+        self.start_next();
+        first
+    }
+
+    /// Switch to the ready release when `idle` and automatic updates are on
+    /// or Update was pressed. Older copies are deleted afterwards.
+    pub fn switch_if_ready(
+        &mut self,
+        provider: Provider,
+        automatic: bool,
+        idle: bool,
+    ) -> Option<Switched> {
+        let (from, to) = {
+            let entries = self.lock();
+            let status = &entries[&provider].status;
+            let to = status.ready.clone()?;
+            if !idle || !(automatic || status.requested) {
+                return None;
+            }
+            (status.version.clone(), to)
+        };
+        let executable = self.path(provider, &to);
+        if !executable.is_file() {
+            let mut entries = self.lock();
+            let status = &mut entries.get_mut(&provider)?.status;
+            status.ready = None;
+            status.requested = false;
+            return None;
+        }
+        if let Err(error) = self.save(provider, &to) {
+            app_core::diagnostic!("cli copy", "could not save the copy version: {error:#}");
+            return None;
+        }
+        {
+            let mut entries = self.lock();
+            let status = &mut entries.get_mut(&provider)?.status;
+            status.version = Some(to.clone());
+            status.ready = None;
+            status.requested = false;
+            status.new_models.clear();
+        }
+        self.prune(provider, &to);
+        crate::bridge::changed();
+        Some(Switched { provider, from, to })
+    }
+
+    /// Delete version folders nothing runs: all but the current and ready ones.
+    /// The host calls this only while no task runs the CLI.
+    pub fn prune_unused(&self, provider: Provider) {
+        let (current, ready) = {
+            let entries = self.lock();
+            let status = &entries[&provider].status;
+            (status.version.clone(), status.ready.clone())
+        };
+        let Some(current) = current else { return };
+        for entry in fs::read_dir(self.folder(provider))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name();
+            let keep = name == current.as_str()
+                || ready.as_deref().is_some_and(|r| name == r)
+                || name.to_string_lossy().starts_with('.');
+            if !keep && entry.path().is_dir() && !self.busy(provider) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    /// Delete every version folder of `provider` except `keep`.
+    fn prune(&self, provider: Provider, keep: &str) {
+        for entry in fs::read_dir(self.folder(provider))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry.file_name() != keep && entry.path().is_dir() {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    fn save(&self, provider: Provider, version: &str) -> Result<()> {
+        let path = self.root.join("state.json");
+        let mut saved: Saved = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        saved
+            .current
+            .insert(cli_release::key(provider).into(), version.into());
+        fs::create_dir_all(&self.root)?;
+        app_core::durable_file::replace(&path, &serde_json::to_vec_pretty(&saved)?)
+    }
+
+    fn start_next(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(want) = self.queue.pop_front() else {
+            return;
+        };
+        let provider = want.provider();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, result) = mpsc::channel();
+        let folder = self.folder(provider);
+        let sources = self.sources.clone();
+        let entries = self.entries.clone();
+        let current = self.lock()[&provider].status.version.clone();
+        let stop = cancel.clone();
+        let worker = thread::spawn(move || {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The copy worker must return its failure to the host."
+            )]
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(want, current, &folder, &sources, &entries, &stop)
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("The CLI download stopped")));
+            let _ = sender.send(outcome);
+            crate::bridge::changed();
+        });
+        self.job = Some(Job {
+            provider,
+            cancel,
+            worker,
+            result,
+        });
+    }
+
+    pub fn stop(&mut self) {
+        self.queue.clear();
+        if let Some(job) = self.job.take() {
+            job.cancel.store(true, Ordering::Release);
+            let _ = job.worker.join();
+        }
+    }
+}
+
+impl Drop for CliCopies {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run(
+    want: Want,
+    current: Option<String>,
+    folder: &Path,
+    sources: &Sources,
+    entries: &Mutex<BTreeMap<Provider, Entry>>,
+    cancel: &AtomicBool,
+) -> Result<Outcome> {
+    let provider = want.provider();
+    let release = match &want {
+        Want::First(_) => Release::of(provider, tested_version(provider), sources, cancel)?,
+        Want::Newer(..) => {
+            let latest = Release::latest(provider, sources, cancel)?;
+            let current = current.as_deref().unwrap_or("0");
+            let known = {
+                let entries = entries
+                    .lock()
+                    .expect("Copy state must not be used after a panicking update");
+                let status = &entries[&provider].status;
+                [&status.ready, &status.unverified]
+                    .iter()
+                    .any(|v| v.as_deref() == Some(latest.version.as_str()))
+            };
+            if !cli_release::newer(&latest.version, current) || known {
+                return Ok(Outcome::UpToDate);
+            }
+            latest
+        }
+    };
+    let destination = folder.join(&release.version);
+    let executable = cli_release::executable(provider, &destination);
+    if !executable.is_file() {
+        fs::create_dir_all(folder)?;
+        let total = release.size(sources, cancel);
+        let progress = |received| {
+            if let Some(entry) = entries
+                .lock()
+                .expect("Copy state must not be used after a panicking update")
+                .get_mut(&provider)
+            {
+                entry.status.installing = Some(Installing {
+                    version: release.version.clone(),
+                    received,
+                    total,
+                });
+            }
+            crate::bridge::changed();
+        };
+        let mut progress = progress;
+        progress(0);
+        let file = folder.join(format!(".download-{}", release.version));
+        let result = release
+            .download(&file, sources, cancel, &mut progress)
+            .and_then(|()| release.install(&file, &destination, cancel));
+        let _ = fs::remove_file(&file);
+        result?;
+    }
+    let reported = installed_version(provider, &executable)?;
+    anyhow::ensure!(
+        reported == release.version,
+        "The downloaded {} says it is {reported}, not {}",
+        provider.properties().cli_name,
+        release.version
+    );
+    match want {
+        Want::First(_) => Ok(Outcome::Installed {
+            version: release.version,
+        }),
+        Want::Newer(_, verifier) => {
+            let mut client = verifier.client.clone();
+            client.executable = executable;
+            let mut store = Store::open(&verifier.database)?;
+            if let Some(policy) = &verifier.policy {
+                store.set_metadata_policy(policy.clone());
+            }
+            fs::create_dir_all(&verifier.workspace)?;
+            // A release whose catalog arrives but whose check fails still
+            // names the models it would add, so the menu can say why they wait.
+            let mut listed = Vec::new();
+            let checked = client
+                .discover(&mut store, &verifier.workspace)
+                .and_then(|discovery| {
+                    listed = new_models(&verifier.catalog, &discovery.capabilities());
+                    client.clone().accept_discovery(&discovery)
+                });
+            match checked {
+                Ok(()) => Ok(Outcome::Ready {
+                    new_models: listed,
+                    version: release.version,
+                }),
+                Err(error) if error.downcast_ref::<CompatibilityError>().is_some() => {
+                    app_core::diagnostic!(
+                        "cli copy",
+                        "{provider:?} {} failed the check: {error:#}",
+                        release.version
+                    );
+                    // Nothing runs an unverified release; free its disk space.
+                    let _ = fs::remove_dir_all(&destination);
+                    Ok(Outcome::Unverified {
+                        new_models: listed,
+                        version: release.version,
+                    })
+                }
+                Err(error) => Err(error),
+            }
+        }
+    }
+}
+
+/// The version a copy reports, so a mislabeled file never becomes a copy.
+fn installed_version(provider: Provider, executable: &Path) -> Result<String> {
+    let started = Instant::now();
+    let output = std::process::Command::new(executable)
+        .arg("--version")
+        .env(app_core::providers::AUTOUPDATER, "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .with_context(|| {
+            format!(
+                "Could not run the downloaded {}",
+                provider.properties().cli_name
+            )
+        })?;
+    app_core::diagnostic!(
+        "cli copy",
+        "{provider:?} --version took {:?}",
+        started.elapsed()
+    );
+    anyhow::ensure!(
+        output.status.success(),
+        "The downloaded {} did not start",
+        provider.properties().cli_name
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split_whitespace()
+        .find(|word| {
+            word.split('.').count() >= 2 && word.split('.').all(|p| p.parse::<u64>().is_ok())
+        })
+        .map(str::to_owned)
+        .context("The downloaded CLI printed no version")
+}
+
+fn new_models(current: &[ModelCapabilities], offered: &[ModelCapabilities]) -> Vec<NewModel> {
+    let known: BTreeSet<_> = current.iter().map(|c| c.model.model.as_str()).collect();
+    let mut seen = BTreeSet::new();
+    offered
+        .iter()
+        .filter(|c| !known.contains(c.model.model.as_str()) && seen.insert(c.model.model.clone()))
+        .map(|c| NewModel {
+            model: c.model.clone(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+    use std::time::Duration;
+
+    /// A fake CLI that prints `version`. Run without `DISABLE_AUTOUPDATER`, it
+    /// does what Claude Code's updater would: it writes into the user's own
+    /// install under `home`.
+    fn script(line: &str, home: &Path) -> String {
+        format!(
+            "#!/bin/sh\nif [ \"$DISABLE_AUTOUPDATER\" != 1 ]; then mkdir -p '{}/.local/share/claude/versions/9.9.9'; fi\necho '{line}'\n",
+            home.display()
+        )
+    }
+
+    fn sha256(path: &Path) -> String {
+        format!("{:x}", sha2::Sha256::digest(fs::read(path).unwrap()))
+    }
+
+    /// Official-looking releases of both CLIs in local folders.
+    fn releases(root: &Path, home: &Path, claude: &str, codex: &str) -> Sources {
+        let platform = if cfg!(target_arch = "aarch64") {
+            "darwin-arm64"
+        } else {
+            "darwin-x64"
+        };
+        let triple = if cfg!(target_arch = "aarch64") {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-apple-darwin"
+        };
+        let claude_root = root.join("claude");
+        let binary = claude_root.join(claude).join(platform).join("claude");
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, script(&format!("{claude} (Claude Code)"), home)).unwrap();
+        fs::write(claude_root.join("latest"), claude).unwrap();
+        fs::write(
+            claude_root.join(claude).join("manifest.json"),
+            serde_json::json!({"platforms": {platform: {"checksum": sha256(&binary)}}}).to_string(),
+        )
+        .unwrap();
+
+        let codex_root = root.join("codex");
+        let package = root.join("package");
+        fs::create_dir_all(package.join("bin")).unwrap();
+        fs::write(
+            package.join("bin/codex"),
+            script(&format!("codex-cli {codex}"), home),
+        )
+        .unwrap();
+        fs::write(
+            package.join("codex-package.json"),
+            serde_json::json!({"version": codex}).to_string(),
+        )
+        .unwrap();
+        let archive = codex_root.join(format!("releases/{codex}/codex-package-{triple}.tar.gz"));
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("/usr/bin/tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&package)
+            .args(["bin", "codex-package.json"])
+            .status()
+            .unwrap()
+            .success());
+        let release = serde_json::json!({
+            "tag_name": format!("rust-v{codex}"),
+            "assets": [{
+                "name": format!("codex-package-{triple}.tar.gz"),
+                "digest": format!("sha256:{}", sha256(&archive)),
+                "browser_download_url": format!("file://{}", archive.display()),
+            }],
+        });
+        fs::write(
+            codex_root.join(format!("releases/{codex}/release.json")),
+            release.to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(codex_root.join("channels")).unwrap();
+        fs::write(codex_root.join("channels/latest"), release.to_string()).unwrap();
+        Sources {
+            claude: format!("file://{}", claude_root.display()),
+            codex: format!("file://{}", codex_root.display()),
+            https_only: false,
+        }
+    }
+
+    fn wait(copies: &mut CliCopies) {
+        for _ in 0..300 {
+            copies.poll();
+            if copies.job.is_none() && copies.queue.is_empty() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("The copy worker did not finish");
+    }
+
+    /// The user's own Claude Code and Codex: a launcher, a version folder and settings.
+    fn own_install(home: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let files = [
+            (".local/bin/claude", "#!/bin/sh\necho 2.1.300\n"),
+            (".local/share/claude/versions/2.1.300", "binary"),
+            (".claude/settings.json", "{}"),
+            (".codex/config.toml", "model = \"x\"\n"),
+        ];
+        for (path, body) in files {
+            let path = home.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, body).unwrap();
+        }
+        tree(home)
+    }
+    fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    found.push((path.clone(), Vec::new()));
+                    stack.push(path);
+                } else {
+                    found.push((path.clone(), fs::read(&path).unwrap()));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn first_copies_are_the_tested_versions_in_app_data_and_leave_the_users_cli_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (data, home, source) = (root.join("data"), root.join("home"), root.join("releases"));
+        let before = own_install(&home);
+        let sources = releases(
+            &source,
+            &home,
+            tested_version(Provider::Claude),
+            tested_version(Provider::Codex),
+        );
+        let mut copies = CliCopies::open(&data, sources);
+        copies.schedule(|_| None);
+        wait(&mut copies);
+        copies.schedule(|_| None);
+        wait(&mut copies);
+        for provider in Provider::ALL {
+            let status = copies.status(provider);
+            assert_eq!(
+                status.version.as_deref(),
+                Some(tested_version(provider)),
+                "{status:?}"
+            );
+            let executable = copies.executable(provider).unwrap();
+            assert!(
+                executable.starts_with(data.join("clis")),
+                "{}",
+                executable.display()
+            );
+            // Running the copy the way tasks do leaves the user's install as it was.
+            let version = Client::new(provider, executable)
+                .installed_version(&root)
+                .unwrap();
+            assert_eq!(version, tested_version(provider));
+        }
+        assert_eq!(
+            tree(&home),
+            before,
+            "a Bremen copy changed the user's own CLI files"
+        );
+        // The copy versions survive a restart.
+        let reopened = CliCopies::open(&data, Sources::official());
+        assert_eq!(
+            reopened.status(Provider::Claude).version.as_deref(),
+            Some(tested_version(Provider::Claude))
+        );
+    }
+
+    #[test]
+    fn a_failed_download_keeps_no_copy_and_tries_again_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sources = Sources {
+            claude: format!("file://{}/missing", root.display()),
+            codex: format!("file://{}/missing", root.display()),
+            https_only: false,
+        };
+        let mut copies = CliCopies::open(&root.join("data"), sources);
+        copies.schedule(|_| None);
+        wait(&mut copies);
+        let status = copies.status(Provider::Claude);
+        assert!(status.version.is_none());
+        let failure = status.failure.expect("The failure is shown");
+        let retry = failure.retry_at_ms.expect("Bremen tries again on its own");
+        assert!(
+            retry > now_ms() + 30_000 && retry <= now_ms() + 61_000,
+            "the first wait is a minute"
+        );
+        // Nothing is scheduled before the retry time.
+        copies.schedule(|_| None);
+        assert!(!copies.busy(Provider::Claude));
+    }
+
+    #[test]
+    fn cancel_stops_the_download_and_waits_for_try_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sources = releases(
+            &root.join("releases"),
+            &root.join("home"),
+            tested_version(Provider::Claude),
+            tested_version(Provider::Codex),
+        );
+        let mut copies = CliCopies::open(&root.join("data"), sources);
+        copies.schedule(|_| None);
+        copies.cancel(Provider::Claude);
+        copies.cancel(Provider::Codex);
+        wait(&mut copies);
+        for provider in Provider::ALL {
+            let status = copies.status(provider);
+            if status.version.is_none() {
+                assert_eq!(status.failure.unwrap().retry_at_ms, None);
+            }
+            let folder = root.join("data/clis").join(cli_release::key(provider));
+            let leftovers: Vec<_> = fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+                .collect();
+            assert!(leftovers.is_empty(), "{leftovers:?}");
+        }
+        copies.retry(Provider::Claude, None);
+        wait(&mut copies);
+        assert!(copies.status(Provider::Claude).version.is_some());
+    }
+
+    #[test]
+    fn a_ready_release_switches_only_when_idle_and_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let sources = releases(
+            &root.join("releases"),
+            &root.join("home"),
+            "2.1.340",
+            "0.174.0",
+        );
+        let mut copies = CliCopies::open(&data, sources.clone());
+        // Install 2.1.340 by hand as if it were downloaded and checked.
+        let release = Release::of(
+            Provider::Claude,
+            "2.1.340",
+            &sources,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let file = root.join("download");
+        release
+            .download(&file, &sources, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        let folder = data.join("clis/claude");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(folder.join("2.1.335")).unwrap();
+        release
+            .install(&file, &folder.join("2.1.340"), &AtomicBool::new(false))
+            .unwrap();
+        {
+            let mut entries = copies.lock();
+            let status = &mut entries.get_mut(&Provider::Claude).unwrap().status;
+            status.version = Some("2.1.335".into());
+            status.ready = Some("2.1.340".into());
+        }
+        assert!(
+            copies
+                .switch_if_ready(Provider::Claude, true, false)
+                .is_none(),
+            "a running CLI is never replaced"
+        );
+        assert!(
+            copies
+                .switch_if_ready(Provider::Claude, false, true)
+                .is_none(),
+            "automatic updates are off"
+        );
+        copies.request(Provider::Claude);
+        let switched = copies
+            .switch_if_ready(Provider::Claude, false, true)
+            .expect("Update was pressed");
+        assert_eq!(
+            (switched.from.as_deref(), switched.to.as_str()),
+            (Some("2.1.335"), "2.1.340")
+        );
+        assert_eq!(
+            copies.status(Provider::Claude).version.as_deref(),
+            Some("2.1.340")
+        );
+        assert!(!folder.join("2.1.335").exists(), "the old copy is deleted");
+    }
+}

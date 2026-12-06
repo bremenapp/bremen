@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod accounts;
 mod app_host;
 mod cli_checks;
+mod cli_copies;
 mod notifications;
 mod quota_settings;
 #[cfg(test)]

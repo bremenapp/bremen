@@ -3,7 +3,7 @@
 import { all, click, draw, text, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChooserHost, openChooser, openNext, popover } from "../src/ui/Chooser";
+import { ChooserHost, modelSections, openChooser, openNext, popover } from "../src/ui/Chooser";
 
 const teams = [{ choices: [
   { id: "builders", title: "Builders", pick: () => {} },
@@ -40,4 +40,25 @@ test("⌘K again starts with an empty search", async () => {
   await update(palette);
   assert.equal(search(screen)?.value, "");
   assert.deepEqual(rows(screen), ["New task", "Pick a saved team"]);
+});
+
+// E79: a model a newer CLI adds stays in its account's list, greyed with why.
+// Picking it asks for the update when there is one to ask for.
+test("a model waiting for a newer CLI is listed greyed, and Update is its pick", async () => {
+  const model = (name: string) => ({ provider: "codex", account: "default", product: "codex", model: name });
+  const capability = { model: model("gpt-5"), account_label: null, effort: null } as unknown as Parameters<typeof modelSections>[0][number];
+  let updated = 0;
+  const screen = await draw(<ChooserHost />);
+  await update(() => openChooser({ width: 260, sections: modelSections([capability], null, () => {}, () => null, [
+    { model: model("gpt-6"), reason: "Needs Codex 0.174.0 · automatic updates are off", update: () => { updated++; } },
+    { model: model("gpt-6-mini"), reason: "Bremen hasn't verified Codex 0.174.0 yet" },
+  ]) }));
+  const [, waiting, unverified, extra] = all(screen, "[role=option]") as HTMLButtonElement[];
+  assert.ok(waiting && unverified && !extra, "the account lists three models");
+  assert.ok(waiting.classList.contains("dimmed"));
+  assert.match(text(waiting), /Needs Codex 0\.174\.0 · automatic updates are off.*Update/);
+  assert.ok(unverified.disabled, "an unverified release has no Update");
+  assert.ok(!text(unverified).includes("Update"));
+  await click(waiting);
+  assert.equal(updated, 1);
 });

@@ -940,14 +940,36 @@ export type CLIInheritance = Infer<typeof CLIInheritance>;
 // unknown brands use a neutral color. multiple_accounts describes the provider;
 // sign-in stays with the official CLI. None of these fields grants execution,
 // credits or quota permission.
+// Bremen's own copy of a provider's CLI, which tasks run. version is the copy
+// tasks run now (none until the first download finishes). installing is a
+// download in progress, its sizes in bytes. ready passed Bremen's check and
+// replaces the copy once no task runs this CLI: on its own when automatic
+// updates are on, or after Update (requested). unverified failed the check
+// and is never used. failure keeps the current copy; retry_at_ms is when
+// Bremen tries again on its own, none after Cancel. new_models are the
+// models only the ready or unverified release offers; an unverified release
+// whose catalog never arrived lists none.
+export const CliCopy = obj({
+  version: nullable(str),
+  installing: nullable(obj({ version: str, received: int, total: nullable(int) })),
+  ready: nullable(str),
+  unverified: nullable(str),
+  failure: nullable(obj({ version: nullable(str), message: str, retry_at_ms: nullable(int) })),
+  new_models: arr(obj({ model: ModelIdentity })),
+  requested: bool,
+});
+export type CliCopy = Infer<typeof CliCopy>;
+
 export const ProviderConnectionInfo = obj({
   provider: str,
   usage_provider: str,
   display_name: str,
   // The CLI's own name ("Claude Code") and the command that signs it in,
-  // for messages that send the user to a terminal.
+  // for messages that send the user to a terminal. The command runs Bremen's
+  // copy by its full path once the copy is installed.
   cli_name: str,
   login_command: str,
+  cli: optional(CliCopy),
   brand_key: str,
   model_menu_order: int,
   multiple_accounts: bool,
@@ -1180,6 +1202,8 @@ export const HomeReply = obj({
   active_tasks: optional(int),
   notification_tasks: arr(TaskNotificationState),
   notifications: NotificationPreferences,
+  // Bremen moves its CLI copies to newer releases that pass its check.
+  cli_auto_update: optional(bool),
   usage: arr(ProviderUsage),
   // Accounts whose usage the core is reading now.
   usage_refreshing: optional(arr(UsageAccount)),

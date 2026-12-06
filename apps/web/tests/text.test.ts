@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { recall, taskTitle } from "../src/app/text";
+import { cliCopyLine, newerCliReason, recall, taskTitle } from "../src/app/text";
+import type { CliCopy } from "../src/native/types";
 
 test("a task is named by its first line of prose, not a heading", () => {
   assert.equal(taskTitle("## Goal\nShip the web view\nmore"), "Ship the web view");
@@ -21,4 +22,28 @@ test("↑ in an empty box recalls sent messages newest first; ↓ comes back; an
   assert.equal(recall(sent, "draft", null, "up"), null);
   assert.equal(recall(sent, "", null, "down"), null);
   assert.equal(recall([], "", null, "up"), null);
+});
+
+const copy = (fields: Partial<CliCopy>): CliCopy => ({
+  version: "0.173.0", installing: null, ready: null, unverified: null, failure: null, new_models: [], requested: false, ...fields,
+});
+
+test("Subscriptions names the CLI copy Bremen runs and what happens to the next one", () => {
+  assert.equal(cliCopyLine(copy({ version: null, installing: { version: "0.173.0", received: 180_000_000, total: 290_000_000 } }), "Codex", true),
+    "Installing 0.173.0 · 180 of 290 MB");
+  assert.equal(cliCopyLine(copy({}), "Codex", true), "0.173.0 · updates itself");
+  assert.equal(cliCopyLine(copy({}), "Codex", false), "0.173.0");
+  assert.equal(cliCopyLine(copy({ ready: "0.174.0" }), "Codex", true), "0.173.0 · 0.174.0 is ready · installs when no Codex role is working");
+  assert.equal(cliCopyLine(copy({ ready: "0.174.0" }), "Codex", false), "0.173.0 · 0.174.0 is ready");
+  assert.equal(cliCopyLine(copy({ unverified: "0.174.0" }), "Codex", true), "0.173.0 · Bremen hasn't verified Codex 0.174.0 yet");
+  assert.equal(cliCopyLine(copy({ failure: { version: "0.174.0", message: "", retry_at_ms: null } }), "Codex", true), "0.173.0 · Download cancelled");
+  assert.match(cliCopyLine(copy({ failure: { version: "0.174.0", message: "", retry_at_ms: Date.now() } }), "Codex", true),
+    /^0\.173\.0 · Couldn't download 0\.174\.0 · tries again at \d{1,2}:\d{2}/);
+});
+
+test("a model only a newer CLI offers says what it waits for", () => {
+  assert.equal(newerCliReason(copy({ ready: "0.174.0" }), "Codex", false), "Needs Codex 0.174.0 · automatic updates are off");
+  assert.equal(newerCliReason(copy({ ready: "0.174.0" }), "Codex", true), "Needs Codex 0.174.0 · installs when no Codex role is working");
+  assert.equal(newerCliReason(copy({ ready: "0.174.0", requested: true }), "Codex", false), "Needs Codex 0.174.0 · installs when no Codex role is working");
+  assert.equal(newerCliReason(copy({ unverified: "0.174.0" }), "Codex", true), "Bremen hasn't verified Codex 0.174.0 yet");
 });

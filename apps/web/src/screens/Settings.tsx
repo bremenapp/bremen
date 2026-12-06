@@ -10,7 +10,7 @@ import {
   type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, providers,
 } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
-import { archiveNote, connectionProblemTitle, rowTitle } from "../app/text";
+import { archiveNote, cliCopyLine, connectionProblemTitle, rowTitle } from "../app/text";
 import { type Appearance, native, type NotificationPermission } from "../native/host";
 import type { CLIConnectionProgress, ClientConfiguration, NotificationPreferences, ProviderConnectionInfo, TrashReply } from "../native/types";
 import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
@@ -149,6 +149,7 @@ function Subscriptions({ model }: { model: AppModel }) {
     <>
       <Heading title="Subscriptions">The plans Bremen runs on and the accounts on each.</Heading>
       {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
+      <AutomaticUpdates model={model} />
       {open.length > 0 ? (
         <>
           <h2 class="settings-heading">Add a subscription</h2>
@@ -177,7 +178,7 @@ function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectio
     <div class="settings-box">
       <div class="settings-line settings-box-head">
         <PlatformMark provider={info.provider} />
-        <span class="settings-line-title">{info.cli_name}</span>
+        <CliCopyHead model={model} info={info} />
       </div>
       {clients.map((client) => (
         <AccountLine key={client.account ?? client.profile ?? "default"} model={model} info={info} client={client}
@@ -193,6 +194,49 @@ function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectio
   );
 }
 
+// The CLI's name with the copy Bremen runs under it (E77, E78): a download's
+// progress and Cancel, a failed one's Try again, a ready one's Update when
+// automatic updates are off. `children` follow the copy's own button.
+function CliCopyHead({ model, info, children }: { model: AppModel; info: ProviderConnectionInfo; children?: ComponentChildren }) {
+  const s = useStoreKeys(model.store, ["home", "busy"]);
+  const copy = info.cli;
+  const automatic = s.home?.cli_auto_update ?? true;
+  const line = cliCopyLine(copy, info.cli_name, automatic);
+  const installing = copy?.installing;
+  return (
+    <>
+      <span class="settings-line-text">
+        <span class="settings-line-title">{info.cli_name}</span>
+        {line ? <span class="settings-line-note">{line}</span> : null}
+        {installing ? (
+          <progress class="settings-progress" max={installing.total ?? 1} value={installing.total ? installing.received : undefined}
+            aria-label={`Installing ${info.cli_name} ${installing.version}`} />
+        ) : null}
+      </span>
+      <span class="spacer" />
+      {installing ? <Button class="settings-text-button" disabled={s.busy} onClick={() => model.cancelCliDownload(info.provider)}>Cancel</Button>
+        : copy?.failure ? <Button class="settings-button" disabled={s.busy} onClick={() => model.retryCliDownload(info.provider)}>Try again</Button>
+        : copy?.ready && !automatic && !copy.requested ? <Button class="settings-button" disabled={s.busy} onClick={() => model.updateCli(info.provider)}>Update</Button>
+        : null}
+      {children}
+    </>
+  );
+}
+
+// One switch for every CLI copy (E77).
+function AutomaticUpdates({ model }: { model: AppModel }) {
+  const s = useStoreKeys(model.store, ["home", "busy"]);
+  return (
+    <div class="settings-box">
+      <Row title="Update automatically"
+        note="Between tasks, to new versions that pass Bremen's check. The claude and codex you installed yourself stay as they are.">
+        <Switch label="Update automatically" on={s.home?.cli_auto_update ?? true} disabled={s.busy || s.home === null}
+          change={(on) => model.setCliAutoUpdate(on)} />
+      </Row>
+    </div>
+  );
+}
+
 function AddLine({ model, info }: { model: AppModel; info: ProviderConnectionInfo }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const check = connectionCheck(s.home, info.provider);
@@ -202,10 +246,10 @@ function AddLine({ model, info }: { model: AppModel; info: ProviderConnectionInf
     <>
       <div class="settings-line">
         <PlatformMark provider={info.provider} />
-        <span class="settings-line-title">{info.cli_name}</span>
-        <span class="spacer" />
-        {connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
-          : <Button class="settings-button" disabled={s.busy} onClick={check_}>Connect</Button>}
+        <CliCopyHead model={model} info={info}>
+          {connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
+            : <Button class="settings-button" disabled={s.busy || !info.cli?.version} onClick={check_}>Connect</Button>}
+        </CliCopyHead>
       </div>
       {problem ? (
         <div class="account-failure">

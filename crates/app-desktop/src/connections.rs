@@ -1,4 +1,4 @@
-//! Discover existing executables and report metadata-only connection progress.
+//! Connect Bremen's CLI copy and report metadata-only connection progress.
 //! A connection uses the account the CLI is already signed in to; the app does
 //! not sign in itself.
 use anyhow::{ensure, Result};
@@ -9,7 +9,6 @@ use app_core::providers::{
 use app_core::Store;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -391,84 +390,31 @@ fn executable(path: &Path) -> bool {
     path.is_absolute()
         && fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
-/// The executable a connection check starts from. A path the user chose is
-/// kept even when it is wrong, so the check says so. A saved launcher that
-/// moved (a reinstall, a version manager) is found again by the ordinary
-/// search, as on the first connect.
+/// A saved path that still runs. A copy Bremen replaced is gone; the host
+/// points saved accounts at the new one.
 pub(super) fn launcher(chosen: Option<PathBuf>, saved: Option<PathBuf>) -> Option<PathBuf> {
     chosen.or_else(|| saved.filter(|path| executable(path)))
 }
-fn resolve(
-    provider: Provider,
-    explicit: Option<&Path>,
-    path: Option<&OsStr>,
-    home: Option<&Path>,
-) -> Result<PathBuf> {
-    if let Some(path) = explicit {
-        ensure!(
-            executable(path),
-            CliMissing {
-                provider,
-                chosen: Some(path.to_path_buf()),
-            }
-        );
-        // Keep launcher symlinks: Node and native distributions may resolve
-        // companion resources relative to the launcher or its installation.
-        return Ok(path.to_path_buf());
-    }
-    let name = provider.properties().executable;
-    let mut candidates: Vec<PathBuf> = path
-        .map(std::env::split_paths)
-        .into_iter()
-        .flatten()
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join(name))
-        .collect();
-    if let Some(home) = home {
-        for directory in [".local/bin", ".npm-global/bin", ".volta/bin", ".bun/bin"] {
-            candidates.push(home.join(directory).join(name));
-        }
-        // GUI launches may omit version-manager bins from PATH. Inspect only
-        // the known immediate installation directory, never scan the home tree.
-        if let Ok(entries) = fs::read_dir(home.join(".nvm/versions/node")) {
-            let mut versions: Vec<_> = entries
-                .flatten()
-                .map(|e| e.path().join("bin").join(name))
-                .collect();
-            versions.sort();
-            candidates.extend(versions.into_iter().rev());
-        }
-    }
-    for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-        candidates.push(Path::new(directory).join(name));
-    }
-    candidates
-        .into_iter()
-        .find(|p| executable(p))
-        .ok_or_else(|| {
-            CliMissing {
-                provider,
-                chosen: None,
-            }
-            .into()
-        })
-}
+/// Tasks run only Bremen's own CLI copy, which the host passes in. Nothing
+/// searches PATH or the user's own installs.
 pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Result<PathBuf> {
-    // Tests never search this machine, so a check whose fixture CLI is gone
-    // finds it missing whether or not the developer has that CLI installed.
-    if cfg!(test) && explicit.is_none() {
-        return Err(CliMissing {
+    match explicit {
+        Some(path) => {
+            ensure!(
+                executable(path),
+                CliMissing {
+                    provider,
+                    chosen: Some(path.to_path_buf()),
+                }
+            );
+            Ok(path.to_path_buf())
+        }
+        None => Err(CliMissing {
             provider,
             chosen: None,
         }
-        .into());
+        .into()),
     }
-    resolve(
-        provider,
-        explicit,
-        Some(app_core::providers::user_path()),
-        std::env::var_os("HOME").as_deref().map(Path::new),
-    )
 }
 
 /// One-time removal of retired installer data. Saved executables (including
@@ -549,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_saved_launcher_falls_back_to_the_search() -> Result<()> {
+    fn a_saved_launcher_that_is_gone_is_not_used() -> Result<()> {
         let root = tempfile::tempdir()?;
         let present = root.path().canonicalize()?.join("claude");
         fs::write(&present, "#!/bin/sh\nexit 0\n")?;
@@ -563,45 +509,19 @@ mod tests {
     }
 
     #[test]
-    fn explicit_path_path_and_known_locations_are_ordered_and_never_install() -> Result<()> {
+    fn the_users_own_cli_is_never_found() -> Result<()> {
         let root = tempfile::tempdir()?;
         let home = root.path().canonicalize()?;
-        let bin = home.join("bin");
-        let known = home.join(".local/bin");
-        fs::create_dir(&bin)?;
-        fs::create_dir_all(&known)?;
         for (provider, name) in [(Provider::Codex, "codex"), (Provider::Claude, "claude")] {
-            for directory in [&bin, &known] {
-                fs::write(directory.join(name), "#!/bin/sh\nexit 0\n")?;
-                fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o700))?;
-            }
-            assert_eq!(
-                super::resolve(provider, None, Some(bin.as_os_str()), Some(&home))?,
-                bin.join(name)
-            );
-            assert_eq!(
-                super::resolve(
-                    provider,
-                    Some(&known.join(name)),
-                    Some(bin.as_os_str()),
-                    Some(&home)
-                )?,
-                known.join(name)
-            );
-            assert_eq!(
-                super::resolve(provider, None, None, Some(&home))?,
-                known.join(name)
-            );
-            assert!(super::resolve(
-                provider,
-                Some(&home.join("missing")),
-                Some(bin.as_os_str()),
-                Some(&home)
-            )
-            .is_err());
-            fs::set_permissions(known.join(name), fs::Permissions::from_mode(0o600))?;
-            assert!(super::resolve(provider, Some(&known.join(name)), None, Some(&home)).is_err());
-            assert!(super::resolve(provider, Some(Path::new(name)), None, Some(&home)).is_err());
+            let own = home.join(".local/bin").join(name);
+            fs::create_dir_all(own.parent().unwrap())?;
+            fs::write(&own, "#!/bin/sh\nexit 0\n")?;
+            fs::set_permissions(&own, fs::Permissions::from_mode(0o700))?;
+            // Only the path the host passes (Bremen's copy) is used.
+            assert!(find_executable(provider, None).is_err());
+            assert_eq!(find_executable(provider, Some(&own))?, own);
+            assert!(find_executable(provider, Some(&home.join("missing"))).is_err());
+            assert!(find_executable(provider, Some(Path::new(name))).is_err());
         }
         Ok(())
     }

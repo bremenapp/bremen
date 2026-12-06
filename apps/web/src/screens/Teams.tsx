@@ -15,7 +15,7 @@ import { useStoreKeys } from "../app/store";
 import type {
   CallTotals, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, RecordBook, RepoFiles, RoleDefinition, RoleOverride, RoleRevision,
 } from "../native/types";
-import { Chooser } from "../ui/Chooser";
+import { Chooser, type WaitingModel } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
 import { RoleGrass } from "../ui/Grass";
 import { showMenu } from "../ui/menu";
@@ -163,7 +163,7 @@ function AutoDetail({ model, open }: { model: AppModel; open: (next: Selection) 
 function LeadRun({ model, lead, capabilities }: { model: AppModel; lead: RoleRevision; capabilities: readonly ModelCapability[] }) {
   const current = { model: lead.definition.model ?? null, effort: lead.definition.effort ?? null };
   return (
-    <RunCells capabilities={capabilities} model={current.model} effort={current.effort}
+    <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={current.model} effort={current.effort}
       choose={(change) => model.updateRole(lead, {
         ...lead.definition,
         model: change.model ?? lead.definition.model,
@@ -251,7 +251,7 @@ function TeamRow({ model, team, custom, role, capabilities, on, open }: {
             <span class="team-role-own" {...tipped("This team has its own instructions")}><Icon name="doc" size={11} /></span>
           ) : null}
         </Button>
-        <RunCells capabilities={capabilities} model={run.model} effort={run.effort} plain
+        <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={run.model} effort={run.effort} plain
           choose={(change) => {
             const nextModel = change.model ?? run.model;
             const nextEffort = change.effort ?? (change.model ? null : run.effort);
@@ -274,15 +274,15 @@ function described(role: RoleRevision) {
 }
 
 // The model chooser and effort segments of one table row.
-function RunCells({ capabilities, model, effort, choose, plain = false }: {
-  capabilities: readonly ModelCapability[]; model: ModelIdentity | null; effort: Effort | null;
+function RunCells({ capabilities, waiting, model, effort, choose, plain = false }: {
+  capabilities: readonly ModelCapability[]; waiting: readonly WaitingModel[]; model: ModelIdentity | null; effort: Effort | null;
   choose: (change: { model?: ModelIdentity; effort: Effort | null }) => void; plain?: boolean;
 }) {
   const levels = effortLevelsFor(capabilities, model);
   return (
     <>
       <span class="team-cell-model">
-        <ModelChooser capabilities={capabilities} model={model} effort={effort} plain={plain}
+        <ModelChooser capabilities={capabilities} waiting={waiting} model={model} effort={effort} plain={plain}
           label={`Model, ${model ? modelTitle(model.model) : "none"}`}
           choose={(model, effort) => choose({ model, effort })} />
       </span>
@@ -537,7 +537,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
       <div class="role-fields">
         <div class="role-field">
           <span class="role-label">Model</span>
-          <ModelChooser capabilities={capabilities} model={draft.model ?? null} effort={draft.effort ?? null}
+          <ModelChooser capabilities={capabilities} waiting={model.waitingModels()} model={draft.model ?? null} effort={draft.effort ?? null}
             label={`Model, ${draft.model ? modelTitle(draft.model.model) : "none"}`}
             choose={(model, effort) => edit({ model, effort: effort ?? undefined })} />
         </div>

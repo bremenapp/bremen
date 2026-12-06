@@ -27,6 +27,12 @@ mod storage;
 mod connections;
 
 #[cfg(target_os = "macos")]
+mod cli_release;
+
+#[cfg(target_os = "macos")]
+mod cli_copies;
+
+#[cfg(target_os = "macos")]
 mod cli_checks;
 
 #[cfg(target_os = "macos")]

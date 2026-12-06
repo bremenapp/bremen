@@ -433,7 +433,7 @@ test("both providers' failures stay on their own rows, and a success clears only
 
 test("a profile awaiting login reads as signed out, and a cancelled check gives back the saved error", async () => {
   const saved = "Codex 0.41 is older than Bremen supports.";
-  const failure = { kind: "version_unsupported", found: "0.41.0", required: "0.48.0", command: "codex update" } as const;
+  const failure = { kind: "version_unsupported", found: "0.41.0", required: "0.48.0" } as const;
   const clients = [
     { provider: "codex", executable: "/x/codex", account: "acct", connection_error: saved, connection_failure: failure },
     { provider: "codex", executable: "/x/codex", profile: "/p/work", label: "Work" },

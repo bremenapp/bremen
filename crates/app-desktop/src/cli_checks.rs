@@ -89,7 +89,7 @@ impl Checks {
         Arc::downgrade(&self.cancelled)
     }
 
-    #[cfg(test)]
+    /// Allow another check, after a CLI copy changed.
     pub fn reset_started(&mut self) {
         self.started = false;
     }

@@ -3,7 +3,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { effortForModel, effortLevels } from "../app/effort";
 import { effortTitle, modelTitle, sameModel } from "../app/format";
 import type { Effort, ModelCapability, ModelIdentity } from "../native/types";
-import { Chooser, modelSections } from "./Chooser";
+import { Chooser, modelSections, type WaitingModel } from "./Chooser";
 import { Icon, ProviderMark, providerTint } from "./common";
 import { radioKey, radioStop } from "./focus";
 
@@ -25,14 +25,14 @@ export function effortLevelsFor(capabilities: readonly ModelCapability[], model:
 }
 
 // Picking a model keeps the effort when the new model supports it.
-export function ModelChooser({ capabilities, model, effort, label, choose, problem, plain = false }: {
+export function ModelChooser({ capabilities, model, effort, label, choose, problem, waiting, plain = false }: {
   capabilities: readonly ModelCapability[]; model: ModelIdentity | null; effort: Effort | null | undefined;
   label: string; choose: (model: ModelIdentity, effort: Effort | null) => void;
-  problem?: (provider: string, account: string) => string | null; plain?: boolean;
+  problem?: (provider: string, account: string) => string | null; waiting?: readonly WaitingModel[]; plain?: boolean;
 }) {
   return (
     <Chooser width={260} filterPrompt="Filter models" tactile="ghost" label={label}
-      sections={() => modelSections(capabilities, model, (chosen) => choose(chosen.model, effortForModel(chosen, effort)), problem)}>
+      sections={() => modelSections(capabilities, model, (chosen) => choose(chosen.model, effortForModel(chosen, effort)), problem, waiting)}>
       <span class="model-choice">
         <ModelName model={model} plain={plain} />
         <span class="quiet"><Icon name="chevronDown" size={8} /></span>

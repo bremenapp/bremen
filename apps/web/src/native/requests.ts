@@ -129,6 +129,10 @@ export const requests = {
   // Existing task snapshots and running executions keep their original value.
   setTaskExtensions: (enabled: boolean) => request("set_task_extensions", HomeReply, { enabled }),
   setNotifications: (notifications: NotificationPreferences) => request("set_notifications", HomeReply, { notifications }),
+  setCliAutoUpdate: (enabled: boolean) => request("set_cli_auto_update", HomeReply, { enabled }),
+  cancelCliDownload: (provider: string) => request("cancel_cli_download", HomeReply, { provider }),
+  retryCliDownload: (provider: string) => request("retry_cli_download", HomeReply, { provider }),
+  updateCli: (provider: string) => request("update_cli", HomeReply, { provider }),
   // Points a saved project at the folder it moved to, which must exist. Its
   // place in projects, its preferences (unless `to` has its own) and the New
   // task default follow. Tasks keep the old folder and its preferences.

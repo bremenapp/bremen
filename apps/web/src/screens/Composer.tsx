@@ -434,7 +434,7 @@ function AloneActions({ task, role }: { task: TaskView; role: RoleIdentity }) {
     <>
       <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
         label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
-        sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c), model.accountProblemTitle)}>
+        sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c), model.accountProblemTitle, model.waitingModels())}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
       {/* Product decision: Add a team hands the chat straight to an Auto team, no menu. */}

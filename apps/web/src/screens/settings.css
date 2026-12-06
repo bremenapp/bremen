@@ -122,3 +122,19 @@
 .archive-empty-trash { font-size: 12px; font-weight: 500; color: var(--red); }
 
 .settings-box + .archive-head { margin-top: 36px; }
+/* Product decision: E78 draws a download as a 260x3pt ink bar under its line
+   and Cancel as plain text. */
+.settings-progress {
+  appearance: none;
+  width: 260px;
+  max-width: 100%;
+  height: 3px;
+  margin-top: 4px;
+  border: none;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  overflow: hidden;
+}
+.settings-progress::-webkit-progress-bar { background: transparent; }
+.settings-progress::-webkit-progress-value { background: var(--ink); border-radius: 2px; }
+.settings-text-button { flex: none; padding: 0 4px; font-size: 13px; color: var(--ink); background: none; }
