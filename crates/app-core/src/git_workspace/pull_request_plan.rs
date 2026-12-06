@@ -31,6 +31,10 @@ pub struct PullRequestPlan {
     /// Paths Bremen commits first: changed, deleted or new files Git does
     /// not ignore.
     pub uncommitted: Vec<String>,
+    /// The PR's body: the task's whole first message. The screen neither
+    /// sees nor sends it; the plan the push uses is read again here.
+    #[serde(skip)]
+    pub body: String,
 }
 
 /// Where opening a PR stopped, for the card's reason line.
@@ -278,6 +282,7 @@ impl Store {
             head,
             commits,
             uncommitted,
+            body: self.task(task_id)?.request,
         })
     }
 
@@ -361,7 +366,8 @@ fn parse_observed(raw: &str) -> Result<PublishedPullRequest> {
 impl PullRequestOpening {
     /// Push the plan's branch and open its PR into the starting branch, or
     /// find the one already open. The branch goes only at the commit the
-    /// user allowed. Runs Git and gh over the network; no store is held.
+    /// user allowed. The PR takes the task's short title and, as its body,
+    /// the task's whole first message. Runs Git and gh over the network; no store is held.
     pub fn run(
         directory: &Path,
         plan: &PullRequestPlan,
@@ -443,21 +449,6 @@ impl PullRequestOpening {
                 text: None,
             };
         }
-        let body = match tools.git(
-            directory,
-            &[
-                "log",
-                "--reverse",
-                "--no-merges",
-                "--format=%B",
-                &format!("refs/heads/{}..{}", plan.base, plan.head),
-            ],
-        ) {
-            Ok(out) if out.status.success() => {
-                String::from_utf8_lossy(&out.stdout).trim().to_owned()
-            }
-            _ => String::new(),
-        };
         let create = match tools.gh(
             directory,
             &[
@@ -470,7 +461,7 @@ impl PullRequestOpening {
                 "--title",
                 title,
                 "--body",
-                &body,
+                &plan.body,
             ],
         ) {
             Ok(out) if out.status.success() => out,

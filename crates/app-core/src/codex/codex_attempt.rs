@@ -736,7 +736,7 @@ impl CodexAttempt {
         // which Codex renders ahead of the conversation as a developer message.
         let rules = format!(
             "{}\n\n{}",
-            crate::orchestration::session_instructions(store, &attempt)?,
+            crate::orchestration::session_instructions(store, &attempt, &tools)?,
             isolation::PERMISSION_INSTRUCTIONS
         );
         let mut running = RunningProcess::spawn(store, id, spec)?;

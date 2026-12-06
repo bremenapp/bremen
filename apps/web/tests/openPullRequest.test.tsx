@@ -107,3 +107,15 @@ test("a push refused because the files changed reads the plan again for the card
   await host.reply("pull_request_plan", { ...plan, head: "def456", uncommitted: ["README.md", "notes.txt", "more.txt"] });
   await waitFor(() => /3 files not committed/.test(text(card.querySelector(".push-card"))), "new plan");
 });
+
+test("a task the role never named commits and opens its PR as the first line cut within 72 characters", async () => {
+  const request = "Fix the refund rounding so that partial refunds on discounted orders never lose a cent again\nThe totals report shows the drift.";
+  const extra = { tasks: [task(1, { alone: quick, status: done, request })] };
+  const { host, card } = await screen(() => extra);
+  await click(card.querySelector(".result-open-pr"));
+  await host.reply("pull_request_plan", plan);
+  const short = "Fix the refund rounding so that partial refunds on discounted orders…";
+  assert.match(text(card.querySelector(".push-card")), new RegExp(`Bremen commits them as “${short}”`));
+  await click([...all(card, "button")].find((b) => text(b) === "Allow push"));
+  assert.equal(field(host.request("open_pull_request"), "title"), short);
+});
