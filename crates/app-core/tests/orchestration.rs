@@ -4152,6 +4152,125 @@ fn an_auto_lead_runs_a_saved_role_on_another_model_for_this_task_only() -> Resul
 }
 
 #[test]
+fn a_lead_model_changed_while_the_proposal_waits_runs_the_lead_turns_after_approval() -> Result<()>
+{
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    // The connected catalog offers a second model that no saved role uses.
+    p.fixture(which)?;
+    p.mode(which, "new-models")?;
+    let models = setup(&mut p, &[which])?;
+    p.mode(which, "handoff")?;
+    let offered = |name: &str| {
+        models
+            .catalog
+            .iter()
+            .find(|c| c.model.model == name)
+            .unwrap()
+            .model
+            .clone()
+    };
+    let (saved, other) = (offered("fixture-model"), offered("new-model"));
+    let (high, low) = (Effort::Level("high".into()), Effort::Level("low".into()));
+    for role in p.store.roles()? {
+        let mut definition = role.definition;
+        definition.model = Some(saved.clone());
+        definition.effort = Some(high.clone());
+        p.store
+            .update_role(role.reference, definition, &models.catalog)?;
+    }
+    let lead = p
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap()
+        .reference;
+    let workspace = p.root.path().join("auto");
+    fs::create_dir(&workspace)?;
+    p.task = p.store.create_task_with_crew(
+        "Build it",
+        &workspace,
+        &app_core::CrewSelection::Auto { lead },
+    )?;
+    p.workspace = workspace;
+    let crew = p.store.task_crew_revision(p.task.id)?;
+    let lead_id = crew.config.orchestrator.clone().unwrap();
+    p.store.start_workflow(
+        p.task.id,
+        flow::ModelRequest::configured(&crew, &lead_id, None, "Go".into(), "User request".into())?,
+    )?;
+    script(
+        &p,
+        which,
+        json!({
+            lead_id.clone(): [
+                {"calls":[{"name":"team_propose","arguments":{"roles":[
+                    {"role":"Coding","reason":"Builds it"}]}}],
+                    "text":"Proposed"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done"}
+            ]
+        }),
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput("Team for this task".into())
+    );
+    // The card's Lead chip, while the proposal waits.
+    p.store.set_task_role_model(
+        p.task.id,
+        &lead_id,
+        other.clone(),
+        low.clone(),
+        &models.catalog,
+    )?;
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    let card = &flow.team_proposal.as_ref().unwrap().roles[0];
+    let approval: flow::TeamApproval = serde_json::from_value(
+        json!({"roles":[{"proposed":0,"model":card.model,"effort":card.effort}]}),
+    )?;
+    p.store
+        .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    // The Lead proposed on its own model and took its first turn after the
+    // approval on the one picked while the proposal waited.
+    let report = p.store.report(p.task.id)?;
+    let mut turns = report
+        .attempts
+        .iter()
+        .filter(|run| run.attempt.assignment.role == lead_id)
+        .collect::<Vec<_>>();
+    turns.sort_by_key(|run| run.attempt.id);
+    let ran = turns
+        .iter()
+        .map(|run| {
+            (
+                run.attempt.assignment.model.clone(),
+                run.attempt
+                    .assignment
+                    .selection
+                    .as_ref()
+                    .map(|s| s.effort.clone()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ran,
+        [
+            (saved.clone(), Some(high.clone())),
+            (other.clone(), Some(low.clone()))
+        ],
+        "{ran:?}"
+    );
+    let sources = p.store.task_model_sources(p.task.id)?;
+    assert_eq!(sources[&lead_id], app_core::ModelSource::Task);
+    Ok(())
+}
+
+#[test]
 fn an_auto_lead_gives_a_new_role_a_connected_model_no_saved_role_uses() -> Result<()> {
     let which = Provider::Codex;
     let mut p = Project::try_new()?;

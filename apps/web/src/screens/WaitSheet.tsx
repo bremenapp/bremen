@@ -636,9 +636,14 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   };
   // What the Lead does, as its saved role says it.
   const leadWork = model.roleList(app).find((role) => role.definition.name === "Lead")?.definition.description ?? "";
+  // Review on the model Coding writes with is allowed, and said beside its chip.
+  const writer = rows.find((row) => row.name === "Coding");
+  const sameAsWriter = (row: TeamRow) => row.name === "Review" && writer?.model != null && row.model != null
+    && writer.model.provider === row.model.provider && writer.model.model === row.model.model;
   const chip = (name: string, value: { model: ModelIdentity | null; effort: Effort | null },
-    choose: (chosen: ModelIdentity, effort: Effort | null) => void) => (
+    choose: (chosen: ModelIdentity, effort: Effort | null) => void, same = false) => (
     <span class="proposal-side">
+      {same && writer ? <span class="proposal-same">same as {writer.name}</span> : null}
       <ModelEffortChip capabilities={capabilities} model={value.model} effort={value.effort}
         label={`Model and effort for ${name}`} problem={model.accountProblemTitle}
         waiting={model.waitingModels()} choose={choose} />
@@ -662,7 +667,7 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
             <ProposalTile symbol={row.symbol} fresh={isNew(row)} />
             <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
             <span class="proposal-reason" {...tipped(row.reason || undefined)}>{row.reason}</span>
-            {chip(row.name, row, (chosen, effort) => changeRow(row.key, { model: chosen, effort }))}
+            {chip(row.name, row, (chosen, effort) => changeRow(row.key, { model: chosen, effort }), sameAsWriter(row))}
           </div>
         ))}
       </div>

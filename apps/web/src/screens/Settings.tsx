@@ -286,12 +286,18 @@ function AddLine({ model, info, firstRun = false }: { model: AppModel; info: Pro
   const check_ = () => model.connect(info.provider);
   // E84: on the first run, a CLI already signed in on this Mac is the obvious Connect.
   const signedIn = firstRun && info.cli_login?.signed_in === true;
+  // E86: on the first run, a sign-in that ended without signing in says so
+  // on the line, and Try again is its only button until it is tried again.
+  const unfinished = firstRun && signIn && !signIn.running ? signIn : null;
   return (
     <>
       <div class="settings-line">
         <PlatformMark provider={info.provider} />
-        <CliCopyHead model={model} info={info} note={firstRun && info.cli_login && cliCopySettled(info.cli) ? cliLoginLine(info.cli_login) : undefined}>
+        <CliCopyHead model={model} info={info} note={unfinished ? "Sign-in didn't finish"
+          : firstRun && info.cli_login && cliCopySettled(info.cli) ? cliLoginLine(info.cli_login) : undefined}>
           {signIn?.running ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
+            : unfinished ? <Button tactile="row" class="settings-button" disabled={s.busy} tip={unfinished.error || undefined}
+              onClick={() => model.signIn(info.provider, unfinished.account ?? undefined)}>Try again</Button>
             : connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
             // E85: while the copy installs, its Cancel is the line's only button.
             : info.cli?.installing ? null
@@ -299,7 +305,7 @@ function AddLine({ model, info, firstRun = false }: { model: AppModel; info: Pro
               disabled={s.busy || !info.cli?.version} onClick={check_}>Connect</Button>}
         </CliCopyHead>
       </div>
-      {signIn && !signIn.running ? (
+      {signIn && !signIn.running && !unfinished ? (
         <div class="account-failure"><SignInLine model={model} progress={signIn} disabled={s.busy} /></div>
       ) : problem && !signIn ? (
         <div class="account-failure">

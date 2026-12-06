@@ -26,7 +26,7 @@ const proposal = {
   ] },
 };
 
-async function sheet(models: (typeof opus)[]) {
+async function sheet(models: (typeof opus)[], offer: Record<string, unknown> = proposal) {
   const host = quiet(setup());
   const snapshot = execution("Auto", [{ id: "lead", name: "Lead" }]);
   const config = snapshot.config as Record<string, unknown>;
@@ -42,7 +42,7 @@ async function sheet(models: (typeof opus)[]) {
   };
   const model = await opened(host, home({ connections: [claude] }));
   model.openTask(1);
-  await host.reply("open_task", taskView("auto", proposal));
+  await host.reply("open_task", taskView("auto", offer));
   await waitFor(() => pane(model).store.state.taskCrew !== null, "task team");
   // The card asks for the roles and models it shows.
   const card = await draw(<WaitSheet task={pane(model)} />);
@@ -91,4 +91,16 @@ test("with one subscription the head says every role runs on it; with two it say
   assert.equal(text(one.card.querySelector(".wait-head .card-meta")), "All on Claude");
   const two = await sheet([opus, sol]);
   assert.equal(two.card.querySelector(".wait-head .card-meta"), null);
+});
+
+test("Review on Coding's model says so beside its chip, and the team can still start", async () => {
+  const role = (name: string, symbol: string, model: typeof opus) => ({ role: null, name, instructions: "", symbol, model, effort: "high", reason: "" });
+  const offer = (review: typeof opus) => ({ ...proposal, team_proposal: { roles: [role("Coding", "code", opus), role("Review", "shield_check", review)] } });
+  const same = await sheet([opus, sol], offer(opus));
+  const rows = all(same.card, ".proposal-row");
+  assert.deepEqual(rows.map((r) => text(r.querySelector(".proposal-same"))), ["", "", "same as Coding"]);
+  await press(same.card);
+  assert.equal(sent(same.host).action, "approve_team");
+  const other = await sheet([opus, sol], offer(sol));
+  assert.equal(other.card.querySelector(".proposal-same"), null);
 });
