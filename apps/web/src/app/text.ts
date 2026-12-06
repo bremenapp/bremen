@@ -203,6 +203,13 @@ export function newerCliReason(copy: CliCopy, cli: string, automatic: boolean): 
 // A finished task's result as its records say it, for Since you left and its
 // notification: "PR #631 · tests pass · 2 Review blocks fixed". Empty when the
 // records hold none of these.
+// A failed task's line: the role whose call failed and the exit code it ended with.
+export function failedLine(recap: TaskRecap): string | null {
+  if (!recap.failed) return null;
+  const exit = recap.failed_exit ?? null;
+  return exit === null ? `${recap.failed.name} failed` : `${recap.failed.name} failed · exit ${exit}`;
+}
+
 export function resultParts(pullRequest: number | null, recap: TaskRecap | null): string[] {
   const blocks = (n: number) => (n === 1 ? "1 Review block" : `${n} Review blocks`);
   const tests = recap?.checks.tests ?? [];

@@ -16,7 +16,7 @@ import { Button, CopyButton, Glyph, Icon, IconAction, ProblemMark, ProviderMark,
 import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
 import { stamp } from "../app/format";
-import { resultParts, rowTitle, statusLabel } from "../app/text";
+import { failedLine, resultParts, rowTitle, statusLabel } from "../app/text";
 import { useSeenActivity } from "./Sidebar";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -26,6 +26,14 @@ import { MarkLine } from "../ui/MarkLine";
 function sendable(state: AppState): boolean {
   return state.opened && !state.busy && state.home !== null && state.home.clients.length !== 0
     && (state.project === "" || state.projectInfo?.git != null) && state.newRequest.trim() !== "";
+}
+// Why Send is off, for its tip (E82).
+function whyNotSend(model: AppModel, state: AppState): string | undefined {
+  const app = model.whyNot(state);
+  if (app) return app;
+  if (state.home === null || state.home.clients.length === 0) return "Connect Claude Code or Codex in Settings first";
+  if (state.project !== "" && state.projectInfo?.git == null) return "Choose a Git repository";
+  return state.newRequest.trim() === "" ? "Write the task first" : undefined;
 }
 
 // floating: the composer alone, without the mark and question, over the task on screen.
@@ -194,7 +202,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                   ) : null}
                 </span>
                 <span class="spacer" />
-                <Button tactile="solid" class="send" disabled={!sendable(s)} aria-label="Send" onClick={send}>
+                <Button tactile="solid" class="send" disabled={!sendable(s)} why={whyNotSend(model, s)} aria-label="Send" onClick={send}>
                   <SendButton on={sendable(s)} />
                 </Button>
               </div>
@@ -307,7 +315,8 @@ function sinceSummary(row: TaskRow, kind: "done" | "turn" | "failed" | null, rec
   if (kind === "turn" && row.status?.reason === "question" && row.status.detail) {
     return `${row.alone?.name ?? "Lead"}: ${row.status.detail}`;
   }
-  if (kind === "failed" && recap?.failed) return `${recap.failed.name} failed`;
+  const failed = kind === "failed" && recap ? failedLine(recap) : null;
+  if (failed) return failed;
   return statusLabel(row.status);
 }
 const FIRST_TRIES: readonly (readonly [string, string])[] = [

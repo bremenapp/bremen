@@ -3,7 +3,7 @@
 .result:empty { display: none; }
 /* The result card (Result.tsx ResultCard), in the text column: pull
    request rows, then the summary row and one line per changed file. */
-.result-card { max-width: 560px; display: flex; flex-direction: column; border-radius: var(--radius-xl); border: 1px solid var(--rule); background: var(--card); overflow: hidden; }
+.result-card { max-width: 560px; display: flex; flex-direction: column; border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--lift); overflow: hidden; }
 .result-pr { height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 12px; border: 0; background-color: transparent; text-align: left; font-size: 14px; }
 .result-card > * + * { border-top: 1px solid var(--hair); }
 /* A failed push, between the pull requests and the files. */

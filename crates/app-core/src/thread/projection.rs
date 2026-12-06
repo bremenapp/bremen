@@ -448,6 +448,7 @@ impl Input {
                     started_ms: Some(chapter.started_ms),
                     ended_ms: chapter.ended_ms,
                     end_reason: chapter.end_reason,
+                    exit_code: chapter.exit_code,
                     summary: end_label(chapter.end_reason).map(str::to_owned),
                     redo: self.redo(chapter),
                     blocks: attribute(blocks(rows, chapter.ended_ms.is_some(), vec![]), false),

@@ -4,7 +4,7 @@
   padding: 6px;
   background: var(--card);
   border-radius: var(--radius-m);
-  box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
+  box-shadow: var(--elevation-floating), var(--lift);
   outline: none;
   animation: chooser-in var(--quick) ease-out;
 }
@@ -35,14 +35,18 @@
   padding: 0 10px;
   border-radius: var(--radius-s);
 }
-.chooser-row.active { background: var(--soft); }
+/* Product decision (E82): a menu shows no focus ring; the pointer and the
+   arrow keys move one soft fill, a press deepens it. */
+.chooser-row:focus-visible { outline: none; }
+.chooser-row.active { background: var(--hover); }
+.chooser-row.active:active:not(:disabled) { background: var(--pressed); }
 /* A row with a description: the title over a quiet wrapping line, the mark
    beside the title. */
 .chooser-row.described { height: auto; min-height: 28px; padding: 6px 10px; align-items: flex-start; }
 .chooser-row.described > :first-child { margin-top: 1px; }
 .chooser-description { font-size: 12px; line-height: 16px; color: var(--quiet); white-space: normal; }
-.chooser-row:disabled { opacity: 0.45; }
-.chooser-row.dimmed .chooser-stack { opacity: 0.45; }
+.chooser-row:disabled { opacity: 0.4; }
+.chooser-row.dimmed .chooser-stack { opacity: 0.4; }
 .chooser-update { font-size: 11px; font-weight: 500; color: var(--ink); align-self: center; }
 .chooser-title { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chooser-title.mono { font: 12px var(--mono); }
