@@ -1135,6 +1135,55 @@ fn a_message_queued_while_a_role_works_goes_with_its_report() -> Result<()> {
 }
 
 #[test]
+fn a_command_a_role_left_in_the_background_reaches_the_lead_as_stopped() -> Result<()> {
+    // Only Claude Code lets a command outlive its tool call.
+    let which = Provider::Claude;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[
+                {"calls":[call(&p,"implementation","work")],"text":"Started"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Done","record_input":true}
+            ],
+            "implementation":[{"background_command":"python3 -m http.server","text":"I'll check the page once the server is up"}]
+        }),
+    )?;
+    let mut host = Host::new();
+    host.native_command = Some("python3 -m http.server".into());
+    let status = models.advance(&mut p, &mut host)?;
+    assert_eq!(status, flow::Status::Completed);
+    // Each line is one Lead input, recorded as JSON.
+    let mut text = String::new();
+    for line in evidence(&p, which, "crew-inputs")?.lines() {
+        let input: serde_json::Value = serde_json::from_str(line)?;
+        for piece in input.as_array().into_iter().flatten() {
+            text.push_str(piece["text"].as_str().unwrap_or_default());
+        }
+    }
+    assert!(
+        text.contains(
+            "- python3 -m http.server -> Bremen stopped this when the call ended · result unknown\n"
+        ),
+        "{text}"
+    );
+    // The call itself finished.
+    let role = p
+        .store
+        .report(p.task.id)?
+        .attempts
+        .into_iter()
+        .find(|a| a.attempt.parent_attempt.is_some())
+        .unwrap();
+    assert_eq!(role.attempt.outcome, Some(app_core::Outcome::Succeeded));
+    Ok(())
+}
+
+#[test]
 fn a_message_sent_now_takes_the_queued_ones_with_it_in_order() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;

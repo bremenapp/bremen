@@ -1113,10 +1113,16 @@ pub(crate) fn session_instructions_in(
         let role = crew.role(&assignment.role)?;
         // A role working alone keeps its own instructions. The Lead's coordinate
         // a team it does not have here, so the Lead alone gets only the general rule.
-        if role.name == "Lead" || role.instructions.trim().is_empty() {
+        if role.name == "Lead" {
             general.into()
+        } else if role.instructions.trim().is_empty() {
+            format!("{general}\n\n{}", prompt::WAIT_FOR_COMMANDS)
         } else {
-            format!("{}\n\n{general}", role.instructions)
+            format!(
+                "{}\n\n{general}\n\n{}",
+                role.instructions,
+                prompt::WAIT_FOR_COMMANDS
+            )
         }
     } else {
         prompt::session_rules(assignment, crew)?
