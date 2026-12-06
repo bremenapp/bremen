@@ -90,7 +90,18 @@
    Settings share the 44pt row of the window buttons, right-aligned over the
    marks. The chosen task is raised on the card (T1). */
 .sidebar { width: 232px; flex: none; padding: 0 8px; display: flex; flex-direction: column; background: var(--paper); }
-.sidebar-lights { height: 44px; flex: none; margin-bottom: 4px; display: flex; align-items: center; justify-content: flex-end; }
+.sidebar-lights { height: 44px; flex: none; margin-bottom: 4px; display: flex; align-items: center; }
+/* Product decision (E81): the sidebar button sits 74pt in, just past the
+   traffic lights, its panel glyph turned to the left. Hidden, the sidebar
+   leaves the lights and the button in the title bar, the button 90pt in, and
+   a task's header starts after them. Screens without a header keep the 44pt
+   row free. */
+.sidebar-toggle { margin-left: 74px; }
+.sidebar-toggle .glyph { transform: scaleX(-1); }
+.title-lights { position: absolute; z-index: 5; top: 8px; left: 90px; }
+.title-lights .sidebar-toggle { margin-left: 0; }
+.window.sidebar-hidden :is(.sheet-screen, .task-pane[data-pane="0"]) .screen-bar { padding-left: 136px; }
+.window.sidebar-hidden .teams-screen { padding-top: 44px; }
 .sidebar-tool { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-s); color: var(--quiet); }
 .sidebar-tool.on { background: var(--selection); color: var(--ink); }
 .nav-row { height: 28px; flex: none; margin-bottom: 3px; padding: 0 12px; display: flex; align-items: center; gap: 10px; border-radius: var(--radius-s); }

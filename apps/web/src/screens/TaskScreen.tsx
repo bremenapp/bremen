@@ -77,7 +77,7 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
                 <span class="task-title">{title}</span>
                 <span class="spacer" />
                 {bare ? null : (
-                  <Button tactile="plain" class={`pane-button${browser ? " open" : ""}`}
+                  <Button tactile="row" class={`pane-button${browser ? " open" : ""}`}
                     tip={browser ? "Hide browser, ⇧⌘B" : "Show browser, ⇧⌘B"} aria-label={browser ? "Hide Browser" : "Show Browser"}
                     onClick={() => (browser ? task.panel.set({ browser: false }) : task.openBrowser())}>
                     <Glyph kind="globe" size={16} />
