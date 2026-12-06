@@ -1,5 +1,5 @@
 import { day } from "./format";
-import type { CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
+import type { CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -132,4 +132,18 @@ export function statusLabel(status: TaskStatus | null): string {
     case "done": return status.reason === "pull_request_open" ? "Done, PR open" : "Done";
     default: return "Unknown status";
   }
+}
+
+// A finished task's result as its records say it, for Since you left and its
+// notification: "PR #631 · tests pass · 2 Review blocks fixed". Empty when the
+// records hold none of these.
+export function resultParts(pullRequest: number | null, recap: TaskRecap | null): string[] {
+  const blocks = (n: number) => (n === 1 ? "1 Review block" : `${n} Review blocks`);
+  const tests = recap?.checks.tests ?? [];
+  const review = recap?.checks.review ?? null;
+  return [
+    pullRequest !== null ? `PR #${pullRequest}` : null,
+    tests.length === 0 ? null : tests.every((t) => t.passed) ? "tests pass" : "tests fail",
+    !review ? null : review.open > 0 ? `${blocks(review.open)} open` : review.fixed > 0 ? `${blocks(review.fixed)} fixed` : null,
+  ].filter((part) => part !== null);
 }

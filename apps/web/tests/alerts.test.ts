@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { menuBarTasks, TaskAlerts, type Alert } from "../src/app/alerts";
+import { stamp } from "../src/app/format";
 import { statusLabel } from "../src/app/text";
-import type { HomeReply, NotificationPreferences, TaskNotificationState } from "../src/native/types";
+import type { HomeReply, NotificationPreferences, TaskNotificationState, TaskRecap } from "../src/native/types";
 import { home } from "./support/shell";
 
 const prefs: NotificationPreferences = { response_needed: "sound", completed: "silent", failed: "silent" };
 const row = (id: number, status: TaskNotificationState["status"]): TaskNotificationState =>
-  ({ id, request: `## Goal\nShip ${id}`, title: null, status });
+  ({ id, request: `## Goal\nShip ${id}`, title: null, status, limit: null });
 
 test("the first look never notifies; a change to waiting, done or an error does", () => {
   const alerts = new TaskAlerts();
@@ -31,15 +32,14 @@ test("a task shown to an active app is heard, not notified, and a muted category
   assert.deepEqual(alerts.update([row(2, { kind: "stopped", reason: "error" })], muted, [], true), []);
 });
 
-test("a wait that ends with the task running again says it continued", () => {
+test("a task running again after a usage reset posts nothing", () => {
   const alerts = new TaskAlerts();
   alerts.update([row(1, { kind: "waiting", resets_ms: Date.now() })], prefs, [], false);
-  const resumed = alerts.update([row(1, { kind: "running" })], prefs, [], false);
-  assert.deepEqual(resumed.map((a) => a.body), ["Continued after the usage reset"]);
+  assert.deepEqual(alerts.update([row(1, { kind: "running" })], prefs, [], false), []);
 });
 
 type Status = TaskNotificationState["status"];
-const named = (id: number, status: Status): TaskNotificationState => ({ id, request: `Task ${id}\nmore`, title: null, status });
+const named = (id: number, status: Status): TaskNotificationState => ({ id, request: `Task ${id}\nmore`, title: null, status, limit: null });
 const running: Status = null;
 const question: Status = { kind: "response_needed", reason: "question", detail: "Keep the label?", resets_ms: null };
 const done: Status = { kind: "done", reason: "completed", detail: null, resets_ms: null };
@@ -112,14 +112,12 @@ test("enabling a category consumes a change whose muted Home update was coalesce
   assert.equal(alerts.update([named(1, question)], prefs, [], false).length, 1);
 });
 
-test("waiting for a usage reset notifies, and so does continuing after it", () => {
+test("waiting for a usage reset with no known window notifies, and continuing after it does not", () => {
   const alerts = new TaskAlerts();
   alerts.update([named(4, running)], prefs, [], false);
   const waiting = alerts.update([named(4, { kind: "waiting", reason: "reset", detail: null, resets_ms: 1893456000000 })], prefs, [], false);
   assert.ok(waiting[0]?.body.startsWith("Hit a usage limit · Resumes at "));
-  const resumed = alerts.update([named(4, { kind: "running", reason: null, detail: null, resets_ms: null })], prefs, [], false);
-  assert.equal(resumed[0]?.body, "Continued after the usage reset");
-  assert.deepEqual(alerts.update([named(4, running)], prefs, [], false), []);
+  assert.deepEqual(alerts.update([named(4, { kind: "running", reason: null, detail: null, resets_ms: null })], prefs, [], false), []);
 });
 
 test("a removed task starts a fresh baseline, and a restart does not replay history", () => {
@@ -163,4 +161,72 @@ test("a running task's menu bar detail is its newest role and how long it has wo
   }) as unknown as HomeReply;
   assert.equal(menuBarTasks(value, 60_000 + 75 * 60_000).running[0]!.detail, "Coding · 1h 15m");
   assert.equal(menuBarTasks(value, 60_000 + 4 * 60_000).running[0]!.detail, "Coding · 4m");
+});
+
+// Tasks stopped by the same provider, account and window.
+const RESETS = 1893456000000;
+const limited = (id: number, status: Status, account = "work", window: string | null = "five_hour"): TaskNotificationState => ({
+  ...named(id, status),
+  limit: { provider: "openai", account, window, window_label: window ? "5-hour" : null, resets_ms: RESETS },
+});
+const asked: Status = { kind: "response_needed", reason: "limit", detail: null, resets_ms: RESETS };
+const waits: Status = { kind: "waiting", reason: "reset", detail: null, resets_ms: RESETS };
+const codex = () => new TaskAlerts((id) => (id === "openai" ? "Codex" : id));
+
+test("one limit cause alerts once for every task it stopped, opening the first of them", () => {
+  const alerts = codex();
+  alerts.update([named(1, running), named(2, running), named(3, running)], prefs, [], false);
+  assert.deepEqual(alerts.update([limited(1, asked), limited(2, asked), named(3, running)], prefs, [], false), [
+    { task: 1, title: "Codex hit its 5-hour limit", body: `2 tasks are waiting · resets ${stamp(RESETS)}`, sound: "turn" },
+  ]);
+  // Waiting for the reset, another task joining, and the reset itself stay quiet.
+  assert.deepEqual(alerts.update([limited(1, waits), limited(2, waits), named(3, running)], prefs, [], false), []);
+  assert.deepEqual(alerts.update([limited(1, waits), limited(2, waits), limited(3, asked)], prefs, [], false), []);
+  assert.deepEqual(alerts.update([named(1, running), named(2, running), named(3, running)], prefs, [], false), []);
+  // Once nothing waits on it, the cause alerts again.
+  assert.deepEqual(alerts.update([named(1, running), named(2, running), limited(3, asked)], prefs, [], false).map((a) => [a.task, a.body]),
+    [[3, `1 task is waiting · resets ${stamp(RESETS)}`]]);
+});
+
+test("another account or window is another cause, and a limit with no window alerts per task", () => {
+  const alerts = codex();
+  alerts.update([named(1, running), named(2, running), named(3, running), named(4, running)], prefs, [], false);
+  const result = alerts.update([
+    limited(1, asked), limited(2, asked, "home"), limited(3, asked, "work", null), limited(4, asked, "work", null),
+  ], prefs, [], false);
+  assert.deepEqual(result.map((a) => [a.task, a.title, a.body]), [
+    [1, "Codex hit its 5-hour limit", `1 task is waiting · resets ${stamp(RESETS)}`],
+    [2, "Codex hit its 5-hour limit", `1 task is waiting · resets ${stamp(RESETS)}`],
+    [3, "Task 3", "Hit a usage limit"],
+    [4, "Task 4", "Hit a usage limit"],
+  ]);
+});
+
+test("a limit already there at the first look, or on the task an active app shows, posts nothing", () => {
+  const alerts = codex();
+  assert.deepEqual(alerts.update([limited(1, asked), named(2, running)], prefs, [], false), []);
+  assert.deepEqual(alerts.update([limited(1, asked), limited(2, asked)], prefs, [], false), []);
+  const shown = codex();
+  shown.update([named(1, running), named(2, running)], prefs, [2], true);
+  assert.deepEqual(shown.update([limited(1, asked), limited(2, asked)], prefs, [2], true), []);
+});
+
+// What the task's records add to its notification, as its card says it.
+const recap = (extra: Partial<TaskRecap> = {}): TaskRecap => ({
+  task_id: 1, roles: [], checks: { tests: [], review: null }, failed: null, alone: null, pull_request: null, ...extra,
+});
+const coding = { id: "coding", name: "Coding", symbol: "code" as const };
+
+test("the records name who asks, the PR and tests, and the role that failed", () => {
+  assert.equal(TaskAlerts.recorded(question, recap()), "Lead asks: Keep the label?");
+  assert.equal(TaskAlerts.recorded(question, recap({ alone: coding })), "Coding asks: Keep the label?");
+  const tests = [{ label: "npm test", passed: true, count: 3, attempt_id: 1, role: null }];
+  assert.equal(TaskAlerts.recorded(done, recap({ pull_request: 631, checks: { tests, review: null } })),
+    "Done · PR #631 · tests pass");
+  assert.equal(TaskAlerts.recorded(done, recap()), "Done");
+  assert.equal(TaskAlerts.recorded(failed, recap({ failed: coding })), "Coding failed");
+  assert.equal(TaskAlerts.recorded(failed, recap()), "Stopped on an error");
+  // A labelled stop keeps its label.
+  assert.equal(TaskAlerts.recorded({ ...failed, label: "message_not_started" }, recap({ failed: coding })),
+    "Message saved, not sent yet");
 });

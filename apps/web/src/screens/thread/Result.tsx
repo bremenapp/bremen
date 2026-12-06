@@ -20,7 +20,7 @@ import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { MarkLine } from "../../ui/MarkLine";
 import { askName } from "../../ui/Modal";
-import { RoleMark } from "../../ui/RoleTile";
+import { RoleMark, RoleTile } from "../../ui/RoleTile";
 import { tipped } from "../../ui/tips";
 
 export function Result({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
@@ -104,8 +104,8 @@ function ResultFooter({ task, merged, opens }: { task: TaskView; merged: boolean
   const canAct = useCanAct(task);
   const pushing = useStore(task.app.store, (s) => s.home?.pull_request_jobs?.some((j) => j.task_id === task.id && j.working) === true);
   const asking = useStore(task.store, (s) => s.pullRequest !== null);
-  const saveable = !row?.alone && crew !== null && (crew.name === null || crew.changed);
-  if (!row || (!merged && !saveable && !opens)) return null;
+  const saving = saveState(row ?? null, crew);
+  if (!row || (!merged && !saving && !opens)) return null;
   const archive = () => {
     task.app.archiveTasks([row.id]);
     task.app.setNote({ kind: "archived", ids: [row.id], name: rowTitle(row) });
@@ -114,11 +114,7 @@ function ResultFooter({ task, merged, opens }: { task: TaskView; merged: boolean
     <div class="result-foot">
       {merged ? <span class="result-merged"><PullRequestGlyph state="merged" size={11} />Merged</span> : null}
       <span class="spacer" />
-      {saveable ? (
-        <Button tactile="ghost" class="result-save" disabled={busy} onClick={() => askSaveTeam(task, crew, rowTitle(row))}>
-          <Icon name="plus" size={10} />Save team
-        </Button>
-      ) : null}
+      {saving ? <SaveTeam task={task} crew={saving} name={rowTitle(row)} class="result-save" disabled={busy} /> : null}
       {opens ? (
         <Button tactile="solid" class="result-open-pr" disabled={!canAct || pushing || asking}
           onClick={() => task.openPullRequest()}>
@@ -153,15 +149,42 @@ function BranchHead({ task, branch, where }: { task: TaskView; branch: string; w
   );
 }
 
+// Whether a team task's card and Team tab offer Save team: for an Auto team,
+// or a saved team this task ran on other models, or once saved, "Saved as".
+export function saveState(row: { alone: unknown } | null, crew: TaskCrew | null): TaskCrew | null {
+  return !row?.alone && crew !== null && (crew.savedAs !== null || crew.name === null || crew.changed) ? crew : null;
+}
+// Product decision: Save team, or once this task's team is saved, "Saved as
+// <team>", which opens that team in Teams; another change in the task brings
+// Save team back.
+export function SaveTeam({ task, crew, name, class: className, disabled }: {
+  task: TaskView; crew: TaskCrew; name: string; class: string; disabled: boolean;
+}) {
+  if (crew.savedAs) {
+    const { teamId, name: team } = crew.savedAs;
+    return (
+      <Button tactile="ghost" class={className} tip={`Open ${team} in Teams`} onClick={() => task.app.openTeam(teamId)}>
+        <Icon name="checkmark" size={10} />Saved as {team}
+      </Button>
+    );
+  }
+  return (
+    <Button tactile="ghost" class={className} disabled={disabled} onClick={() => askSaveTeam(task, crew, name)}>
+      <Icon name="plus" size={10} />Save team
+    </Button>
+  );
+}
+
 // Product decision: saving a task's team names it after the task and lists the
 // roles with the models and effort the new team keeps, this task's changes
-// included. A saved team the task changed is saved as a new team.
+// included, marked as the Team tab marks them. A saved team the task changed
+// is saved as a new team.
 export function askSaveTeam(task: TaskView, crew: TaskCrew, name: string): void {
   const body = (
     <div class="save-team-roles">
       {crew.members.map((member) => (
         <div key={member.id} class="save-team-role">
-          <RoleMark symbol={member.symbol} size={12} />
+          <RoleTile symbol={member.symbol} size={12} bare />
           <span class="save-team-name">{member.name}</span>
           <span class="save-team-model">{member.model ? modelTitle(member.model.model) : ""}</span>
           <span class="save-team-effort">{effortTitle(effortLevel(member.effort) ?? "")}</span>

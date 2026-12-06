@@ -16,7 +16,7 @@ import { Button, CopyButton, Glyph, Icon, IconAction, ProblemMark, ProviderMark,
 import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
 import { stamp } from "../app/format";
-import { rowTitle, statusLabel } from "../app/text";
+import { resultParts, rowTitle, statusLabel } from "../app/text";
 import { useSeenActivity } from "./Sidebar";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -300,16 +300,8 @@ function useRecaps(listed: readonly TaskRow[]): ReadonlyMap<number, TaskRecap> {
 
 // A Since you left row's line: what the records say, else the status.
 function sinceSummary(row: TaskRow, kind: "done" | "turn" | "failed" | null, recap: TaskRecap | null): string {
-  const blocks = (n: number) => (n === 1 ? "1 Review block" : `${n} Review blocks`);
   if (kind === "done") {
-    const pr = row.pull_requests.at(-1);
-    const tests = recap?.checks.tests ?? [];
-    const review = recap?.checks.review ?? null;
-    const parts = [
-      pr ? `PR #${pr.number}` : null,
-      tests.length === 0 ? null : tests.every((t) => t.passed) ? "tests pass" : "tests fail",
-      !review ? null : review.open > 0 ? `${blocks(review.open)} open` : review.fixed > 0 ? `${blocks(review.fixed)} fixed` : null,
-    ].filter((part) => part !== null);
+    const parts = resultParts(row.pull_requests.at(-1)?.number ?? null, recap);
     if (parts.length > 0) return parts.join(" · ");
   }
   if (kind === "turn" && row.status?.reason === "question" && row.status.detail) {

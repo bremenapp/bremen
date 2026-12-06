@@ -5,7 +5,8 @@
 //! and runs outside the store, on the caller's thread. Bremen's own Git here
 //! runs the user's configuration (identity, credential helpers, signing)
 //! without hooks, as every Git Bremen runs; `gh` comes from the login PATH.
-use super::{load, workspace::Lock};
+use super::load;
+use super::workspace::Lock;
 use crate::store::Store;
 use crate::{PublishedPullRequest, PullRequestObservation};
 use anyhow::{ensure, Context, Result};

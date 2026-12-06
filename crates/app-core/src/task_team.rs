@@ -3,13 +3,15 @@
 //! start afterwards; a call already working keeps what it started with.
 //! A team switch drops the task-only model changes made before it, so the
 //! new team's models apply, the Lead's included. Save team saves the team as
-//! the task runs it, those changes included, as a new saved team.
+//! the task runs it, those changes included, as a new saved team, once: until
+//! the task's team or its task-only models change again, the task is "saved
+//! as" that team and saving again gives the same team.
 use crate::{
     store, CrewRef, CrewRevision, CrewSelection, Effort, ExecutionPreferences, ExecutionSelection,
     ModelCapabilities, ModelId, Preference, RoleRun, Store, TaskModelChange,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 const LIMIT_FIRST: &str = "Answer the usage limit question first; it can switch the model";
 
@@ -20,7 +22,62 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         "task_teams",
         "models_after",
         "INTEGER NOT NULL DEFAULT 0",
-    )
+    )?;
+    // The team a task's team was last saved as, with the task's team and its
+    // latest task-only model change at that moment.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_saved_teams(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),
+            team_id INTEGER NOT NULL,from_team INTEGER NOT NULL,from_revision INTEGER NOT NULL,
+            models_upto INTEGER NOT NULL)",
+    )?;
+    Ok(())
+}
+
+/// The saved team a task's team was saved as.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SavedTaskTeam {
+    pub team_id: i64,
+    /// The team's current name.
+    pub name: String,
+}
+
+/// The saved team the task's team was saved as, while the task still runs
+/// that team with no task-only model change since and the team is not deleted.
+fn saved_team(db: &Connection, task_id: i64) -> Result<Option<CrewRef>> {
+    let Some((team, from)) = db
+        .query_row(
+            "SELECT s.team_id,s.from_team,s.from_revision,s.models_upto,
+                (SELECT coalesce(max(id),0) FROM task_model_changes WHERE task_id=s.task_id)
+             FROM task_saved_teams s WHERE s.task_id=?1",
+            [task_id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    CrewRef {
+                        id: r.get(1)?,
+                        revision: r.get(2)?,
+                    },
+                    r.get::<_, i64>(3)? == r.get::<_, i64>(4)?,
+                ))
+            },
+        )
+        .optional()?
+        .filter(|(_, _, same_models)| *same_models)
+        .map(|(team, from, _)| (team, from))
+    else {
+        return Ok(None);
+    };
+    if store::task(db, task_id)?.crew != Some(from) {
+        return Ok(None);
+    }
+    Ok(db
+        .query_row(
+            "SELECT revision FROM teams WHERE id=?1 AND deleted=0",
+            [team],
+            |r| r.get(0),
+        )
+        .optional()?
+        .map(|revision| CrewRef { id: team, revision }))
 }
 
 impl Store {
@@ -84,6 +141,12 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(saved) = saved_team(&tx, task_id)? {
+            return crate::crews::revision(&tx, saved);
+        }
+        let from = store::task(&tx, task_id)?
+            .crew
+            .context("The task has no team to save")?;
         let mut source = crate::limits::effective_execution(&tx, task_id)?.config;
         let changed = std::mem::take(&mut source.runtime_models);
         for role in &mut source.roles {
@@ -100,8 +163,28 @@ impl Store {
             }
         }
         let crew = crate::crews::save_copy(&tx, &source, name)?;
+        tx.execute(
+            "INSERT INTO task_saved_teams(task_id,team_id,from_team,from_revision,models_upto)
+             VALUES(?1,?2,?3,?4,(SELECT coalesce(max(id),0) FROM task_model_changes WHERE task_id=?1))
+             ON CONFLICT(task_id) DO UPDATE SET team_id=excluded.team_id,from_team=excluded.from_team,
+             from_revision=excluded.from_revision,models_upto=excluded.models_upto",
+            params![task_id, crew.reference.id, from.id, from.revision],
+        )?;
         tx.commit()?;
         Ok(crew)
+    }
+
+    /// The team this task's team was saved as, while the task's team has not
+    /// changed since; Save team shows "Saved as" it instead.
+    pub fn task_saved_team(&self, task_id: i64) -> Result<Option<SavedTaskTeam>> {
+        saved_team(&self.db, task_id)?
+            .map(|team| {
+                Ok(SavedTaskTeam {
+                    team_id: team.id,
+                    name: crate::crews::revision(&self.db, team)?.config.name,
+                })
+            })
+            .transpose()
     }
 
     /// Move the task to the saved team `crew`. While the task runs only the
@@ -368,6 +451,43 @@ mod tests {
         // The team the task started from keeps its own models.
         let first = f.store.crew_revision(f.first.reference)?;
         assert_eq!(run(&first.config, &lead)?, "one");
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_task_team_is_saved_once_until_the_tasks_team_changes() -> Result<()> {
+        let mut f = fixture()?;
+        let lead = lead(&f);
+        assert!(f.store.task_saved_team(f.task)?.is_none());
+        f.store.set_task_role_model(
+            f.task,
+            &lead,
+            model("three"),
+            Effort::ModelDefined,
+            &catalog(),
+        )?;
+        let saved = f.store.save_task_team(f.task, "Inspect team".into())?;
+        let shown = f.store.task_saved_team(f.task)?.context("saved as")?;
+        assert_eq!(
+            (shown.team_id, shown.name.as_str()),
+            (saved.reference.id, "Inspect team")
+        );
+        // Saving again gives the same team, not a second one.
+        let again = f.store.save_task_team(f.task, "Inspect team".into())?;
+        assert_eq!(again.reference.id, saved.reference.id);
+        let teams = f.store.saved_crews()?.len();
+        // Another change in this task offers saving again, as a new team.
+        f.store.set_task_role_model(
+            f.task,
+            &lead,
+            model("two"),
+            Effort::ModelDefined,
+            &catalog(),
+        )?;
+        assert!(f.store.task_saved_team(f.task)?.is_none());
+        let newer = f.store.save_task_team(f.task, "Inspect team 2".into())?;
+        assert_ne!(newer.reference.id, saved.reference.id);
+        assert_eq!(f.store.saved_crews()?.len(), teams + 1);
         Ok(())
     }
 

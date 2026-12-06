@@ -9,6 +9,7 @@ import { call, type MenuBarUsage, native, NativeFailure, type ShellEvents } from
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
+  TaskRecap,
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
@@ -16,7 +17,7 @@ import type {
   TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
   NotificationPreferences,
 } from "../native/types";
-import { menuBarTasks, TaskAlerts } from "./alerts";
+import { menuBarTasks, TaskAlerts, type Alert } from "./alerts";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { basename, observedAt, usageFresh, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, rowTitle } from "./text";
@@ -55,6 +56,8 @@ export interface TaskCrew {
   readonly name: string | null;
   // This task runs a role on a model or effort other than its team's.
   readonly changed: boolean;
+  // The saved team this task's team was saved as, until it changes again.
+  readonly savedAs: { readonly teamId: number; readonly name: string } | null;
   readonly lead: ModelIdentity | null;
   readonly members: readonly {
     id: string; symbol: RoleSymbol; name: string; model: ModelIdentity | null; effort: Effort | null; lead: boolean;
@@ -100,6 +103,8 @@ export interface AppState {
   readonly screen: Screen;
   // The section Settings shows; it stays when Settings closes.
   readonly settingsSection: SettingsSection;
+  // The team Teams opens on, from a task's "Saved as"; Teams takes it once.
+  readonly teamsOpen: number | null;
   // The tasks shown side by side, one or two, and the pane the sidebar,
   // shortcuts and links act on.
   readonly panes: readonly TaskView[];
@@ -234,6 +239,8 @@ export const providers = {
   },
 };
 
+// The most tasks one task_recaps request reads; the host refuses more.
+const RECAPS_AT_ONCE = 20;
 // Product decision: a folder's file list is read again after ten seconds.
 const MENTION_FILES_FRESH = 10_000;
 // Product decision: past 70% of a window the usage dots turn amber.
@@ -252,7 +259,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", settingsSection: "general", floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -311,7 +318,7 @@ export class AppModel {
   private creationReadyAt = 0;
   private pendingNotificationTask: number | null = null;
   private usageRequested = new Map<string, number>();
-  private alerts = new TaskAlerts();
+  private alerts = new TaskAlerts((provider) => providers.name(provider));
   attachmentDraftID = crypto.randomUUID();
   // What the user chose and wrote on each task's sheet, while its request stands.
   private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
@@ -688,13 +695,28 @@ export class AppModel {
     this.notify(home);
   }
   // A task that starts waiting, finishes or fails posts a notification; one
-  // on screen is read out instead.
+  // on screen is read out instead. The body waits for the task's records when
+  // they can say more, and keeps its plain line when they cannot be read.
   private notify(home: HomeReply): void {
     this.notificationsSeen(home);
-    for (const alert of this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active)) {
-      if (alert.shown) this.announce(`${alert.title}: ${alert.body}`);
-      else void native.notify(alert.task, alert.title, alert.body, alert.sound);
-    }
+    const alerts = this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active);
+    const statuses = new Map(home.notification_tasks.map((row) => [row.id, row.status]));
+    const reads = (alert: Alert) => {
+      const status = statuses.get(alert.task);
+      return status && TaskAlerts.readsRecords(status) ? status : null;
+    };
+    const post = (recaps: ReadonlyMap<number, TaskRecap>) => {
+      for (const alert of alerts) {
+        const status = reads(alert);
+        const recap = recaps.get(alert.task);
+        const body = status && recap ? TaskAlerts.recorded(status, recap) ?? alert.body : alert.body;
+        if (alert.shown) this.announce(`${alert.title}: ${body}`);
+        else void native.notify(alert.task, alert.title, body, alert.sound);
+      }
+    };
+    const ids = alerts.filter((alert) => reads(alert) !== null).map((alert) => alert.task).slice(0, RECAPS_AT_ONCE);
+    if (ids.length === 0) post(new Map());
+    else call(requests.taskRecaps(ids)).then((list) => post(new Map(list.map((recap) => [recap.task_id, recap]))), () => post(new Map()));
   }
   refreshHome(): void {
     if (!this.s.opened || this.s.closing) return;
@@ -753,6 +775,14 @@ export class AppModel {
 
   setScreen(screen: Screen): void {
     this.set({ screen, floatNew: false });
+  }
+  // Teams with the saved team `id` open.
+  openTeam(id: number): void {
+    this.set({ screen: "teams", teamsOpen: id, floatNew: false });
+  }
+  // Teams took the team to open.
+  teamOpened(): void {
+    if (this.s.teamsOpen !== null) this.set({ teamsOpen: null });
   }
   openSettings(section: SettingsSection = this.s.settingsSection): void {
     this.set({ screen: "settings", settingsSection: section, floatNew: false });
@@ -1332,6 +1362,8 @@ export class AppModel {
     this.submit(requests.saveTaskTeam(task, name), {}, (home) => {
       this.updateHome(home);
       this.loadCrews();
+      // Its panes read the task's team again, to say "Saved as".
+      for (const pane of this.s.panes) if (pane.id === task) pane.teamSaved();
     });
   }
   // Saves a copy of a team under another name.
