@@ -34,7 +34,7 @@ export function PushCard({ task }: { task: TaskView }) {
   return <PushAsk task={task} plan={card.plan} remote={card.plan.remote} />;
 }
 
-// Product decision: the push is asked like a role's push (E05): where the
+// Product decision: the push is asked like a role's push (E11): where the
 // commits go and how many, Git's command, Allow push and Keep local. Files
 // Bremen commits first are one line that opens to their paths.
 function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan; remote: string }) {
@@ -54,10 +54,10 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
   });
   return (
     <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Push to {remote} and open a PR</span></>}
-      text={`${counted(commits, "commit")} ${commits === 1 ? "goes" : "go"} to ${plan.branch} on ${remote}, and Bremen opens a PR into ${plan.base}. Keep local and the commits stay on this Mac; you can push later.`}
+      text={`Pushes ${counted(commits, "commit")} and opens a PR.`}
       block={`git push -u ${remote} ${plan.branch}`}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
-      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip="Allow push, ↩" onClick={allow}>
+      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip="Allow push ↩" onClick={allow}>
         <span>Allow push</span>
         <Icon name="return" size={10} />
       </Button>

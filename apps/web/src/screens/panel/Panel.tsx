@@ -33,12 +33,12 @@ export function ColumnButtons({ column, panel, terminal, bare }: { column: Panel
   return (
     <span class="column-buttons">
       <Button tactile="row" class={`pane-button${terminal ? " open" : ""}`} onClick={() => toggleTerminal(column)}
-        tip={terminal ? "Hide terminal, ⌃`" : "Show terminal, ⌃`"} aria-label={terminal ? "Hide Terminal" : "Show Terminal"}>
+        tip={terminal ? "Hide terminal ⌃`" : "Show terminal ⌃`"} aria-label={terminal ? "Hide Terminal" : "Show Terminal"}>
         <Glyph kind="terminal" size={16} />
       </Button>
       {bare ? null : (
         <Button tactile="row" class={`pane-button panel-glyph${panel ? " open" : ""}`} onClick={() => togglePane(column)}
-          tip={panel ? "Hide panel, ⌥⌘0" : "Show panel, ⌥⌘0"} aria-label={panel ? "Hide Panel" : "Show Panel"}>
+          tip={panel ? "Hide panel ⌥⌘0" : "Show panel ⌥⌘0"} aria-label={panel ? "Hide Panel" : "Show Panel"}>
           <Glyph kind="panel" size={16} />
         </Button>
       )}

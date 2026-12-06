@@ -220,8 +220,8 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
         <Glyph kind="terminal" size={14} />
         <span class="terminal-title">Terminal</span>
         {branch ? <span class="terminal-branch">{branch}</span> : null}
-        <span class="terminal-private">Only you · the team never sees it</span>
-        <IconAction icon="xmark" title="Hide terminal, ⌃`" onClick={() => toggleTerminal(view.panel)} />
+        <span class="terminal-private" data-tip="The team never sees this terminal">Only you</span>
+        <IconAction icon="xmark" title="Hide terminal ⌃`" onClick={() => toggleTerminal(view.panel)} />
       </div>
       {finding ? (
         <div class="find-bar" role="search">

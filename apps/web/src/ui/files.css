@@ -89,7 +89,7 @@
 .file-names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .file-name { font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 17.5px; }
 .file-folder { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 17.5px; }
-/* Product decision: the panel's Changes list (E74) is one 31px mono line a
+/* Product decision: the panel's Changes list (E22) is one 31px mono line a
    file, folder quiet and cut first, name in ink, no rule between rows. */
 .file-row.path { height: 31px; padding: 0 10px; border: 0; border-radius: var(--radius-s); font-family: var(--mono); }
 .file-row.path .file-letter, .file-row.path .file-counts { font-family: var(--mono); }

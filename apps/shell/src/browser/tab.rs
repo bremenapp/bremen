@@ -3,7 +3,7 @@
 //! windows opened in place, and downloads in Bremen's folder for the project.
 //!
 //! Product decision: the browser is a child web view of the main window, so it
-//! opens in a task's column (E49). This needs Tauri's `unstable` feature, pinned
+//! opens in a task's column (E33). This needs Tauri's `unstable` feature, pinned
 //! in Cargo.toml: `Window::add_child` makes it, `Webview::set_bounds`,
 //! `set_zoom`, `hide` and `show` place it, and `Webview::reparent` with
 //! `Window::builder` moves it into a window of its own and back. With the
