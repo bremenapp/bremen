@@ -193,6 +193,7 @@ pub(crate) fn seat_lead(
     flow.active = None;
     flow.workspace_conflict = None;
     flow.question_options.clear();
+    flow.question_loop_rounds = None;
     flow.team_proposal = None;
     flow.next_instruction = None;
     // An Auto team starts with the Lead alone, which proposes the rest.

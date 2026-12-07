@@ -348,6 +348,7 @@ impl Store {
                     let crew = crate::limits::effective_execution(&tx, task_id)?;
                     let request = crate::orchestration::storage::lead_request(&crew, &flow, "")?;
                     flow.question_options.clear();
+                    flow.question_loop_rounds = None;
                     flow.asked = None;
                     flow.action = crate::orchestration::Action::Model { request };
                 }

@@ -157,6 +157,10 @@ pub struct Workflow {
     /// asks again once the branch moves.
     #[serde(default)]
     pub kept_branch: Option<String>,
+    /// The open question's rounds when the Lead asks to stop roles going
+    /// back and forth on one point, cleared with `question_options`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_loop_rounds: Option<u32>,
     /// The open question's team proposal, cleared with `question_options`.
     #[serde(default)]
     pub team_proposal: Option<super::TeamProposal>,

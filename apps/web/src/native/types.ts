@@ -458,6 +458,9 @@ export const ControlSnapshot = obj({
   // question returns with its item identity; a new Lead attempt has a new identity.
   // Answered tool questions persist as Response timeline text with choices in detail.
   question_options: arr(QuestionOption),
+  // With `question`: how many rounds the roles went back and forth on one point
+  // before the Lead stopped them to ask. Null for every other question.
+  question_loop_rounds: optional(nullable(int)),
   // Set while `question` is a team proposal: Auto's whole team while
   // awaiting_team, otherwise roles to add to this task's team alone. Approve
   // with the approve_team action; any reply rejects it with a reason.
