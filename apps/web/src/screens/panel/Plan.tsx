@@ -1,5 +1,6 @@
-// The panel's Plan tab: the Lead's own plan, its goal as the title, its to-dos
-// numbered with the role each went to, then its decisions. The user answers a
+// The panel's Plan tab: the Lead's own plan, its goal as the title with its
+// version, its to-dos numbered with the role each went to, what the last
+// version changed, then its decisions. The user answers a
 // to-do or a decision with a comment under it, which waits there until the bar
 // under the panel sends it.
 import { Fragment } from "preact";
@@ -13,12 +14,20 @@ import type { TaskView } from "../../app/taskView";
 import { CommentCard, CommentEditor } from "../../ui/Comments";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Copyable, CopyButton, Icon, Spinner } from "../../ui/common";
+import { dayTime } from "../../app/format";
+
+const CHANGE_MARK = { added: "+", changed: "~", removed: "−" } as const;
 
 export function PlanPanel({ view }: { view: TaskView }) {
   const plan = useStore(view.store, (s) => s.taskPlan);
   const request = useStore(view.app.store, (s) => view.app.taskRow(view.id, s)?.request ?? "");
   useEffect(() => view.refreshPlan(), []);
   const goal = plan?.goal ? plan.goal : request;
+  // Product decision (E65): who saved the plan, its version and when, at the
+  // goal's right; the Lead's notes on its last change under the to-dos.
+  const version = plan?.version ?? 0;
+  const changes = plan?.changes ?? [];
+  const saved = plan?.saved_ms != null && version > 0 ? `Saved by Lead · v${version} · ${dayTime(plan.saved_ms)}` : null;
   const todos = useMemo(() => (plan?.items ?? []).map(todoTarget), [plan]);
   const decisions = useMemo(() => (plan?.decisions ?? []).map(decisionTarget), [plan]);
   const all = useStore(reviews, (r) => r.plan);
@@ -61,8 +70,19 @@ export function PlanPanel({ view }: { view: TaskView }) {
     <div class="panel-scroll plan selectable">
       {/* A comment whose row the Lead has since taken out of the plan names the row it was on. */}
       {loosePlanComments([...todos, ...decisions], mine).map((c) => card(c, looseLabel(c.item, plan !== null)))}
-      <Copyable class="plan-goal" text={goal} />
+      <div class="plan-head">
+        <Copyable class="plan-goal" text={goal} />
+        {saved ? <span class="plan-saved">{saved}</span> : null}
+      </div>
       {todos.map((target, index) => row(target, target.id!, index + 1))}
+      {changes.length > 0 && version > 1 ? (
+        <div class="plan-changes">
+          <div class="panel-label">Changed since v{version - 1}</div>
+          {changes.map((change, index) => (
+            <div key={index} class="plan-change"><span class="plan-change-mark">{CHANGE_MARK[change.kind]}</span>{change.text}</div>
+          ))}
+        </div>
+      ) : null}
       {decisions.length > 0 ? <div class="panel-label">Decisions</div> : null}
       {decisions.map((target, index) => {
         // Keyed by its text and which of that text it is, so a comment being

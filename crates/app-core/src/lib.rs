@@ -110,7 +110,7 @@ pub use task_team::{ModelSource, SavedTaskTeam};
 mod task_settings;
 pub use task_settings::TaskSettings;
 mod task_plan;
-pub use task_plan::{TaskPlan, TaskPlanDecision, TaskPlanItem};
+pub use task_plan::{TaskPlan, TaskPlanChange, TaskPlanChangeKind, TaskPlanDecision, TaskPlanItem};
 #[cfg(target_os = "macos")]
 pub mod supervisor;
 #[cfg(target_os = "macos")]

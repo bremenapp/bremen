@@ -1,7 +1,9 @@
 //! A task's display details: its title, its Archive flag, whether one role works alone and
 //! the Plan the Lead saves. Plan items and decisions name roles by id or name; saving checks
-//! each against the task's team and keeps the id, name and mark it shows. While the task
-//! works, the Plan's steps with a role that have not started are its planned role calls.
+//! each against the task's team and keeps the id, name and mark it shows. A save that changes
+//! the goal or the steps, not only their progress, is a new version with its time and the
+//! Lead's notes on what changed. While the task works, the Plan's steps with a role that have
+//! not started are its planned role calls.
 use crate::{store, RoleIdentity, Store};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -14,6 +16,30 @@ pub struct TaskPlan {
     pub goal: String,
     pub items: Vec<TaskPlanItem>,
     pub decisions: Vec<TaskPlanDecision>,
+    /// The Lead's notes on what this version changed from the one before.
+    #[serde(default)]
+    pub changes: Vec<TaskPlanChange>,
+    /// Set by Bremen when saved: the version, counting from 1, which goes up
+    /// when the goal or the steps change but not with their progress alone.
+    #[serde(default)]
+    pub version: u32,
+    /// Set by Bremen: when this version was saved.
+    #[serde(default)]
+    pub saved_ms: Option<i64>,
+}
+/// One line of the Lead's notes on a new plan version (E65).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPlanChange {
+    pub kind: TaskPlanChangeKind,
+    pub text: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPlanChangeKind {
+    Added,
+    Changed,
+    Removed,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +165,30 @@ impl Store {
                 })
                 .transpose()?;
             decision.source_role_id = decision.source_role.as_ref().map(|role| role.id.clone());
+        }
+        let previous = self.task_plan(id)?;
+        let steps = |plan: &TaskPlan| {
+            (
+                plan.goal.clone(),
+                plan.items
+                    .iter()
+                    .map(|item| (item.id.clone(), item.text.clone(), item.role_id.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let saved_before = previous.saved_ms.is_some() || !previous.items.is_empty();
+        if !saved_before {
+            plan.version = 1;
+            plan.saved_ms = Some(store::now()?);
+            plan.changes.clear();
+        } else if steps(&plan) != steps(&previous) {
+            // A plan saved before versions counts as version 1.
+            plan.version = previous.version.max(1) + 1;
+            plan.saved_ms = Some(store::now()?);
+        } else {
+            plan.version = previous.version.max(1);
+            plan.saved_ms = previous.saved_ms;
+            plan.changes = previous.changes;
         }
         let data = serde_json::to_string(&plan)?;
         ensure!(

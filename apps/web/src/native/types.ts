@@ -1788,6 +1788,12 @@ export const TaskPlanData = obj({
   })),
   // Older plans store a bare decision string.
   decisions: arr(oneOf(str, obj({ text: str, source_role: optional(RoleIdentity) }))),
+  // The Lead's notes on what this version changed from the one before.
+  changes: optional(arr(obj({ kind: lit("added", "changed", "removed"), text: str }))),
+  // Counted from 1; it goes up when the goal or the steps change, not with
+  // their progress alone. 0 and no time for a plan saved before versions.
+  version: optional(int),
+  saved_ms: optional(nullable(int)),
 });
 export type TaskPlanData = Infer<typeof TaskPlanData>;
 
