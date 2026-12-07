@@ -72,9 +72,13 @@ pub struct TaskPullRequest {
     pub url: String,
     /// open, merged or closed at the last observation, not necessarily now.
     pub state: String,
+    /// The branch the PR goes into.
+    pub base: String,
     pub title: Option<String>,
     pub additions: Option<u64>,
     pub deletions: Option<u64>,
+    /// GitHub's merge time of a merged PR, when a command output carried it.
+    pub merged_ms: Option<i64>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskListItem {
@@ -427,9 +431,11 @@ impl TaskRuntime {
                     number: o.pr.number,
                     url: o.pr.url,
                     state: o.pr.state,
+                    base: o.pr.base,
                     title: o.pr.title,
                     additions: o.pr.additions,
                     deletions: o.pr.deletions,
+                    merged_ms: o.pr.merged_ms,
                 })
                 .collect(),
             last_activity_ms: journal.max(audit).max(live.and_then(|s| s.changed_ms)),

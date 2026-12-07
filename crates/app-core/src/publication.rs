@@ -6,6 +6,8 @@ use crate::store;
 use crate::{PublishedPullRequest, PullRequestObservation};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
 
 /// Record every complete PR object observed in this task's native command
 /// results since the last refresh, one entry per URL. No prose is parsed and
@@ -88,9 +90,16 @@ pub(crate) fn refresh_observation(
 }
 
 /// Same URL, same PR: replace it in place so it keeps its creation order.
-fn merge(list: &mut Vec<PullRequestObservation>, value: PullRequestObservation) {
+/// A merged PR keeps the merge time an earlier output carried, since a role
+/// chooses its own `gh --json` fields.
+pub(crate) fn merge(list: &mut Vec<PullRequestObservation>, mut value: PullRequestObservation) {
     match list.iter_mut().find(|o| o.pr.url == value.pr.url) {
-        Some(old) => *old = value,
+        Some(old) => {
+            if value.pr.state == "merged" && value.pr.merged_ms.is_none() {
+                value.pr.merged_ms = old.pr.merged_ms;
+            }
+            *old = value;
+        }
         None => list.push(value),
     }
 }
@@ -120,6 +129,9 @@ pub(crate) fn observation(
         additions: Option<u64>,
         #[serde(default)]
         deletions: Option<u64>,
+        /// Read loosely: a missing or unreadable time drops only the time.
+        #[serde(default)]
+        merged_at: Option<serde_json::Value>,
     }
     let observed: Observed = serde_json::from_str(raw)?;
     let parts: Vec<_> = observed
@@ -150,6 +162,14 @@ pub(crate) fn observation(
             && !observed.base_ref_name.trim().is_empty(),
         "incomplete observed PR state"
     );
+    let merged_ms = observed
+        .merged_at
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .filter(|_| state == "merged")
+        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+        .map(|at| (at.unix_timestamp_nanos() / 1_000_000) as i64)
+        .filter(|ms| *ms > 0);
     Ok(PullRequestObservation {
         tool_id,
         attempt_id,
@@ -166,6 +186,7 @@ pub(crate) fn observation(
                 .filter(|t| !t.is_empty()),
             additions: observed.additions,
             deletions: observed.deletions,
+            merged_ms,
         },
     })
 }

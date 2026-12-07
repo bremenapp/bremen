@@ -1152,6 +1152,52 @@ fn the_pr_state_from_the_command_that_ended_last_wins() -> Result<()> {
 }
 
 #[test]
+fn github_merge_time_is_kept_when_a_later_output_omits_it() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?.id;
+    let view = |f: &mut Fixture, id: &str, extra: serde_json::Value| -> Result<()> {
+        let mut pr = json!({"url":"https://github.com/example/repo/pull/7","number":7,
+            "headRefOid":"a".repeat(40),"baseRefName":"main"});
+        pr.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let command = "gh pr view 7 --json url,number,state,headRefOid,baseRefName,mergedAt";
+        f.command(parent, id, AgentToolStatus::Running, command, None, "")?;
+        f.command(
+            parent,
+            id,
+            AgentToolStatus::Completed,
+            command,
+            Some(0),
+            &pr.to_string(),
+        )?;
+        crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent)
+    };
+    let merged_ms = |f: &Fixture| f.flow.pull_requests[0].pr.merged_ms;
+    // gh prints null for a PR that is not merged.
+    view(&mut f, "open", json!({"state":"OPEN","mergedAt":null}))?;
+    assert_eq!(merged_ms(&f), None);
+    view(
+        &mut f,
+        "merged",
+        json!({"state":"MERGED","mergedAt":"2026-12-06T14:57:51Z"}),
+    )?;
+    assert_eq!(merged_ms(&f), Some(1_796_569_071_000));
+    // A role's later view that did not ask for mergedAt keeps the time.
+    view(&mut f, "again", json!({"state":"MERGED"}))?;
+    assert_eq!(merged_ms(&f), Some(1_796_569_071_000));
+    // A value gh would not print is no time, and the state still counts.
+    view(
+        &mut f,
+        "odd",
+        json!({"state":"MERGED","mergedAt":"yesterday"}),
+    )?;
+    assert_eq!(f.flow.pull_requests[0].pr.state, "merged");
+    assert_eq!(merged_ms(&f), Some(1_796_569_071_000));
+    Ok(())
+}
+
+#[test]
 fn stop_after_delegated_crash_reclaims_both_role_and_lead_processes() -> Result<()> {
     use crate::interactive::{Action as UserAction, RuntimeConfig, TaskRuntime};
     use crate::supervisor::tests::{host_attempt, until, HostGuard};
@@ -2971,6 +3017,7 @@ fn task_recaps_name_the_role_working_alone_and_the_latest_pr() -> Result<()> {
                 title: None,
                 additions: None,
                 deletions: None,
+                merged_ms: None,
             },
         });
     }

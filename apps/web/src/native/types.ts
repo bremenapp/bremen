@@ -833,10 +833,14 @@ export type TaskStatus = Infer<typeof TaskStatus>;
 // A pull request a task opened, for its sidebar row, as Bremen last saw it in the
 // task's own command output. The state is that observation's, not necessarily the
 // current one; title and the diff size are nil when the output did not carry them.
+// base: the branch the PR goes into. merged_ms: GitHub's merge time (`mergedAt`)
+// of a merged PR, nil until an output carried it; a later output without it keeps it.
 export const TaskPullRequest = obj({
   number: int,
   url: str,
   state: optional(lit("open", "merged", "closed")),
+  base: optional(str),
+  merged_ms: optional(int),
   title: optional(str),
   additions: optional(int),
   deletions: optional(int),
