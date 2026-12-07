@@ -695,6 +695,10 @@ pub struct PublishedPullRequest {
     pub additions: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletions: Option<u64>,
+    /// GitHub's merge time (`mergedAt`) of a merged PR, when an output
+    /// carried it; a later output without it keeps the one seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_ms: Option<i64>,
 }
 
 /// A provider-observed native command result, separate from model prose.

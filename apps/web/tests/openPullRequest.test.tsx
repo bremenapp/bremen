@@ -119,3 +119,11 @@ test("a task the role never named commits and opens its PR as the first line cut
   await click([...all(card, "button")].find((b) => text(b) === "Allow push"));
   assert.equal(field(host.request("open_pull_request"), "title"), short);
 });
+
+test("a PR merged on GitHub says where it went and, with GitHub's merge time, how long ago (E20)", async () => {
+  const pr = { number: 8, url: "https://github.com/o/r/pull/8", state: "merged", base: "main", title: "Add a greeting", additions: 1, deletions: 0 };
+  const timed = await screen(() => ({ tasks: [task(1, { status: done, pull_requests: [{ ...pr, merged_ms: Date.now() - 120_000 }] })] }));
+  assert.match(text(timed.card.querySelector(".result-foot")), /Merged into main · 2m ago\s*Archive/);
+  const untimed = await screen(() => ({ tasks: [task(1, { status: done, pull_requests: [{ ...pr, merged_ms: null }] })] }));
+  assert.match(text(untimed.card.querySelector(".result-foot")), /^Merged into main\s*Archive/);
+});
