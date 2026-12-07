@@ -142,6 +142,9 @@ pub struct Snapshot {
     pub direct_exchanges: Vec<flow::DirectExchange>,
     pub question: Option<String>,
     pub question_options: Vec<flow::QuestionOption>,
+    /// With the open question: how many rounds the roles went on one point
+    /// before the Lead stopped them to ask (E24).
+    pub question_loop_rounds: Option<u32>,
     /// Set while the question is an Auto team proposal awaiting approval.
     pub team_proposal: Option<flow::TeamProposal>,
     /// The task's pinned team copy; it changes when a team is approved or handed over.
@@ -664,6 +667,7 @@ impl TaskController {
                     || flow.workspace_conflict.is_some()
                     || outstanding_messages != 0
                     || limit.is_some()),
+            question_loop_rounds: question.as_ref().and(flow.question_loop_rounds),
             question_options: if question.is_some() {
                 flow.question_options.clone()
             } else {

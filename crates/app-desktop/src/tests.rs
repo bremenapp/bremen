@@ -1159,6 +1159,61 @@ fn web_panel_fixture() -> Result<()> {
 }
 
 #[test]
+fn a_lead_that_stops_a_loop_says_how_many_rounds() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let options = json!([
+        {"label":"Keep it","description":"Throttled as it is"},
+        {"label":"Ask Architecture","description":"Rethink where events come from"}]);
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!([
+            {"text":"Review and Coding keep going back and forth.", "calls":[{"name":"team_ask",
+                "arguments":{"question":"Which way?","options":options,"loop_rounds":3}}]},
+            {"text":"Next question.", "calls":[{"name":"team_ask",
+                "arguments":{"question":"Ship it?","options":options}}]}
+        ]))?,
+    )?;
+    run(&mut host)?;
+    let asked = wait(&host, |s| {
+        !s.question_options.is_empty() || !s.running && s.pending.is_none()
+    })?;
+    assert!(
+        asked
+            .question
+            .as_deref()
+            .is_some_and(|q| q.contains("Which way?")),
+        "{asked:?}"
+    );
+    assert_eq!(asked.question_loop_rounds, Some(3));
+    apply(
+        &mut host,
+        Action::Answer {
+            session: asked.session,
+            revision: asked.revision,
+            workflow_revision: asked.workflow_revision,
+            answer: "Keep it".into(),
+        },
+    )?;
+    // A later question that stops no loop says nothing about rounds.
+    let next = wait(&host, |s| {
+        s.question
+            .as_deref()
+            .is_some_and(|q| q.contains("Ship it?"))
+            || !s.running && s.pending.is_none() && s.question.is_none()
+    })?;
+    assert!(
+        next.question
+            .as_deref()
+            .is_some_and(|q| q.contains("Ship it?")),
+        "{next:?}"
+    );
+    assert_eq!(next.question_loop_rounds, None);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
 fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     let (p, mut host) = fixture()?;
     let old = snapshot(&host)?;

@@ -144,7 +144,8 @@ pub(crate) fn specs() -> Vec<Value> {
                 "properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"},
                     "preview":{"type":"string","description":"Workspace-relative path of a file that shows this choice (image, HTML, SVG, Markdown or patch), when seeing it helps the user decide"}},
                 "required":["label","description"],"additionalProperties":false}},
-            "recommended":{"type":"integer","minimum":0,"maximum":3}},
+            "recommended":{"type":"integer","minimum":0,"maximum":3},
+            "loop_rounds":{"type":"integer","minimum":2,"description":"Only when you ask because roles went back and forth on one point without settling it: how many rounds they took"}},
             "required":["question","options"],"additionalProperties":false}}));
     specs.push(json!({"name":PLAN,"description":"Save the current Plan panel: goal, stable-ID to-do items with completion, and only currently effective decisions. Replace the previous snapshot; retain item IDs while updating progress. Record user answers as decisions. Do not infer acceptance from silence.",
         "inputSchema":{"type":"object","properties":{
@@ -194,6 +195,9 @@ pub(crate) struct Ask {
     pub question: String,
     pub options: Vec<Choice>,
     pub recommended: Option<usize>,
+    /// Set when the Lead stops roles that went back and forth on one point.
+    #[serde(default)]
+    pub loop_rounds: Option<u32>,
 }
 
 #[derive(Deserialize)]
