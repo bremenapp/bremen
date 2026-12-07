@@ -849,6 +849,14 @@ mod tests {
         );
     }
 
+    fn json_merge(mut value: serde_json::Value, extra: serde_json::Value) -> serde_json::Value {
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value
+    }
+
     #[test]
     fn rows_carry_every_observed_pull_request_oldest_first() -> Result<()> {
         let (_root, original, _) = super::super::tests::fixture()?;
@@ -861,7 +869,11 @@ mod tests {
             "UPDATE orchestrations SET data=json_set(data,'$.pull_requests',json(?2)) WHERE task_id=?1",
             rusqlite::params![
                 original.task_id,
-                serde_json::json!([pr(1, "merged"), pr(2, "open")]).to_string()
+                serde_json::json!([
+                    json_merge(pr(1, "merged"), serde_json::json!({"merged_ms": 1_796_569_071_000_i64})),
+                    pr(2, "open")
+                ])
+                .to_string()
             ],
         )?;
         let app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
@@ -874,9 +886,18 @@ mod tests {
         assert_eq!(
             row.pull_requests
                 .iter()
-                .map(|pr| (pr.number, pr.state.as_str(), pr.title.is_none()))
+                .map(|pr| (
+                    pr.number,
+                    pr.state.as_str(),
+                    pr.base.as_str(),
+                    pr.merged_ms,
+                    pr.title.is_none()
+                ))
                 .collect::<Vec<_>>(),
-            [(1, "merged", true), (2, "open", true)]
+            [
+                (1, "merged", "main", Some(1_796_569_071_000), true),
+                (2, "open", "main", None, true)
+            ]
         );
         Ok(())
     }
