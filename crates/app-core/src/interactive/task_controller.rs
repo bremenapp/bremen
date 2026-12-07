@@ -122,6 +122,9 @@ pub struct Snapshot {
     /// Role calls working beside the Lead, oldest first.
     pub running_roles: Vec<crate::RunningRole>,
     pub queued_roles: Vec<crate::QueuedRole>,
+    /// Role calls the Lead's plan names next, not started or queued yet,
+    /// while the task works (E16).
+    pub planned_roles: Vec<crate::QueuedRole>,
     pub status: Option<String>,
     pub lead_stop_reason: Option<crate::LeadStopReason>,
     /// The saved text of the Lead failure behind `lead_stop_reason`; unlike
@@ -255,6 +258,14 @@ pub enum Action {
         #[serde(default)]
         same_cause: bool,
     },
+    /// Move roles whose account signed out to other models for this task,
+    /// then resume or run it (E51).
+    ContinueOnModels {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        models: Vec<crate::RoleModelChoice>,
+    },
     Recover {
         session: String,
         revision: u64,
@@ -343,6 +354,7 @@ impl Action {
             | Self::Answer { session, .. }
             | Self::ApproveTeam { session, .. }
             | Self::AnswerLimit { session, .. }
+            | Self::ContinueOnModels { session, .. }
             | Self::Recover { session, .. }
             | Self::RestoreAttempt { session, .. }
             | Self::UndoWorkspaceRestore { session, .. }
@@ -366,6 +378,7 @@ impl Action {
             | Self::Answer { revision, .. }
             | Self::ApproveTeam { revision, .. }
             | Self::AnswerLimit { revision, .. }
+            | Self::ContinueOnModels { revision, .. }
             | Self::Recover { revision, .. }
             | Self::RestoreAttempt { revision, .. }
             | Self::UndoWorkspaceRestore { revision, .. }
@@ -531,6 +544,11 @@ impl TaskController {
         let roles_only =
             !state.closed && !state.cancelling && crate::store::roles_only(&store.db, &task)?;
         let roles_working = state.running && !state.cancelling;
+        let queued_roles = if roles_working {
+            store.queued_roles(self.task_id, &flow.queued)?
+        } else {
+            Vec::new()
+        };
         let question =
             if (idle || roles_only) && limit.is_none() && flow.workspace_conflict.is_none() {
                 match &flow.action {
@@ -572,11 +590,12 @@ impl TaskController {
             } else {
                 Vec::new()
             },
-            queued_roles: if roles_working {
-                store.queued_roles(self.task_id, &flow.queued)?
+            planned_roles: if roles_working {
+                store.planned_roles(self.task_id, &queued_roles)?
             } else {
                 Vec::new()
             },
+            queued_roles,
             lead_stop_reason: lead_stop.as_ref().map(|stop| stop.reason),
             lead_stop_detail: lead_stop.and_then(|stop| stop.detail),
             lead_account,
@@ -1143,6 +1162,24 @@ impl TaskController {
                 saved = store
                     .workflow(self.task_id)?
                     .context("The task execution record was not found")?;
+            }
+            Action::ContinueOnModels {
+                workflow_revision,
+                models,
+                ..
+            } => {
+                let catalog = self.config.snapshot().catalog;
+                store.continue_on_models(self.task_id, workflow_revision, &models, &catalog)?;
+                saved = store
+                    .workflow(self.task_id)?
+                    .context("The task execution record was not found")?;
+                // As the stop card's Resume or Retry would.
+                if store.task(self.task_id)?.state == TaskState::Interrupted {
+                    store.resume_workflow(self.task_id, saved.revision)?;
+                    saved = store
+                        .workflow(self.task_id)?
+                        .context("The task execution record was not found")?;
+                }
             }
             Action::ApproveTeam {
                 workflow_revision,

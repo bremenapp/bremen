@@ -89,17 +89,23 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
       <CheckRows task={task} changed={changed.length > 0} />
       {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile}
         checked={checks !== null} /> : null}
-      <ResultFooter task={task} merged={local !== null || prs.some((pr) => pr.state === "merged")} local={local} opens={opens} />
+      <ResultFooter task={task} merged={local !== null || prs.some((pr) => pr.state === "merged")} local={local}
+        pr={prs.findLast((pr) => pr.state === "merged") ?? null} opens={opens} />
     </div>
   );
 }
 
-// Product decision: the card's last row. "Merged" with the merge glyph once a
-// PR merged, or "Merged into main · 2m ago" after Merge into, whose time Bremen
-// records (E13; GitHub's merge time is not read); at the right, Save team for an Auto team or for a saved team this
+// Product decision: the card's last row. With the merge glyph, "Merged into
+// main · 2m ago" after Merge into, whose time Bremen records, or once a PR
+// merged on GitHub, with GitHub's merge time when a command output carried it
+// and "Merged into main" until then (E20); at the right, Save team for an Auto team or for a saved team this
 // task ran on other models, and Archive once merged. Archiving leaves the same Undo line as the sidebar.
-function ResultFooter({ task, merged, local, opens }: { task: TaskView; merged: boolean; local: LocalMerge | null; opens: boolean }) {
-  const now = useNow(60_000, local !== null);
+function ResultFooter({ task, merged, local, pr, opens }: {
+  task: TaskView; merged: boolean; local: LocalMerge | null; pr: TaskPullRequest | null; opens: boolean;
+}) {
+  const at = local?.merged_ms ?? pr?.merged_ms ?? null;
+  const base = local?.base ?? pr?.base ?? null;
+  const now = useNow(60_000, at !== null);
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const crew = useStore(task.store, (s) => s.taskCrew);
   const busy = useStore(task.app.store, (s) => s.busy);
@@ -115,7 +121,7 @@ function ResultFooter({ task, merged, local, opens }: { task: TaskView; merged: 
   return (
     <div class="result-foot">
       {merged ? <span class="result-merged"><PullRequestGlyph state="merged" size={11} />
-        {local ? `Merged into ${local.base} · ${ago(local.merged_ms, now)}` : "Merged"}</span> : null}
+        {[base ? `Merged into ${base}` : "Merged", at !== null ? ago(at, now) : null].filter(Boolean).join(" · ")}</span> : null}
       <span class="spacer" />
       {saving ? <SaveTeam task={task} crew={saving} name={rowTitle(row)} class="result-save" disabled={busy} /> : null}
       {opens ? (

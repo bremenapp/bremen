@@ -83,6 +83,11 @@ impl LeadStopReason {
         }
     }
 }
+/// Forgets why the task's Lead stopped.
+pub(crate) fn clear(db: &Connection, id: i64) -> Result<()> {
+    db.execute("DELETE FROM task_stop_reasons WHERE task_id=?1", [id])?;
+    Ok(())
+}
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS task_stop_reasons(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,data TEXT NOT NULL);")?;
     crate::store::add_column_if_missing(
@@ -274,9 +279,7 @@ impl Store {
             .optional()?)
     }
     pub(crate) fn clear_lead_error(&self, id: i64) -> Result<()> {
-        self.db
-            .execute("DELETE FROM task_stop_reasons WHERE task_id=?1", [id])?;
-        Ok(())
+        clear(&self.db, id)
     }
 }
 

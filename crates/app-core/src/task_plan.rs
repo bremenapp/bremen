@@ -2,7 +2,8 @@
 //! the Plan the Lead saves. Plan items and decisions name roles by id or name; saving checks
 //! each against the task's team and keeps the id, name and mark it shows. A save that changes
 //! the goal or the steps, not only their progress, is a new version with its time and the
-//! Lead's notes on what changed.
+//! Lead's notes on what changed. While the task works, the Plan's steps with a role that have
+//! not started are its planned role calls.
 use crate::{store, RoleIdentity, Store};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -210,6 +211,31 @@ impl Store {
         plan.map(store::decode)
             .transpose()
             .map(Option::unwrap_or_default)
+    }
+    /// The role calls the Lead's plan names next: steps with a role that are
+    /// neither done nor running, in plan order, less those whose role already
+    /// has a call queued.
+    pub(crate) fn planned_roles(
+        &self,
+        id: i64,
+        queued: &[crate::QueuedRole],
+    ) -> Result<Vec<crate::QueuedRole>> {
+        Ok(self
+            .task_plan(id)?
+            .items
+            .into_iter()
+            .filter(|item| !item.done && !item.running)
+            .filter_map(|item| Some((item.role?, item.text)))
+            .filter(|(role, _)| {
+                !queued
+                    .iter()
+                    .any(|call| call.role.as_ref().is_some_and(|r| r.id == role.id))
+            })
+            .map(|(role, text)| crate::QueuedRole {
+                role: Some(role),
+                instructions: text,
+            })
+            .collect())
     }
     pub fn rename_task(&self, id: i64, title: &str) -> Result<()> {
         self.task(id)?;
