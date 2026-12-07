@@ -2216,6 +2216,45 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
 }
 
 #[test]
+fn planned_role_calls_show_while_the_task_works() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "open('result.txt','w').write('x')")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    assert!(pending.planned_roles.is_empty());
+    let crew = host.store.task_crew_revision(p.task.id)?;
+    let lead = crew.config.orchestrator.clone();
+    let role = crew
+        .config
+        .roles
+        .iter()
+        .find(|r| Some(&r.id) != lead.as_ref())
+        .unwrap()
+        .clone();
+    // Only steps the Lead gave a role and has not started or finished are planned.
+    let plan: app_core::TaskPlan = serde_json::from_value(json!({
+        "goal": "Ship",
+        "items": [
+            {"id": "a", "text": "Check the core", "done": true, "role_id": role.id},
+            {"id": "b", "text": "Build the screen", "done": false, "running": true, "role_id": role.id},
+            {"id": "c", "text": "Review the change", "done": false, "role_id": role.id},
+            {"id": "d", "text": "Write the notes", "done": false}
+        ],
+        "decisions": []
+    }))?;
+    host.store.save_task_plan(p.task.id, &plan)?;
+    let planned = snapshot(&host)?.planned_roles;
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].instructions, "Review the change");
+    assert_eq!(planned[0].role.as_ref().unwrap().name, role.name);
+    respond(&mut host, &pending)?;
+    let done = wait(&host, |s| !s.running)?;
+    assert!(done.planned_roles.is_empty());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
 fn task_view_exposes_only_current_native_steps() -> Result<()> {
     let (p, mut host) = fixture()?;
     response(

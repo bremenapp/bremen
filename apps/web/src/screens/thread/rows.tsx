@@ -292,15 +292,17 @@ function firstLine(text: string): string | undefined {
 // A work call that starts when the role changing files finishes: the next row
 // of the card, dimmed whole. It has no conversation yet, so nothing opens; its
 // tip says when it starts.
-// A role call Lead asked for that has not started. It has no call record yet,
-// so its model and effort are the task's team setting, drawn as faint as the row.
-export function QueuedView({ call, card, model, effort }: {
-  call: QueuedRoleData; card: string; model?: string | null; effort?: Effort | null;
+// A role call not started yet: one Lead asked for, queued behind the role
+// changing files, or, when planned, a next step Lead's plan gives a role. It
+// has no call record yet, so its model and effort are the task's team
+// setting, drawn as faint as the row.
+export function QueuedView({ call, card, model, effort, planned = false }: {
+  call: QueuedRoleData; card: string; model?: string | null; effort?: Effort | null; planned?: boolean;
 }) {
   const name = call.role?.name ?? "Role";
   const first = firstLine(call.instructions);
   return (
-    <div class={card}><div class="relay queued" data-tip="Starts after the current file changes">
+    <div class={card}><div class="relay queued" data-tip={planned ? "Next in Lead's plan" : "Starts after the current file changes"}>
       <div class="relay-head">
         <span class="relay-tile"><RoleTile symbol={call.role?.symbol ?? "sparkles"} size={14} bare /></span>
         <div class="relay-ask">

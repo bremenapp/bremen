@@ -46,6 +46,9 @@ export function Thread({ task, alone, openRole, result }: {
   const choosingTeam = useStore(task.store, (s) => s.control?.awaiting_team === true);
   // Work calls waiting for the role that is changing files.
   const queued = useStore(task.store, (s) => s.control?.queued_roles ?? NONE, sameQueue);
+  // Role calls the Lead's plan names next, drawn dim after the queued ones (E16).
+  const planned = useStore(task.store, (s) => s.control?.planned_roles ?? NONE, sameQueue);
+  const waiting = queued.length + planned.length;
   const crew = useStore(task.store, (s) => s.taskCrew);
   // A message to the Lead on its way, shown at the end while the task is idle;
   // a running task shows it in the queue over the message box.
@@ -80,7 +83,7 @@ export function Thread({ task, alone, openRole, result }: {
     return hidden.size === 0 ? all : all.filter((e) => !hidden.has(e.id));
   }, [all, caught, loops]);
   const turns = useMemo(() => turnFacts(items, running, rewind, thread.hasEarlier), [items, running, rewind, thread.hasEarlier]);
-  const cards = useMemo(() => cardParts(items, queued.length, turns), [items, queued.length, turns]);
+  const cards = useMemo(() => cardParts(items, waiting, turns), [items, waiting, turns]);
   // The last turn's footer sits under its last entry that is not a system line.
   const lastTurn = items.findLast((e) => !("notice" in e.value))?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
@@ -584,9 +587,10 @@ export function Thread({ task, alone, openRole, result }: {
           {span.end < items.length
             ? <div ref={below} aria-hidden="true" style={{ height: spacer(tops[items.length]! - tops[span.end]!) }} />
             : null}
-          {queued.map((waiting, index) => {
-            const member = crew?.members.find((m) => m.id === waiting.role?.id || m.name === waiting.role?.name);
-            return <QueuedView key={index} call={waiting} card={cards[items.length + index]!} model={member?.model?.model} effort={member?.effort} />;
+          {[...queued, ...planned].map((call, index) => {
+            const member = crew?.members.find((m) => m.id === call.role?.id || m.name === call.role?.name);
+            return <QueuedView key={index} call={call} card={cards[items.length + index]!} model={member?.model?.model} effort={member?.effort}
+              planned={index >= queued.length} />;
           })}
           {outgoing ? (
             <UserBubble text={outgoing.text} delivery={null} flight={false} outgoing
@@ -671,7 +675,7 @@ function scrollStatus({ opened, count, total, loading, atEnd, atStart, earlier }
 }
 
 const NONE: readonly QueuedRoleData[] = [];
-// Where each entry, then each queued call, sits in a call card. Back-to-back
+// Where each entry, then each queued or planned call, sits in a call card. Back-to-back
 // role calls share one card, and so does a notice between two of them, such as
 // a usage-limit wait, so the card keeps time order without breaking. Queued
 // calls join the card after the last entry. A turn's footer ends the card.
