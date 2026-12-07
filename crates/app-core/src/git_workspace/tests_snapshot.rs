@@ -283,6 +283,30 @@ fn edits_between_calls_do_not_enter_the_next_calls_diff() {
 }
 
 #[test]
+fn each_line_names_the_call_that_wrote_it() {
+    let mut p = Project::new();
+    let task = p.create();
+    let notes = task.workspace.join("notes.txt");
+    let a = start(&mut p, &task, true);
+    fs::write(&notes, "one\ntwo\n").unwrap();
+    finish(&mut p, &a);
+    // A line written between calls has no call.
+    fs::write(&notes, "one\ntwo\nmine\n").unwrap();
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let b = start(&mut p, &task, true);
+    fs::write(&notes, "one\nTWO\nmine\nthree\n").unwrap();
+    finish(&mut p, &b);
+    fs::write(&notes, "zero\none\nTWO\nmine\nthree\n").unwrap();
+    assert_eq!(
+        p.store.line_owners(task.id, "notes.txt").unwrap(),
+        [None, Some(a.id), Some(b.id), None, Some(b.id)]
+    );
+    assert!(p.store.line_owners(task.id, "../notes.txt").is_err());
+}
+
+#[test]
 fn restore_and_undo_preserve_exact_trees_and_do_not_move_head() {
     let mut p = Project::new();
     let task = p.create();

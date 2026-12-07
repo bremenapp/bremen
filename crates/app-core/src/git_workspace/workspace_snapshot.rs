@@ -463,7 +463,7 @@ pub(crate) fn save_attempt_snapshot(
     put(db, &checkpoint)
 }
 
-fn commits(db: &Connection, task_id: i64, attempt_id: i64) -> Result<AttemptSnapshots> {
+pub(super) fn commits(db: &Connection, task_id: i64, attempt_id: i64) -> Result<AttemptSnapshots> {
     let attempt = store::attempt(db, attempt_id)?;
     ensure!(
         attempt.task_id == task_id,
@@ -497,7 +497,7 @@ fn commits(db: &Connection, task_id: i64, attempt_id: i64) -> Result<AttemptSnap
     Ok(result)
 }
 
-fn snapshot_commit(checkpoint: &Checkpoint) -> Result<&str> {
+pub(super) fn snapshot_commit(checkpoint: &Checkpoint) -> Result<&str> {
     checkpoint
         .workspace_snapshot
         .as_ref()
@@ -507,7 +507,7 @@ fn snapshot_commit(checkpoint: &Checkpoint) -> Result<&str> {
 
 // Read immutable commits from the common directory, including after a checkout
 // is retired. Never trust a caller-supplied object id or ref for restore/diff.
-fn repository(workspace: &GitWorkspace) -> Result<&Path> {
+pub(super) fn repository(workspace: &GitWorkspace) -> Result<&Path> {
     let worktree = workspace
         .worktree
         .as_ref()

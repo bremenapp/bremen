@@ -404,6 +404,12 @@ pub(crate) enum Request {
         session: String,
         attempt_id: i64,
     },
+    /// The role call that wrote each line of a task file as it is now.
+    LineOwners {
+        task_id: i64,
+        session: String,
+        path: String,
+    },
     Diff {
         task_id: i64,
         session: String,
@@ -2802,6 +2808,16 @@ impl AppHost {
                 self.check_view(task_id, &session)?;
                 Ok(serde_json::to_value(
                     self.store.attempt_diff(task_id, attempt_id)?,
+                )?)
+            }
+            Request::LineOwners {
+                task_id,
+                session,
+                path,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.store.line_owners(task_id, &path)?,
                 )?)
             }
             Request::PullRequestPlan { task_id, session } => {
