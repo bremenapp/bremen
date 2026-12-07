@@ -3,7 +3,7 @@ import { all, draw, roughLayout, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
-import { userItem, view } from "./support/shell";
+import { control, userItem, view } from "./support/shell";
 import { Thread } from "../src/screens/thread/Thread";
 import { PaneContext } from "../src/screens/paneHooks";
 
@@ -111,4 +111,24 @@ test("a failed call row names the exit code its process ended with", async () =>
   const [killed, stopped] = all(screen, ".relay-body").map(text);
   assert.match(killed ?? "", /^Failed · exit 137/);
   assert.match(stopped ?? "", /^Failed(?! ·)/);
+});
+
+test("a queued call, then the roles Lead's plan names next, sit dim at the end while the task works", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const coding = { id: "coding", name: "Coding", symbol: "code" };
+  const review = { id: "review", name: "Review", symbol: "shield_check" };
+  await host.reply("open_task", view([userItem("u1", 1, "Show the worktree steps")], {
+    control: control({
+      running: true,
+      queued_roles: [{ role: coding, instructions: "Fix the totals" }],
+      planned_roles: [{ role: review, instructions: "Review the change" }],
+    }),
+  }));
+  const screen = await draw(<Thread task={pane(model)} alone={null} openRole={() => {}} />);
+  const rows = all(screen, ".relay.queued");
+  assert.deepEqual(rows.map((row) => text(row.querySelector(".relay-role"))), ["Coding", "Review"]);
+  assert.deepEqual(rows.map((row) => text(row.querySelector(".relay-question"))), ["Fix the totals", "Review the change"]);
+  assert.deepEqual(rows.map((row) => row.getAttribute("data-tip")), ["Starts after the current file changes", "Next in Lead's plan"]);
 });

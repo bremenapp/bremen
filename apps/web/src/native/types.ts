@@ -419,6 +419,10 @@ export const ControlSnapshot = obj({
   // own; the Lead is not. Work calls behind a writer are queued_roles.
   running_roles: optional(arr(RunningRoleData)),
   queued_roles: optional(arr(QueuedRoleData)),
+  // While the task works, the steps of the Lead's plan that name a role and
+  // are neither done nor running, less roles with a queued call; instructions
+  // is the step's text.
+  planned_roles: optional(arr(QueuedRoleData)),
   // Machine account/transport evidence; nil while running or after a normal stop.
   // Set while retrying_connection, naming what the retry waits out. When the
   // retry gives up on a CLI that kept failing while its account answered, it
