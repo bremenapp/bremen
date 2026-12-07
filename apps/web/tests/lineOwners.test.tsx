@@ -22,7 +22,7 @@ const patch = [
   "",
 ].join("\n");
 const coding: LineRole = { name: "Coding", symbol: "code" };
-const review: LineRole = { name: "Review", symbol: "shield" };
+const review: LineRole = { name: "Review", symbol: "shield_check" };
 
 test("a hunk one role wrote names it; a hunk with other writers names no one", async () => {
   const view = await draw(<DiffView patch={patch} owners={new Map([[2, coding], [12, coding], [13, review]])} />);
