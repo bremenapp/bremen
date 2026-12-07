@@ -1310,6 +1310,11 @@ export const GitBranchRow = obj({
   default: bool,
 });
 export type GitBranchRow = Infer<typeof GitBranchRow>;
+// A Git folder's checkout, read from .git/HEAD without running Git: the
+// branch, or the commit's first 7 characters when detached; nil when the
+// HEAD could not be read. Folders that are not Git have no entry.
+export const FolderHead = obj({ path: str, branch: nullable(str) });
+export type FolderHead = Infer<typeof FolderHead>;
 export const ProjectInfoReply = obj({
   git: nullable(obj({
     branches: arr(GitBranchRow),

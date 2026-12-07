@@ -417,7 +417,8 @@
 - 그 상자의 줄은 사본의 로그인 상태 명령으로 읽은 Signed in on this Mac · 계정 · 플랜이나 Not signed in · you sign in once in your browser이고, 모델은 호출하지 않는다. 로그인한 CLI의 Connect는 채워 그린다.
 - 이 Mac에서 이미 로그인한 CLI는 Connect 한 번으로 붙고, 로그아웃된 CLI는 Connect가 브라우저 로그인을 시작한다.
 - 계정 하나가 동작하면 Subscriptions 아래에 그 CLI가 준비됐다는 상자와 Choose a folder(⏎)를 두고, 연결하지 않은 CLI는 언제든 여기서 더한다고 알린다.
-- Choose a folder는 Bremen이 아는 폴더와 Open another folder…(⌘O)를 보이고, Use this folder(⏎)는 그 폴더로 New task를 연다. 누가는 Auto라 첫 작업에서 Lead가 팀을 제안하며, 환영이나 첫 팀 만들기 단계는 없다.
+- Choose a folder는 Bremen이 아는 폴더와 Open another folder…(⌘O)를 보이고, Git 폴더 줄에는 경로 아래 Git과 오른쪽에 체크아웃한 브랜치(Git을 실행하지 않고 `.git/HEAD`에서 읽는다)를 둔다. 그 밖의 폴더에는 표시가 없다.
+- 그 화면에서 Use this folder(⏎)는 그 폴더로 New task를 연다. 누가는 Auto라 첫 작업에서 Lead가 팀을 제안하며, 환영이나 첫 팀 만들기 단계는 없다.
 - New task를 열거나 폴더 단계에서 다른 화면으로 가면 첫 실행은 끝난다.
 - Settings는 왼쪽 목록의 General(모양·메뉴 막대·로그인 시 열기), Subscriptions, Notifications, Archive, Advanced(작업 사본 위치·정리, 진단)다. Subscriptions는 연결한 구독마다 상자 하나에 계정·플랜과 가장 짧은 창의 사용량을 보이고, 계정의 ⋯ 메뉴로 다시 확인하거나 연결을 끊으며, 연결하지 않은 구독은 Add a subscription 아래 한 줄의 Connect로 더한다.
 - Subscriptions의 제공사 상자는 계정 위에 CLI 사본의 버전과 상태를 한 줄로 보인다. 설치 중에는 받은 크기와 진행 막대, 내려받기를 멈추고 받던 파일을 지우는 Cancel 하나만 두고(Connect는 설치가 끝난 뒤에 보인다), 내려받지 못하면 다시 시도할 시각과 Try again을 둔다.
