@@ -55,6 +55,7 @@ export function WaitSheet({ task }: { task: TaskView }) {
   const queued = s.control?.queued_requests ?? 0;
   const verb = askVerb(s.control);
   const resets = s.control?.limit_question?.resets_ms;
+  const rounds = verb === STOPS_LOOP ? s.control?.question_loop_rounds : null;
   // A team proposal is the whole decision and does not fold (E08).
   const proposing = verb === PROPOSES;
   const only = useStore(task.app.store, (state) => (proposing ? onlyProvider(task.app.modelChoices(state)) : null));
@@ -65,6 +66,7 @@ export function WaitSheet({ task }: { task: TaskView }) {
       <span class="card-who"><b>{who.name}</b> {verb}</span>
       <span class="spacer" />
       {resets != null ? <span class="card-meta"><Icon name="refresh" size={10} />resets {stamp(resets)}</span> : null}
+      {rounds != null ? <span class="card-meta">{rounds} rounds on one point</span> : null}
       {queued > 0 ? <span class="card-meta">1 of {queued + 1}</span> : null}
     </>
   );
@@ -95,6 +97,8 @@ function onlyProvider(models: readonly ModelCapability[]): string | null {
 }
 
 const PROPOSES = "proposes this team";
+// The Lead stopped roles going back and forth on one point (E24).
+const STOPS_LOOP = "stopped a loop";
 // The head's verb after the asker's name, for what the sheet holds.
 function askVerb(control: TaskView["store"]["state"]["control"]): string {
   const prompt = control?.pending ?? null;
@@ -105,6 +109,7 @@ function askVerb(control: TaskView["store"]["state"]["control"]): string {
   if (control?.workspace_conflict != null) return "found changed files";
   if (control?.limit_question) return "hit a usage limit";
   if (control?.team_proposal) return PROPOSES;
+  if (control?.question != null && control.question_loop_rounds != null) return STOPS_LOOP;
   return "asks";
 }
 

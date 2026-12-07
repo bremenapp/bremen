@@ -293,6 +293,7 @@ impl<'a, H: Host> Pool<'a, H> {
             request: request.clone(),
         };
         flow.question_options.clear();
+        flow.question_loop_rounds = None;
         flow.team_proposal = None;
         flow.next_instruction = None;
         store.claim_workflow(flow)?;
@@ -825,14 +826,19 @@ impl<'a, H: Host> Pool<'a, H> {
             crate::role_tools::ASK => {
                 let result = serde_json::from_value::<crate::role_tools::Ask>(call.arguments)
                     .map_err(anyhow::Error::from)
-                    .and_then(|ask| ask.choices(&store.task(flow.task_id)?.workspace));
-                let (text, choices) = match result {
+                    .and_then(|ask| {
+                        // One round is no loop, whatever a provider let past the schema.
+                        let rounds = ask.loop_rounds.filter(|rounds| *rounds >= 2);
+                        Ok((ask.choices(&store.task(flow.task_id)?.workspace)?, rounds))
+                    });
+                let ((text, choices), rounds) = match result {
                     Ok(question) => question,
                     Err(error) => {
                         return session.role_result(&call.receipt, &error.to_string(), false)
                     }
                 };
                 flow.question_options = choices;
+                flow.question_loop_rounds = rounds;
                 flow.team_proposal = None;
                 flow.last_response = Some(format!("{text}\n\n{}", flow.question_detail()));
                 pause_for_user(
@@ -866,6 +872,7 @@ impl<'a, H: Host> Pool<'a, H> {
                 };
                 let settings = proposal.settings();
                 flow.question_options.clear();
+                flow.question_loop_rounds = None;
                 flow.team_proposal = Some(proposal);
                 if let Some(auto) = flow.auto_team.as_mut() {
                     auto.rejected = false;

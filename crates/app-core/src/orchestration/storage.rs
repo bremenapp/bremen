@@ -683,6 +683,7 @@ impl Store {
             kept_branch: None,
             title: None,
             question_options: vec![],
+            question_loop_rounds: None,
             next_instruction: None,
             team_proposal: None,
             auto_team: (crew.config.composition == crate::CompositionKind::Auto)
