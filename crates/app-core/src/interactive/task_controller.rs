@@ -255,6 +255,14 @@ pub enum Action {
         #[serde(default)]
         same_cause: bool,
     },
+    /// Move roles whose account signed out to other models for this task,
+    /// then resume or run it (E51).
+    ContinueOnModels {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        models: Vec<crate::RoleModelChoice>,
+    },
     Recover {
         session: String,
         revision: u64,
@@ -343,6 +351,7 @@ impl Action {
             | Self::Answer { session, .. }
             | Self::ApproveTeam { session, .. }
             | Self::AnswerLimit { session, .. }
+            | Self::ContinueOnModels { session, .. }
             | Self::Recover { session, .. }
             | Self::RestoreAttempt { session, .. }
             | Self::UndoWorkspaceRestore { session, .. }
@@ -366,6 +375,7 @@ impl Action {
             | Self::Answer { revision, .. }
             | Self::ApproveTeam { revision, .. }
             | Self::AnswerLimit { revision, .. }
+            | Self::ContinueOnModels { revision, .. }
             | Self::Recover { revision, .. }
             | Self::RestoreAttempt { revision, .. }
             | Self::UndoWorkspaceRestore { revision, .. }
@@ -1143,6 +1153,24 @@ impl TaskController {
                 saved = store
                     .workflow(self.task_id)?
                     .context("The task execution record was not found")?;
+            }
+            Action::ContinueOnModels {
+                workflow_revision,
+                models,
+                ..
+            } => {
+                let catalog = self.config.snapshot().catalog;
+                store.continue_on_models(self.task_id, workflow_revision, &models, &catalog)?;
+                saved = store
+                    .workflow(self.task_id)?
+                    .context("The task execution record was not found")?;
+                // As the stop card's Resume or Retry would.
+                if store.task(self.task_id)?.state == TaskState::Interrupted {
+                    store.resume_workflow(self.task_id, saved.revision)?;
+                    saved = store
+                        .workflow(self.task_id)?
+                        .context("The task execution record was not found")?;
+                }
             }
             Action::ApproveTeam {
                 workflow_revision,

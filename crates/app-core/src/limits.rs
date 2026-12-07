@@ -12,6 +12,14 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+/// A role and the model and effort it continues on for this task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleModelChoice {
+    pub role: String,
+    pub model: ModelId,
+    pub effort: Effort,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LimitQuestion {
     #[serde(default)]
@@ -387,42 +395,55 @@ pub(crate) fn answer_in(
             };
             let function = request.function.clone();
             let change = TaskModelChange {
-                function: function.clone(),
+                function,
                 speed: request.speed,
                 role: request.role.clone(),
                 previous: request.model.clone(),
                 model: model.clone(),
-                effort: effort.clone(),
+                effort,
                 at_ms: store::now()?,
                 reason: "User selected another model after reaching a usage limit".into(),
             };
-            db.execute(
-                "INSERT INTO task_model_changes(task_id,role,data) VALUES(?1,?2,?3)",
-                params![task_id, request.role, store::encode(&change)?],
-            )?;
-            store::audit(db, task_id, None, "task_model_changed", &change)?;
-            request.model = model.clone();
-            request.effort = effort.clone();
-            request.reason = "User selected another model after reaching a usage limit".into();
-            // Preserve role/function/instructions and all saved work. Every later
-            // proposal is checked against this task's explicit role model change.
-            for previous in [
-                &mut saved.source,
-                saved
-                    .orchestration_request
-                    .as_mut()
-                    .unwrap_or(&mut *request),
-            ] {
-                if previous.role == question.role && previous.function == function {
-                    previous.model = model.clone();
-                    previous.effort = effort.clone();
-                }
-            }
+            request.reason = change.reason.clone();
+            save_model_change(db, task_id, &mut saved, &change)?;
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
     }
     storage::update(db, &mut saved)?;
     store::audit(db, task_id, None, "limit_answered", &choice)?;
+    Ok(())
+}
+
+/// Saves a user's model change for one of this task's roles and gives it to
+/// the saved requests that would start that role next, keeping their
+/// instructions and all saved work. Every later proposal is checked against
+/// this task's model changes.
+#[cfg(target_os = "macos")]
+pub(crate) fn save_model_change(
+    db: &Connection,
+    task_id: i64,
+    saved: &mut crate::orchestration::Workflow,
+    change: &TaskModelChange,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO task_model_changes(task_id,role,data) VALUES(?1,?2,?3)",
+        params![task_id, change.role, store::encode(change)?],
+    )?;
+    store::audit(db, task_id, None, "task_model_changed", change)?;
+    let pending = match &mut saved.action {
+        crate::orchestration::Action::Model { request } => Some(request),
+        _ => None,
+    };
+    for request in pending
+        .into_iter()
+        .chain([&mut saved.source])
+        .chain(saved.orchestration_request.as_mut())
+    {
+        if request.role == change.role && request.function == change.function {
+            request.model = change.model.clone();
+            request.effort = change.effort.clone();
+        }
+    }
     Ok(())
 }
 

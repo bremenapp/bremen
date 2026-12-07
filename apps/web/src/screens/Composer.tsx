@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, dayTime, duration, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
-import { limitWindow } from "../app/effort";
+import { effortForModel, level, limitWindow } from "../app/effort";
 import { recall, STATUS_LABEL } from "../app/text";
 import { creationActive, providers, signInFor, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
@@ -17,10 +17,10 @@ import { SignInLine } from "../ui/ConnectionProblemLine";
 import { focusMessageBox } from "../ui/dropTarget";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
-import { RoleTile } from "../ui/RoleTile";
+import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip } from "../ui/Who";
 import { showPaneTab } from "../app/pane";
-import type { ControlSnapshot, LeadStopReason, RoleIdentity, TaskStatus } from "../native/types";
+import type { ControlSnapshot, Effort, LeadStopReason, ModelCapability, ModelIdentity, RoleIdentity, TaskStatus } from "../native/types";
 import { canRewind } from "../app/attemptFiles";
 import { useAttemptFiles } from "./thread/RoleConversation";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -536,22 +536,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   if (control?.running || waits) return null;
   if (control?.quit_stop) return <QuitCard task={view} stop={control.quit_stop} />;
   if (control?.lead_stop_reason === "signed_out") {
-    const info = provider ? providers.info(provider) : undefined;
-    const account = control.lead_account ?? undefined;
-    // E41: Sign in again runs the CLI's own sign-in in the browser; once it
-    // ends, the account is checked again and the task waits for Resume.
-    const signIn = info ? signInFor(s.home, info.provider, null) : null;
-    const signing = signIn && (signIn.account == null || signIn.account === account) ? signIn : null;
-    return (
-      <StopCard head={<>{provider ? <span class="usage-tile">{providerLetter(provider)}</span> : null}
-        <span class="card-who"><b>{providerName}</b> needs you to sign in again</span></>}
-        text="Lead waits until you sign in; nothing is lost.">
-        {signing ? <SignInLine model={model} progress={signing} disabled={s.busy} /> : (
-          <Button tactile="solid" class="card-primary" disabled={!info || s.busy}
-            onClick={() => { if (info) model.signIn(info.provider, account); }}>Sign in again</Button>
-        )}
-      </StopCard>
-    );
+    return <SignedOutCard view={view} provider={provider} account={control.lead_account ?? null} />;
   }
   if (stall) return <StopRow line={stallLine(false)} action={resume("Try again")} />;
   const stopped = leadStopLine(control?.lead_stop_reason, providerName, task?.status, control?.lead_stop_detail);
@@ -567,6 +552,88 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     return <StopRow line={<><Icon name="pause" size={9} /><b>Stopped</b></>} action={resume("Resume")} />;
   }
   return null;
+}
+// E41, E51: the Lead's account signed out. Sign in again runs the CLI's own
+// sign-in in the browser; once it ends, the account is checked again and the
+// task waits for Resume. Product decision: each role of the task that runs on
+// the signed-out account gets a row (the role, its model struck out, an arrow,
+// another connected model, the first one preselected), and Continue with these
+// models moves those roles to them for this task and goes on. A chat, or no
+// other connected model, offers only Sign in again.
+function SignedOutCard({ view, provider: last, account: stopped }: { view: TaskView; provider: string | null; account: string | null }) {
+  const model = view.app;
+  const s = useStoreKeys(model.store, ["home", "busy", "crews"]);
+  const crew = useStore(view.store, (state) => state.taskCrew);
+  // The account the Lead stopped on; the task's Lead model before its first reply.
+  const provider = last ?? crew?.lead?.provider ?? null;
+  const account = stopped ?? (crew?.lead?.provider === provider ? crew?.lead?.account ?? null : null);
+  const canAct = useCanAct(view);
+  useEffect(() => { if (s.crews === null) model.loadCrews(); }, []);
+  const info = provider ? providers.info(provider) : undefined;
+  const providerName = provider ? providers.name(provider) : "Lead";
+  const signIn = info ? signInFor(s.home, info.provider, null) : null;
+  const signing = signIn && (signIn.account == null || signIn.account === account) ? signIn : null;
+  const signedOut = (m: ModelIdentity | null): boolean =>
+    m !== null && m.provider === provider && (account === null || m.account === account);
+  const roles = model.isAlone(view.id) ? [] : (crew?.members ?? []).filter((m) => signedOut(m.model));
+  const choices = model.modelChoices().filter((c) => !signedOut(c.model) && model.accountProblemTitle(c.model.provider, c.model.account) === null);
+  const [picks, setPicks] = useState<ReadonlyMap<string, ModelCapability>>(new Map());
+  const pickFor = (role: string) => picks.get(role) ?? choices[0] ?? null;
+  const swaps = choices.length > 0 ? roles : [];
+  const label = model.modelChoices().find((c) => signedOut(c.model))?.account_label ?? null;
+  const go = () => {
+    view.action({
+      kind: "continueOnModels",
+      models: swaps.map((role) => {
+        const chosen = pickFor(role.id)!;
+        return { role: role.id, model: chosen.model, effort: effortForModel(chosen, role.effort) ?? firstEffort(chosen) };
+      }),
+    });
+    const pane = model.store.state.panes.findIndex((shown) => shown.id === view.id);
+    if (pane >= 0) focusMessageBox(pane);
+  };
+  return (
+    <StopCard head={<>{provider ? <span class="usage-tile">{providerLetter(provider)}</span> : null}
+      <span class="card-who"><b>{providerName}</b> needs you to sign in again</span></>}
+      meta={label ?? undefined}
+      text={swaps.length > 0 ? undefined : "Lead waits until you sign in; nothing is lost."}
+      body={swaps.length > 0 ? (
+        <div class="limit-swaps">
+          {swaps.map((role) => {
+            const chosen = pickFor(role.id);
+            return (
+              <div class="limit-swap" key={role.id}>
+                <span class="limit-swap-role"><RoleMark symbol={role.symbol} size={14} />{role.name}</span>
+                <span class="limit-swap-from">{role.model ? modelTitle(role.model.model) : ""}</span>
+                <span class="fog"><Icon name="arrowRight" size={10} /></span>
+                <Chooser width={260} tactile="plain" label={`Model for ${role.name}`} disabled={!canAct}
+                  sections={() => modelSections(choices, chosen?.model,
+                    (picked) => setPicks(new Map(picks).set(role.id, picked)))}>
+                  <span class="limit-swap-to">
+                    <span>{chosen ? modelTitle(chosen.model.model) : ""}</span>
+                    <span class="fog"><Icon name="chevronDown" size={8} /></span>
+                  </span>
+                </Chooser>
+              </div>
+            );
+          })}
+        </div>
+      ) : undefined}>
+      {signing ? <SignInLine model={model} progress={signing} disabled={s.busy} /> : (
+        <Button tactile="solid" class="card-primary" disabled={!info || s.busy}
+          onClick={() => { if (info) model.signIn(info.provider, account ?? undefined); }}>Sign in again</Button>
+      )}
+      {swaps.length > 0 && !signing ? (
+        <Button tactile="ghost" class="card-secondary" disabled={!canAct} why={view.whyNot()} onClick={go}>Continue with these models</Button>
+      ) : null}
+    </StopCard>
+  );
+}
+// A model's first effort level, for a role whose effort it does not offer
+// and that names no default.
+function firstEffort(chosen: ModelCapability): Effort {
+  return chosen.effort.kind === "levels" && chosen.effort.values[0] !== undefined
+    ? level(chosen.effort.values[0]) : { kind: "model_defined" };
 }
 // E52: Bremen closed (a quit or a crash) while the task worked. Resume starts
 // the stopped role calls again with the same instructions; Hand back to Lead
@@ -654,9 +721,9 @@ export function requestRetryText(providerName: string): string {
 // worktree) is a decision card above the composer, which stays usable: red
 // with a triangle for a failure, amber with a dot otherwise. Its saved text is a
 // mono block to copy; its actions are the card's one row.
-function StopCard({ failure = false, head, meta, text, block, children }: {
+function StopCard({ failure = false, head, meta, text, block, body, children }: {
   failure?: boolean; head: preact.ComponentChildren; meta?: preact.ComponentChildren; text?: string; block?: string;
-  children: preact.ComponentChildren;
+  body?: preact.ComponentChildren; children: preact.ComponentChildren;
 }) {
   return (
     <div class={`decision-card${failure ? " failure" : ""}`} role="group">
@@ -672,6 +739,7 @@ function StopCard({ failure = false, head, meta, text, block, children }: {
           <div class="sheet-block card-block selectable"><span class="clamp-6">{block}</span></div>
         </Copyable>
       ) : null}
+      {body}
       <div class="card-actions">{children}</div>
     </div>
   );

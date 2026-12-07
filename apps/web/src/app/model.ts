@@ -6,7 +6,7 @@
 // `core-changed` notice marks what to read again; a pane reads only when its
 // own task changed, and one timer here and one in each pane batch the reads.
 import { call, type MenuBarUsage, native, NativeFailure, type ShellEvents } from "../native/host";
-import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
+import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type RoleModelChoice, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
   TaskRecap,
@@ -1724,7 +1724,8 @@ export type TaskActionName =
   | { kind: "stopRole"; attempt: number }
   | { kind: "respondElicitation"; decision: ElicitationDecision; content?: JSONValue | null }
   | { kind: "answerLimit"; choice: LimitChoice; sameCause?: boolean }
-  | { kind: "approveTeam"; team: TeamApproval };
+  | { kind: "approveTeam"; team: TeamApproval }
+  | { kind: "continueOnModels"; models: readonly RoleModelChoice[] };
 
 
 export function creationActive(creation: TaskCreation): boolean {

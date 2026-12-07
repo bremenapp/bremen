@@ -2216,6 +2216,99 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
 }
 
 #[test]
+fn signed_out_lead_continues_on_another_model() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "signed-out")?;
+    run(&mut host)?;
+    let stopped = wait(&host, |s| !s.running)?;
+    assert_eq!(
+        stopped.lead_stop_reason,
+        Some(app_core::LeadStopReason::SignedOut)
+    );
+    // The stopped Lead request waits to run again; it takes the new model.
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Ready);
+    let other = p.fixture(FixtureProvider::Claude)?;
+    host.dispatch(Request::Connect {
+        client: other.configured(),
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    let signed_out = host.settings.runtime.catalog[0].model.clone();
+    let other = host
+        .settings
+        .runtime
+        .catalog
+        .iter()
+        .find(|c| c.model.provider != signed_out.provider)
+        .unwrap();
+    let model = other.model.clone();
+    let effort = match &other.effort {
+        EffortSupport::Levels(levels) => Effort::Level(levels[0].clone()),
+        _ => Effort::ModelDefined,
+    };
+    let current = snapshot(&host)?;
+    let choice = |model: &ModelId| app_core::RoleModelChoice {
+        role: "orchestrator".into(),
+        model: model.clone(),
+        effort: effort.clone(),
+    };
+    // A stale revision changes nothing.
+    assert!(apply(
+        &mut host,
+        Action::ContinueOnModels {
+            session: current.session.clone(),
+            revision: current.revision,
+            workflow_revision: current.workflow_revision - 1,
+            models: vec![choice(&model)],
+        }
+    )
+    .is_err());
+    assert!(host.store.task_model_changes(p.task.id)?.is_empty());
+    apply(
+        &mut host,
+        Action::ContinueOnModels {
+            session: current.session.clone(),
+            revision: current.revision,
+            workflow_revision: current.workflow_revision,
+            models: vec![choice(&model)],
+        },
+    )?;
+    let resumed = wait(&host, |s| s.pending.is_some() || !s.running)?;
+    assert_eq!(resumed.lead_stop_reason, None);
+    let changes = host.store.task_model_changes(p.task.id)?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (&changes[0].previous, &changes[0].model),
+        (&signed_out, &model)
+    );
+    let lead = host
+        .store
+        .report(p.task.id)?
+        .attempts
+        .into_iter()
+        .rev()
+        .find(|a| a.attempt.parent_attempt.is_none())
+        .unwrap();
+    assert_eq!(lead.attempt.assignment.model, model);
+    if resumed.running {
+        apply(
+            &mut host,
+            Action::Cancel {
+                session: resumed.session,
+                revision: resumed.revision,
+                workflow_revision: Some(resumed.workflow_revision),
+                owner: resumed.recovery,
+            },
+        )?;
+        wait(&host, |s| !s.running)?;
+    }
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
 fn task_view_exposes_only_current_native_steps() -> Result<()> {
     let (p, mut host) = fixture()?;
     response(
