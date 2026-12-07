@@ -2,7 +2,9 @@
 // file's diff or the file itself when it is a page, picture, Markdown or patch.
 // "Changed by" narrows the list to the files a role's calls changed; such a
 // file opens as that role's latest call changed it, its hunks marked with the
-// role. A workspace file the conversation named opens as its text.
+// role. Under All, a task file's hunks and comment box name the role whose
+// calls wrote its lines, read from the host when the file opens. A workspace
+// file the conversation named opens as its text.
 //
 // The tab asks the host for each ended writing call's files once per task
 // view, when Changes first shows, to know which roles changed what.
@@ -17,9 +19,10 @@ import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
 import { roleFiles, teamRoles, type CallFiles, type RoleFile, type TeamRole } from "../../app/teamRoles";
 import { isViewed, marksFor, setViewed, viewed } from "../../app/viewed";
-import { native } from "../../native/host";
+import { call, native } from "../../native/host";
+import { requests } from "../../native/requests";
 import type { FileChange, RoleSymbol } from "../../native/types";
-import { DiffView } from "../../ui/DiffView";
+import { DiffView, type LineRole } from "../../ui/DiffView";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { FilePreview } from "../../ui/FilePreview";
 import { RoleTile } from "../../ui/RoleTile";
@@ -142,11 +145,45 @@ export function useRoleChanges(view: TaskView, on: boolean): readonly RoleChange
 
 const MODES = [["preview", "Preview"], ["diff", "Diff"]] as const;
 
+// The role that wrote each line of a task file, by line number, read again
+// when the file's patch changes. Empty until the read lands and when it fails:
+// the diff then names no role.
+export function useLineOwners(view: TaskView, file: FileChange | undefined): ReadonlyMap<number, LineRole> | undefined {
+  const report = useStore(view.store, (s) => s.report);
+  const crew = useStore(view.store, (s) => s.taskCrew);
+  const [attempts, setAttempts] = useState<readonly (number | null)[] | null>(null);
+  const path = file?.display_path;
+  const patch = file?.patch;
+  useEffect(() => {
+    setAttempts(null);
+    const session = view.store.state.control?.session;
+    if (!path || !session || patch == null) return;
+    let live = true;
+    call(requests.lineOwners(view.id, session, path)).then((read) => { if (live) setAttempts(read); }, () => {});
+    return () => { live = false; };
+  }, [path, patch]);
+  return useMemo(() => {
+    if (!attempts) return undefined;
+    const roles = teamRoles(report, crew, [], (id) => view.roleLabel(id));
+    const byAttempt = new Map<number, LineRole>();
+    for (const role of roles) {
+      for (const c of role.calls) byAttempt.set(c.attempt, { name: role.name, symbol: role.symbol ?? "nodes" });
+    }
+    const out = new Map<number, LineRole>();
+    attempts.forEach((attempt, index) => {
+      const role = attempt === null ? undefined : byAttempt.get(attempt);
+      if (role) out.set(index + 1, role);
+    });
+    return out;
+  }, [attempts, report, crew]);
+}
+
 // A page, image, Markdown or patch still in the workspace opens as itself, with
 // its diff on the other side of a Preview | Diff switch; everything else opens
 // as its diff. `by`: the role whose call this diff is, named on its hunks and
-// in the comment box. `place`: the file's place in the list, as "1/5".
-export function FileDiff({ file, root, context, back, line, review, marks, next, by, place }: {
+// in the comment box. `owners`: in the task's diff, the role that wrote each
+// line. `place`: the file's place in the list, as "1/5".
+export function FileDiff({ file, root, context, back, line, review, marks, next, by, owners, place }: {
   file: FileChange; root: string | null; context?: string; back: () => void; line?: number;
   review?: { task: number; path: string; basis: ReviewBasis };
   // Whether the file takes a viewed mark; a call's file does not.
@@ -154,6 +191,7 @@ export function FileDiff({ file, root, context, back, line, review, marks, next,
   // Opens what follows a file just marked viewed.
   next?: () => void;
   by?: { name: string; symbol: RoleSymbol } | null;
+  owners?: ReadonlyMap<number, LineRole>;
   place?: string;
 }) {
   const previewable = root !== null && file.status !== "deleted" && previewKind(file.display_path) !== null;
@@ -185,7 +223,7 @@ export function FileDiff({ file, root, context, back, line, review, marks, next,
         <div class="file-preview"><FilePreview root={root} path={file.display_path} /></div>
       ) : (
         <div class="panel-scroll diff-scroll">
-          {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} review={review} line={line} by={by ?? undefined} />
+          {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} review={review} line={line} by={by ?? undefined} owners={owners} />
             : <div class="changes-note padded">Can't preview a binary or large file.</div>}
         </div>
       )}

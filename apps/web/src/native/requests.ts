@@ -1,7 +1,7 @@
 // Host requests. Each operation fixes its reply schema, so a caller cannot pair
 // a request with an unrelated reply or build action permissions from arbitrary
 // keys. Fields left undefined are omitted from the JSON, as the host expects.
-import { arr, json, nullable, str, type JSONValue, type Schema } from "./schema";
+import { arr, int, json, nullable, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
@@ -235,6 +235,10 @@ export const requests = {
     request("attempt_snapshots", AttemptSnapshotsReply, { task_id: taskID, session, attempt_id: attemptID }),
   attemptDiff: (taskID: number, session: string, attemptID: number) =>
     request("attempt_diff", AttemptDiffReply, { task_id: taskID, session, attempt_id: attemptID }),
+  // The role call (attempt ID) that wrote each line of a task file as it is
+  // now, first line first; null for a line no call wrote.
+  lineOwners: (taskID: number, session: string, path: string) =>
+    request("line_owners", arr(nullable(int)), { task_id: taskID, session, path }),
   diff: (taskID: number, session: string) => request("diff", WorkspaceChanges, { task_id: taskID, session }),
   // Open PR, for a task where one role works alone: what the push sends, then
   // commit those files with the task title and push and open the PR.

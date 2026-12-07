@@ -20,7 +20,7 @@ import { Composer } from "../Composer";
 import { RoleConversation } from "../thread/RoleConversation";
 import { TerminalView } from "./Terminal";
 import { BrowserColumn } from "./Browser";
-import { ChangedBy, ChangesList, FileDiff, FileView, NO_FILES, useRoleChanges, WorkspaceOpenMenu } from "./Changes";
+import { ChangedBy, ChangesList, FileDiff, FileView, NO_FILES, useLineOwners, useRoleChanges, WorkspaceOpenMenu } from "./Changes";
 import { PlanPanel } from "./Plan";
 import { TeamPanel } from "./Team";
 import { focusMessageBox } from "../../ui/dropTarget";
@@ -72,6 +72,7 @@ export function TaskPanel({ view, file, select, panel, terminal, browser }: {
   const tab = file ? "changes" : chosen;
   const changedBy = useRoleChanges(view, panel && tab === "changes");
   const open = file && "path" in file ? files.find((f) => f.display_path === file.path) : undefined;
+  const owners = useLineOwners(view, open);
   let body;
   if (tab === "team") {
     body = <TeamPanel view={view} />;
@@ -87,7 +88,7 @@ export function TaskPanel({ view, file, select, panel, terminal, browser }: {
       by={basis.kind === "call" && symbol ? { name: basis.role, symbol } : null} />;
   } else if (open && file && "path" in file) {
     body = <FileDiff key={`${open.display_path}:${file.line ?? ""}`} file={open} root={root} back={() => select(null)}
-      line={file.line ?? undefined} review={review} marks place={`${files.indexOf(open) + 1}/${files.length}`} next={() => {
+      line={file.line ?? undefined} review={review} owners={owners} marks place={`${files.indexOf(open) + 1}/${files.length}`} next={() => {
         const next = nextUnviewed(files, open, marksFor(task));
         select(next ? { path: next.display_path } : null);
       }} />;

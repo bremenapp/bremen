@@ -11,6 +11,7 @@ use std::path::Path;
 mod creation;
 mod folder_head;
 mod git_setup;
+mod line_owners;
 mod local_merge;
 mod pull_request_plan;
 mod task_objects;
