@@ -827,7 +827,8 @@ impl<'a, H: Host> Pool<'a, H> {
                 let result = serde_json::from_value::<crate::role_tools::Ask>(call.arguments)
                     .map_err(anyhow::Error::from)
                     .and_then(|ask| {
-                        let rounds = ask.loop_rounds;
+                        // One round is no loop, whatever a provider let past the schema.
+                        let rounds = ask.loop_rounds.filter(|rounds| *rounds >= 2);
                         Ok((ask.choices(&store.task(flow.task_id)?.workspace)?, rounds))
                     });
                 let ((text, choices), rounds) = match result {
