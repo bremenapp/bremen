@@ -419,6 +419,10 @@ export const ControlSnapshot = obj({
   // own; the Lead is not. Work calls behind a writer are queued_roles.
   running_roles: optional(arr(RunningRoleData)),
   queued_roles: optional(arr(QueuedRoleData)),
+  // While the task works, the steps of the Lead's plan that name a role and
+  // are neither done nor running, less roles with a queued call; instructions
+  // is the step's text.
+  planned_roles: optional(arr(QueuedRoleData)),
   // Machine account/transport evidence; nil while running or after a normal stop.
   // Set while retrying_connection, naming what the retry waits out. When the
   // retry gives up on a CLI that kept failing while its account answered, it
@@ -1787,6 +1791,12 @@ export const TaskPlanData = obj({
   })),
   // Older plans store a bare decision string.
   decisions: arr(oneOf(str, obj({ text: str, source_role: optional(RoleIdentity) }))),
+  // The Lead's notes on what this version changed from the one before.
+  changes: optional(arr(obj({ kind: lit("added", "changed", "removed"), text: str }))),
+  // Counted from 1; it goes up when the goal or the steps change, not with
+  // their progress alone. 0 and no time for a plan saved before versions.
+  version: optional(int),
+  saved_ms: optional(nullable(int)),
 });
 export type TaskPlanData = Infer<typeof TaskPlanData>;
 

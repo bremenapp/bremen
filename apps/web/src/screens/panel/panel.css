@@ -83,7 +83,13 @@
    is at least 40pt, its number in a 16pt column, the role's 14pt mark at the
    right; the row being worked on is filled. */
 .plan { padding: 12px 8px 16px; }
-.plan-goal { display: block; padding: 4px 12px 12px; font-size: 14px; font-weight: 500; line-height: 1.45; }
+.plan-head { display: flex; align-items: baseline; gap: 12px; padding: 4px 12px 12px; }
+.plan-goal { display: block; flex: 1; min-width: 0; font-size: 14px; font-weight: 500; line-height: 1.45; }
+.plan-saved { flex: none; font-size: 12px; color: var(--quiet); white-space: nowrap; }
+.plan-changes { margin: 12px 12px 0; padding-top: 12px; border-top: 1px solid var(--rule); }
+.plan-changes .panel-label { padding: 0 0 6px; }
+.plan-change { font-size: 12px; line-height: 1.7; color: var(--quiet); }
+.plan-change-mark { display: inline-block; width: 12px; }
 .plan-item { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 12px; border-radius: var(--radius-m); }
 .plan-item.running { background: var(--soft); }
 .plan-n { flex: none; width: 16px; font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }

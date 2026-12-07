@@ -122,6 +122,9 @@ pub struct Snapshot {
     /// Role calls working beside the Lead, oldest first.
     pub running_roles: Vec<crate::RunningRole>,
     pub queued_roles: Vec<crate::QueuedRole>,
+    /// Role calls the Lead's plan names next, not started or queued yet,
+    /// while the task works (E16).
+    pub planned_roles: Vec<crate::QueuedRole>,
     pub status: Option<String>,
     pub lead_stop_reason: Option<crate::LeadStopReason>,
     /// The saved text of the Lead failure behind `lead_stop_reason`; unlike
@@ -544,6 +547,11 @@ impl TaskController {
         let roles_only =
             !state.closed && !state.cancelling && crate::store::roles_only(&store.db, &task)?;
         let roles_working = state.running && !state.cancelling;
+        let queued_roles = if roles_working {
+            store.queued_roles(self.task_id, &flow.queued)?
+        } else {
+            Vec::new()
+        };
         let question =
             if (idle || roles_only) && limit.is_none() && flow.workspace_conflict.is_none() {
                 match &flow.action {
@@ -585,11 +593,12 @@ impl TaskController {
             } else {
                 Vec::new()
             },
-            queued_roles: if roles_working {
-                store.queued_roles(self.task_id, &flow.queued)?
+            planned_roles: if roles_working {
+                store.planned_roles(self.task_id, &queued_roles)?
             } else {
                 Vec::new()
             },
+            queued_roles,
             lead_stop_reason: lead_stop.as_ref().map(|stop| stop.reason),
             lead_stop_detail: lead_stop.and_then(|stop| stop.detail),
             lead_account,
