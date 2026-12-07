@@ -1648,6 +1648,58 @@ fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read()
 }
 
 #[test]
+fn a_plan_whose_steps_change_is_a_new_version_with_the_leads_notes() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let save = |value: serde_json::Value| -> Result<crate::TaskPlan> {
+        f.store
+            .save_task_plan(task, &serde_json::from_value(value)?)?;
+        f.store.task_plan(task)
+    };
+    let first = save(json!({"goal":"Ship","items":[
+        {"id":"a","text":"Check the core","done":false},
+        {"id":"b","text":"Show the steps","done":false}],"decisions":[],
+        "changes":[{"kind":"added","text":"Ignored on the first save"}]}))?;
+    assert_eq!(first.version, 1);
+    assert!(first.saved_ms.is_some());
+    assert!(first.changes.is_empty());
+    // Progress alone keeps the version, its time and its notes.
+    let progress = save(json!({"goal":"Ship","items":[
+        {"id":"a","text":"Check the core","done":true},
+        {"id":"b","text":"Show the steps","done":false,"running":true}],"decisions":[]}))?;
+    assert_eq!((progress.version, progress.saved_ms), (1, first.saved_ms));
+    // A changed step is v2 with the notes the Lead gave it; a stale version
+    // or time in the input does not count.
+    let second = save(json!({"goal":"Ship","items":[
+        {"id":"a","text":"Check the core","done":true},
+        {"id":"b","text":"Show the steps","done":false},
+        {"id":"c","text":"Show failures apart","done":false}],"decisions":[],
+        "version":9,"saved_ms":1,
+        "changes":[{"kind":"added","text":"Failures apart as step 3"},
+            {"kind":"changed","text":"Review once at the end"}]}))?;
+    assert_eq!(second.version, 2);
+    assert!(second.saved_ms >= first.saved_ms && second.saved_ms != Some(1));
+    assert_eq!(
+        second
+            .changes
+            .iter()
+            .map(|c| (c.kind, c.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (crate::TaskPlanChangeKind::Added, "Failures apart as step 3"),
+            (crate::TaskPlanChangeKind::Changed, "Review once at the end")
+        ]
+    );
+    let progress = save(json!({"goal":"Ship","items":[
+        {"id":"a","text":"Check the core","done":true},
+        {"id":"b","text":"Show the steps","done":true},
+        {"id":"c","text":"Show failures apart","done":false}],"decisions":[]}))?;
+    assert_eq!(progress.version, 2);
+    assert_eq!(progress.changes.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn queued_input_finish_rejection_preserves_input_without_naming_app_mechanics() -> Result<()> {
     let mut f = Fixture::try_new()?;
     f.store.send_message(
