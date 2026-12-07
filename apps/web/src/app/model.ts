@@ -6,12 +6,12 @@
 // `core-changed` notice marks what to read again; a pane reads only when its
 // own task changed, and one timer here and one in each pane batch the reads.
 import { call, type MenuBarUsage, native, NativeFailure, type ShellEvents } from "../native/host";
-import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
+import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type RoleModelChoice, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
   TaskRecap,
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, ControlSnapshot, CoreChange, CreatedTaskReply,
-  CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
+  CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, FolderHead, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
@@ -946,6 +946,10 @@ export class AppModel {
   selectNoFolder(): void {
     this.selectProject("");
   }
+  // Git and the branch for the first run's folder rows; a failed read shows none.
+  folderHeads(paths: readonly string[]): Promise<readonly FolderHead[]> {
+    return paths.length === 0 ? Promise.resolve([]) : call(requests.folderHeads(paths)).catch(() => []);
+  }
   askForFolder(): Promise<string | null> {
     return native.pickFolder();
   }
@@ -1724,7 +1728,8 @@ export type TaskActionName =
   | { kind: "stopRole"; attempt: number }
   | { kind: "respondElicitation"; decision: ElicitationDecision; content?: JSONValue | null }
   | { kind: "answerLimit"; choice: LimitChoice; sameCause?: boolean }
-  | { kind: "approveTeam"; team: TeamApproval };
+  | { kind: "approveTeam"; team: TeamApproval }
+  | { kind: "continueOnModels"; models: readonly RoleModelChoice[] };
 
 
 export function creationActive(creation: TaskCreation): boolean {

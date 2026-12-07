@@ -7,7 +7,8 @@
 //! the task's team or its task-only models change again, the task is "saved
 //! as" that team and saving again gives the same team.
 //! The Team tab names where each role's model comes from: the role, the
-//! saved team, or this task.
+//! saved team, or this task. After the Lead's account signs out, the roles
+//! on it can go on with other models for this task in one step (E51).
 use crate::{
     store, CrewRef, CrewRevision, CrewSelection, Effort, ExecutionPreferences, ExecutionSelection,
     ModelCapabilities, ModelId, Preference, RoleRun, Store, TaskModelChange,
@@ -145,6 +146,69 @@ impl Store {
             params![task_id, role, store::encode(&change)?],
         )?;
         store::audit(&tx, task_id, None, "task_role_model_changed", &change)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Continue a stopped task whose account signed out on other models:
+    /// each chosen role runs on its model for this task, the saved request
+    /// the task goes on with included, and the sign-out no longer holds the
+    /// task. The caller then resumes or runs it.
+    pub fn continue_on_models(
+        &mut self,
+        task_id: i64,
+        revision: i64,
+        choices: &[crate::RoleModelChoice],
+        catalog: &[ModelCapabilities],
+    ) -> Result<()> {
+        ensure!(!choices.is_empty(), "Choose a model to continue on");
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            !crate::task_plan::is_chat(&tx, task_id)?,
+            "Change this chat's model from the composer"
+        );
+        ensure!(crate::limits::read(&tx, task_id)?.is_none(), LIMIT_FIRST);
+        let mut saved = crate::orchestration::storage::read_state(&tx, task_id)?
+            .context("The task has no saved conversation")?;
+        ensure!(
+            saved.revision == revision && saved.active.is_none(),
+            "The task changed. Reload it before continuing"
+        );
+        let crew = crate::limits::effective_execution(&tx, task_id)?;
+        for choice in choices {
+            let (previous, _) = crew.config.configured_execution(&choice.role, None)?;
+            ensure!(
+                choice.model != previous,
+                "Choose another model for each role"
+            );
+            let speed = crew.config.execution_preferences(&choice.role, None)?.speed;
+            let selection = ExecutionSelection::resolve(
+                ExecutionPreferences {
+                    model: Preference::Fixed(choice.model.clone()),
+                    effort: Preference::Fixed(choice.effort.clone()),
+                    speed,
+                },
+                &choice.model,
+                choice.effort.clone(),
+                "The user continued on another model after a sign-out".into(),
+                catalog,
+            )?;
+            let change = TaskModelChange {
+                function: None,
+                speed,
+                role: choice.role.clone(),
+                previous,
+                model: choice.model.clone(),
+                effort: selection.effort,
+                at_ms: store::now()?,
+                reason: selection.reason,
+            };
+            crate::limits::save_model_change(&tx, task_id, &mut saved, &change)?;
+        }
+        crate::orchestration::storage::update(&tx, &mut saved)?;
+        crate::lead_stop_reason::clear(&tx, task_id)?;
         tx.commit()?;
         Ok(())
     }

@@ -197,7 +197,8 @@ pub(super) fn uncommitted(directory: &Path, tools: &PullRequestTools) -> Result<
 
 /// Fields `gh pr view` and `gh pr list` give, the ones Bremen observes from
 /// a role's own `gh` output.
-const PR_FIELDS: &str = "url,number,state,headRefOid,baseRefName,title,additions,deletions";
+const PR_FIELDS: &str =
+    "url,number,state,headRefOid,baseRefName,title,additions,deletions,mergedAt";
 
 impl Store {
     /// What Open PR would push for this task now. Only a task whose one role
@@ -345,14 +346,7 @@ impl Store {
             pr,
         };
         crate::store::audit(&tx, task_id, None, "pull_request_opened", &value)?;
-        match flow
-            .pull_requests
-            .iter_mut()
-            .find(|o| o.pr.url == value.pr.url)
-        {
-            Some(old) => *old = value,
-            None => flow.pull_requests.push(value),
-        }
+        crate::publication::merge(&mut flow.pull_requests, value);
         crate::orchestration::storage::update(&tx, &mut flow)?;
         tx.commit()?;
         Ok(())

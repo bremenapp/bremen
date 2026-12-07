@@ -5,7 +5,7 @@ import { arr, json, nullable, str, type JSONValue, type Schema } from "./schema"
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
-  ExecutionSnapshot, HomeReply, MergeOutcome, MergePlan, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
+  ExecutionSnapshot, FolderHead, HomeReply, MergeOutcome, MergePlan, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
   StartEmptyReply, StorageStatus, TaskCreation, TaskRecap, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
@@ -45,6 +45,9 @@ export type LimitChoice =
   | { readonly choice: "wait" | "stop" | "continue_to_100" | "retry" }
   | { readonly choice: "switch"; readonly model: ModelIdentity; readonly effort?: Effort };
 
+// A role and the model and effort it continues on for this task.
+export interface RoleModelChoice { readonly role: string; readonly model: ModelIdentity; readonly effort: Effort }
+
 // Task actions carry the session and revisions the screen last read; the core
 // rejects stale ones.
 export type TaskAction = Readonly<Record<string, unknown>> & { readonly action: string };
@@ -72,6 +75,10 @@ export const actions = {
       action: "answer_limit", session: a.session, revision: a.revision, workflow_revision: a.workflow, choice: a.choice,
       same_cause: a.sameCause ?? false,
     }),
+  // Move roles whose account signed out to other models for this task, then
+  // resume or run it.
+  continueOnModels: (a: Workflow & { models: readonly RoleModelChoice[] }): TaskAction =>
+    ({ action: "continue_on_models", session: a.session, revision: a.revision, workflow_revision: a.workflow, models: a.models }),
   // Fix the edited team as the task's team and save its new roles to the
   // library. Allowed once, while the proposal is the pending question.
   approveTeam: (a: Workflow & { team: TeamApproval }): TaskAction =>
@@ -190,6 +197,7 @@ export const requests = {
   setLimits: (provider: string, account: string | undefined, limits: Readonly<Record<string, number>>) =>
     request("set_limits", HomeReply, { provider, account, limits }),
   projectInfo: (project: string) => request("project_info", ProjectInfoReply, { project }),
+  folderHeads: (paths: readonly string[]) => request("folder_heads", arr(FolderHead), { paths }),
   setUpGit: (project: string) => request("set_up_git", ProjectInfoReply, { project }),
   workspaceFiles: (path: string) => request("workspace_files", WorkspaceFilesReply, { path }),
   crews: () => request("crews", CrewsReply),

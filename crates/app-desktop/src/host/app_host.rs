@@ -284,6 +284,11 @@ pub(crate) enum Request {
     ProjectInfo {
         project: PathBuf,
     },
+    /// The branch each Git folder's checkout is on, read from `.git/HEAD`;
+    /// folders that are not Git are left out.
+    FolderHeads {
+        paths: Vec<PathBuf>,
+    },
     /// Makes a plain folder a repository with one commit; answers as `ProjectInfo`.
     SetUpGit {
         project: PathBuf,
@@ -2610,6 +2615,18 @@ impl AppHost {
                 limits,
             } => self.set_limits(provider, account.as_deref(), &limits),
             Request::ProjectInfo { project } => self.project_info(&project),
+            Request::FolderHeads { paths } => {
+                ensure!(
+                    paths.iter().all(|path| path.is_absolute()),
+                    "folder paths must be absolute"
+                );
+                Ok(serde_json::to_value(
+                    paths
+                        .iter()
+                        .filter_map(|path| app_core::folder_head(path))
+                        .collect::<Vec<_>>(),
+                )?)
+            }
             Request::SetUpGit { project } => {
                 self.store.set_up_git(&project)?;
                 self.project_info(&project)

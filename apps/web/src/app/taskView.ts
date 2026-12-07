@@ -791,6 +791,7 @@ export class TaskView {
         if (!control.team_proposal) return;
         action = actions.approveTeam({ ...workflow, team: name.team });
         break;
+      case "continueOnModels": action = actions.continueOnModels({ ...workflow, models: name.models }); break;
     }
     this.submit(requests.action(this.id, action), {}, (value) => {
       this.applyControl(value.control);

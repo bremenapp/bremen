@@ -837,10 +837,14 @@ export type TaskStatus = Infer<typeof TaskStatus>;
 // A pull request a task opened, for its sidebar row, as Bremen last saw it in the
 // task's own command output. The state is that observation's, not necessarily the
 // current one; title and the diff size are nil when the output did not carry them.
+// base: the branch the PR goes into. merged_ms: GitHub's merge time (`mergedAt`)
+// of a merged PR, nil until an output carried it; a later output without it keeps it.
 export const TaskPullRequest = obj({
   number: int,
   url: str,
   state: optional(lit("open", "merged", "closed")),
+  base: optional(str),
+  merged_ms: optional(int),
   title: optional(str),
   additions: optional(int),
   deletions: optional(int),
@@ -1314,6 +1318,11 @@ export const GitBranchRow = obj({
   default: bool,
 });
 export type GitBranchRow = Infer<typeof GitBranchRow>;
+// A Git folder's checkout, read from .git/HEAD without running Git: the
+// branch, or the commit's first 7 characters when detached; nil when the
+// HEAD could not be read. Folders that are not Git have no entry.
+export const FolderHead = obj({ path: str, branch: nullable(str) });
+export type FolderHead = Infer<typeof FolderHead>;
 export const ProjectInfoReply = obj({
   git: nullable(obj({
     branches: arr(GitBranchRow),
