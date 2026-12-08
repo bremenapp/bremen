@@ -492,6 +492,67 @@ impl TaskRuntime {
     }
 }
 
+impl TaskRuntime {
+    /// Tasks whose checkout Clean up may remove: finished or archived, with
+    /// nothing running and nothing waiting on the user, and no activity since
+    /// `before_ms`. The branch stays, and running the task again recreates the
+    /// checkout. Each comes with its checkout folder; whether it holds
+    /// uncommitted changes is not checked here.
+    pub fn idle_copies(&self, before_ms: i64) -> Result<Vec<(i64, std::path::PathBuf)>> {
+        let busy: std::collections::HashSet<i64> = self
+            .tasks
+            .iter()
+            .filter(|(_, task)| {
+                let state = task.execution.shared.lock();
+                state.running || state.cancelling || state.recovering
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        let tx = self.store.db.unchecked_transaction()?;
+        let mut scan = tx.prepare(&self.scan("1"))?;
+        let rows = scan.query_map([], saved_row)?;
+        let mut idle = Vec::new();
+        for row in rows {
+            let (id, state, mut saved, ..) = row?;
+            saved.state = crate::store::decode(state)?;
+            if busy.contains(&id) || matches!(saved.state, TaskState::Running | TaskState::Stopping)
+            {
+                continue;
+            }
+            let archived: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_details WHERE task_id=?1 AND archived=1)",
+                [id],
+                |r| r.get(0),
+            )?;
+            let finished = match status(&saved, None) {
+                Some(status) => match status.kind {
+                    TaskStatusKind::Done => true,
+                    TaskStatusKind::Stopped => {
+                        archived && status.reason != Some(TaskStatusReason::Error)
+                    }
+                    _ => false,
+                },
+                None => archived,
+            };
+            if !finished {
+                continue;
+            }
+            let last: Option<i64> = tx.query_row(
+                "SELECT max(coalesce((SELECT max(at_ms) FROM timeline_entries WHERE task_id=?1),0),coalesce((SELECT max(at_ms) FROM events WHERE task_id=?1),0))",
+                [id],
+                |r| r.get(0),
+            )?;
+            if last.unwrap_or(0) >= before_ms {
+                continue;
+            }
+            if let Some(checkout) = self.store.task_checkout(id)? {
+                idle.push((id, checkout));
+            }
+        }
+        Ok(idle)
+    }
+}
+
 type SavedRow = (
     i64,
     String,

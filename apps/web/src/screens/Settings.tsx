@@ -5,7 +5,7 @@
 // support question needs.
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
+import { byteSize, capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
   type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, hasWorkingAccount, providers, signInFor,
 } from "../app/model";
@@ -37,7 +37,7 @@ export function SettingsScreen({ model }: { model: AppModel }) {
     case "subscriptions": page = <Subscriptions model={model} />; break;
     case "notifications": page = <Notifications model={model} />; break;
     case "archive": page = <ArchiveSection model={model} />; break;
-    case "advanced": page = <Advanced />; break;
+    case "advanced": page = <Advanced model={model} />; break;
   }
   return (
     <div class="sheet-screen">
@@ -586,22 +586,38 @@ function homeRelative(path: string): string {
   return path.replace(/^\/Users\/[^/]+/, "~");
 }
 
-function Advanced() {
+function Advanced({ model }: { model: AppModel }) {
   const [data, setData] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copies = useStore(model.store, (s) => s.storage)?.task_copies;
   useEffect(() => {
     void native.bootstrap().then((boot) => setData(boot?.dataDirectory ?? null));
-  }, []);
+    model.measureTaskCopies();
+  }, [model]);
+  const idle = copies?.idle ?? [];
+  const location = data ? homeRelative(`${data}/tasks.workspaces`) : null;
+  const size = copies?.total_bytes == null ? null : byteSize(copies.total_bytes);
   return (
     <>
       <Heading title="Advanced" />
       <h2 class="settings-heading">Task copies</h2>
       <div class="settings-box">
-        <Row title="Location" note={data ? <span class="selectable">{homeRelative(`${data}/tasks.workspaces`)}</span> : null}>
+        <Row title="Location" note={location ? <span class="selectable">{size ? `${location} · ${size}` : location}</span> : null}>
           <Button class="settings-button" onClick={() => void native.showAppData("task_copies")}>Show in Finder</Button>
+        </Row>
+        <Row title="Free space" note="Removes copies of finished tasks untouched for 7 days">
+          <Button class="settings-button" disabled={!copies || copies.measuring || idle.length === 0}
+            onClick={() => confirm(`Remove ${idle.length} task ${idle.length === 1 ? "copy" : "copies"}?`,
+              `This frees ${byteSize(copies?.idle_bytes ?? 0)}. Copies with uncommitted changes stay. Branches stay, and a task makes its copy again when it runs.`,
+              "Remove", () => model.cleanUpTaskCopies(idle))}>Clean up…</Button>
         </Row>
       </div>
       <h2 class="settings-heading">Help</h2>
       <div class="settings-box">
+        <Row title="Copy diagnostics" note="Versions, settings and the last hour of the log, without your code or keys">
+          <Button class="settings-button"
+            onClick={() => void model.copyDiagnostics().then((done) => setCopied(done))}>{copied ? "Copied" : "Copy"}</Button>
+        </Row>
         <Row title="Diagnostics log" note="What Bremen did, without your code or keys">
           <Button class="settings-button" onClick={() => void native.showAppData("logs")}>Show in Finder</Button>
         </Row>

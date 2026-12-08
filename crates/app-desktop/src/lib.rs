@@ -52,3 +52,6 @@ mod folder_probe;
 
 #[cfg(target_os = "macos")]
 mod task_creation;
+
+#[cfg(target_os = "macos")]
+mod task_copies;
