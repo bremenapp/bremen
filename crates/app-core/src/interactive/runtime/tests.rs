@@ -617,9 +617,10 @@ fn a_new_default_account_from_the_limit_card_moves_the_stopped_calls_to_it() -> 
     app.store.set_default_account("fixture", "local")?;
     let model = |account: &str, name: &str| json!({"provider":"fixture","account":account,"product":"fixture","model":name});
     // The asking task and another stopped on the same model move to the new
-    // default; one stopped on a model the new default does not offer waits.
+    // default; one stopped on a model the new default does not offer waits,
+    // and so does one whose stopped model was chosen for that task alone.
     let mut tasks = Vec::new();
-    for stopped in ["stopped", "stopped", "other"] {
+    for stopped in ["stopped", "stopped", "other", "stopped"] {
         let id = if tasks.is_empty() {
             original.task_id
         } else {
@@ -647,6 +648,21 @@ fn a_new_default_account_from_the_limit_card_moves_the_stopped_calls_to_it() -> 
         )?;
         tasks.push(id);
     }
+    let change = crate::TaskModelChange {
+        function: None,
+        speed: crate::Speed::Standard,
+        role: flow["source"]["role"].as_str().context("role")?.into(),
+        previous: serde_json::from_value(model("local", "before"))?,
+        model: serde_json::from_value(model("local", "stopped"))?,
+        effort: crate::Effort::ModelDefined,
+        at_ms: 1,
+        reason: "Chosen for this task".into(),
+    };
+    app.store.db.execute(
+        "INSERT INTO task_model_changes(task_id,role,data) VALUES(?1,?2,?3)",
+        rusqlite::params![tasks[3], change.role, crate::store::encode(&change)?],
+    )?;
+    assert!(app.store.limit_question(tasks[3])?.unwrap().chosen_for_task);
     let mut asking = app.open_task(tasks[0])?;
     let current = asking.snapshot()?;
     let answer = |account: &str, same_cause| Action::AnswerLimit {
@@ -678,11 +694,24 @@ fn a_new_default_account_from_the_limit_card_moves_the_stopped_calls_to_it() -> 
     assert_eq!(pending(tasks[0])?, "second");
     assert_eq!(pending(tasks[1])?, "second");
     assert_eq!(pending(tasks[2])?, "local");
+    assert_eq!(pending(tasks[3])?, "local");
+    assert!(app.store.limit_question(tasks[3])?.unwrap().waiting);
+    let revision = app.store.workflow(tasks[3])?.context("workflow")?.revision;
+    assert!(app
+        .store
+        .answer_limit(
+            tasks[3],
+            revision,
+            crate::LimitChoice::DefaultAccount {
+                account: "second".into()
+            }
+        )
+        .is_err());
     assert!(app.store.limit_question(tasks[0])?.is_none());
     assert!(app.store.limit_question(tasks[1])?.is_none());
     assert!(app.store.limit_question(tasks[2])?.unwrap().waiting);
     // Only the default changed: no task records a model change of its own.
-    for id in &tasks {
+    for id in &tasks[..3] {
         assert!(app.store.task_model_changes(*id)?.is_empty());
     }
     app.shutdown()?;

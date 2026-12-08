@@ -73,7 +73,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
   const switchAnswer = pick?.kind === "other" ? answer : null;
   // Other accounts that offer the stopped model, when the stopped account is
   // the default.
-  const isDefault = s.home?.default_accounts?.[provider] === account;
+  const isDefault = s.home?.default_accounts?.[provider] === account && !question.chosen_for_task;
   const accounts = isDefault ? others.filter((c) => c.model.provider === provider && c.model.account !== account
     && c.model.product === question.model.product && c.model.model === question.model.model) : [];
   const cli = providers.info(provider)?.cli_name ?? providers.name(provider);
