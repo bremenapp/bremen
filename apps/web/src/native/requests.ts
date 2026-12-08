@@ -1,7 +1,7 @@
 // Host requests. Each operation fixes its reply schema, so a caller cannot pair
 // a request with an unrelated reply or build action permissions from arbitrary
 // keys. Fields left undefined are omitted from the JSON, as the host expects.
-import { arr, int, json, nullable, str, type JSONValue, type Schema } from "./schema";
+import { arr, int, json, nullable, obj, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
@@ -153,6 +153,13 @@ export const requests = {
   // Its preferences and tasks stay.
   removeProject: (project: string) => request("remove_project", HomeReply, { project }),
   storage: () => request("storage", StorageStatus),
+  // Measures task copies in the background; storage's task_copies reports it.
+  measureTaskCopies: () => request("measure_task_copies", HomeReply, {}),
+  // Removes the copies of these idle tasks; a task no longer idle keeps its copy.
+  cleanUpTaskCopies: (tasks: readonly number[]) =>
+    request("clean_up_task_copies", obj({ removed: int, home: HomeReply }), { tasks }),
+  // Versions, a few settings and the last hour of the diagnostics log.
+  diagnostics: () => request("diagnostics", obj({ text: str }), {}),
   openTask: (taskID: number) => request("open_task", TaskViewReply, { task_id: taskID }),
   prepareTask: (taskID: number) => request("prepare_task", TaskViewReply, { task_id: taskID }),
   poll: (taskID: number, session: string, sinceRevision?: number, reportRevision?: number) =>

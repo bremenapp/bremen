@@ -5318,3 +5318,110 @@ fn split_views_keep_the_other_pane() -> Result<()> {
     poll(&mut host, c, &c_session)?;
     Ok(())
 }
+
+#[test]
+fn clean_up_removes_clean_copies_of_tasks_idle_for_a_week_and_keeps_the_branch() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    fs::write(p.workspace.join("tracked.txt"), "initial\n")?;
+    let git = |dir: &Path, args: &[&str]| -> Result<String> {
+        let output = std::process::Command::new("/usr/bin/git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    git(&p.workspace, &["init", "--quiet"])?;
+    git(&p.workspace, &["add", "tracked.txt"])?;
+    git(&p.workspace, &["commit", "--quiet", "-m", "initial"])?;
+    // A limit stops each task before any call, so nothing runs.
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    let crew = host.store.default_crew()?.reference;
+    let task = |host: &mut AppHost, request: &str| -> Result<i64> {
+        let id = create_selected_task(
+            host,
+            Some(p.workspace.clone()),
+            "HEAD".into(),
+            CrewSelection::Saved { crew },
+            request.into(),
+        )?["task_id"]
+            .as_i64()
+            .unwrap();
+        wait(host, |s| s.waiting_until.is_some())?;
+        host.runtime.close_task(id)?;
+        Ok(id)
+    };
+    let done = task(&mut host, "Finished a while ago")?;
+    let recent = task(&mut host, "Finished today")?;
+    let waiting = task(&mut host, "Still waits on its limit")?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    for id in [done, recent] {
+        db.execute("DELETE FROM task_limits WHERE task_id=?1", [id])?;
+        db.execute("UPDATE tasks SET state='\"Completed\"' WHERE id=?1", [id])?;
+    }
+    for id in [done, waiting] {
+        db.execute("UPDATE events SET at_ms=1 WHERE task_id=?1", [id])?;
+        db.execute("UPDATE timeline_entries SET at_ms=1 WHERE task_id=?1", [id])?;
+    }
+    let copy = host.store.task_checkout(done)?.unwrap();
+    let measured = |host: &mut AppHost| -> Result<Value> {
+        host.dispatch(Request::MeasureTaskCopies {})?;
+        let home = until(host, |_, home| {
+            home["storage"]["task_copies"]["measuring"] == false
+        })?;
+        Ok(home["storage"]["task_copies"].clone())
+    };
+    // An uncommitted change keeps the copy out.
+    fs::write(copy.join("draft.txt"), "unsaved\n")?;
+    let copies = measured(&mut host)?;
+    assert_eq!(copies["idle"], json!([]));
+    assert!(copies["total_bytes"].as_u64().unwrap() > 0);
+    fs::remove_file(copy.join("draft.txt"))?;
+    let copies = measured(&mut host)?;
+    assert_eq!(copies["idle"], json!([done]));
+    assert!(copies["idle_bytes"].as_u64().unwrap() > 0);
+
+    let branch = host
+        .store
+        .git_workspace(done)?
+        .unwrap()
+        .worktree
+        .unwrap()
+        .branch;
+    let reply = host.dispatch(Request::CleanUpTaskCopies {
+        tasks: vec![done, recent, waiting],
+    })?;
+    assert_eq!(reply["removed"], 1);
+    assert!(!copy.exists());
+    assert!(host.store.task_checkout(recent)?.is_some());
+    assert!(host.store.task_checkout(waiting)?.is_some());
+    assert!(git(&p.workspace, &["branch", "--list", &branch])?.contains(&branch));
+    Ok(())
+}
+
+#[test]
+fn copy_diagnostics_names_versions_without_the_account() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let text = host.dispatch(Request::Diagnostics {})?["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.starts_with("Bremen "), "{text}");
+    assert!(
+        text.contains("Codex ") && text.contains("1 account(s) connected"),
+        "{text}"
+    );
+    let account = host.settings.runtime.clients[0].account.clone().unwrap();
+    assert!(!text.contains(&account), "{text}");
+    Ok(())
+}

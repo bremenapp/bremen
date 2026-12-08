@@ -2515,6 +2515,21 @@ impl Store {
         Ok(checkouts)
     }
 
+    /// The task's managed checkout while it is on disk and ready, which
+    /// `retire_git_workspace` may remove; none for a task without one.
+    pub fn task_checkout(&self, id: i64) -> Result<Option<PathBuf>> {
+        Ok(load(&self.db, id)?
+            .filter(|value| {
+                !value.retired
+                    && value.worktree.is_some()
+                    && matches!(
+                        value.phase,
+                        GitWorkspacePhase::Prepared | GitWorkspacePhase::Ready
+                    )
+            })
+            .map(|value| value.directory))
+    }
+
     /// `retire_git_workspace` for a task that is still archived and outside
     /// Trash. A task restored from Archive meanwhile keeps its checkout, which
     /// returns `false` like a checkout that holds work.

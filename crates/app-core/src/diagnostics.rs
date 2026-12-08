@@ -220,6 +220,25 @@ fn line(now: SystemTime, area: &str, message: fmt::Arguments<'_>) -> String {
     text
 }
 
+/// The lines `directory`'s log holds from `since` on, oldest first, the
+/// rotated generation included. Each line starts with its UTC timestamp, so
+/// lines compare by text.
+#[must_use]
+pub fn recent(directory: &Path, since: SystemTime) -> String {
+    let from = timestamp(since);
+    let mut out = String::new();
+    for name in [ROTATED_FILE_NAME, FILE_NAME] {
+        let Ok(text) = fs::read_to_string(directory.join(name)) else {
+            continue;
+        };
+        for line in text.lines().filter(|line| *line >= from.as_str()) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// UTC, ISO 8601 with milliseconds; std has no calendar, so the civil date
 /// comes from the days-from-epoch conversion in Howard Hinnant's date algorithms.
 #[must_use]
@@ -296,6 +315,29 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_lines_span_the_rotated_file_and_start_at_the_given_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+        let write = |name: &str, lines: &[String]| {
+            fs::write(dir.path().join(name), lines.join("\n") + "\n").unwrap();
+        };
+        write(
+            ROTATED_FILE_NAME,
+            &[
+                line(at(10), "host", format_args!("old")),
+                line(at(3600), "host", format_args!("kept")),
+            ],
+        );
+        write(FILE_NAME, &[line(at(3700), "process", format_args!("new"))]);
+        let recent = recent(dir.path(), at(3600));
+        let areas: Vec<_> = recent
+            .lines()
+            .map(|l| l.split(' ').nth(2).unwrap())
+            .collect();
+        assert_eq!(areas, ["kept", "new"]);
+    }
 
     #[test]
     fn timestamps_are_utc_calendar_dates() {

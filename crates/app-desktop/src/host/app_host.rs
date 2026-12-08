@@ -22,7 +22,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const DESKTOP_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+pub(super) const DESKTOP_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -262,6 +262,18 @@ pub(crate) enum Request {
     /// Stop the provider's sign-in, or forget its failure.
     CancelSignIn {
         provider: Provider,
+    },
+    /// Measure the task copies folder and the copies Clean up would remove,
+    /// in the background; Home's `task_copies` reports the result.
+    MeasureTaskCopies {},
+    /// Text for a bug report: versions, a few settings and the last hour of
+    /// the diagnostics log.
+    Diagnostics {},
+    /// Remove the copies of these idle tasks, as the last measurement listed
+    /// them. A task that is no longer idle, or whose copy now holds changes,
+    /// keeps its copy.
+    CleanUpTaskCopies {
+        tasks: Vec<i64>,
     },
     /// Sign a new account in to its own profile through the CLI's sign-in,
     /// then connect it beside the provider's other accounts.
@@ -608,6 +620,7 @@ pub(crate) struct AppHost {
     pub(super) usage_refresh: crate::usage_refresh::UsageRefresh,
     pub(super) pull_requests: crate::pull_requests::PullRequests,
     pub(super) folder_probe: crate::folder_probe::FolderProbe,
+    pub(super) task_copies: crate::task_copies::TaskCopies,
     pub(super) maintenance: Option<crate::storage::Maintenance>,
     pub(super) _changes: app_core::changes::ChangeSubscription,
 }
@@ -835,6 +848,7 @@ impl AppHost {
             usage_refresh: Default::default(),
             pull_requests: Default::default(),
             folder_probe: Default::default(),
+            task_copies: Default::default(),
             _changes: changes,
             maintenance,
             directory,
@@ -1028,7 +1042,7 @@ impl AppHost {
                 snapshot
             }).collect::<Vec<_>>(), "sign_in": self.sign_in.progress(),
             "default_accounts": self.store.default_accounts()?,
-            "storage": self.maintenance.as_ref().map(|m|m.status()),
+            "storage": self.storage_value()?,
             "usage_failures": self.usage_refresh.failures(),
             "pull_request_jobs": self.pull_requests.jobs(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
@@ -1420,6 +1434,52 @@ impl AppHost {
         self.replace_settings(next)?;
         self.fill_recommended_roles()?;
         Ok(())
+    }
+
+    /// The maintenance pass's last failure and the task copies' sizes.
+    fn storage_value(&self) -> Result<Value> {
+        let mut value = serde_json::to_value(
+            self.maintenance
+                .as_ref()
+                .map(|m| m.status())
+                .unwrap_or_default(),
+        )?;
+        value["task_copies"] = serde_json::to_value(self.task_copies.snapshot())?;
+        Ok(value)
+    }
+
+    fn measure_task_copies(&self) -> Result<()> {
+        let idle = self.runtime.idle_copies(idle_before()?)?;
+        self.task_copies.measure(
+            self.directory.join("tasks.workspaces"),
+            idle,
+            crate::bridge::storage_changed,
+        );
+        Ok(())
+    }
+
+    /// Each listed task still idle loses its copy; its branch stays, and
+    /// running the task again recreates the copy. Then the sizes are measured
+    /// again.
+    fn clean_up_task_copies(&mut self, tasks: &[i64]) -> Result<Value> {
+        let idle: BTreeSet<i64> = self
+            .runtime
+            .idle_copies(idle_before()?)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let mut removed = 0;
+        for id in tasks.iter().filter(|id| idle.contains(id)) {
+            match self.store.retire_git_workspace(*id) {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    app_core::diagnostic!("host", "kept task {id}'s copy: {error:#}");
+                }
+            }
+        }
+        self.measure_task_copies()?;
+        Ok(json!({"removed": removed, "home": self.home(None)?}))
     }
 
     pub(super) fn fill_recommended_roles(&mut self) -> Result<()> {
@@ -2019,7 +2079,7 @@ impl AppHost {
             "workspace_restore": self.store.workspace_restore_status(task_id)?,
             "blocking_problems": self.store.blocking_problems(task_id)?,
             "result_checks": checks,
-            "storage": self.maintenance.as_ref().map(|m|m.status()), "thread": thread }),
+            "storage": self.storage_value()?, "thread": thread }),
         )
     }
 
@@ -2176,9 +2236,7 @@ impl AppHost {
                 self.remove_project(&project)?;
                 self.home(None)
             }
-            Request::Storage {} => Ok(serde_json::to_value(
-                self.maintenance.as_ref().map(|m| m.status()),
-            )?),
+            Request::Storage {} => self.storage_value(),
             Request::Trash { before } => {
                 Ok(json!({"tasks": self.store.trashed_tasks(before, 50)?}))
             }
@@ -2611,6 +2669,12 @@ impl AppHost {
                 self.sign_in.cancel(provider)?;
                 self.home(None)
             }
+            Request::MeasureTaskCopies {} => {
+                self.measure_task_copies()?;
+                self.home(None)
+            }
+            Request::CleanUpTaskCopies { tasks } => self.clean_up_task_copies(&tasks),
+            Request::Diagnostics {} => Ok(json!({"text": self.diagnostics_report()?})),
             Request::AddAccount { provider } => self.add_account(provider),
             Request::SetDefaultAccount { provider, account } => {
                 self.set_default_account(&provider, &account)
@@ -2933,6 +2997,14 @@ impl AppHost {
             }
         }
     }
+}
+
+/// Product decision: a finished or archived task untouched for 7 days is idle,
+/// and Clean up may remove its copy.
+const IDLE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+fn idle_before() -> Result<i64> {
+    Ok(i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())? - IDLE_AFTER_MS)
 }
 
 pub(super) fn ensure_percent(value: f64) -> Result<()> {
