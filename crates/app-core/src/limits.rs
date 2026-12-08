@@ -142,7 +142,9 @@ impl SameCauseLimit {
     /// What this task takes from the asking task's answer. A switch maps the
     /// asking task's stopped model to the chosen one, so a task stopped on
     /// that model switches when its question offers the chosen model, and
-    /// any other waits. Only Wait and a switch carry over.
+    /// any other waits. A new default account carries over the same way,
+    /// to a task stopped on that model whose question offers it on the new
+    /// account. Only Wait, a switch and a new default carry over.
     #[must_use]
     pub fn answer(&self, stopped: &ModelId, choice: &LimitChoice) -> Option<LimitChoice> {
         match choice {
@@ -151,7 +153,18 @@ impl SameCauseLimit {
             {
                 Some(choice.clone())
             }
-            LimitChoice::Switch { .. } | LimitChoice::Wait if !self.waiting => {
+            LimitChoice::DefaultAccount { account }
+                if &self.model == stopped
+                    && self.models.contains(&ModelId {
+                        account: account.clone(),
+                        ..stopped.clone()
+                    }) =>
+            {
+                Some(choice.clone())
+            }
+            LimitChoice::Switch { .. } | LimitChoice::DefaultAccount { .. } | LimitChoice::Wait
+                if !self.waiting =>
+            {
                 Some(LimitChoice::Wait)
             }
             _ => None,
@@ -218,6 +231,12 @@ pub enum LimitChoice {
     /// Try the same model again now; admission reads usage fresh and asks
     /// again if the limit still holds.
     Retry,
+    /// Make another account of the stopped model's subscription its default
+    /// (E39). The stopped call runs the same model on it; the task records
+    /// no model change of its own.
+    DefaultAccount {
+        account: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -377,6 +396,40 @@ pub(crate) fn answer_in(
             crate::quit_stop::forget(db, task_id)?;
             store::state(db, task_id, TaskState::Interrupted)?;
             crate::messages::cancel_outstanding(db, task_id, false)?;
+            db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
+        }
+        LimitChoice::DefaultAccount { account } => {
+            let stopped = question.model.clone();
+            ensure!(
+                *account != stopped.account,
+                "select another account or wait for the reset"
+            );
+            // Another task stopped by the same cause may have moved the
+            // default already.
+            ensure!(
+                crate::accounts::defaults(db)?
+                    .get(&stopped.provider)
+                    .is_none_or(|current| *current == stopped.account || current == account),
+                "The stopped account is not the default; select another model"
+            );
+            let model = ModelId {
+                account: account.clone(),
+                ..stopped.clone()
+            };
+            ensure!(
+                question.models.iter().any(|c| c.model == model),
+                "That account does not offer {}",
+                model.model
+            );
+            crate::accounts::set_default_in(db, &stopped.provider, account)?;
+            for request in std::iter::once(&mut *request)
+                .chain([&mut saved.source])
+                .chain(saved.orchestration_request.as_mut())
+            {
+                if request.model == stopped {
+                    request.model = model.clone();
+                }
+            }
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
         LimitChoice::Switch { model, effort } => {
