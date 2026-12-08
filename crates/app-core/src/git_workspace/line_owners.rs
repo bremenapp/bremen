@@ -96,7 +96,13 @@ fn blobs(
     let directory = git_directory
         .to_str()
         .context("The Git directory path is invalid")?;
-    let input: String = revisions.iter().map(|r| format!("{r}:{path}\n")).collect();
+    let mut input = String::new();
+    for revision in revisions {
+        input.push_str(revision);
+        input.push(':');
+        input.push_str(path);
+        input.push('\n');
+    }
     let out = git(
         lock,
         git_directory,
