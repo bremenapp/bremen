@@ -9,7 +9,7 @@
 // says beforehand which of them switch and which wait. When the stopped
 // account is its subscription's default and another account offers the same
 // model, Change default account… makes that account the default and the role
-// continues on it (E39); a model fixed to an account stays.
+// continues on it (E49); a model fixed to an account stays.
 import { useState } from "preact/hooks";
 import {
   effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, limitWindow, sameCausePreview,
