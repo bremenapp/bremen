@@ -45,7 +45,7 @@ export type LimitChoice =
   | { readonly choice: "wait" | "stop" | "continue_to_100" | "retry" }
   | { readonly choice: "switch"; readonly model: ModelIdentity; readonly effort?: Effort }
   // Makes another account of the stopped subscription its default; the
-  // stopped call runs the same model on it (E39).
+  // stopped call runs the same model on it (E49).
   | { readonly choice: "default_account"; readonly account: string };
 
 // A role and the model and effort it continues on for this task.
