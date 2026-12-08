@@ -145,22 +145,36 @@ export function useRoleChanges(view: TaskView, on: boolean): readonly RoleChange
 
 const MODES = [["preview", "Preview"], ["diff", "Diff"]] as const;
 
-// The role that wrote each line of a task file, by line number, read again
-// when the file's patch changes. Empty until the read lands and when it fails:
-// the diff then names no role.
+// Product decision: while the task works, Changes refreshes every second, so
+// a file's writers are read again only once its patch has stayed the same
+// this long.
+const OWNERS_SETTLE_MS = 5000;
+
+// The role that wrote each line of a task file, by line number. Read when the
+// file opens and when its patch changes; while the task works, only once the
+// patch settles. A changed patch drops the old names at once, since its line
+// numbers no longer match. Empty until the read lands and when it fails: the
+// diff then names no role.
 export function useLineOwners(view: TaskView, file: FileChange | undefined): ReadonlyMap<number, LineRole> | undefined {
   const report = useStore(view.store, (s) => s.report);
   const crew = useStore(view.store, (s) => s.taskCrew);
   const [attempts, setAttempts] = useState<readonly (number | null)[] | null>(null);
   const path = file?.display_path;
   const patch = file?.patch;
+  const opened = useRef<string | undefined>(undefined);
   useEffect(() => {
     setAttempts(null);
     const session = view.store.state.control?.session;
     if (!path || !session || patch == null) return;
     let live = true;
-    call(requests.lineOwners(view.id, session, path)).then((read) => { if (live) setAttempts(read); }, () => {});
-    return () => { live = false; };
+    const read = () => call(requests.lineOwners(view.id, session, path)).then((got) => { if (live) setAttempts(got); }, () => {});
+    // A file just opened reads at once; a working task's later patches wait.
+    const first = opened.current !== path;
+    opened.current = path;
+    const working = view.store.state.control?.running === true;
+    const timer = first || !working ? null : setTimeout(read, OWNERS_SETTLE_MS);
+    if (timer === null) void read();
+    return () => { live = false; if (timer !== null) clearTimeout(timer); };
   }, [path, patch]);
   return useMemo(() => {
     if (!attempts) return undefined;
