@@ -77,6 +77,9 @@ pub(crate) fn audit(
                     crate::LimitChoice::Switch { .. } => "Selected continuing with another model",
                     crate::LimitChoice::Stop => "Selected stopping at the usage limit",
                     crate::LimitChoice::Retry => "Checked the usage limit again",
+                    crate::LimitChoice::DefaultAccount { .. } => {
+                        "Made another account the default and continued on it"
+                    }
                 })
                 .into(),
             )

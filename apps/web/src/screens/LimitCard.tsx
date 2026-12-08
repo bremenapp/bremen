@@ -6,7 +6,10 @@
 // after usage falls, or continuing to 100% at a Bremen cap. The composer's stop
 // button stops the task. When other tasks wait on the same cause (E40), a
 // switch, on by default, sends the switch or the wait to them too, and a line
-// says beforehand which of them switch and which wait.
+// says beforehand which of them switch and which wait. When the stopped
+// account is its subscription's default and another account offers the same
+// model, Change default account… makes that account the default and the role
+// continues on it (E39); a model fixed to an account stays.
 import { useState } from "preact/hooks";
 import {
   effortLevel, effortLevels, keepEffort, level, limitActionTitle, limitAnswer, limitChosen, limitWindow, sameCausePreview,
@@ -68,6 +71,23 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
     if (reply && canAct) task.action({ kind: "answerLimit", choice: reply, sameCause: toOthers && value.kind === "wait" });
   };
   const switchAnswer = pick?.kind === "other" ? answer : null;
+  // Other accounts that offer the stopped model, when the stopped account is
+  // the default.
+  const isDefault = s.home?.default_accounts?.[provider] === account && !question.chosen_for_task;
+  const accounts = isDefault ? others.filter((c) => c.model.provider === provider && c.model.account !== account
+    && c.model.product === question.model.product && c.model.model === question.model.model) : [];
+  const cli = providers.info(provider)?.cli_name ?? providers.name(provider);
+  const defaults = (): ChoiceSection[] => [{
+    title: `Default ${cli} account`,
+    choices: accounts.map((capability) => ({
+      id: capability.model.account,
+      title: capability.account_label ?? capability.model.account,
+      detail: usageOf.get(capability.model)?.label,
+      pick: () => {
+        if (canAct) task.action({ kind: "answerLimit", choice: { choice: "default_account", account: capability.model.account }, sameCause: toOthers });
+      },
+    })),
+  }];
   const models = (): ChoiceSection[] => [{
     choices: others.map((capability) => {
       const label = accountLabel(capability.model, question);
@@ -131,7 +151,7 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
               <span class="fog"> · {sameCause.map((other) => other.title).join(", ")}</span>
             </span>
           </label>
-          {alsoOthers ? <div class="limit-others-preview fog">Applies to a model switch and to Wait. Other choices change this task only.</div> : null}
+          {alsoOthers ? <div class="limit-others-preview fog">Applies to a model switch, a new default account and Wait. Other choices change this task only.</div> : null}
           {toOthers && chosen ? <div class="limit-others-preview fog">{sameCausePreview(sameCause, question.model, chosen.model)}</div> : null}
         </div>
       ) : null}
@@ -162,6 +182,11 @@ export function LimitCard({ task, question, asker }: { task: TaskView; question:
             <Button tactile="ghost" class="card-tertiary" disabled={!canAct} why={task.whyNot()}
               tip={used !== null ? `${named}${used}% → 100%. Your saved cap stays the same` : "Your saved cap stays the same"}
               onClick={() => setConfirming(true)}>Continue to 100%</Button>
+          ) : null}
+          {accounts.length > 0 ? (
+            <Chooser width={240} tactile="ghost" label="Change default account" disabled={!canAct} sections={defaults}>
+              Change default account…
+            </Chooser>
           ) : null}
           {usage ? <UsageRefreshButton model={model} usages={[usage]} /> : null}
         </span>
