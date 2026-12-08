@@ -1227,6 +1227,24 @@ export class AppModel {
   signIn(provider: string, account?: string): void {
     this.submit(requests.signIn(provider, account), {}, (home) => this.updateHome(home));
   }
+  // Task copies (E77): measuring runs in the background and storage reports it.
+  measureTaskCopies(): void {
+    void call(requests.measureTaskCopies()).then((home) => { if (!this.s.closing) this.updateHome(home); }, () => {});
+  }
+  cleanUpTaskCopies(tasks: readonly number[]): void {
+    this.submit(requests.cleanUpTaskCopies(tasks), {}, (reply) => this.updateHome(reply.home));
+  }
+  // The diagnostics text goes to the clipboard; a failure shows as any other.
+  async copyDiagnostics(): Promise<boolean> {
+    try {
+      const { text } = await call(requests.diagnostics());
+      await native.copy(text);
+      return true;
+    } catch (error) {
+      this.failed(error);
+      return false;
+    }
+  }
   addAccount(provider: string): void {
     this.submit(requests.addAccount(provider), {}, (home) => this.updateHome(home));
   }

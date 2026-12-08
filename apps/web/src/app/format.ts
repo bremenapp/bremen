@@ -63,6 +63,13 @@ export function activeMs(totals: { active_ms: number; measured_ms: number; runni
   return totals.running ? totals.active_ms + now - totals.measured_ms : totals.active_ms;
 }
 
+// Disk sizes as Finder shows them, in decimal units: 14.2 GB, 380 MB, 12 KB.
+export function byteSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+}
+
 export function tokenCount(count: number): string {
   return count >= 1_000_000 ? `${(count / 1_000_000).toFixed(1)}M` : count >= 1000 ? `${Math.floor(count / 1000)}k` : `${count}`;
 }

@@ -509,7 +509,15 @@ export const ControlSnapshot = obj({
 export type ControlSnapshot = Infer<typeof ControlSnapshot>;
 
 // What the last Trash cleanup could not remove, or null when it removed everything due.
-export const StorageStatus = obj({ error: nullable(str) });
+// error is the maintenance pass's last failure. task_copies is the last
+// measurement of the task copies folder (total_bytes, null until one ends)
+// and of the copies Clean up removes: finished or archived tasks untouched
+// for 7 days, with nothing running, nothing waiting on the user and no
+// uncommitted change (idle, idle_bytes).
+export const StorageStatus = obj({
+  error: nullable(str),
+  task_copies: optional(obj({ measuring: bool, total_bytes: nullable(int), idle: arr(int), idle_bytes: int })),
+});
 export type StorageStatus = Infer<typeof StorageStatus>;
 
 // ---- Thread display items ------------------------------------------------
