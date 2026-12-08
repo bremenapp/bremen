@@ -275,6 +275,18 @@ pub(crate) enum Request {
     CleanUpTaskCopies {
         tasks: Vec<i64>,
     },
+    /// Sign a new account in to its own profile through the CLI's sign-in,
+    /// then connect it beside the provider's other accounts.
+    AddAccount {
+        provider: Provider,
+    },
+    /// Make a connected account its subscription's default. Saved roles and
+    /// teams that follow the default run on it from their next call.
+    SetDefaultAccount {
+        /// The usage provider, as Home reports it (openai, anthropic).
+        provider: String,
+        account: String,
+    },
     RemoveAccount {
         provider: Provider,
         account: Option<String>,
@@ -1029,6 +1041,7 @@ impl AppHost {
                 }
                 snapshot
             }).collect::<Vec<_>>(), "sign_in": self.sign_in.progress(),
+            "default_accounts": self.store.default_accounts()?,
             "storage": self.storage_value()?,
             "usage_failures": self.usage_refresh.failures(),
             "pull_request_jobs": self.pull_requests.jobs(),
@@ -1323,7 +1336,14 @@ impl AppHost {
         }
         client.accept_discovery(discovery)?;
         if client.label.is_none() {
-            client.label = Some("Existing account".into());
+            // An added account is named by its sign-in, not "Existing".
+            client.label = Some(match &client.profile {
+                Some(_) => client
+                    .account_email
+                    .clone()
+                    .unwrap_or_else(|| account.to_owned()),
+                None => "Existing account".into(),
+            });
         }
         Ok(client)
     }
@@ -1589,6 +1609,16 @@ impl AppHost {
         let Some(signed_in) = self.sign_in.poll() else {
             return;
         };
+        if let Some(profile) = signed_in
+            .profile
+            .clone()
+            .filter(|_| signed_in.account.is_none())
+        {
+            if let Err(error) = self.connect_added_account(signed_in.provider, profile) {
+                self.sign_in.fail(signed_in, &error);
+            }
+            return;
+        }
         if let Err(error) = self.begin_connection(
             signed_in.provider,
             signed_in.account.clone(),
@@ -2645,6 +2675,10 @@ impl AppHost {
             }
             Request::CleanUpTaskCopies { tasks } => self.clean_up_task_copies(&tasks),
             Request::Diagnostics {} => Ok(json!({"text": self.diagnostics_report()?})),
+            Request::AddAccount { provider } => self.add_account(provider),
+            Request::SetDefaultAccount { provider, account } => {
+                self.set_default_account(&provider, &account)
+            }
             Request::RemoveAccount {
                 provider,
                 account,

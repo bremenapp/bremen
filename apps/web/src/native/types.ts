@@ -1051,11 +1051,13 @@ export type CLIConnectionProgress = Infer<typeof CLIConnectionProgress>;
 // The CLI's own sign-in that Bremen runs, at most one at a time: running
 // while the CLI waits for the browser, else the last one that ended without
 // signing in, with error saying why. account is the saved account signing in
-// again, nil for a CLI not connected yet. A finished sign-in goes away and
-// that account's connection check starts.
+// again, nil for a CLI not connected yet. adding is Add account's sign-in of
+// a new account, which belongs to no account line. A finished sign-in goes
+// away and that account's connection check starts.
 export const SignInProgress = obj({
   provider: str,
   account: optional(str),
+  adding: optional(bool),
   running: bool,
   error: optional(str),
 });
@@ -1264,6 +1266,9 @@ export const HomeReply = obj({
   // failure stays. Removing the account drops its entry.
   connection_checks: optional(arr(CLIConnectionProgress)),
   sign_in: optional(SignInProgress),
+  // Each subscription's default account, by usage provider (openai,
+  // anthropic). Saved roles and teams not fixed to an account run on it.
+  default_accounts: optional(record(str)),
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   response_needed: int,
   // Live provider work across every task page. Use this for the sleep assertion

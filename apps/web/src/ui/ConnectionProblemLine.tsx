@@ -46,7 +46,8 @@ export function ConnectionRunning({ model, check }: { model: AppModel; check: CL
 // open the page again; Cancel stops it. E86: a sign-in that ended without
 // signing in says so, with Try again.
 export function SignInLine({ model, progress, disabled = false }: { model: AppModel; progress: SignInProgress; disabled?: boolean }) {
-  const again = () => model.signIn(progress.provider, progress.account ?? undefined);
+  const again = () => progress.adding ? model.addAccount(progress.provider)
+    : model.signIn(progress.provider, progress.account ?? undefined);
   if (progress.running) {
     return (
       <span class="connection-running sign-in-running">

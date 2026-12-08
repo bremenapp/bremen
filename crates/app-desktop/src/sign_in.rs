@@ -7,7 +7,7 @@ use app_core::providers::{Client, Provider};
 use app_core::supervisor;
 use serde::Serialize;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,8 @@ pub(super) struct Progress {
     pub provider: Provider,
     /// The saved account signing in again; none for a CLI not yet connected.
     pub account: Option<String>,
+    /// A new account signing in to its own profile (Add account).
+    pub adding: bool,
     pub running: bool,
     /// Why the last sign-in ended without signing in.
     pub error: Option<String>,
@@ -31,12 +33,16 @@ pub(super) struct Progress {
 pub(super) struct SignedIn {
     pub provider: Provider,
     pub account: Option<String>,
+    /// The new profile an added account signed in to; none for a saved
+    /// account or the CLI's default login.
+    pub profile: Option<PathBuf>,
 }
 
 struct Running {
     child: Child,
     provider: Provider,
     account: Option<String>,
+    profile: Option<PathBuf>,
     deadline: Instant,
 }
 
@@ -51,11 +57,20 @@ impl SignIn {
         self.running.is_some()
     }
 
+    /// The profile of the provider's Add account sign-in under way.
+    pub fn adding(&self, provider: Provider) -> Option<PathBuf> {
+        self.running
+            .as_ref()
+            .filter(|r| r.provider == provider && r.account.is_none())
+            .and_then(|r| r.profile.clone())
+    }
+
     pub fn progress(&self) -> Option<Progress> {
         match &self.running {
             Some(running) => Some(Progress {
                 provider: running.provider,
                 account: running.account.clone(),
+                adding: running.account.is_none() && running.profile.is_some(),
                 running: true,
                 error: None,
             }),
@@ -69,7 +84,9 @@ impl SignIn {
     pub fn start(&mut self, client: &Client, workspace: &Path) -> Result<()> {
         if let Some(running) = &self.running {
             ensure!(
-                running.provider == client.provider && running.account == client.account,
+                running.provider == client.provider
+                    && running.account == client.account
+                    && running.profile == client.profile,
                 "Finish the sign-in in your browser first"
             );
             self.stop()?;
@@ -96,6 +113,7 @@ impl SignIn {
             child,
             provider: client.provider,
             account: client.account.clone(),
+            profile: client.profile.clone(),
             deadline: Instant::now() + SIGN_IN_WAIT,
         });
         Ok(())
@@ -129,10 +147,12 @@ impl SignIn {
             None => Some(SignedIn {
                 provider: running.provider,
                 account: running.account,
+                profile: running.profile,
             }),
             Some(error) => {
                 self.failed = Some(Progress {
                     provider: running.provider,
+                    adding: running.account.is_none() && running.profile.is_some(),
                     account: running.account,
                     running: false,
                     error: Some(error),
@@ -162,6 +182,7 @@ impl SignIn {
     pub fn fail(&mut self, signed_in: SignedIn, error: &anyhow::Error) {
         self.failed = Some(Progress {
             provider: signed_in.provider,
+            adding: signed_in.account.is_none() && signed_in.profile.is_some(),
             account: signed_in.account,
             running: false,
             error: Some(format!("{error:#}")),
@@ -229,6 +250,7 @@ mod tests {
             Some(Progress {
                 provider: Provider::Codex,
                 account: Some("saved".into()),
+                adding: false,
                 running: true,
                 error: None,
             })
@@ -243,6 +265,7 @@ mod tests {
             Some(SignedIn {
                 provider: Provider::Codex,
                 account: Some("saved".into()),
+                profile: client.profile.clone(),
             })
         );
         assert_eq!(sign_in.progress(), None);

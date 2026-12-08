@@ -165,6 +165,12 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         "Personal"
     );
     let pinned = host.store.crew_revision(p.task.crew.unwrap())?;
+    // With the other account as the default, the roles set to this one below
+    // are fixed to it and lose their model when it goes.
+    host.dispatch(Request::SetDefaultAccount {
+        provider: "openai".into(),
+        account: second_model.account.clone(),
+    })?;
     let lead = configured_host_lead(&mut host)?;
     let mut definition = lead.definition.clone();
     definition.model = Some(first_model.clone());
@@ -272,9 +278,19 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .all(|u| u.account != first_model.account));
     assert!(host
         .store
-        .account_uses("openai", &first_model.account)?
+        .account_uses("openai", &first_model.account, None)?
         .is_empty());
-    assert_eq!(host.store.crew_revision(p.task.crew.unwrap())?, pinned);
+    // The task's team follows the default, now the other account; its stored
+    // revision is unchanged.
+    let mut followed = pinned;
+    for role in &mut followed.config.roles {
+        if let Some(Preference::Fixed(model)) = role.execution.model.as_mut() {
+            if model.account == first_model.account {
+                model.account.clone_from(&second_model.account);
+            }
+        }
+    }
+    assert_eq!(host.store.crew_revision(p.task.crew.unwrap())?, followed);
     assert_eq!(
         serde_json::to_value(host.store.report(p.task.id)?)?,
         history
@@ -705,5 +721,76 @@ fn account_removal_waits_for_its_usage_read() -> Result<()> {
     assert!(host.settings.runtime.clients.is_empty());
     assert!(host.store.usage_windows()?.is_empty());
     assert!(host.usage_refresh.failures().is_empty());
+    Ok(())
+}
+
+#[test]
+fn add_account_signs_a_new_profile_in_and_make_default_moves_only_the_default() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let first = host.settings.runtime.clients[0].clone();
+    let first_account = first.account.clone().unwrap();
+    let root = first.executable.parent().unwrap().to_owned();
+    // The fixture CLI's login signs its profile in as this account.
+    fs::write(root.join("login-account"), "second@example.test")?;
+    let home = host.dispatch(Request::Home { before: None })?;
+    assert_eq!(home["default_accounts"]["openai"], first_account.as_str());
+
+    let home = host.dispatch(Request::AddAccount {
+        provider: Provider::Codex,
+    })?;
+    assert_eq!(home["sign_in"]["running"], true);
+    let home = super::until(&mut host, |host, _| {
+        !host.sign_in.busy()
+            && !host.connection.busy()
+            && host.settings.runtime.clients.len() == 2
+            && host.settings.runtime.clients[1].account.is_some()
+    })?;
+    let second = host.settings.runtime.clients[1].clone();
+    assert_eq!(second.account.as_deref(), Some("second@example.test"));
+    let profile = second.profile.clone().unwrap();
+    assert_eq!(
+        profile.parent(),
+        Some(host.directory.join("accounts").as_path())
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("login-profile"))?,
+        profile.display().to_string()
+    );
+    // A new account does not take the default.
+    assert_eq!(home["default_accounts"]["openai"], first_account.as_str());
+
+    // Make default changes the default, and only to a connected account.
+    assert!(host
+        .dispatch(Request::SetDefaultAccount {
+            provider: "openai".into(),
+            account: "missing@example.test".into(),
+        })
+        .is_err());
+    let home = host.dispatch(Request::SetDefaultAccount {
+        provider: "openai".into(),
+        account: "second@example.test".into(),
+    })?;
+    assert_eq!(home["default_accounts"]["openai"], "second@example.test");
+
+    // The fixture's roles follow the default, so they run on it now.
+    let accounts = |host: &AppHost| -> Result<Vec<String>> {
+        Ok(host
+            .store
+            .roles()?
+            .into_iter()
+            .filter_map(|r| r.definition.model.map(|m| m.account))
+            .collect())
+    };
+    assert!(accounts(&host)?.iter().all(|a| a == "second@example.test"));
+
+    // Removing the default hands it to the account that remains; the roles
+    // that follow it are not among the uses and keep their model.
+    let uses = remove(&mut host, &second, None)?["uses"].clone();
+    assert_eq!(uses, json!([]));
+    let home = remove(&mut host, &second, Some(vec![]))?["home"].clone();
+    assert_eq!(home["default_accounts"]["openai"], first_account.as_str());
+    let after = accounts(&host)?;
+    assert!(!after.is_empty() && after.iter().all(|a| *a == first_account));
+    assert!(!profile.exists());
     Ok(())
 }

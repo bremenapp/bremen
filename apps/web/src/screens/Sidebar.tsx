@@ -150,6 +150,8 @@ export function goToTask(model: AppModel): void {
     actions.push(...teamActions(model));
   }
   actions.push(action("teams", "Teams", "people", undefined, () => model.setScreen("teams")));
+  const switchDefault = defaultAccountAction(model);
+  if (switchDefault) actions.push(switchDefault);
   const settings = SETTINGS_SECTIONS.map((section) => ({
     id: `settings ${section}`, title: SETTINGS_SECTION_INFO[section].title, shortcut: section === "general" ? "⌘," : undefined,
     leading: <span class="palette-mark"><Icon name={SETTINGS_SECTION_INFO[section].icon} size={12} /></span>,
@@ -193,6 +195,32 @@ function teamActions(model: AppModel): Choice[] {
     },
   };
   return [...roles, pickTeam];
+}
+
+// E78: Switch default account lists each subscription's connected accounts,
+// the default selected; picking one makes it the default, as Make default.
+// Only a subscription with two accounts or more has a choice to make.
+function defaultAccountAction(model: AppModel): Choice | null {
+  const home = model.store.state.home;
+  if (!home) return null;
+  const sections = (home.connections ?? []).flatMap((info) => {
+    const clients = home.clients.filter((c) => c.provider === info.provider && c.account != null);
+    if (clients.length < 2) return [];
+    const current = home.default_accounts?.[info.usage_provider];
+    return [{
+      title: info.cli_name,
+      choices: clients.map((client) => ({
+        id: `account ${info.provider} ${client.account}`, title: client.label ?? client.account_email ?? client.account!,
+        selected: client.account === current,
+        pick: () => { if (client.account !== current) model.setDefaultAccount(info.usage_provider, client.account!); },
+      })),
+    }];
+  });
+  if (sections.length === 0) return null;
+  return {
+    id: "switchDefaultAccount", title: "Switch default account", leading: <span class="palette-mark"><Glyph kind="people" /></span>,
+    pick: () => openNext({ filterPrompt: "Filter accounts", emptyMessage: "No accounts", sections }),
+  };
 }
 
 // A group's name: its folder's, or No folder.

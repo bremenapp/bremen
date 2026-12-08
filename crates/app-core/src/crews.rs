@@ -558,7 +558,7 @@ pub(crate) fn insert(db: &Connection, config: CrewConfig) -> Result<CrewRevision
     };
     db.execute(
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
-        params![reference.id, reference.revision, encode_config(&config)?],
+        params![reference.id, reference.revision, saved_config(db, &config)?],
     )?;
     Ok(CrewRevision {
         reference,
@@ -594,7 +594,7 @@ pub(crate) fn write_revision(
     };
     db.execute(
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
-        params![reference.id, reference.revision, encode_config(&config)?],
+        params![reference.id, reference.revision, saved_config(db, &config)?],
     )?;
     ensure!(
         db.execute(
@@ -648,11 +648,27 @@ fn saved_ms(db: &Connection, team: i64) -> Result<Option<i64>> {
 
 fn decode_config(db: &Connection, data: &str) -> Result<CrewConfig> {
     let value: serde_json::Value = serde_json::from_str(data)?;
-    if value.get("role_bindings").is_some() {
-        crate::roles::restore_composition(db, serde_json::from_value(value)?)
+    let mut config: CrewConfig = if value.get("role_bindings").is_some() {
+        crate::roles::restore_composition(db, serde_json::from_value(value)?)?
     } else {
-        Ok(serde_json::from_value(value)?)
-    }
+        serde_json::from_value(value)?
+    };
+    let defaults = crate::accounts::defaults(db)?;
+    crate::accounts::each_model(&mut config, |model| {
+        crate::accounts::follow(model, &defaults);
+    });
+    Ok(config)
+}
+
+/// The saved form of a team: models on their subscription's default account
+/// follow the default.
+fn saved_config(db: &Connection, config: &CrewConfig) -> Result<String> {
+    let mut saved = config.clone();
+    let defaults = crate::accounts::defaults(db)?;
+    crate::accounts::each_model(&mut saved, |model| {
+        crate::accounts::release(model, &defaults);
+    });
+    encode_config(&saved)
 }
 
 pub(crate) fn choose(db: &Connection, id: i64) -> Result<CrewRef> {

@@ -150,9 +150,16 @@ fn git_task_preserves_initial_account_name_after_rename_and_removal() -> Result<
         label: "Renamed".into(),
         ..label.clone()
     }])?;
-    let uses = p.store.account_uses(&model.provider, &model.account)?;
-    p.store
-        .remove_account_models(&model.provider, &model.account, Some(&uses), || Ok(()))?;
+    let uses = p
+        .store
+        .account_uses(&model.provider, &model.account, None)?;
+    p.store.remove_account_models(
+        &model.provider,
+        &model.account,
+        None,
+        Some(&uses),
+        || Ok(()),
+    )?;
     assert_eq!(p.store.report(task.id)?.account_labels, vec![label]);
     assert_eq!(p.store.task_crew_revision(task.id)?, snapshot);
     Ok(())
