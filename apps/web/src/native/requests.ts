@@ -183,6 +183,13 @@ export const requests = {
   // Runs the CLI's sign-in for a saved account, or the CLI's own login when
   // account is omitted, then checks that account again; see SignInProgress.
   signIn: (provider: string, account?: string) => request("sign_in", HomeReply, { provider, account }),
+  // Signs a new account in to its own profile, then checks and saves it
+  // beside the provider's other accounts; asked again while it waits, the
+  // CLI opens the browser again.
+  addAccount: (provider: string) => request("add_account", HomeReply, { provider }),
+  // Makes a connected account its subscription's default; provider is the
+  // usage provider (openai, anthropic).
+  setDefaultAccount: (provider: string, account: string) => request("set_default_account", HomeReply, { provider, account }),
   // Stops the provider's sign-in, or forgets its failure.
   cancelSignIn: (provider: string) => request("cancel_sign_in", HomeReply, { provider }),
   // Omitting confirmedUses only previews. After confirmation, echo uses

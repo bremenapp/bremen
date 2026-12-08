@@ -1227,6 +1227,12 @@ export class AppModel {
   signIn(provider: string, account?: string): void {
     this.submit(requests.signIn(provider, account), {}, (home) => this.updateHome(home));
   }
+  addAccount(provider: string): void {
+    this.submit(requests.addAccount(provider), {}, (home) => this.updateHome(home));
+  }
+  setDefaultAccount(usageProvider: string, account: string): void {
+    this.submit(requests.setDefaultAccount(usageProvider, account), {}, (home) => this.updateHome(home));
+  }
   cancelSignIn(provider: string): void {
     this.submit(requests.cancelSignIn(provider), {}, (home) => this.updateHome(home));
   }
@@ -1747,6 +1753,7 @@ export function connectionCheck(home: HomeReply | null, provider: string): CLICo
 export function signInFor(home: HomeReply | null, provider: string, client: ClientConfiguration | null): SignInProgress | null {
   const progress = home?.sign_in;
   if (!progress || progress.provider !== provider) return null;
+  if (progress.adding) return client === null ? progress : null;
   return client === null || progress.account == null || progress.account === client.account ? progress : null;
 }
 // Some saved account is signed in and passed its last check.

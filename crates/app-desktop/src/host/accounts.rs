@@ -9,6 +9,9 @@ struct RemovalIntent {
     client: Client,
 }
 
+/// Profiles Add account creates start with this, so an unsaved one is known.
+const ADDED_PREFIX: &str = "added-";
+
 fn labels(settings: &Settings) -> Vec<AccountLabel> {
     settings
         .runtime
@@ -23,6 +26,41 @@ fn labels(settings: &Settings) -> Vec<AccountLabel> {
             })
         })
         .collect()
+}
+
+/// Each subscription's connected accounts, the CLI's own sign-in first so a
+/// subscription without a default takes it.
+fn connected(settings: &Settings) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut clients: Vec<_> = settings.runtime.clients.iter().collect();
+    clients.sort_by_key(|client| client.profile.is_some());
+    for client in clients {
+        let Some(account) = &client.account else {
+            continue;
+        };
+        let provider = client.provider.identity().0;
+        match out.iter_mut().find(|(p, _)| p == provider) {
+            Some((_, accounts)) => accounts.push(account.clone()),
+            None => out.push((provider.into(), vec![account.clone()])),
+        }
+    }
+    out
+}
+
+/// The account that becomes its subscription's default once `client` is
+/// removed, as `connected` orders them.
+fn next_default(settings: &Settings, client: &Client) -> Option<String> {
+    let mut rest = settings.clone();
+    rest.runtime.clients.retain(|c| {
+        !(c.provider == client.provider
+            && c.account == client.account
+            && c.profile == client.profile)
+    });
+    let provider = client.provider.identity().0;
+    connected(&rest)
+        .into_iter()
+        .find(|(p, _)| p == provider)
+        .and_then(|(_, accounts)| accounts.into_iter().next())
 }
 
 /// Only direct, real directories under the app's account root may be deleted.
@@ -56,8 +94,137 @@ fn managed_profile(directory: &Path, profile: Option<&Path>) -> Result<()> {
 }
 
 impl AppHost {
+    /// Labels and default accounts follow the connected clients.
     pub(super) fn sync_account_labels(&self, settings: &Settings) -> Result<()> {
-        self.store.set_account_labels(&labels(settings))
+        self.store.set_account_labels(&labels(settings))?;
+        self.store.sync_default_accounts(&connected(settings))
+    }
+
+    /// Bremen's copy of the CLI signs a new account in; tests sign in through
+    /// the fixture CLI already connected.
+    fn added_executable(&self, provider: Provider) -> Result<std::path::PathBuf> {
+        if let Some(copy) = self.cli_copies.executable(provider) {
+            return Ok(copy);
+        }
+        let saved = self
+            .settings
+            .runtime
+            .clients
+            .iter()
+            .find(|c| c.provider == provider)
+            .filter(|_| cfg!(test));
+        saved.map(|c| c.executable.clone()).with_context(|| {
+            format!(
+                "Bremen is still installing {}. Try again when it finishes.",
+                provider.properties().cli_name
+            )
+        })
+    }
+
+    /// Start the CLI's sign-in in a new profile under the app's account
+    /// folder. The account is saved only once its check connects it; a
+    /// profile left by a sign-in that never connected is removed by the next
+    /// Add account.
+    pub(super) fn add_account(&mut self, provider: Provider) -> Result<Value> {
+        ensure!(
+            provider.properties().multiple_accounts,
+            "This provider does not support multiple registered accounts"
+        );
+        // Asked again while it waits, the same sign-in opens the browser again.
+        let profile = match self.sign_in.adding(provider) {
+            Some(profile) => profile,
+            None => {
+                ensure!(
+                    !self.sign_in.busy() && !self.connection.busy(),
+                    "Finish the sign-in or account check under way first."
+                );
+                self.new_profile()?
+            }
+        };
+        let mut client = Client::new(provider, self.added_executable(provider)?);
+        client.profile = Some(profile);
+        let workspace = self.directory.join("discovery");
+        fs::create_dir_all(&workspace)?;
+        self.sign_in.start(&client, &workspace)?;
+        self.cli_logins.forget(provider);
+        self.home(None)
+    }
+
+    /// A new profile for Add account, after removing the ones earlier Add
+    /// account sign-ins left without connecting.
+    fn new_profile(&self) -> Result<std::path::PathBuf> {
+        let root = self.directory.join("accounts");
+        fs::create_dir_all(&root)?;
+        for entry in fs::read_dir(&root)? {
+            let path = entry?.path();
+            let unsaved = !self
+                .settings
+                .runtime
+                .clients
+                .iter()
+                .any(|c| c.profile.as_deref() == Some(path.as_path()));
+            let added = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(ADDED_PREFIX));
+            if unsaved && added {
+                managed_profile(&self.directory, Some(&path))?;
+                fs::remove_dir_all(&path)?;
+            }
+        }
+        // Only this user reads the CLI's credentials in it.
+        let profile = root.join(format!(
+            "{ADDED_PREFIX}{}",
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+            .create(&profile)?;
+        Ok(profile)
+    }
+
+    /// Check the account an Add account sign-in left in `profile`, as a new
+    /// connection beside the provider's other accounts.
+    pub(super) fn connect_added_account(
+        &mut self,
+        provider: Provider,
+        profile: std::path::PathBuf,
+    ) -> Result<()> {
+        managed_profile(&self.directory, Some(&profile))?;
+        self.runtime.end_limit_waits()?;
+        ensure!(
+            !self.runtime.has_active_work(),
+            "Finish or cancel running tasks before changing connection settings"
+        );
+        let workspace = self.directory.join("discovery");
+        fs::create_dir_all(&workspace)?;
+        self.connection.start(
+            crate::connections::Pending {
+                provider,
+                account: None,
+                profile: Some(profile),
+                label: None,
+                executable: Some(self.added_executable(provider)?),
+                workspace: workspace.canonicalize()?,
+                max_percent: 100.0,
+                limits: std::collections::BTreeMap::new(),
+                policy_revision: self.settings.runtime.policy.revision.clone(),
+                preserve_policy: false,
+                rehearsal: None,
+            },
+            self.directory.join("tasks.sqlite"),
+        )
+    }
+
+    /// Make a connected account its subscription's default.
+    pub(super) fn set_default_account(&mut self, provider: &str, account: &str) -> Result<Value> {
+        ensure!(
+            self.settings.runtime.clients.iter().any(|c| {
+                c.provider.identity().0 == provider && c.account.as_deref() == Some(account)
+            }),
+            "The registered account was not found."
+        );
+        self.store.set_default_account(provider, account)?;
+        self.home(None)
     }
 
     fn account_index(
@@ -109,7 +276,11 @@ impl AppHost {
         }
         managed_profile(&self.directory, client.profile.as_deref())?;
         let uses = match &client.account {
-            Some(account) => self.store.account_uses(provider.identity().0, account)?,
+            Some(account) => self.store.account_uses(
+                provider.identity().0,
+                account,
+                next_default(&self.settings, &client).as_deref(),
+            )?,
             None => vec![],
         };
         let Some(expected) = confirmed_uses else {
@@ -194,8 +365,13 @@ impl AppHost {
                     Ok(())
                 };
                 if let Some(account) = &client.account {
-                    self.store
-                        .remove_account_models(provider, account, expected, persist)?;
+                    self.store.remove_account_models(
+                        provider,
+                        account,
+                        next_default(&self.settings, client).as_deref(),
+                        expected,
+                        persist,
+                    )?;
                 } else {
                     persist()?;
                 }
@@ -203,6 +379,7 @@ impl AppHost {
                 saved.runtime = runtime.clone();
                 Self::write_settings(&self.directory, &saved)?;
                 self.store.set_account_labels(&labels(&next))?;
+                self.store.sync_default_accounts(&connected(&next))?;
                 if let Some(profile) = &client.profile {
                     managed_profile(&self.directory, Some(profile))?;
                     match fs::remove_dir_all(profile) {
