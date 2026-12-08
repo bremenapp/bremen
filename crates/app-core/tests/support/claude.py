@@ -327,6 +327,8 @@ for line in sys.stdin:
    crew_fixture.outside_edit(plan)
    crew_fixture.hold(root,plan)
    time.sleep(plan.get('delay',0))
+   # The connection drops in the middle of the turn: the CLI goes away.
+   if plan.get('exit_mid_turn'):os.close(sys.stdout.fileno());os._exit(0)
    if plan.get('interim'):
     # A streamed line first, so the host sees the turn running before any call.
     send({'type':'stream_event','session_id':session,'event':{'delta':{'text':plan['interim']}}});time.sleep(0.5)

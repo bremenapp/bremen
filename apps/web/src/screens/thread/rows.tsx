@@ -164,6 +164,9 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
 // cut), the model and effort the call ran with, how long a finished call took
 // and its status. Below come what it is doing with a clock counting up, its report quietly,
 // or Failed with the CLI's words. The name opens the role's conversation.
+// A call whose connection dropped says Offline · retrying while it waits, and
+// once it goes on, that it continued below; the call it continued in says so
+// when it started over with the same instructions (E64).
 // A call whose file changes a rewind took back steps back and says so.
 // Product decision: the request shows its first line, up to three lines wrapped;
 // the report folds after two lines and opens in place.
@@ -184,10 +187,14 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
   const open = useStore(task!.panel, (p) => p.open && p.tab === "role" && p.role === id);
   // Bremen's quit stopped this call; the Resume card above the composer says what next.
   const quit = useStore(task!.store, (state) => state.control?.quit_stop?.roles.some((r) => r.attempt_id === branch.attemptID) ?? false);
+  const offline = useStore(task!.store, (state) => state.control?.offline_roles?.find((r) => r.attempt_id === branch.attemptID) ?? null);
+  const restarted = useStore(task!.store, (state) => state.control?.offline_roles?.some((r) => r.continued_in === branch.attemptID && r.restarted) ?? false);
+  const waiting = offline != null && offline.retry_at_ms != null;
+  const continued = offline?.continued_in != null;
   return (
     <div class={`relay copy-host${rewound ? " rewound" : ""}${open ? " selected" : ""}`}>
       <div class="relay-head">
-        <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={14} working={branch.state === "now"} bare /></span>
+        <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={14} working={branch.state === "now" || waiting} bare /></span>
         <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-current={open ? "true" : undefined} aria-description={`Opens ${branch.role}'s conversation`}>
           <span class="relay-role">{branch.role}</span>
           <span class="relay-question">{ask ?? ""}</span>
@@ -201,8 +208,13 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
         {rewound ? <div class="relay-rewound">Files rewound</div> : null}
         {quit ? <div class="relay-quit">{render.files.length > 0
           ? `stopped when Bremen quit · ${counted(render.files.length, "file")} changed so far` : "stopped when Bremen quit"}</div> : null}
+        {restarted ? <div class="relay-quit">started over with the same instructions after the connection came back</div> : null}
         {caught ? <div class="catches">{caught.problems.map((p) => <CaughtLine key={p.id} problem={p} />)}</div> : null}
-        {branch.state === "now" ? (
+        {waiting ? (
+          <div class="relay-live"><span class="relay-doing">Offline · retrying</span></div>
+        ) : continued ? (
+          <div class="relay-quit">connection lost · continued below</div>
+        ) : branch.state === "now" ? (
           <div class="relay-live">
             <span class="relay-doing">{doing(branch, render)}</span>
             {branch.startedMs != null ? <Elapsed since={branch.startedMs} /> : null}

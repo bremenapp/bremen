@@ -4,7 +4,9 @@
 //! finished report in its input as data. An execution whose step fails ends
 //! alone, with its cleanup confirmed; the failure is reported once nothing runs.
 //! The worker checks every `POLL`, except that it sleeps while every running
-//! execution's turn is quiet.
+//! execution's turn is quiet. A role call whose connection drops waits apart
+//! (E64): its account is checked on a thread of its own, so the other roles
+//! keep working, and the call continues in a new attempt once it answers.
 use super::workflow::{
     failed, pause_for_user, role_request, Live, Polled, RunResult, Runner, POLL,
 };
@@ -18,8 +20,8 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 use std::os::fd::AsFd;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 /// Product decision: while every running execution's turn is quiet, including
 /// while one waits for the user's approval, checks that fall due by time alone,
@@ -45,6 +47,34 @@ fn parked() -> Duration {
 #[cfg(any(test, feature = "short-waits"))]
 pub fn lengthen_parked_sleep() {
     LONG_PARK.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Product decision: a role whose connection dropped checks its account again
+/// after 1 second, doubling up to 30 seconds as the Lead does, and gives up
+/// after 10 minutes offline with a failure the user can retry (E64).
+const OFFLINE_FIRST: Duration = crate::provider_io::test_scaled(Duration::from_secs(1));
+const OFFLINE_MAX: Duration = crate::provider_io::test_scaled(Duration::from_secs(30));
+const OFFLINE_LIMIT: Duration = crate::provider_io::test_scaled(Duration::from_secs(600));
+/// Product decision: as for the Lead, a call continues at most three times in
+/// a row; a CLI that keeps failing while its account answers then fails the
+/// call.
+const MAX_CONTINUES: u32 = 3;
+
+/// A role call waiting for its connection.
+struct Offline {
+    /// The attempt that lost its connection; the call still names it.
+    attempt_id: i64,
+    request: super::ModelRequest,
+    parent: i64,
+    writes: bool,
+    since: Instant,
+    due: Instant,
+    delay: Duration,
+    /// The account check under way.
+    probe: Option<mpsc::Receiver<Result<()>>>,
+    /// How many times this call already continued after a lost connection.
+    continues: u32,
+    last_error: String,
 }
 
 /// A work call waiting for the running writer to finish.
@@ -74,6 +104,10 @@ pub(super) struct Pool<'a, H> {
     /// Without it the worker checks every `POLL`, as it does while any
     /// execution's turn is under way.
     wake: Option<Wake>,
+    offline: Vec<Offline>,
+    /// Calls that continued after a lost connection, by their new attempt,
+    /// with how many times they did.
+    continued: std::collections::HashMap<i64, u32>,
 }
 
 /// Woken by any change that can concern the task: an answer, a stop, a
@@ -108,6 +142,27 @@ fn unread(flow: &Workflow) -> bool {
     !flow.start_failures.is_empty() || flow.calls.iter().any(|call| call.unread())
 }
 
+fn record_of(flow: &mut Workflow, attempt_id: i64) -> Option<&mut super::OfflineRole> {
+    flow.offline_roles
+        .iter_mut()
+        .find(|record| record.attempt_id == attempt_id)
+}
+
+/// End an offline call's wait: the Lead reads `failure`, or a stop without it.
+fn end_wait(flow: &mut Workflow, waiting: &Offline, failure: Option<&anyhow::Error>) {
+    if let Some(record) = record_of(flow, waiting.attempt_id) {
+        record.retry_at_ms = None;
+    }
+    if let Some(call) = flow
+        .calls
+        .iter_mut()
+        .find(|call| call.attempt_id == waiting.attempt_id)
+    {
+        call.undelivered = true;
+        call.report = failure.map(|error| format!("Role failed: {error:#}"));
+    }
+}
+
 const STARTED: &str = "Its report comes to you as data in a later input, together with the other reports. Start any other independent role now, then end your turn; do not wait or poll.";
 const FINISHED: &str = "Task finished. Give the user your final response.";
 /// A finish while roles work: their reports start the Lead's next turn. The
@@ -131,6 +186,8 @@ impl<'a, H: Host> Pool<'a, H> {
             error: None,
             stalled: false,
             wake: None,
+            offline: Vec::new(),
+            continued: std::collections::HashMap::new(),
         }
     }
 
@@ -141,6 +198,28 @@ impl<'a, H: Host> Pool<'a, H> {
         // While roles stream events, rounds end early; read messages and the
         // task state once per poll interval, not once per event.
         let mut checked: Option<std::time::Instant> = None;
+        // A wait the worker no longer holds, such as one a restart cut off,
+        // ends here: its call fails and the Lead reads that.
+        let mut stale = false;
+        for record in flow
+            .offline_roles
+            .iter_mut()
+            .filter(|r| r.retry_at_ms.is_some())
+        {
+            record.retry_at_ms = None;
+            stale = true;
+            if let Some(call) = flow
+                .calls
+                .iter_mut()
+                .find(|c| c.attempt_id == record.attempt_id)
+            {
+                call.report = Some("Role failed: its connection was lost".into());
+                call.undelivered = true;
+            }
+        }
+        if stale {
+            store.save_workflow(flow)?;
+        }
         loop {
             if self.top.is_none()
                 && self.error.is_none()
@@ -154,7 +233,9 @@ impl<'a, H: Host> Pool<'a, H> {
                 let started = self.start_queued(store, flow);
                 self.keep_running(store, flow, started)?;
             }
-            if self.top.is_none() && self.roles.is_empty() {
+            let retried = self.retry_offline(store, flow);
+            self.keep_running(store, flow, retried)?;
+            if self.top.is_none() && self.roles.is_empty() && self.offline.is_empty() {
                 break;
             }
             if self.poll(store, flow) {
@@ -180,7 +261,7 @@ impl<'a, H: Host> Pool<'a, H> {
         {
             return Ok(());
         }
-        if self.top.is_none() && self.roles.is_empty() {
+        if self.top.is_none() && self.roles.is_empty() && self.offline.is_empty() {
             return step;
         }
         self.note(store, flow, step);
@@ -201,7 +282,7 @@ impl<'a, H: Host> Pool<'a, H> {
     }
 
     fn busy(&self, flow: &Workflow) -> bool {
-        !self.roles.is_empty() || !flow.queued.is_empty()
+        !self.roles.is_empty() || !flow.queued.is_empty() || !self.offline.is_empty()
     }
 
     /// Whether the Lead has role work to wait for or read before the task
@@ -210,8 +291,13 @@ impl<'a, H: Host> Pool<'a, H> {
         self.busy(flow) || unread(flow)
     }
 
-    /// One execution changes the files at a time.
+    /// One execution changes the files at a time. A writer waiting for its
+    /// connection keeps its turn.
     fn writing(&self) -> bool {
+        self.running_writer() || self.offline.iter().any(|o| o.writes)
+    }
+
+    fn running_writer(&self) -> bool {
         self.top
             .iter()
             .chain(&self.roles)
@@ -494,6 +580,13 @@ impl<'a, H: Host> Pool<'a, H> {
     fn poll(&mut self, store: &mut Store, flow: &mut Workflow) -> bool {
         let count = self.roles.len() + usize::from(self.top.is_some());
         let parked = self.park(store);
+        if count == 0 {
+            // Only offline calls wait: their checks come due by time.
+            if !parked {
+                std::thread::sleep(POLL);
+            }
+            return parked;
+        }
         let wait = if parked {
             Duration::ZERO
         } else {
@@ -563,7 +656,14 @@ impl<'a, H: Host> Pool<'a, H> {
         result: Result<RunResult>,
     ) -> Result<()> {
         let id = live.id();
+        let continues = self.continued.remove(&id).unwrap_or(0);
         let concluded = self.runner.conclude(store, flow, &mut live, result);
+        if let Err(error) = &concluded {
+            if self.goes_offline(store, flow, &live, error, continues)? {
+                self.idle(flow);
+                return store.save_workflow(flow);
+            }
+        }
         let call = flow
             .calls
             .iter_mut()
@@ -586,6 +686,263 @@ impl<'a, H: Host> Pool<'a, H> {
             } else if held {
                 self.error.get_or_insert((error, None));
             }
+        }
+        self.idle(flow);
+        store.save_workflow(flow)
+    }
+
+    /// A role call that lost its connection waits for it instead of failing,
+    /// unless the user stopped it, its cleanup is unconfirmed, its process
+    /// was killed or exited with an error, or it already continued
+    /// `MAX_CONTINUES` times in a row.
+    fn goes_offline(
+        &mut self,
+        store: &Store,
+        flow: &mut Workflow,
+        live: &Live,
+        error: &anyhow::Error,
+        continues: u32,
+    ) -> Result<bool> {
+        let id = live.id();
+        if !crate::LeadStopReason::retryable_error(error)
+            || continues >= MAX_CONTINUES
+            || self.cancelled_quietly(store, flow)
+            || store::holds(&store.db, id, flow.task_id)?
+            || store.attempt(id)?.outcome == Some(crate::Outcome::Cancelled)
+            // A process that a signal killed or that exited with an error
+            // failed on its own; its row names how (E43).
+            || store.process(id)?.is_some_and(|process| {
+                process.exit_signal.is_some() || process.exit_code.is_some_and(|code| code != 0)
+            })
+        {
+            return Ok(false);
+        }
+        let Some(parent) = live.attempt.parent_attempt else {
+            return Ok(false);
+        };
+        let now = Instant::now();
+        crate::diagnostic!(
+            "orchestration",
+            "role call {id} lost its connection; checking its account again"
+        );
+        flow.offline_roles.push(super::OfflineRole {
+            attempt_id: id,
+            since_ms: store::now()?,
+            retry_at_ms: Some(store::now()?.saturating_add(OFFLINE_FIRST.as_millis() as i64)),
+            continued_in: None,
+            restarted: false,
+        });
+        self.offline.push(Offline {
+            attempt_id: id,
+            request: live.request.clone(),
+            parent,
+            writes: live.attempt.assignment.writes_workspace,
+            since: now,
+            due: now + OFFLINE_FIRST,
+            delay: OFFLINE_FIRST,
+            probe: None,
+            continues,
+            last_error: format!("{error:#}"),
+        });
+        Ok(true)
+    }
+
+    fn cancelled_quietly(&mut self, store: &Store, flow: &Workflow) -> bool {
+        self.cancelled(store, flow).unwrap_or(true)
+    }
+
+    /// Check the accounts of offline calls that are due, continue the calls
+    /// whose account answered, and end the waits that ran out. Stop, quit or a
+    /// failure that stops new turns ends every wait.
+    fn retry_offline(&mut self, store: &mut Store, flow: &mut Workflow) -> Result<()> {
+        if self.offline.is_empty() {
+            return Ok(());
+        }
+        if self.error.is_some() || self.stalled || self.cancelled(store, flow)? {
+            for waiting in std::mem::take(&mut self.offline) {
+                // Without a report the call reads as stopped.
+                end_wait(flow, &waiting, None);
+            }
+            return store.save_workflow(flow);
+        }
+        let mut changed = false;
+        for mut waiting in std::mem::take(&mut self.offline) {
+            if let Some(probe) = &waiting.probe {
+                let answer = match probe.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => {
+                        self.offline.push(waiting);
+                        continue;
+                    }
+                    Ok(answer) => answer,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Err(anyhow::anyhow!("The account check ended without an answer"))
+                    }
+                };
+                waiting.probe = None;
+                changed = true;
+                match answer {
+                    Ok(()) if waiting.writes && self.running_writer() => {
+                        // Another writer took the files meanwhile; check again.
+                        self.reschedule(flow, &mut waiting)?;
+                    }
+                    Ok(()) => {
+                        self.continue_call(store, flow, waiting)?;
+                        continue;
+                    }
+                    Err(error) if crate::LeadStopReason::retryable_error(&error) => {
+                        waiting.last_error = format!("{error:#}");
+                        self.reschedule(flow, &mut waiting)?;
+                    }
+                    Err(error) => {
+                        self.give_up(flow, &waiting, error);
+                        continue;
+                    }
+                }
+            }
+            if waiting.probe.is_none() && Instant::now() >= waiting.due {
+                if waiting.since.elapsed() >= OFFLINE_LIMIT {
+                    let error = anyhow::anyhow!(
+                        "{} stayed offline for 10 minutes: {}",
+                        waiting.request.role,
+                        waiting.last_error
+                    );
+                    self.give_up(flow, &waiting, error);
+                    changed = true;
+                    continue;
+                }
+                match self.probe(store, &waiting.request) {
+                    Ok(probe) => waiting.probe = Some(probe),
+                    Err(error) => {
+                        self.give_up(flow, &waiting, error);
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            self.offline.push(waiting);
+        }
+        if changed {
+            store.save_workflow(flow)?;
+        }
+        Ok(())
+    }
+
+    fn reschedule(&self, flow: &mut Workflow, waiting: &mut Offline) -> Result<()> {
+        waiting.delay = (waiting.delay * 2).min(OFFLINE_MAX);
+        waiting.due = Instant::now() + waiting.delay;
+        let at = store::now()?.saturating_add(waiting.delay.as_millis() as i64);
+        if let Some(record) = record_of(flow, waiting.attempt_id) {
+            record.retry_at_ms = Some(at);
+        }
+        Ok(())
+    }
+
+    /// The call fails with `error`, and the task stops on it once nothing
+    /// runs, with Try again.
+    fn give_up(&mut self, flow: &mut Workflow, waiting: &Offline, error: anyhow::Error) {
+        crate::diagnostic!(
+            "orchestration",
+            "role call {} stopped waiting for its connection: {error:#}",
+            waiting.attempt_id
+        );
+        end_wait(flow, waiting, Some(&error));
+        self.error.get_or_insert((error, None));
+    }
+
+    /// Official account metadata on a thread of its own, without starting a
+    /// model turn; the continued call still goes through normal admission.
+    fn probe(
+        &self,
+        store: &Store,
+        request: &super::ModelRequest,
+    ) -> Result<mpsc::Receiver<Result<()>>> {
+        let client = self
+            .runner
+            .clients
+            .iter()
+            .find(|client| client.matches(&request.model))
+            .cloned()
+            .context("The selected account is no longer connected")?;
+        let path = store.path.clone();
+        let connections = store.connections.clone();
+        let metadata_policy = store.metadata_policy.clone();
+        let live_policy = store.live_policy.clone();
+        let workspace = path
+            .parent()
+            .context("Missing app data folder")?
+            .join("discovery");
+        let (answer, probe) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("app-role-offline".into())
+            .spawn(move || {
+                let checked = (|| {
+                    std::fs::create_dir_all(&workspace)?;
+                    let mut store = Store::open(&path)?;
+                    store.connections = connections;
+                    store.metadata_policy = metadata_policy;
+                    store.live_policy = live_policy;
+                    client.probe_connection(&mut store, &workspace)
+                })();
+                let _ = answer.send(checked);
+            })?;
+        Ok(probe)
+    }
+
+    /// Continue the call in a new attempt: the same call, now naming that
+    /// attempt, so the Lead reads one report for it.
+    fn continue_call(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        mut waiting: Offline,
+    ) -> Result<()> {
+        let before = flow.calls.len();
+        let launched =
+            self.runner
+                .launch(store, flow, waiting.request.clone(), Some(waiting.parent));
+        // The launch records a new call; this call goes on instead.
+        flow.calls.truncate(before);
+        match launched {
+            Ok(live) => {
+                let id = live.id();
+                let restarted = !live.session.resumed();
+                if let Some(call) = flow
+                    .calls
+                    .iter_mut()
+                    .find(|call| call.attempt_id == waiting.attempt_id)
+                {
+                    call.attempt_id = id;
+                    call.report = None;
+                    call.undelivered = false;
+                }
+                if let Some(record) = record_of(flow, waiting.attempt_id) {
+                    record.retry_at_ms = None;
+                    record.continued_in = Some(id);
+                    record.restarted = restarted;
+                }
+                crate::diagnostic!(
+                    "orchestration",
+                    "role call {} continued in {id}{}",
+                    waiting.attempt_id,
+                    if restarted {
+                        " with the same instructions"
+                    } else {
+                        ""
+                    }
+                );
+                self.continued.insert(id, waiting.continues + 1);
+                self.roles.push(live);
+            }
+            Err(error) if error.is::<crate::policy::QuotaLimitReached>() => {
+                end_wait(flow, &waiting, Some(&error));
+                self.limit(error, waiting.request.clone());
+            }
+            Err(error) if crate::LeadStopReason::retryable_error(&error) => {
+                waiting.last_error = format!("{error:#}");
+                self.reschedule(flow, &mut waiting)?;
+                self.offline.push(waiting);
+            }
+            Err(error) => self.give_up(flow, &waiting, error),
         }
         self.idle(flow);
         store.save_workflow(flow)

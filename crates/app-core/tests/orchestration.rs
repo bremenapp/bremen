@@ -1678,10 +1678,20 @@ fn a_role_that_dies_with_its_request_shown_leaves_the_other_role_working() -> Re
     let status = models.advance(&mut p, &mut sheet)?;
     let saved = p.store.workflow(p.task.id)?.unwrap();
     assert_eq!(saved.calls.len(), 2);
+    // The dead CLI reads as a lost connection: the call continues three
+    // times in a row, dying each time, then fails.
+    let died: Vec<_> = saved.offline_roles.iter().map(|r| r.attempt_id).collect();
+    assert_eq!(died.len(), 3);
     assert_eq!(
         sheet.asked,
-        [saved.calls[0].attempt_id, saved.calls[1].attempt_id],
-        "Both roles asked, the one that died first"
+        [
+            died[0],
+            saved.calls[1].attempt_id,
+            died[1],
+            died[2],
+            saved.calls[0].attempt_id
+        ],
+        "Both roles asked, the one that died first, then each continued call"
     );
     assert!(
         saved.calls[0]
@@ -1705,6 +1715,53 @@ fn a_role_that_dies_with_its_request_shown_leaves_the_other_role_working() -> Re
         .stop
         .as_ref()
         .is_some_and(StopEvidence::confirmed)));
+    Ok(())
+}
+
+#[test]
+fn a_role_whose_connection_drops_continues_once_it_is_back_while_the_other_role_works() -> Result<()>
+{
+    let which = Provider::Claude;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[
+                {"calls":[call(&p,"implementation","work"),call(&p,"verification","read_only")],
+                    "text":"Both roles are on it"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Final plain response",
+                    "record_input":true}
+            ],
+            // Its CLI goes away in the middle of the first turn.
+            "implementation":[{"text":"Unused","exit_mid_turn":true},{"text":"Implementation done"}],
+            "verification":[{"text":"Verification findings","delay":1.5}]
+        }),
+    )?;
+    let status = models.advance(&mut p, &mut Host::new())?;
+    assert_eq!(status, flow::Status::Completed);
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    // The role continues in its own call; the Lead reads one report per call.
+    assert_eq!(saved.calls.len(), 2);
+    assert_eq!(
+        saved.calls[0].report.as_deref(),
+        Some("Implementation done")
+    );
+    assert_eq!(
+        saved.calls[1].report.as_deref(),
+        Some("Verification findings")
+    );
+    assert_eq!(saved.offline_roles.len(), 1);
+    assert_eq!(
+        saved.offline_roles[0].continued_in,
+        Some(saved.calls[0].attempt_id)
+    );
+    assert_ne!(saved.offline_roles[0].attempt_id, saved.calls[0].attempt_id);
+    let inputs = evidence(&p, which, "crew-inputs")?;
+    assert!(inputs.contains("Implementation done") && !inputs.contains("Role failed"));
     Ok(())
 }
 

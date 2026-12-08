@@ -91,6 +91,25 @@ impl RoleCall {
     }
 }
 
+/// A role call whose connection dropped (E64). The worker checks the
+/// account again without holding up the other roles, then continues the call
+/// in a new attempt: its session resumed, or a new one with the same
+/// instructions when the old one could not.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfflineRole {
+    /// The attempt that lost its connection.
+    pub attempt_id: i64,
+    pub since_ms: i64,
+    /// When the account is checked next; none once the wait ended.
+    pub retry_at_ms: Option<i64>,
+    /// The attempt the call continued in.
+    #[serde(default)]
+    pub continued_in: Option<i64>,
+    /// The call continued in a new session with the same instructions.
+    #[serde(default)]
+    pub restarted: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QuestionOption {
     pub label: String,
@@ -173,6 +192,9 @@ pub struct Workflow {
     /// The Lead ended its turn while roles ran; it wakes when they finish.
     #[serde(default)]
     pub awaiting_roles: bool,
+    /// Role calls whose connection dropped, waiting or continued (E64).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offline_roles: Vec<OfflineRole>,
     /// The current question and the revision that set it. Saving keeps it
     /// while the question stays the same, so a role that ends does not outdate
     /// a reply.

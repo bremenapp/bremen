@@ -690,6 +690,7 @@ impl Store {
                 .then(Default::default),
             roster: None,
             awaiting_roles: false,
+            offline_roles: Vec::new(),
             asked: None,
             queued: vec![],
             start_failures: vec![],

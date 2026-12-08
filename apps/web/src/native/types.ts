@@ -423,6 +423,12 @@ export const ControlSnapshot = obj({
   // are neither done nor running, less roles with a queued call; instructions
   // is the step's text.
   planned_roles: optional(arr(QueuedRoleData)),
+  // Role calls whose connection dropped (E64): one still waiting has
+  // retry_at_ms; one that went on names the attempt it continued in, and
+  // whether that started over with the same instructions.
+  offline_roles: optional(arr(obj({
+    attempt_id: int, since_ms: int, retry_at_ms: nullable(int), continued_in: nullable(int), restarted: bool,
+  }))),
   // Machine account/transport evidence; nil while running or after a normal stop.
   // Set while retrying_connection, naming what the retry waits out. When the
   // retry gives up on a CLI that kept failing while its account answered, it

@@ -125,6 +125,10 @@ pub struct Snapshot {
     /// Role calls the Lead's plan names next, not started or queued yet,
     /// while the task works (E16).
     pub planned_roles: Vec<crate::QueuedRole>,
+    /// Role calls whose connection dropped: those still waiting show
+    /// "Offline · retrying", and those that continued point at their new
+    /// attempt (E64).
+    pub offline_roles: Vec<crate::orchestration::OfflineRole>,
     pub status: Option<String>,
     pub lead_stop_reason: Option<crate::LeadStopReason>,
     /// The saved text of the Lead failure behind `lead_stop_reason`; unlike
@@ -593,6 +597,7 @@ impl TaskController {
             } else {
                 Vec::new()
             },
+            offline_roles: flow.offline_roles.clone(),
             planned_roles: if roles_working {
                 store.planned_roles(self.task_id, &queued_roles)?
             } else {

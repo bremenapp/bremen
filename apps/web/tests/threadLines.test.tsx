@@ -132,3 +132,25 @@ test("a queued call, then the roles Lead's plan names next, sit dim at the end w
   assert.deepEqual(rows.map((row) => text(row.querySelector(".relay-question"))), ["Fix the totals", "Review the change"]);
   assert.deepEqual(rows.map((row) => row.getAttribute("data-tip")), ["Starts after the current file changes", "Next in Lead's plan"]);
 });
+
+// A role call whose connection dropped (E64): Offline · retrying while it
+// waits, then a line that it continued below, and the call it continued in
+// says when it started over with the same instructions.
+test("a dropped role call says Offline · retrying, then where it continued", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const offline = (continuedIn: number | null) => [
+    { attempt_id: 2, since_ms: 1_000, retry_at_ms: continuedIn == null ? 5_000 : null, continued_in: continuedIn, restarted: true },
+  ];
+  const items = [userItem("u1", 1, "Run the eval"), failedCall("b1", 2, null), failedCall("b2", 3, null)];
+  await host.reply("open_task", view(items, { control: control({ running: true, offline_roles: offline(null) }) }));
+  const task = pane(model);
+  const screen = await draw(<PaneContext.Provider value={task}><Thread task={task} alone={null} openRole={() => {}} /></PaneContext.Provider>);
+  const bodies = () => all(screen, ".relay-body").map(text);
+  assert.match(bodies()[0] ?? "", /^Offline · retrying/);
+  task.store.set({ control: { ...task.store.state.control!, offline_roles: offline(3) } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(bodies()[0] ?? "", /^connection lost · continued below/);
+  assert.match(bodies()[1] ?? "", /^started over with the same instructions/);
+});
