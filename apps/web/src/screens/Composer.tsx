@@ -572,7 +572,7 @@ function SignedOutCard({ view, provider: last, account: stopped }: { view: TaskV
   const info = provider ? providers.info(provider) : undefined;
   const providerName = provider ? providers.name(provider) : "Lead";
   const signIn = info ? signInFor(s.home, info.provider, null) : null;
-  const signing = signIn && (signIn.account == null || signIn.account === account) ? signIn : null;
+  const signing = signIn && !signIn.adding && (signIn.account == null || signIn.account === account) ? signIn : null;
   const signedOut = (m: ModelIdentity | null): boolean =>
     m !== null && m.provider === provider && (account === null || m.account === account);
   const roles = model.isAlone(view.id) ? [] : (crew?.members ?? []).filter((m) => signedOut(m.model));

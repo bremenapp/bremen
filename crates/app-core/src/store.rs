@@ -939,6 +939,7 @@ impl Store {
         crate::messages::install(&db)?;
         crate::task_team::install(&db)?;
         crate::crews::install(&db)?;
+        crate::accounts::install(&db)?;
         crate::push_permission::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::git_workspace::install_retries(&db)?;
@@ -1537,6 +1538,13 @@ impl Store {
         parent: Option<i64>,
     ) -> Result<Attempt> {
         ensure!(!reason.trim().is_empty(), "assignment reason is required");
+        // A model that follows its subscription's default has no account
+        // until the subscription has a default.
+        ensure!(
+            !assignment.model.account.is_empty(),
+            "Connect an account for {} in Settings, then try again.",
+            assignment.model.provider
+        );
         #[cfg(target_os = "macos")]
         {
             // Reject invalid selections and permissions before inspecting files.

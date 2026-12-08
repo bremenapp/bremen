@@ -407,7 +407,7 @@ fn insert(
     };
     db.execute(
         "INSERT INTO role_revisions VALUES(?1,1,?2)",
-        params![role.reference.id, store::encode(&role)?],
+        params![role.reference.id, encode_role(db, &role)?],
     )?;
     Ok(role)
 }
@@ -500,12 +500,32 @@ pub(crate) fn fill_descriptions(db: &Connection) -> Result<()> {
 pub(crate) fn library(db: &Connection) -> Result<Vec<RoleRevision>> {
     db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?
         .query_map([], |r| r.get::<_, String>(0))?
-        .map(|r| store::decode(r?))
+        .map(|r| decode_role(db, &r?))
         .collect()
 }
 
 pub(crate) fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
-    store::decode(db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1 AND a.deleted=0", [id], |r| r.get(0)).context("role is missing or deleted")?)
+    decode_role(db, &db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1 AND a.deleted=0", [id], |r| r.get::<_, String>(0)).context("role is missing or deleted")?)
+}
+
+/// A saved role whose model follows its subscription's default runs on that
+/// account (`accounts`).
+fn decode_role(db: &Connection, data: &str) -> Result<RoleRevision> {
+    let mut role: RoleRevision = store::decode(data.to_owned())?;
+    if let Some(model) = role.definition.model.as_mut() {
+        crate::accounts::follow(model, &crate::accounts::defaults(db)?);
+    }
+    Ok(role)
+}
+
+/// The saved form of a role: a model on its subscription's default account
+/// follows the default.
+pub(crate) fn encode_role(db: &Connection, role: &RoleRevision) -> Result<String> {
+    let mut saved = role.clone();
+    if let Some(model) = saved.definition.model.as_mut() {
+        crate::accounts::release(model, &crate::accounts::defaults(db)?);
+    }
+    store::encode(&saved)
 }
 
 /// New writes only: historical snapshots keep their original lead binding.
@@ -861,11 +881,14 @@ pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> R
     config.roles.clear();
     config.functions.clear();
     for member in saved.role_bindings {
-        let role: RoleRevision = store::decode(db.query_row(
-            "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
-            params![member.role.id, member.role.revision],
-            |r| r.get(0),
-        )?)?;
+        let role = decode_role(
+            db,
+            &db.query_row(
+                "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
+                params![member.role.id, member.role.revision],
+                |r| r.get::<_, String>(0),
+            )?,
+        )?;
         ensure!(
             member.functions.len() == role.definition.functions.len(),
             "Team role functions changed"
@@ -1030,7 +1053,11 @@ fn update_role_in(
     role.definition = definition;
     db.execute(
         "INSERT INTO role_revisions VALUES(?1,?2,?3)",
-        params![expected.id, role.reference.revision, store::encode(&role)?],
+        params![
+            expected.id,
+            role.reference.revision,
+            encode_role(db, &role)?
+        ],
     )?;
     db.execute(
         "UPDATE roles SET revision=?2 WHERE id=?1",
@@ -1133,11 +1160,14 @@ impl Store {
     }
 
     pub fn role_revision(&self, reference: RoleRef) -> Result<RoleRevision> {
-        store::decode(self.db.query_row(
-            "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
-            params![reference.id, reference.revision],
-            |r| r.get(0),
-        )?)
+        decode_role(
+            &self.db,
+            &self.db.query_row(
+                "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
+                params![reference.id, reference.revision],
+                |r| r.get::<_, String>(0),
+            )?,
+        )
     }
 
     /// One-time additive upgrade for pre-0.1 stores. Existing task snapshots,
@@ -1170,7 +1200,7 @@ impl Store {
                         params![
                             role.reference.id,
                             role.reference.revision,
-                            store::encode(role)?
+                            encode_role(&tx, role)?
                         ],
                     )?;
                     tx.execute(

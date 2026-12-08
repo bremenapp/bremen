@@ -214,12 +214,24 @@ function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectio
   const inherit = s.home?.task_execution.inherit_cli_extensions ?? true;
   // Only Claude inherits CLI extensions; its switch is the box's last line.
   const extensions = info.provider === "claude" && clients.some((c) => c.account != null);
+  // E10: Add account signs a new account in beside these; its sign-in waits
+  // on the box's head, as no account line is its own yet.
+  const adding = signInFor(s.home, info.provider, null)?.adding ? s.home?.sign_in ?? null : null;
   return (
     <div class="settings-box">
       <div class="settings-line settings-box-head">
         <PlatformMark provider={info.provider} />
-        <CliCopyHead model={model} info={info} />
+        <CliCopyHead model={model} info={info}>
+          {adding?.running ? <SignInLine model={model} progress={adding} disabled={s.busy} />
+            : info.multiple_accounts ? (
+              <Button tactile="ghost" class="settings-text-button" disabled={s.busy || !info.cli?.version}
+                onClick={() => model.addAccount(info.provider)}><Icon name="plus" size={11} /> Add account</Button>
+            ) : null}
+        </CliCopyHead>
       </div>
+      {adding && !adding.running ? (
+        <div class="account-failure"><SignInLine model={model} progress={adding} disabled={s.busy} /></div>
+      ) : null}
       {clients.map((client) => (
         <AccountLine key={client.account ?? client.profile ?? "default"} model={model} info={info} client={client}
           many={clients.length > 1} running={checkForAccount(running, client)} />
@@ -341,6 +353,8 @@ function AccountLine({ model, info, client, many, running }: {
     "Disconnect", () => model.removeAccount(client, uses));
   });
   const title = (many ? client.label : null) ?? client.account_email ?? client.label ?? name;
+  // E10: saved roles not fixed to an account run on the default.
+  const isDefault = client.account != null && s.home?.default_accounts?.[info.usage_provider] === client.account;
   return (
     <>
       <div class="settings-line account-line">
@@ -360,6 +374,11 @@ function AccountLine({ model, info, client, many, running }: {
                 ) : null}
               </span>
             ) : null}
+            {isDefault ? <span class="account-default">Default</span>
+              : client.account != null ? (
+                <Button class="settings-button" disabled={s.busy}
+                  onClick={() => model.setDefaultAccount(info.usage_provider, client.account!)}>Make default</Button>
+              ) : null}
             <Button tactile="ghost" class="icon-action" tip="More" aria-label={`${title} actions`} disabled={s.busy}
               onClick={(event) => showMenu(event, [{ title: "Check again", run: check }, "separator", { title: "Disconnect…", run: disconnect }])}>
               <Icon name="ellipsis" size={12} />
