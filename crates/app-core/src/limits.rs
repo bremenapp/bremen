@@ -38,6 +38,10 @@ pub struct LimitQuestion {
     pub reason: String,
     pub models: Vec<ModelCapabilities>,
     pub waiting: bool,
+    /// The stopped model was chosen for this task alone, so a new default
+    /// account would not move the role's next call. Read fresh, never saved.
+    #[serde(default, skip_deserializing)]
+    pub chosen_for_task: bool,
 }
 impl LimitQuestion {
     #[must_use]
@@ -137,12 +141,16 @@ pub struct SameCauseLimit {
     pub resets_ms: i64,
     /// It already waits for the reset.
     pub waiting: bool,
+    /// Its stopped model was chosen for that task alone.
+    pub chosen_for_task: bool,
 }
 impl SameCauseLimit {
     /// What this task takes from the asking task's answer. A switch maps the
     /// asking task's stopped model to the chosen one, so a task stopped on
     /// that model switches when its question offers the chosen model, and
-    /// any other waits. Only Wait and a switch carry over.
+    /// any other waits. A new default account carries over the same way,
+    /// to a task stopped on that model whose question offers it on the new
+    /// account. Only Wait, a switch and a new default carry over.
     #[must_use]
     pub fn answer(&self, stopped: &ModelId, choice: &LimitChoice) -> Option<LimitChoice> {
         match choice {
@@ -151,7 +159,19 @@ impl SameCauseLimit {
             {
                 Some(choice.clone())
             }
-            LimitChoice::Switch { .. } | LimitChoice::Wait if !self.waiting => {
+            LimitChoice::DefaultAccount { account }
+                if &self.model == stopped
+                    && !self.chosen_for_task
+                    && self.models.contains(&ModelId {
+                        account: account.clone(),
+                        ..stopped.clone()
+                    }) =>
+            {
+                Some(choice.clone())
+            }
+            LimitChoice::Switch { .. } | LimitChoice::DefaultAccount { .. } | LimitChoice::Wait
+                if !self.waiting =>
+            {
                 Some(LimitChoice::Wait)
             }
             _ => None,
@@ -190,6 +210,9 @@ pub(crate) fn same_cause(
             && other.model.account == question.model.account
             && other.window.as_ref() == Some(window)
         {
+            let chosen_for_task = task_changes(db, task_id)?
+                .iter()
+                .any(|change| change.role == other.role && change.model == other.model);
             same.push(SameCauseLimit {
                 task_id,
                 title,
@@ -197,6 +220,7 @@ pub(crate) fn same_cause(
                 model: other.model,
                 resets_ms: other.resets_ms,
                 waiting: other.waiting,
+                chosen_for_task,
             });
         }
     }
@@ -218,6 +242,12 @@ pub enum LimitChoice {
     /// Try the same model again now; admission reads usage fresh and asks
     /// again if the limit still holds.
     Retry,
+    /// Make another account of the stopped model's subscription its default
+    /// (E39). The stopped call runs the same model on it; the task records
+    /// no model change of its own.
+    DefaultAccount {
+        account: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -235,23 +265,37 @@ pub struct TaskModelChange {
 }
 
 pub(crate) fn read(db: &Connection, task: i64) -> Result<Option<LimitQuestion>> {
-    db.query_row(
-        "SELECT data FROM task_limits WHERE task_id=?1",
-        [task],
-        |r| r.get(0),
-    )
-    .optional()?
-    .map(store::decode)
-    .transpose()
+    let Some(data) = db
+        .query_row(
+            "SELECT data FROM task_limits WHERE task_id=?1",
+            [task],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let mut question: LimitQuestion = store::decode(data)?;
+    question.chosen_for_task = task_changes(db, task)?
+        .iter()
+        .any(|change| change.role == question.role && change.model == question.model);
+    Ok(Some(question))
+}
+
+/// The task's model changes that still apply: the latest per role and
+/// function, after the task last switched teams.
+fn task_changes(db: &Connection, task_id: i64) -> Result<Vec<TaskModelChange>> {
+    db.prepare_cached("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 AND id>coalesce((SELECT models_after FROM task_teams WHERE task_id=?1),0) GROUP BY role,json_extract(data,'$.function'))")?
+        .query_map([task_id], |r| r.get::<_, String>(0))?
+        .map(|data| store::decode(data?))
+        .collect()
 }
 
 pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<CrewRevision> {
     let task = store::task_including_trash(db, task_id)?;
     let mut crew = crate::crews::revision(db, task.crew.context("task has no configuration")?)?;
     // Changes made before the task switched teams belong to the old team.
-    let mut query = db.prepare("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 AND id>coalesce((SELECT models_after FROM task_teams WHERE task_id=?1),0) GROUP BY role,json_extract(data,'$.function'))")?;
-    for data in query.query_map([task_id], |r| r.get::<_, String>(0))? {
-        let change: TaskModelChange = store::decode(data?)?;
+    for change in task_changes(db, task_id)? {
         crew.config.runtime_models.insert(
             change
                 .function
@@ -377,6 +421,44 @@ pub(crate) fn answer_in(
             crate::quit_stop::forget(db, task_id)?;
             store::state(db, task_id, TaskState::Interrupted)?;
             crate::messages::cancel_outstanding(db, task_id, false)?;
+            db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
+        }
+        LimitChoice::DefaultAccount { account } => {
+            let stopped = question.model.clone();
+            ensure!(
+                *account != stopped.account,
+                "select another account or wait for the reset"
+            );
+            // Another task stopped by the same cause may have moved the
+            // default already.
+            ensure!(
+                crate::accounts::defaults(db)?
+                    .get(&stopped.provider)
+                    .is_none_or(|current| *current == stopped.account || current == account),
+                "The stopped account is not the default; select another model"
+            );
+            ensure!(
+                !question.chosen_for_task,
+                "This role's model was chosen for this task; select another model"
+            );
+            let model = ModelId {
+                account: account.clone(),
+                ..stopped.clone()
+            };
+            ensure!(
+                question.models.iter().any(|c| c.model == model),
+                "That account does not offer {}",
+                model.model
+            );
+            crate::accounts::set_default_in(db, &stopped.provider, account)?;
+            for request in std::iter::once(&mut *request)
+                .chain([&mut saved.source])
+                .chain(saved.orchestration_request.as_mut())
+            {
+                if request.model == stopped {
+                    request.model = model.clone();
+                }
+            }
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
         LimitChoice::Switch { model, effort } => {
@@ -541,6 +623,7 @@ impl Store {
                 .cloned()
                 .collect(),
             waiting: false,
+            chosen_for_task: false,
         };
         // Waiting for the reset is the default while this app session runs.
         // A limit that returns with the same window and reset after one wait
@@ -650,6 +733,7 @@ mod tests {
             models: vec![id("opus")],
             resets_ms: 1,
             waiting: false,
+            chosen_for_task: false,
         };
         let switch = |model: &str| LimitChoice::Switch {
             model: id(model),

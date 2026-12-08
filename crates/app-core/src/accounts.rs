@@ -40,6 +40,15 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
 
 pub(crate) type Defaults = std::collections::BTreeMap<String, String>;
 
+pub(crate) fn set_default_in(db: &Connection, provider: &str, account: &str) -> Result<()> {
+    ensure!(!account.is_empty(), "The account identity is empty");
+    db.execute(
+        "INSERT INTO default_accounts VALUES(?1,?2) ON CONFLICT(provider) DO UPDATE SET account=excluded.account",
+        params![provider, account],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn defaults(db: &Connection) -> Result<Defaults> {
     Ok(db
         .prepare_cached("SELECT provider,account FROM default_accounts")?
@@ -217,12 +226,7 @@ impl Store {
     /// Make `account` its subscription's default. Saved models that follow the
     /// default run on it from the next call; models fixed to an account stay.
     pub fn set_default_account(&self, provider: &str, account: &str) -> Result<()> {
-        ensure!(!account.is_empty(), "The account identity is empty");
-        self.db.execute(
-            "INSERT INTO default_accounts VALUES(?1,?2) ON CONFLICT(provider) DO UPDATE SET account=excluded.account",
-            params![provider, account],
-        )?;
-        Ok(())
+        set_default_in(&self.db, provider, account)
     }
 
     /// Settings are authoritative for which accounts are connected. A default
