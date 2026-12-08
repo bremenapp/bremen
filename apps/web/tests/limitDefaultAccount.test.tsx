@@ -1,4 +1,4 @@
-// The limit card's Change default account… (E39, core-issues 6): offered when
+// The limit card's Change default account… (E49, core-issues 6): offered when
 // the stopped account is its subscription's default and another account
 // offers the same model, unless the stopped model was chosen for this task
 // alone; picking an account answers with the new default.

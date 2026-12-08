@@ -243,7 +243,7 @@ pub enum LimitChoice {
     /// again if the limit still holds.
     Retry,
     /// Make another account of the stopped model's subscription its default
-    /// (E39). The stopped call runs the same model on it; the task records
+    /// (E49). The stopped call runs the same model on it; the task records
     /// no model change of its own.
     DefaultAccount {
         account: String,
