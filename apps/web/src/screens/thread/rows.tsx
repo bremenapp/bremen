@@ -189,7 +189,9 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
   const quit = useStore(task!.store, (state) => state.control?.quit_stop?.roles.some((r) => r.attempt_id === branch.attemptID) ?? false);
   const offline = useStore(task!.store, (state) => state.control?.offline_roles?.find((r) => r.attempt_id === branch.attemptID) ?? null);
   const restarted = useStore(task!.store, (state) => state.control?.offline_roles?.some((r) => r.continued_in === branch.attemptID && r.restarted) ?? false);
-  const waiting = offline != null && offline.retry_at_ms != null;
+  // Only a working task waits; a wait Bremen's quit cut off ends on resume.
+  const working = useStore(task!.store, (state) => state.control?.running ?? false);
+  const waiting = working && offline != null && offline.retry_at_ms != null;
   const continued = offline?.continued_in != null;
   return (
     <div class={`relay copy-host${rewound ? " rewound" : ""}${open ? " selected" : ""}`}>

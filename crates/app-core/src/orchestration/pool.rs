@@ -142,6 +142,22 @@ fn unread(flow: &Workflow) -> bool {
     !flow.start_failures.is_empty() || flow.calls.iter().any(|call| call.unread())
 }
 
+/// The CLI's process ended on its own, killed by a signal or exiting with an
+/// error, so the call failed rather than lost its connection; its row names
+/// how (E43). A CLI that stopped answering is not one: Bremen's cleanup ends
+/// that process itself.
+fn crashed(store: &Store, attempt_id: i64, error: &anyhow::Error) -> Result<bool> {
+    let unanswered = crate::LeadStopReason::from_error(error)
+        == crate::LeadStopReason::Unresponsive
+        || error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut);
+    Ok(!unanswered
+        && store.process(attempt_id)?.is_some_and(|process| {
+            process.exit_signal.is_some() || process.exit_code.is_some_and(|code| code != 0)
+        }))
+}
+
 fn record_of(flow: &mut Workflow, attempt_id: i64) -> Option<&mut super::OfflineRole> {
     flow.offline_roles
         .iter_mut()
@@ -709,11 +725,7 @@ impl<'a, H: Host> Pool<'a, H> {
             || self.cancelled_quietly(store, flow)
             || store::holds(&store.db, id, flow.task_id)?
             || store.attempt(id)?.outcome == Some(crate::Outcome::Cancelled)
-            // A process that a signal killed or that exited with an error
-            // failed on its own; its row names how (E43).
-            || store.process(id)?.is_some_and(|process| {
-                process.exit_signal.is_some() || process.exit_code.is_some_and(|code| code != 0)
-            })
+            || crashed(store, id, error)?
         {
             return Ok(false);
         }

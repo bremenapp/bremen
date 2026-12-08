@@ -1760,6 +1760,9 @@ fn a_role_whose_connection_drops_continues_once_it_is_back_while_the_other_role_
         Some(saved.calls[0].attempt_id)
     );
     assert_ne!(saved.offline_roles[0].attempt_id, saved.calls[0].attempt_id);
+    // A session cut mid-turn did not finish cleanly, so it is not resumed:
+    // the call starts over with the same instructions.
+    assert!(saved.offline_roles[0].restarted);
     let inputs = evidence(&p, which, "crew-inputs")?;
     assert!(inputs.contains("Implementation done") && !inputs.contains("Role failed"));
     Ok(())
