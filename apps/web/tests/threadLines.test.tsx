@@ -159,7 +159,7 @@ test("a dropped role call says Offline · retrying, then where it continued", as
 // winds down, whether the task or the call alone was stopped, and "Stopped"
 // once it ended; the command the stop cut off never reads as a failure.
 const stoppedCall = (state: "now" | "done") => ({
-  id: "b1", ordinal: 2, revision: 1, summary_text: null,
+  id: "b1", ordinal: 2, revision: 1, summary_text: "Checked two of the three files.",
   value: { branch: { _0: { attemptID: 2, title: "Tidy the layout", role: "Coding", symbol: "code", model: "m",
     provider: "codex", state, startedMs: 1_000, endedMs: state === "done" ? 9_000 : null,
     endReason: state === "done" ? "cancelled" : null, summary: "Checking the files.", redo: 0, blocks: [] } } },
@@ -171,7 +171,7 @@ test("a stopped role call says Stopping… while it ends and Stopped after", asy
   for (const [state, controls, expected] of [
     ["now", { running: true, stopping_roles: [2] }, /^Stopping…/],
     ["now", { running: true, cancelling: true }, /^Stopping…/],
-    ["done", { running: false }, /^Stopped/],
+    ["done", { running: false }, /^Stopped\s*Checked two of the three files\./],
   ] as const) {
     const host = quiet(setup());
     const model = await opened(host);

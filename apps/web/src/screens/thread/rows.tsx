@@ -224,8 +224,6 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
           <div class="relay-quit">connection lost · continued below</div>
         ) : stopping ? (
           <div class="relay-live"><span class="relay-doing">Stopping…</span></div>
-        ) : stopped && !quit ? (
-          <div class="relay-quit">{render.files.length > 0 ? `Stopped · ${counted(render.files.length, "file")} changed so far` : "Stopped"}</div>
         ) : branch.state === "now" ? (
           <div class="relay-live">
             <span class="relay-doing">{doing(branch, render)}</span>
@@ -237,6 +235,12 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
           // Product decision: a failed call is named "Failed" with the exit code
           // its process ended with (E43); the CLI's words follow it.
           <MarkLine title={branch.exitCode != null ? `Failed · exit ${branch.exitCode}` : "Failed"} text={branch.summary ?? ""} />
+        )
+        : stopped ? (
+          <>
+            {quit ? null : <div class="relay-quit">{render.files.length > 0 ? `Stopped · ${counted(render.files.length, "file")} changed so far` : "Stopped"}</div>}
+            {summary ? <Folded lines={REPORT_LINES} ground={open ? "var(--soft)" : undefined}><Markdown text={summary} class="relay-report" /></Folded> : null}
+          </>
         )
         : (summary ?? branch.summary) ? (
           <Folded lines={REPORT_LINES} ground={open ? "var(--soft)" : undefined}>
