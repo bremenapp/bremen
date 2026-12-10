@@ -427,17 +427,27 @@ impl TaskRuntime {
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter()
-                .map(|o| TaskPullRequest {
-                    number: o.pr.number,
-                    url: o.pr.url,
-                    state: o.pr.state,
-                    base: o.pr.base,
-                    title: o.pr.title,
-                    additions: o.pr.additions,
-                    deletions: o.pr.deletions,
-                    merged_ms: o.pr.merged_ms,
+                .map(|o| -> Result<_> {
+                    // A merged PR whose output carried no time shows the one
+                    // Bremen looked up, once found.
+                    let merged_ms = match o.pr.merged_ms {
+                        None if o.pr.state == "merged" => {
+                            crate::publication::looked_up_merge_time(tx, &o.pr.url)?
+                        }
+                        observed => observed,
+                    };
+                    Ok(TaskPullRequest {
+                        number: o.pr.number,
+                        url: o.pr.url,
+                        state: o.pr.state,
+                        base: o.pr.base,
+                        title: o.pr.title,
+                        additions: o.pr.additions,
+                        deletions: o.pr.deletions,
+                        merged_ms,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
             last_activity_ms: journal.max(audit).max(live.and_then(|s| s.changed_ms)),
         })
     }
@@ -960,6 +970,49 @@ mod tests {
                 (2, "open", "main", None, true)
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_merged_pr_without_a_time_shows_the_one_bremen_looked_up() -> Result<()> {
+        let (_root, original, _) = super::super::tests::fixture()?;
+        let pr = |number: u64, state: &str| {
+            serde_json::json!({"tool_id":number,"attempt_id":1,"observed_ms":number,"number":number,
+                "url":format!("https://github.com/example/repo/pull/{number}"),"state":state,
+                "head_commit":"a".repeat(40),"base":"main"})
+        };
+        original.store.db.execute(
+            "UPDATE orchestrations SET data=json_set(data,'$.pull_requests',json(?2)) WHERE task_id=?1",
+            rusqlite::params![
+                original.task_id,
+                serde_json::json!([pr(1, "merged"), pr(2, "merged"), pr(3, "open")]).to_string()
+            ],
+        )?;
+        let url = |n: u64| format!("https://github.com/example/repo/pull/{n}");
+        assert!(!original.store.merge_time_looked_up(&url(1))?);
+        original
+            .store
+            .record_merge_time(&url(1), Some(1_796_569_071_000))?;
+        original.store.record_merge_time(&url(2), None)?;
+        // An open PR never shows a looked-up time.
+        original.store.record_merge_time(&url(3), Some(1))?;
+        // The first answer stays.
+        original.store.record_merge_time(&url(1), None)?;
+        let app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+        let row = app
+            .overview(None, 50)?
+            .tasks
+            .into_iter()
+            .find(|t| t.id == original.task_id)
+            .unwrap();
+        assert_eq!(
+            row.pull_requests
+                .iter()
+                .map(|pr| pr.merged_ms)
+                .collect::<Vec<_>>(),
+            [Some(1_796_569_071_000), None, None]
+        );
+        assert!(original.store.merge_time_looked_up(&url(2))?);
         Ok(())
     }
 

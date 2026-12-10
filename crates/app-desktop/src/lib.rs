@@ -48,6 +48,9 @@ mod usage_refresh;
 mod pull_requests;
 
 #[cfg(target_os = "macos")]
+mod merge_times;
+
+#[cfg(target_os = "macos")]
 mod folder_probe;
 
 #[cfg(target_os = "macos")]

@@ -619,6 +619,7 @@ pub(crate) struct AppHost {
     pub(super) cli_checks: crate::cli_checks::Checks,
     pub(super) usage_refresh: crate::usage_refresh::UsageRefresh,
     pub(super) pull_requests: crate::pull_requests::PullRequests,
+    pub(super) merge_times: crate::merge_times::MergeTimes,
     pub(super) folder_probe: crate::folder_probe::FolderProbe,
     pub(super) task_copies: crate::task_copies::TaskCopies,
     pub(super) maintenance: Option<crate::storage::Maintenance>,
@@ -847,6 +848,7 @@ impl AppHost {
             cli_checks: Default::default(),
             usage_refresh: Default::default(),
             pull_requests: Default::default(),
+            merge_times: Default::default(),
             folder_probe: Default::default(),
             task_copies: Default::default(),
             _changes: changes,
@@ -979,6 +981,16 @@ impl AppHost {
     pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
         let mut overview = self.runtime.overview(before, 51)?;
         let (tasks, next_before) = self.page(std::mem::take(&mut overview.tasks));
+        // A PR merged on GitHub whose output carried no time gets one lookup.
+        self.merge_times.request(
+            &self.directory.join("tasks.sqlite"),
+            tasks
+                .iter()
+                .flat_map(|task| &task.pull_requests)
+                .filter(|pr| pr.state == "merged" && pr.merged_ms.is_none())
+                .map(|pr| pr.url.clone())
+                .collect::<Vec<_>>(),
+        );
         // Older pages are read for their rows alone.
         let working_roles = if before.is_none() {
             self.working_roles(&tasks)?

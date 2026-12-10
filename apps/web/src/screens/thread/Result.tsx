@@ -97,8 +97,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
 
 // Product decision: the card's last row. With the merge glyph, "Merged into
 // main · 2m ago" after Merge into, whose time Bremen records, or once a PR
-// merged on GitHub, with GitHub's merge time when a command output carried it
-// and "Merged into main" until then (E20); at the right, Save team for an Auto team or for a saved team this
+// merged on GitHub, with GitHub's merge time from a command output or Bremen's
+// own lookup, and "Merged into main" without one (E20); at the right, Save team for an Auto team or for a saved team this
 // task ran on other models, and Archive once merged. Archiving leaves the same Undo line as the sidebar.
 function ResultFooter({ task, merged, local, pr, opens }: {
   task: TaskView; merged: boolean; local: LocalMerge | null; pr: TaskPullRequest | null; opens: boolean;
