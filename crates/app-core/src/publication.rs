@@ -1,13 +1,75 @@
 //! Provider-observed PR results attached by the lead from any role's commands.
 //! Git/gh execution belongs to the lead's native tools, except Open PR of a
 //! task where one role works alone (`git_workspace::pull_request_plan`),
-//! whose PR this module's parser reads the same way.
+//! whose PR this module's parser reads the same way, and the one merge-time
+//! lookup per merged PR whose observed output carried no time. That lookup
+//! keeps its answer apart from the workflow, so a working task never
+//! conflicts with it.
 use crate::store;
 use crate::{PublishedPullRequest, PullRequestObservation};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+
+/// GitHub's merge time Bremen looked up for a merged PR, by URL. A row with no
+/// time means the lookup failed and is not tried again.
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pull_request_merge_times(url TEXT PRIMARY KEY NOT NULL, merged_ms INTEGER)",
+    )?;
+    Ok(())
+}
+
+/// The merge time a lookup found for `url`, if any.
+pub(crate) fn looked_up_merge_time(db: &Connection, url: &str) -> Result<Option<i64>> {
+    Ok(db
+        .prepare_cached("SELECT merged_ms FROM pull_request_merge_times WHERE url=?1")?
+        .query_row([url], |r| r.get(0))
+        .optional()?
+        .flatten())
+}
+
+/// The time in `gh pr view <url> --json mergedAt` output; none for anything else.
+pub(crate) fn merge_time_from(output: &str) -> Option<i64> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Merged {
+        merged_at: Option<String>,
+    }
+    serde_json::from_str::<Merged>(output)
+        .ok()?
+        .merged_at
+        .as_deref()
+        .and_then(merged_ms)
+}
+
+fn merged_ms(at: &str) -> Option<i64> {
+    OffsetDateTime::parse(at, &Rfc3339)
+        .ok()
+        .map(|at| (at.unix_timestamp_nanos() / 1_000_000) as i64)
+        .filter(|ms| *ms > 0)
+}
+
+impl store::Store {
+    /// Whether Bremen already looked up this PR's merge time, found or not.
+    pub fn merge_time_looked_up(&self, url: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pull_request_merge_times WHERE url=?1)",
+            [url],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Keep a lookup's answer; the first one stays.
+    pub fn record_merge_time(&self, url: &str, merged_ms: Option<i64>) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO pull_request_merge_times VALUES(?1,?2)",
+            params![url, merged_ms],
+        )?;
+        Ok(())
+    }
+}
 
 /// Record every complete PR object observed in this task's native command
 /// results since the last refresh, one entry per URL. No prose is parsed and
@@ -167,9 +229,7 @@ pub(crate) fn observation(
         .as_ref()
         .and_then(serde_json::Value::as_str)
         .filter(|_| state == "merged")
-        .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
-        .map(|at| (at.unix_timestamp_nanos() / 1_000_000) as i64)
-        .filter(|ms| *ms > 0);
+        .and_then(merged_ms);
     Ok(PullRequestObservation {
         tool_id,
         attempt_id,
@@ -189,4 +249,24 @@ pub(crate) fn observation(
             merged_ms,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_gh_merge_time_reads_only_a_merged_at_time() {
+        let read = super::merge_time_from;
+        assert_eq!(
+            read(r#"{"mergedAt":"2026-12-06T14:57:51Z"}"#),
+            Some(1_796_569_071_000)
+        );
+        for output in [
+            r#"{"mergedAt":null}"#,
+            r#"{"mergedAt":"yesterday"}"#,
+            "",
+            "not json",
+        ] {
+            assert_eq!(read(output), None);
+        }
+    }
 }

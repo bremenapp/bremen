@@ -105,6 +105,16 @@ impl PullRequestTools {
             .stdin(std::process::Stdio::null());
         Ok(command.output()?)
     }
+    /// GitHub's merge time of the PR at `url`, from one `gh pr view`. None
+    /// when gh is missing, signed out or fails, or the PR has no time.
+    #[must_use]
+    pub fn merge_time(&self, url: &str) -> Option<i64> {
+        let output = self
+            .gh(Path::new("/"), &["pr", "view", url, "--json", "mergedAt"])
+            .ok()
+            .filter(|output| output.status.success())?;
+        crate::publication::merge_time_from(&String::from_utf8_lossy(&output.stdout))
+    }
     fn gh(&self, directory: &Path, args: &[&str]) -> std::io::Result<Output> {
         let program = std::env::split_paths(&self.path)
             .map(|folder| folder.join("gh"))
