@@ -154,3 +154,65 @@ test("a dropped role call says Offline · retrying, then where it continued", as
   assert.match(bodies()[0] ?? "", /^connection lost · continued below/);
   assert.match(bodies()[1] ?? "", /^started over with the same instructions/);
 });
+
+// One Lead turn's calls (app check 12-10 #1, #2). The core cuts the Lead's run
+// at each call, and the Lead says what is under way after its calls; the
+// conversation shows its words first, then every call in one card, under one
+// Lead name, whichever order the words came in.
+const segment = (id: string, ordinal: number, blocks: unknown[], live = false) => ({
+  id, ordinal, revision: 1, summary_text: null,
+  value: { lead: { _0: { attemptID: 9, model: "m", provider: "codex", kind: "plan", startedMs: 1_000,
+    endedMs: live ? null : 9_000, segmentID: id, live, blocks } } },
+  render: { activity: [], work: {}, files: [], streaming: false },
+});
+const said = (words: string) => ({ prose: { id: `p-${words.length}`, text: words, streaming: false, interrupted: false } });
+const handoff = (id: string) => ({ roleCall: { id } });
+const roleCall = (id: string, ordinal: number, role: string, live = false) => ({
+  id, ordinal, revision: 1, summary_text: null,
+  value: { branch: { _0: { attemptID: ordinal, title: `${role} part`, role, symbol: "code", model: "m", provider: "codex",
+    state: live ? "now" : "done", startedMs: 1_000, endedMs: live ? null : 5_000, endReason: live ? null : "completed",
+    summary: null, redo: 0, blocks: [] } } },
+  render: { activity: [], work: {}, files: [], streaming: false },
+});
+
+test("one Lead turn's words come first and its calls share one card", async () => {
+  const words = "Coding and Review work at once.";
+  for (const [items, running] of [
+    [[segment("l1", 2, [handoff("c1")]), roleCall("b1", 3, "Coding"), segment("l2", 4, [handoff("c2")]),
+      roleCall("b2", 5, "Review"), segment("l3", 6, [said(words)])], false],
+    [[segment("l1", 2, [said(words), handoff("c1")]), roleCall("b1", 3, "Coding"), segment("l2", 4, [handoff("c2")]),
+      roleCall("b2", 5, "Review")], false],
+    [[segment("l1", 2, [handoff("c1")], true), roleCall("b1", 3, "Coding", true), segment("l2", 4, [handoff("c2")], true),
+      roleCall("b2", 5, "Review", true)], true],
+  ] as const) {
+    const host = quiet(setup());
+    const model = await opened(host);
+    model.openTask(1);
+    await host.reply("open_task", view([userItem("u1", 1, "Tidy it"), ...items], { control: control({ running }) }));
+    const task = pane(model);
+    const screen = await draw(<PaneContext.Provider value={task}><Thread task={task} alone={null} openRole={() => {}} /></PaneContext.Provider>);
+    assert.deepEqual(all(screen, ".author-name").map(text), ["Lead"]);
+    const shown = all(screen, ".author-content p, .relay-role").map(text);
+    assert.deepEqual(shown, running ? ["Coding", "Review"] : [words, "Coding", "Review"]);
+    const cards = all(screen, ".entry").filter((e) => e.querySelector(".relay")).map((e) => e.className.replace("entry", "").trim());
+    assert.deepEqual(cards, ["call-card card-top", "call-card card-bottom"]);
+  }
+});
+
+// The Lead's question with choices shows once, as the sheet's title (app
+// check 12-10 #5); a question without choices stays in the conversation,
+// where the composer answers it.
+test("a question the sheet asks is not repeated in the conversation", async () => {
+  const asked = "Which look should the settings card use?";
+  for (const [options, shown] of [[[{ label: "Paper", description: "", recommended: true }], false], [[], true]] as const) {
+    const host = quiet(setup());
+    const model = await opened(host);
+    model.openTask(1);
+    await host.reply("open_task", view([userItem("u1", 1, "Pick a look"), lead("l1", 2, "The draft is ready.", 1_000, 4_000),
+      question("q1", asked)], { control: control({ question: asked, question_options: options }) }));
+    const task = pane(model);
+    const screen = await draw(<PaneContext.Provider value={task}><Thread task={task} alone={null} openRole={() => {}} /></PaneContext.Provider>);
+    assert.equal(text(screen.querySelector(".thread-column")).includes(asked), shown);
+    assert.ok(text(screen.querySelector(".thread-column")).includes("The draft is ready."));
+  }
+});
