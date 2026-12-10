@@ -41,6 +41,8 @@ Bremen 실험 작업이 연 PR은 Bremen이 기록·rebase·리뷰·병합까지
 DESKTOP_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents/MacOS/DesktopApp
 ```
 
+실구독 없이 역할 호출·진행 중·결과 카드가 있는 작업 화면을 보려면 `scripts/app-check-data.sh`를 돌린다. 가짜 CLI로 데이터를 만들고, 실제 CLI를 받지 않도록 `DESKTOP_CLI_DOWNLOADS=off`로 앱 사본을 그 데이터로 연다.
+
 깨끗한 작업 트리에서 `--all`을 통과한 커밋은 다시 돌리지 않는다. 다른 PR이 먼저 병합돼 뒤처진 PR은 main을 합친 뒤 인자 없는 `./scripts/check.sh`로 확인한다.
 
 검사가 이 변경에 대해 새로 알려 줄 수 없으면 줄인다. 생략하거나 줄였다면 그 판단과 근거를 PR 본문 검증 절에 쓴다.

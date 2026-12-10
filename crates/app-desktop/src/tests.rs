@@ -1158,6 +1158,129 @@ fn web_panel_fixture() -> Result<()> {
     Ok(())
 }
 
+/// A retained data directory for looking at the task screens in the real app
+/// without a subscription; `scripts/app-check-data.sh` builds it and opens a
+/// copy of the app on it. The offline fixture CLI stands in for Codex. One
+/// team task finished after Coding and Review calls, with its result card;
+/// one waits on the user's answer; one is ready to Run, and its Coding and
+/// Review then work for ten minutes. The CLI takes its scripted turns in
+/// order, once, so Run works once per directory.
+#[test]
+#[ignore = "creates a retained, offline-only data directory for checking the real app"]
+fn app_check_fixture() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let roles = host.store.roles()?;
+    let selected: Vec<_> = ["Lead", "Coding", "Review"]
+        .iter()
+        .map(|name| {
+            roles
+                .iter()
+                .find(|r| r.definition.name == *name)
+                .unwrap()
+                .reference
+        })
+        .collect();
+    let mut tasks = Vec::new();
+    for title in [
+        "Greet people by name",
+        "Pick the settings card look",
+        "Tidy the settings page",
+    ] {
+        tasks.push(host.store.create_git_task_with_roles(
+            title,
+            &p.workspace,
+            "main",
+            &selected,
+            Some(selected[0].id),
+        )?);
+    }
+    let coding = host
+        .store
+        .task_crew_revision(tasks[0].id)?
+        .config
+        .roles
+        .iter()
+        .find(|r| r.name == "Coding")
+        .unwrap()
+        .id
+        .clone();
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    let workflow = p.root.path().join("codex/workflow.json");
+    let script = |rows: Value| fs::write(&workflow, serde_json::to_vec(&rows)?);
+    for task in &tasks {
+        host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    }
+
+    // Finished: Coding writes, Review reads, and the Lead finishes.
+    script(json!([
+        {"text":"Coding adds the greeting, then Review checks it.", "calls":[
+            {"name":"team_plan","arguments":{"goal":"Greet people by name","items":[
+                {"id":"write","text":"Write greet.py","done":false,"running":true,"role_id":coding},
+                {"id":"review","text":"Review the change","done":false}]}},
+            {"name":"team_call","arguments":{"role":"Coding","instructions":"Write greet.py.","purpose":"work"}}]},
+        {"text":"Added greet.py.", "progress":true,
+            "write":{"path":"greet.py","content":"def greet(name):\n    return f'Hello, {name.strip()}!'\n"},"preapproved":true},
+        {"text":"Review reads it.", "calls":[{"name":"team_call","arguments":{"role":"Review","instructions":"Read greet.py without editing files.","purpose":"read_only"}}]},
+        {"text":"greet.py strips the name before greeting. No problems found."},
+        {"text":"greet.py greets people by name, and Review found no problems.", "calls":[{"name":"team_finish","arguments":{}}]}
+    ]))?;
+    host.dispatch(Request::OpenTask {
+        task_id: tasks[0].id,
+    })?;
+    run(&mut host)?;
+    approve_fixture_file(&mut host)?;
+    let finished = wait(&host, |s| !s.running)?;
+    ensure!(
+        tasks[0].workspace.join("greet.py").exists(),
+        "Fixture role did not write: {finished:?}"
+    );
+
+    // Waiting on the user: the Lead asks after Coding's draft.
+    script(json!([
+        {"text":"Coding drafts the card first.", "calls":[{"name":"team_call","arguments":{"role":"Coding","instructions":"Write card.html.","purpose":"work"}}]},
+        {"text":"Wrote the draft.", "write":{"path":"card.html","content":"<!doctype html><title>Card</title><body style=\"font:32px system-ui;background:#f3efe6\"><h1>Settings</h1></body>"},"preapproved":true},
+        {"text":"The draft is ready.", "calls":[
+            {"name":"team_ask","arguments":{"question":"Which look should the settings card use?","options":[
+                {"label":"Paper","description":"Light card on the sheet","preview":"card.html"},
+                {"label":"Keep it","description":"Leave the current card"}],"recommended":0}}]}
+    ]))?;
+    host.dispatch(Request::OpenTask {
+        task_id: tasks[1].id,
+    })?;
+    run(&mut host)?;
+    approve_fixture_file(&mut host)?;
+    let asked = wait(&host, |s| {
+        !s.question_options.is_empty() || (!s.running && s.pending.is_none())
+    })?;
+    ensure!(
+        !asked.question_options.is_empty(),
+        "Fixture Lead did not ask: {asked:?}"
+    );
+
+    // Ready to Run: both roles then work until the user stops them.
+    let busy = json!({"text":"Done.", "progress":true,
+        "native_commands":[["/bin/sleep","600"]], "preapproved":true, "detach":true});
+    script(json!([
+        {"text":"Coding and Review work at once.", "calls":[
+            {"name":"team_plan","arguments":{"goal":"Tidy the settings page","items":[
+                {"id":"tidy","text":"Tidy the layout","done":false,"running":true,"role_id":coding},
+                {"id":"read","text":"Read the current page","done":false,"running":true}]}},
+            {"name":"team_call","arguments":{"role":"Coding","instructions":"Tidy the settings layout.","purpose":"work"}},
+            {"name":"team_call","arguments":{"role":"Review","instructions":"Read the settings page without editing files.","purpose":"read_only"}}]},
+        busy.clone(),
+        busy,
+        {"text":"Both finished.", "calls":[{"name":"team_finish","arguments":{}}]}
+    ]))?;
+    host.dispatch(Request::OpenTask {
+        task_id: tasks[2].id,
+    })?;
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    println!("DESKTOP_APP_DATA={}", p.root.keep().display());
+    Ok(())
+}
+
 #[test]
 fn a_lead_that_stops_a_loop_says_how_many_rounds() -> Result<()> {
     let (p, mut host) = fixture()?;
