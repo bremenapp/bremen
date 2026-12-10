@@ -859,7 +859,8 @@ export type TaskStatus = Infer<typeof TaskStatus>;
 // task's own command output. The state is that observation's, not necessarily the
 // current one; title and the diff size are nil when the output did not carry them.
 // base: the branch the PR goes into. merged_ms: GitHub's merge time (`mergedAt`)
-// of a merged PR, nil until an output carried it; a later output without it keeps it.
+// of a merged PR, from an output that carried it or else Bremen's one `gh` lookup;
+// nil until either has it, and for good when the lookup failed.
 export const TaskPullRequest = obj({
   number: int,
   url: str,

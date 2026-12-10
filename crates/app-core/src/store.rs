@@ -940,6 +940,7 @@ impl Store {
         crate::task_team::install(&db)?;
         crate::crews::install(&db)?;
         crate::accounts::install(&db)?;
+        crate::publication::install(&db)?;
         crate::push_permission::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::git_workspace::install_retries(&db)?;
