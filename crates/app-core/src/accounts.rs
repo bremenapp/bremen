@@ -441,6 +441,55 @@ mod tests {
     }
 
     #[test]
+    fn a_running_task_takes_a_new_default_from_its_next_call() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        let role = store.default_crew().unwrap().config.roles[0]
+            .definition
+            .unwrap();
+        let both = [(
+            "openai".to_owned(),
+            vec!["personal".into(), "company".into()],
+        )];
+        store.sync_default_accounts(&both).unwrap();
+        let mut definition = store.role_revision(role).unwrap().definition;
+        definition.model = Some(model("personal"));
+        definition.effort = Some("high".into());
+        let current = store
+            .roles()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.reference.id == role.id)
+            .unwrap();
+        store
+            .update_role(
+                current.reference,
+                definition,
+                &catalog(&["personal", "company"]),
+            )
+            .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let task = store.create_task("work", workspace.path()).unwrap().id;
+        let accounts = |store: &Store| {
+            store
+                .task_crew_revision(task)
+                .unwrap()
+                .config
+                .selected_models()
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.provider == "openai")
+                .map(|m| m.account)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(accounts(&store), ["personal"]);
+        // Make default and Command-K change the account the task's next call
+        // is built on; a call already running keeps its own assignment.
+        store.set_default_account("openai", "company").unwrap();
+        assert_eq!(accounts(&store), ["company"]);
+    }
+
+    #[test]
     fn saved_models_follow_the_default_account_unless_fixed_to_another() {
         let root = tempfile::tempdir().unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
