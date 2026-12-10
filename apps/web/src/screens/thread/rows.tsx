@@ -193,6 +193,12 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
   const working = useStore(task!.store, (state) => state.control?.running ?? false);
   const waiting = working && offline != null && offline.retry_at_ms != null;
   const continued = offline?.continued_in != null;
+  // Product decision: a call the user stopped, alone or with the task, says
+  // Stopping… until it ends and Stopped after; what the stop cut off is not a
+  // failure (app check 12-10).
+  const stopping = useStore(task!.store, (state) => branch.state === "now" && state.control != null
+    && (state.control.cancelling || (state.control.stopping_roles?.includes(branch.attemptID) ?? false)));
+  const stopped = branch.state !== "now" && branch.endReason === "cancelled";
   return (
     <div class={`relay copy-host${rewound ? " rewound" : ""}${open ? " selected" : ""}`}>
       <div class="relay-head">
@@ -216,6 +222,10 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
           <div class="relay-live"><span class="relay-doing">Offline · retrying</span></div>
         ) : continued ? (
           <div class="relay-quit">connection lost · continued below</div>
+        ) : stopping ? (
+          <div class="relay-live"><span class="relay-doing">Stopping…</span></div>
+        ) : stopped && !quit ? (
+          <div class="relay-quit">{render.files.length > 0 ? `Stopped · ${counted(render.files.length, "file")} changed so far` : "Stopped"}</div>
         ) : branch.state === "now" ? (
           <div class="relay-live">
             <span class="relay-doing">{doing(branch, render)}</span>

@@ -48,6 +48,16 @@ impl Store {
             })
             .collect()
     }
+    /// Role calls asked to stop that have not ended yet, by attempt id.
+    pub fn stopping_roles(&self, task_id: i64) -> Result<Vec<i64>> {
+        Ok(store::holders(&self.db, task_id)?
+            .into_iter()
+            .filter(|a| {
+                a.parent_attempt.is_some() && a.ended_ms.is_none() && a.stop_requested.is_some()
+            })
+            .map(|a| a.id)
+            .collect())
+    }
     pub(crate) fn queued_roles(
         &self,
         task_id: i64,

@@ -1564,13 +1564,17 @@ fn stopping_one_role_keeps_the_lead_and_task_stop_wins() -> Result<()> {
         let parent = f.parent()?;
         let child = f.child(parent.id)?;
         assert!(f.store.stop_role(f.flow.task_id, parent.id).is_err());
+        assert!(f.store.stopping_roles(f.flow.task_id)?.is_empty());
         f.store.stop_role(f.flow.task_id, child.id)?;
         assert!(f.store.stop_role(f.flow.task_id, child.id).is_err());
         assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Running);
+        // The call reads as stopping until it ends.
+        assert_eq!(f.store.stopping_roles(f.flow.task_id)?, [child.id]);
         let mut incomplete = stopped();
         incomplete.owned_processes_stopped = false;
         f.store
             .finish_attempt(child.id, Outcome::Cancelled, incomplete)?;
+        assert!(f.store.stopping_roles(f.flow.task_id)?.is_empty());
         store::owns_lease(&f.store.db, &parent)?;
         if stop_task {
             f.store.cancel_task(f.flow.task_id)?;
