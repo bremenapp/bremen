@@ -531,3 +531,35 @@ fn a_command_stopped_with_its_call_is_unobserved_while_a_real_failure_still_coun
         .any(|p| p.noun == "failed" && p.count == 1));
     assert!(render.activity.iter().any(|line| line.failed));
 }
+
+// The CLI reports the command a user's Stop killed as failed; in a stopped
+// call that last command is what the stop cut off, not a failure, while an
+// earlier failure in the same call still counts.
+#[test]
+fn the_command_a_stop_cut_off_is_not_a_failed_step() {
+    let (_root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    let mut chapter = completed(2, "worker", Some(1));
+    chapter.end_reason = Some(AttemptEndReason::Cancelled);
+    page.chapters = vec![chapter];
+    page.entries.extend([
+        command_entry(2, 2, "broken", "Running"),
+        command_entry(3, 2, "broken", "Failed"),
+        row_fixture(4, 2, TimelineKind::Explanation, "Checking the files."),
+        command_entry(5, 2, "sleep", "Running"),
+        command_entry(6, 2, "sleep", "Failed"),
+    ]);
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let shown = store.thread_open(task, 40).unwrap();
+    let records = command_records(&shown.items);
+    assert_eq!(records.len(), 2);
+    assert!(records[0].failed && !records[0].unobserved);
+    assert!(records[1].unobserved && !records[1].failed);
+    let render = &shown.items.last().unwrap().render;
+    let failed: Vec<_> = render.activity.iter().filter(|line| line.failed).collect();
+    assert_eq!(
+        failed.len(),
+        1,
+        "only the earlier failure counts: {failed:?}"
+    );
+}
