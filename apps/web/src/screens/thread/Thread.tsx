@@ -7,7 +7,7 @@ import { catches, drawsItem, LOOP, matchRows, type Catch, type MatchRow } from "
 import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
-import { appliedRewind, byLead, FOLLOWING, rewound, replyAttempts, shownOrder, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
+import { appliedRewind, byLead, FOLLOWING, leadTurns, rewound, replyAttempts, shownOrder, turnFacts, type Rewind, type TrunkEntry } from "../../app/thread";
 import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
 import { controlsIn, editable } from "../../ui/focus";
 import { RoleTile } from "../../ui/RoleTile";
@@ -54,11 +54,15 @@ export function Thread({ task, alone, openRole, result }: {
   // a running task shows it in the queue over the message box.
   const outgoing = useStore(task.store, (s) => s.control?.running ? null : s.outgoing);
   const thread = task.thread;
+  // A question the sheet asks shows there, as its title, and not here too.
+  const sheetAsks = useStore(task.store, (s) => s.control?.question != null
+    && (s.control.question_options.length > 0 || !!s.control.team_proposal));
   // A Lead run that ended before it wrote anything has only its name to show,
   // and a failure right after a failed call repeats that call's red line.
   const all = useMemo(
-    () => shownOrder(thread.items.filter((e, index) => drawsItem(e, thread.items[index - 1]))),
-    [version],
+    () => shownOrder(leadTurns(thread.items.filter((e, index) =>
+      drawsItem(e, thread.items[index - 1]) && !(sheetAsks && "question" in e.value)))),
+    [version, sheetAsks],
   );
   // The task card lists the finished task's files; a turn that changed the same leaves them to it.
   const card = useStore(task.store, (s) => (doneShown ? s.changes?.files ?? null : null));
