@@ -1195,6 +1195,13 @@ fn app_check_fixture() -> Result<()> {
             Some(selected[0].id),
         )?);
     }
+    // New task keeps the folder it last started a task in; these tasks skip
+    // New task, so keep it as it would.
+    let mut next = host.settings.clone();
+    next.projects = vec![p.workspace.clone()];
+    next.new_task_defaults.project = Some(p.workspace.clone());
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
     let coding = host
         .store
         .task_crew_revision(tasks[0].id)?
@@ -1219,8 +1226,12 @@ fn app_check_fixture() -> Result<()> {
                 {"id":"write","text":"Write greet.py","done":false,"running":true,"role_id":coding},
                 {"id":"review","text":"Review the change","done":false}]}},
             {"name":"team_call","arguments":{"role":"Coding","instructions":"Write greet.py.","purpose":"work"}}]},
-        {"text":"Added greet.py.", "progress":true,
-            "write":{"path":"greet.py","content":"def greet(name):\n    return f'Hello, {name.strip()}!'\n"},"preapproved":true},
+        {"text":"Added greet.py and its test.", "progress":true,
+            "write":{"path":"greet.py","content":"def greet(name):\n    return f'Hello, {name.strip()}!'\n"},
+            "native_commands":[
+                ["/bin/sh","-c","printf '%s\\n' 'import unittest' 'from greet import greet' '' 'class GreetTest(unittest.TestCase):' '    def test_strips_the_name(self):' \"        self.assertEqual(greet(' Ada '), 'Hello, Ada!')\" > test_greet.py"],
+                ["/usr/bin/python3","-m","unittest","-v"]],
+            "preapproved":true},
         {"text":"Review reads it.", "calls":[{"name":"team_call","arguments":{"role":"Review","instructions":"Read greet.py without editing files.","purpose":"read_only"}}]},
         {"text":"greet.py strips the name before greeting. No problems found."},
         {"text":"greet.py greets people by name, and Review found no problems.", "calls":[{"name":"team_finish","arguments":{}}]}
@@ -1235,6 +1246,28 @@ fn app_check_fixture() -> Result<()> {
         tasks[0].workspace.join("greet.py").exists(),
         "Fixture role did not write: {finished:?}"
     );
+    // The result card: the passing test run, the changed files on the task's
+    // branch, and the PR the Lead opened (observed as gh would report it).
+    let checks = host.store.result_checks(tasks[0].id)?;
+    ensure!(
+        checks
+            .tests
+            .iter()
+            .any(|t| t.label == "unittest" && t.passed),
+        "Fixture test run missing: {checks:?}"
+    );
+    let changes = host.store.workspace_changes(tasks[0].id)?;
+    ensure!(
+        changes.files.iter().any(|f| f.display_path == "greet.py"),
+        "Fixture changes missing: {:?}",
+        changes.files
+    );
+    host.store.record_opened_pull_request(
+        tasks[0].id,
+        &json!({"url":"https://github.com/example/greet/pull/12","number":12,"state":"OPEN",
+            "headRefOid":"a".repeat(40),"baseRefName":"main"})
+        .to_string(),
+    )?;
 
     // Waiting on the user: the Lead asks after Coding's draft.
     script(json!([
