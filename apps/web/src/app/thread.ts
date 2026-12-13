@@ -255,6 +255,43 @@ function runOf(value: TrunkItem): { attemptID: number; startedMs?: number | null
   return "lead" in value ? value.lead._0 : "branch" in value ? value.branch._0 : null;
 }
 
+// One Lead turn's calls read as one group under its words (E16). The core cuts
+// the Lead's run into a new entry at each call, and the Lead says what is under
+// way after its calls, so a turn arrives as Lead (call), call, Lead (call), call,
+// Lead (words). Shown: the Lead's words, then its calls back to back. An entry
+// that holds only calls draws nothing, except while the Lead works and has no
+// words yet, when it keeps the Lead's name and working mark above the calls.
+export function leadTurns(items: readonly TrunkEntry[]): readonly TrunkEntry[] {
+  const lead = (entry: TrunkEntry | undefined) => (entry && "lead" in entry.value ? entry.value.lead._0 : null);
+  const onlyCalls = (entry: TrunkEntry) => lead(entry)!.blocks.every((block) => "roleCall" in block);
+  const calls = (entry: TrunkEntry) => lead(entry)?.blocks.some((block) => "roleCall" in block) ?? false;
+  if (!items.some(calls)) return items;
+  const out: TrunkEntry[] = [];
+  let i = 0;
+  while (i < items.length) {
+    const head = items[i]!;
+    const attempt = lead(head)?.attemptID;
+    if (attempt === undefined || !calls(head)) {
+      out.push(head);
+      i++;
+      continue;
+    }
+    const branches: TrunkEntry[] = [];
+    let j = i + 1;
+    for (; j < items.length; j++) {
+      const entry = items[j]!;
+      if ("branch" in entry.value) branches.push(entry);
+      else if (lead(entry)?.attemptID !== attempt || !onlyCalls(entry)) break;
+    }
+    const words = lead(items[j])?.attemptID === attempt ? items[j]! : null;
+    if (!onlyCalls(head) || (!words && lead(head)!.live)) out.push(head);
+    if (words) out.push(words);
+    out.push(...branches);
+    i = words ? j + 1 : j;
+  }
+  return out;
+}
+
 // The order the conversation shows. The core keeps the open question (the
 // Lead's last words while the task waits for the user) at the end; it shows
 // right after its turn's last work instead, so system lines that came while it
