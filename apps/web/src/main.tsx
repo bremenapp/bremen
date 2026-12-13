@@ -161,9 +161,13 @@ watchAnnouncements();
 void loadSidebarChoices();
 const root = document.getElementById("app");
 if (root) render(<App model={model} />, root);
-// Tell the shell after the first frame, so the window shows drawn content.
-requestAnimationFrame(() => void native.ready().then((task) => {
+// WebKit can suspend animation frames until the hidden window is shown.
+// Let the shell show it after layout, without waiting for a visible frame.
+async function ready() {
+  const task = await native.ready();
   if (task !== null) model.openNotificationTask(task);
-}));
+}
+if (document.hidden) void document.fonts.ready.then(ready);
+else requestAnimationFrame(ready);
 prefetchXterm();
 void model.open();
