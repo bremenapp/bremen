@@ -4,7 +4,7 @@ import { all, click, draw, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, quiet, setup } from "./support/app";
-import { home } from "./support/shell";
+import { home, waitFor } from "./support/shell";
 import { SettingsScreen } from "../src/screens/Settings";
 
 const codex = {
@@ -27,4 +27,24 @@ test("on the first run, a sign-in that didn't finish shows Try again alone, and 
   assert.equal(screen.querySelector(".account-failure"), null);
   await click(all(line, "button")[0]);
   assert.equal(host.request("sign_in").provider, "openai");
+});
+
+test("⌘N returns to Subscriptions until the first account works", async () => {
+  const host = quiet(setup());
+  const data = home({ connections: [codex] });
+  host.auto.home = () => data;
+  const model = await opened(host, data);
+  model.openSettings("general");
+  model.startNewTask();
+  assert.equal(model.store.state.settingsSection, "subscriptions");
+  assert.equal(model.canStartNewTask(), false);
+  const screen = await draw(<SettingsScreen model={model} />);
+  assert.match(text(screen), /Connect one to start/);
+  host.auto.home = () => home({ connections: [codex], clients: [{ provider: "openai", executable: "codex", account: "account" }] });
+  model.refreshHome();
+  await waitFor(() => !!screen.querySelector(".first-ready-go"), "first account ready");
+  assert.doesNotMatch(text(screen), /Connect one to start/);
+  assert.equal(model.canStartNewTask(), true);
+  await click(screen.querySelector(".first-ready-go"));
+  assert.equal(model.store.state.firstRun, "folder");
 });

@@ -137,9 +137,10 @@ function Subscriptions({ model }: { model: AppModel }) {
   const connections = home?.connections ?? [];
   const connected = connections.filter((c) => home?.clients.some((client) => client.provider === c.provider));
   const open = connections.filter((c) => !connected.includes(c));
+  const ready = firstRun && home && hasWorkingAccount(home);
   return (
     <>
-      {firstRun ? <p class="settings-lead">Connect one to start. Bremen runs its own copy of each tool; the claude and codex you installed stay as they are.</p> : null}
+      {firstRun && !ready ? <p class="settings-lead">Connect one to start. Bremen uses its own copies of Claude Code and Codex. Your installations stay unchanged.</p> : null}
       {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
       {firstRun ? null : <AutomaticUpdates model={model} />}
       {open.length > 0 && firstRun ? (
@@ -152,7 +153,7 @@ function Subscriptions({ model }: { model: AppModel }) {
           </div>
         </>
       ) : null}
-      {firstRun && home && hasWorkingAccount(home) ? <ReadyBox model={model} /> : null}
+      {ready ? <ReadyBox model={model} /> : null}
     </>
   );
 }
@@ -455,7 +456,7 @@ function Notifications({ model }: { model: AppModel }) {
 // ---- Archive -------------------------------------------------------------------
 
 // Archived and Trash share one page: Archived shows both lists, Trash only
-// Trash, and the search field narrows the rows already loaded by title.
+// Trash, and the search field narrows the rows already loaded by title or folder.
 function ArchiveSection({ model }: { model: AppModel }) {
   const [list, setList] = useState<"archive" | "trash">("archive");
   const [query, setQuery] = useState("");
@@ -466,7 +467,8 @@ function ArchiveSection({ model }: { model: AppModel }) {
     model.refreshTrash();
   }, []);
   const needle = query.trim().toLocaleLowerCase();
-  const matches = (row: { title?: string | null; request: string }) => needle === "" || (row.title ?? row.request).toLocaleLowerCase().includes(needle);
+  const matches: Matches = (row) => needle === "" || (row.title ?? row.request).toLocaleLowerCase().includes(needle)
+    || folderName(model, row).toLocaleLowerCase().includes(needle);
   return (
     <>
       <div class="settings-lists">
@@ -485,7 +487,7 @@ function ArchiveSection({ model }: { model: AppModel }) {
   );
 }
 
-type Matches = (row: { title?: string | null; request: string }) => boolean;
+type Matches = (row: { title?: string | null; request: string; project: string; no_folder: boolean }) => boolean;
 
 // The row's folder, as the sidebar names it.
 function folderName(model: AppModel, row: { project: string; no_folder: boolean }): string {
@@ -523,7 +525,7 @@ function Trash({ model, matches }: { model: AppModel; matches: Matches }) {
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
   const rows = trash?.tasks ?? [];
-  const shown = rows.filter((row) => matches({ title: row.title, request: row.task.request }));
+  const shown = rows.filter((row) => matches({ ...row, request: row.task.request }));
   const now = Date.now();
   let body;
   if (trash === null) {

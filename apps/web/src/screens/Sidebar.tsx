@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { runCommand } from "../app/commands";
 import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, hasWorkingAccount, type AppState, type SidebarNote } from "../app/model";
+import { AppModel, type AppState, type SidebarNote } from "../app/model";
 import { providers } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
@@ -121,7 +121,7 @@ export function nextTaskNeedingYou(model: AppModel): void {
   if (next && next.id !== current) model.openTask(next.id, !(model.taskRow(next.id)?.prepared ?? true));
 }
 
-// ⌘K: tasks by name, the ones that need the user first, then each folder's in
+// ⌘K: tasks by name or folder, the ones that need the user first, then each folder's in
 // the sidebar's order, with the folder at the end; ⌘↩ opens one in Split View.
 // Under them the menu's actions with their shortcuts, and Settings' sections.
 // A team task adds a model change for each of its roles and Pick a saved team;
@@ -130,7 +130,7 @@ export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
   const task = (row: TaskRow, where: string): Choice => ({
-    id: `task ${row.id}`, title: rowTitle(row), selected: row.id === current,
+    id: `task ${row.id}`, title: rowTitle(row), folder: where, selected: row.id === current,
     leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
     trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
     pick: () => openTask(model, row), alt: () => openTask(model, row, true),
@@ -144,8 +144,9 @@ export function goToTask(model: AppModel): void {
   const action = (id: string, title: string, glyph: GlyphKind, shortcut: string | undefined, pick: () => void): Choice => ({
     id, title, shortcut, leading: <span class="palette-mark"><Glyph kind={glyph} /></span>, pick,
   });
-  const actions: Choice[] = [action("newTask", "New task", "plus", "⌘N", () => runCommand("newTask"))];
-  if (state.screen === "work") {
+  const actions: Choice[] = [];
+  if (model.canStartNewTask(state)) actions.push(action("newTask", "New task", "plus", "⌘N", () => runCommand("newTask")));
+  if (current !== null) {
     actions.push(
       action("showTeam", "Show Team", "panel", "⌥⌘1", () => runCommand("showTeam")),
       action("showPlan", "Show Plan", "panel", "⌥⌘2", () => runCommand("showPlan")),
@@ -164,7 +165,7 @@ export function goToTask(model: AppModel): void {
     pick: () => model.openSettings(section),
   }));
   openChooser({
-    width: 600, filter: true, palette: true, filterPrompt: "Go to a task or action", emptyMessage: "No tasks",
+    width: 600, filter: true, palette: true, filterPrompt: "Search tasks, folders and actions", emptyMessage: "No matches",
     sections: [
       ...(needed.length + rest.length > 0 ? [{ title: "Tasks", choices: [...needed, ...rest] }] : []),
       { title: "Actions", choices: actions },
@@ -393,7 +394,7 @@ export function Sidebar({ model }: { model: AppModel }) {
       </div>
       {/* E84: New task waits for the first subscription. */}
       <NavRow glyph="plus" title="New task" shortcut="⌘N" selected={newTaskOpen}
-        disabled={!s.opened || s.closing || (s.firstRun === "subscriptions" && s.home !== null && !hasWorkingAccount(s.home))}
+        disabled={!model.canStartNewTask(s)}
         action={() => model.startNewTask()} />
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       {needed > 0 ? (

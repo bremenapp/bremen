@@ -203,7 +203,7 @@ test("a refresh keeps who the user picked but applies Home's default before any 
 
 test("over a task, New task floats and the created task joins the sidebar without taking the screen", async () => {
   const host = quiet(setup());
-  const start = home({ tasks: [task(9)] });
+  const start = home({ tasks: [task(9)], clients: [{ provider: "claude", executable: "claude", account: "account" }] });
   host.auto.home = () => start;
   const model = await opened(host, start);
   const state = () => model.store.state;

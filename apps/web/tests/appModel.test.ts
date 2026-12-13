@@ -468,7 +468,7 @@ test("typing and an unchanged poll do not redraw the thread", async () => {
 
 test("a new task starts empty on the default branch and keeps the last team", async () => {
   const host = quiet(setup());
-  const model = await opened(host);
+  const model = await opened(host, home({ clients: [{ provider: "claude", executable: "claude", account: "account" }] }));
   model.setNewRequest("결제 재시도 막기");
   model.setNewChoice({ kind: "team", id: 5 });
   model.setBase("refs/heads/dev");

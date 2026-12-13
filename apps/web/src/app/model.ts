@@ -738,13 +738,20 @@ export class AppModel {
     this.set({ firstRun: null });
     this.selectProject(path);
   }
+  canStartNewTask(state = this.s): boolean {
+    return state.opened && !state.closing
+      && (state.firstRun !== "subscriptions" || (state.home !== null && hasWorkingAccount(state.home)));
+  }
   // New task from anywhere, by button or ⌘N: no request and the default branch,
   // with the last team, in the given folder ("" for none) or else the last one.
   // Over a task the composer floats in that task's folder and the task stays;
   // anywhere else the New task screen opens. Asked again while a new task is
   // being written, it keeps the draft and puts the cursor back in its box.
   startNewTask(project?: string): void {
-    if (this.s.closing) return;
+    if (!this.canStartNewTask()) {
+      if (this.s.opened && !this.s.closing) this.openSettings("subscriptions");
+      return;
+    }
     if (this.newTaskOpen()) {
       if (project !== undefined && project !== this.s.project) this.selectProject(project);
       this.set({ newTaskAsked: this.s.newTaskAsked + 1 });

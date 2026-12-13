@@ -46,6 +46,12 @@ You can also download `Bremen.dmg` from [Releases](https://github.com/bremenapp/
 
 3. Under Security, click Open Anyway, then confirm. The button stays for about an hour after the block.
 
+## First task
+
+1. In Subscriptions, click **Connect** for Claude Code or Codex and sign in. One account is enough.
+2. Click **Choose a folder**. Select a project and click **Use this folder**, or click **Continue without a folder** to let Bremen create one.
+3. Describe the goal in New task. Leave **Auto** selected to have the Lead propose a team.
+
 ## Build and run
 
 Requires macOS 26, Xcode 26 or its Command Line Tools, the [pinned Rust toolchain](rust-toolchain.toml), and Node.js 20 or later with npm for the web screens.

@@ -893,4 +893,5 @@
 .first-folder-path { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .first-folder-other .first-folder-path { font-family: inherit; color: var(--quiet); }
 .first-folder-key { flex: none; font-size: 11px; color: var(--quiet); }
-.first-folder-use { margin-top: 18px; display: inline-flex; align-items: center; gap: 8px; }
+.first-folder-actions { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px; }
+.first-folder-use { display: inline-flex; align-items: center; gap: 8px; }
