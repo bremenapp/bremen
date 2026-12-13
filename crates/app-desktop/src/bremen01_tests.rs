@@ -756,6 +756,21 @@ fn allow_for_this_task_answers_later_pushes_but_not_a_force_push() -> Result<()>
     let prompt = first.pending.as_ref().context("first push card")?;
     assert_eq!(prompt.detail["pushes"], true);
     let accept = json!({"decision":"accept"});
+    // Reject inconsistent input before saving a grant or consuming the card.
+    let error = apply(
+        &mut host,
+        Action::RespondNative {
+            session: first.session.clone(),
+            revision: first.revision,
+            request_id: prompt.id,
+            response: accept.clone(),
+            instructions: Some("Try again".into()),
+            for_task: true,
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("only a declined request"));
+    assert!(!host.store.task_push_allowed(p.task.id)?);
     apply(
         &mut host,
         Action::RespondNative {

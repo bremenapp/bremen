@@ -16,7 +16,7 @@ import {
   usageBelowLimit, usageFor, type LimitFacts, type LimitPick,
 } from "../app/effort";
 import { effortTitle, modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
-import { providers } from "../app/model";
+import { providers } from "../app/usage";
 import type { TaskView } from "../app/taskView";
 import { useCanAct, useSheetDraft } from "./paneHooks";
 import { useStore, useStoreKeys } from "../app/store";

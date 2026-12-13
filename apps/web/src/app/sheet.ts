@@ -5,7 +5,7 @@ import { basename } from "./format";
 import type { TaskActionName } from "./model";
 import { ContractError, validate, type JSONValue } from "../native/schema";
 import type { TeamApproval } from "../native/requests";
-import { ApprovalRequest, type ControlSnapshot, type Effort, type ModelIdentity, type QuestionOption, type RoleReference, type RoleSymbol, type TeamProposal } from "../native/types";
+import { ApprovalRequest, type ApprovalPrompt, type LimitQuestion, type ControlSnapshot, type Effort, type ModelIdentity, type QuestionOption, type RoleReference, type RoleSymbol, type TeamProposal } from "../native/types";
 
 // Reading a provider's loosely typed request detail.
 type Loose = { readonly [key: string]: JSONValue } | undefined;
@@ -89,24 +89,62 @@ export class SheetDraft {
   }
 }
 
-// Which request a sheet answers, in the order the sheet picks what to show.
-// A new key is a new request, and its draft starts empty.
-export function sheetKey(control: ControlSnapshot): string | null {
-  return sheetKeys(control)[0] ?? null;
+// Prompts answered in a form card: MCP elicitations and Codex and Claude
+// user-input questions.
+export function answersInCard(kind: string): boolean {
+  return kind === "mcp_elicitation" || kind === "codex_user_input" || kind === "claude_user_input";
 }
-// Every request that stands, shown first; one that waits behind another
-// keeps its draft. A limit question is the same question while its role,
-// model and window are, whatever its usage figures say.
+
+// The first request owns the sheet. Keep the others in order so their drafts
+// survive while a higher-priority request is in front of them.
+export type ActiveSheet =
+  | { kind: "form" | "approval" | "cleanup"; prompt: ApprovalPrompt }
+  | { kind: "recovery"; detail: JSONValue }
+  | { kind: "conflict" }
+  | { kind: "limit"; limit: LimitQuestion }
+  | { kind: "team"; proposal: TeamProposal; whole: boolean }
+  | { kind: "question"; question: string; options: readonly QuestionOption[]; rounds: number | null };
+
+function* requests(control: ControlSnapshot): Generator<ActiveSheet> {
+  const prompt = control.pending;
+  if (prompt) {
+    const kind = answersInCard(prompt.kind) ? "form" : prompt.kind.includes("cleanup") ? "cleanup" : "approval";
+    yield { kind, prompt };
+  }
+  if (control.recovery && !control.running) yield { kind: "recovery", detail: control.recovery_detail };
+  if (control.workspace_conflict != null) yield { kind: "conflict" };
+  if (control.limit_question) yield { kind: "limit", limit: control.limit_question };
+  if (control.team_proposal) yield { kind: "team", proposal: control.team_proposal, whole: control.awaiting_team };
+  else if (control.question != null && control.question_options.length) {
+    yield { kind: "question", question: control.question, options: control.question_options, rounds: control.question_loop_rounds ?? null };
+  }
+}
+
+export function activeSheet(control: ControlSnapshot | null): ActiveSheet | null {
+  if (control) for (const request of requests(control)) return request;
+  return null;
+}
+
+// Only a change of request resets the draft. Usage figures can change while
+// the same role, model and window wait for the same limit.
+function draftKey(control: ControlSnapshot, request: ActiveSheet): string {
+  switch (request.kind) {
+    case "form": case "approval": case "cleanup":
+      return `pending ${request.prompt.id} ${JSON.stringify(request.prompt.detail)}`;
+    case "recovery": return `recovery ${JSON.stringify(control.recovery)}`;
+    case "conflict": return `conflict ${control.workspace_conflict}`;
+    case "limit": return `limit ${request.limit.role} ${JSON.stringify(request.limit.model)} ${request.limit.window ?? ""}`;
+    case "team": return `team ${control.workflow_revision}`;
+    case "question": return `question ${control.workflow_revision} ${request.question}`;
+  }
+}
+
+export function sheetKey(control: ControlSnapshot): string | null {
+  const request = activeSheet(control);
+  return request && draftKey(control, request);
+}
 export function sheetKeys(control: ControlSnapshot): string[] {
-  const keys: string[] = [];
-  if (control.pending) keys.push(`pending ${control.pending.id} ${JSON.stringify(control.pending.detail)}`);
-  if (control.recovery && control.running !== true) keys.push(`recovery ${JSON.stringify(control.recovery)}`);
-  if (control.workspace_conflict != null) keys.push(`conflict ${control.workspace_conflict}`);
-  const limit = control.limit_question;
-  if (limit) keys.push(`limit ${limit.role} ${JSON.stringify(limit.model)} ${limit.window ?? ""}`);
-  if (control.team_proposal) keys.push(`team ${control.workflow_revision}`);
-  if (control.question != null) keys.push(`question ${control.workflow_revision} ${control.question}`);
-  return keys;
+  return Array.from(requests(control), (request) => draftKey(control, request));
 }
 
 // ---- Approvals ----------------------------------------------------------------

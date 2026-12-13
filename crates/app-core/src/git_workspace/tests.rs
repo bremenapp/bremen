@@ -2209,7 +2209,7 @@ fn screen_truncated_patch_never_attaches_partial_or_binary_contents_to_another_f
     ];
     files[1].additions = None;
     let patch=b"diff --git a/one b/one\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/two b/two\nGIT binary patch\nopaque\ndiff --git a/three b/three\n@@ -1 +1 @@\n-par";
-    crate::git_workspace::workspace::attach_patches(&mut files, patch, true);
+    crate::git_workspace::diff::attach_patches(&mut files, patch, true);
     assert!(files[0].patch.as_ref().unwrap().ends_with("+new\n"));
     assert!(files[1].patch.is_none() && files[2].patch.is_none());
 }

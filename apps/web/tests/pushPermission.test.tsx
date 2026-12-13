@@ -22,6 +22,7 @@ async function sheet(control: Record<string, unknown>) {
 }
 
 const proposal = {
+  awaiting_team: true,
   question: "Team for this task",
   team_proposal: { roles: [
     { role: { id: 7, revision: 2 }, name: "Coding", instructions: "Build", symbol: "code", model: coding,
@@ -45,6 +46,15 @@ test("the team proposal allows the push and PR unless the user picks Ask me", as
     assert.equal(sent.action, "approve_team");
     assert.equal(field(sent, "team", "allow_push"), !ask);
   }
+});
+
+test("adding roles never offers push permission, whatever the question says", async () => {
+  const { host, card } = await sheet({ ...proposal, awaiting_team: false });
+  assert.equal(card.querySelector(".proposal-push"), null);
+  await click(button(card, "Add to team"));
+  const sent = actionOf(host.request("action"));
+  assert.equal(sent.action, "approve_team");
+  assert.equal(Object.hasOwn(sent.team as object, "allow_push"), false);
 });
 
 const push = (pushes: boolean) => ({

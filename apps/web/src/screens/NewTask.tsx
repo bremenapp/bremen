@@ -3,7 +3,8 @@
 // Under the box, Since you left lists finishes not yet seen, tasks waiting on
 // the user and failures; a folder with no tasks yet offers small first tries.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { AppModel, AUTO, checkForAccount, signInFor, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, creationActive, type AppState } from "../app/model";
+import { creationActive } from "../app/creation";
+import { AppModel, AUTO, checkForAccount, signInFor, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, type AppState } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
 import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";

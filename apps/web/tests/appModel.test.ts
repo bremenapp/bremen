@@ -336,18 +336,18 @@ test("an MCP form keeps its draft per task; declining never sends what was typed
   const asking = taskView("elicit", { pending: prompt });
   model.openTask(1);
   await host.reply("open_task", asking);
-  const draft = model.sheetDraft(1, formKey(prompt));
+  const draft = model.drafts.sheet(1, formKey(prompt));
   draft.values.set("name", { kind: "text", text: "보존할 입력 QA" });
   draft.opened = true;
   model.openTask(2);
   await host.reply("open_task", taskView("other"));
-  const other = model.sheetDraft(2, formKey(prompt));
+  const other = model.drafts.sheet(2, formKey(prompt));
   assert.notEqual(other, draft);
   assert.equal(other.values.size, 0);
   assert.equal(other.opened, false);
   model.openTask(1);
   await host.reply("open_task", asking);
-  assert.equal(model.sheetDraft(1, formKey(prompt)), draft);
+  assert.equal(model.drafts.sheet(1, formKey(prompt)), draft);
   assert.deepEqual(draft.values.get("name"), { kind: "text", text: "보존할 입력 QA" });
   const typed = { name: "Bremen" };
   pane(model).action({ kind: "respondElicitation", decision: "decline", content: typed });
@@ -360,11 +360,11 @@ test("an MCP form keeps its draft per task; declining never sends what was typed
   assert.equal(accepted.decision, "accept");
   assert.deepEqual(accepted.content, typed);
   await host.fail("action", "retryable transport failure");
-  assert.equal(model.sheetDraft(1, formKey(prompt)), draft);
+  assert.equal(model.drafts.sheet(1, formKey(prompt)), draft);
   // Once the prompt is gone, its draft goes too.
   pane(model).poll();
   await host.reply("poll", taskView("finished"));
-  assert.notEqual(model.sheetDraft(1, formKey(prompt)), draft);
+  assert.notEqual(model.drafts.sheet(1, formKey(prompt)), draft);
 });
 
 test("trashing the open task while hidden clears it, its draft and its form; restore opens nothing", async () => {
@@ -376,15 +376,15 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   await host.reply("open_task", taskView("one"));
   pane(model).setDraft("unsent");
   const prompt = { id: 9, kind: "mcp_elicitation", detail: {} };
-  const form = model.sheetDraft(1, formKey(prompt));
+  const form = model.drafts.sheet(1, formKey(prompt));
   form.values.set("name", { kind: "text", text: "discard on trash" });
   model.trashTask(1);
   hidden(model);
   await host.reply("trash_task", home());
   assert.equal(model.store.state.selected, null);
   assert.equal(model.store.state.panes.length, 0);
-  assert.equal(model.savedDraft(1), "");
-  assert.notEqual(model.sheetDraft(1, formKey(prompt)), form);
+  assert.equal(model.drafts.text(1), "");
+  assert.notEqual(model.drafts.sheet(1, formKey(prompt)), form);
   shown(model);
   assert.equal(host.count("open_task"), 0);
   model.restoreTask(1);
@@ -408,7 +408,7 @@ test("archiving the open task leaves its pane, keeps its draft and never tries t
   await host.fail("poll", "Reopen the task view");
   assert.equal(model.store.state.panes.length, 0);
   assert.equal(model.store.state.selected, null);
-  assert.equal(model.savedDraft(1), "unsent");
+  assert.equal(model.drafts.text(1), "unsent");
   await sleep(700);
   assert.equal(host.sentCount("open_task"), 1);
   assert.equal(model.store.state.error, null);

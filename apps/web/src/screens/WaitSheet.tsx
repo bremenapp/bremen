@@ -4,11 +4,11 @@
 // one press of its buttons or keys 1–9.
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { answersInCard, providers } from "../app/model";
+import { providers } from "../app/usage";
 import { basename, stamp } from "../app/format";
 import { EASE, stillMotion } from "../app/flight";
 import {
-  answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, numberChoice, parseFields,
+  activeSheet, type ActiveSheet, answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, numberChoice, parseFields,
   numberedQuestion, proposalRows, questionDraft, questionKey, teamApproval, text, userInputContent, userQuestions,
   type Field, type FieldValue, type SheetDraft, type TeamRow,
 } from "../app/sheet";
@@ -53,12 +53,14 @@ export function WaitSheet({ task }: { task: TaskView }) {
     });
   }, [key]);
   const queued = s.control?.queued_requests ?? 0;
-  const verb = askVerb(s.control);
-  const resets = s.control?.limit_question?.resets_ms;
-  const rounds = verb === STOPS_LOOP ? s.control?.question_loop_rounds : null;
+  const request = activeSheet(s.control);
+  const resets = request?.kind === "limit" ? request.limit.resets_ms : null;
+  const rounds = request?.kind === "question" ? request.rounds : null;
   // A team proposal is the whole decision and does not fold (E08).
-  const proposing = verb === PROPOSES;
+  const proposing = request?.kind === "team";
   const only = useStore(task.app.store, (state) => (proposing ? onlyProvider(task.app.modelChoices(state)) : null));
+  if (!request) return null;
+  const verb = askVerb(request);
   const head = (
     <>
       <span class="card-dot" />
@@ -85,7 +87,7 @@ export function WaitSheet({ task }: { task: TaskView }) {
           <span class={`wait-chevron${collapsed ? " collapsed" : ""}`}><Icon name="chevronDown" size={9} /></span>
         </button>
       )}
-      {collapsed && !proposing ? null : <SheetContent key={key} task={task} asker={who.name} />}
+      {collapsed && !proposing ? null : <SheetContent request={request} key={key} task={task} asker={who.name} />}
     </div>
   );
 }
@@ -96,47 +98,37 @@ function onlyProvider(models: readonly ModelCapability[]): string | null {
   return ids.size === 1 ? providers.name([...ids][0]!) : null;
 }
 
-const PROPOSES = "proposes this team";
-// The Lead stopped roles going back and forth on one point (E24).
-const STOPS_LOOP = "stopped a loop";
-// The head's verb after the asker's name, for what the sheet holds.
-function askVerb(control: TaskView["store"]["state"]["control"]): string {
-  const prompt = control?.pending ?? null;
-  if (prompt && (prompt.kind === "mcp_elicitation" || answersInCard(prompt.kind))) return "asks";
-  if (prompt && prompt.kind.includes("cleanup")) return "needs a check";
-  if (!prompt && control?.recovery && control.running !== true) return "needs a check";
-  if (prompt) return "needs approval";
-  if (control?.workspace_conflict != null) return "found changed files";
-  if (control?.limit_question) return "hit a usage limit";
-  if (control?.team_proposal) return PROPOSES;
-  if (control?.question != null && control.question_loop_rounds != null) return STOPS_LOOP;
-  return "asks";
+function askVerb(request: ActiveSheet): string {
+  switch (request.kind) {
+    case "form": return "asks";
+    case "cleanup": case "recovery": return "needs a check";
+    case "approval": return "needs approval";
+    case "conflict": return "found changed files";
+    case "limit": return "hit a usage limit";
+    case "team": return "proposes this team";
+    case "question": return request.rounds == null ? "asks" : "stopped a loop";
+  }
 }
 
-function SheetContent({ task, asker }: { task: TaskView; asker: string }) {
-  const s = useStoreKeys(task.store, ["control"]);
+function SheetContent({ task, asker, request }: { task: TaskView; asker: string; request: ActiveSheet }) {
   const canAct = useCanAct(task);
-  const control = s.control;
-  const prompt = control?.pending ?? null;
   const respond = (decision: "accept" | "decline", content?: JSONValue | null) =>
     task.action({ kind: "respondElicitation", decision, content });
-  if (prompt && prompt.kind === "mcp_elicitation") {
-    return <ElicitationCard task={task} detail={prompt.detail} respond={respond} enabled={canAct} />;
+  switch (request.kind) {
+    case "form": {
+      const { kind, detail } = request.prompt;
+      return kind === "mcp_elicitation"
+        ? <ElicitationCard task={task} detail={detail} respond={respond} enabled={canAct} />
+        : <UserInputCard task={task} claude={kind === "claude_user_input"} detail={detail} respond={respond} enabled={canAct} />;
+    }
+    case "cleanup": return <StopChoices task={task} detail={request.prompt.detail} recovery={false} />;
+    case "recovery": return <StopChoices task={task} detail={request.detail} recovery />;
+    case "approval": return <ApprovalChoices task={task} prompt={request.prompt} asker={asker} />;
+    case "conflict": return <OutsideChangesChoices task={task} />;
+    case "limit": return <LimitCard task={task} question={request.limit} asker={asker} />;
+    case "team": return <TeamProposalCard task={task} proposal={request.proposal} whole={request.whole} />;
+    case "question": return <QuestionChoices task={task} question={request.question} options={request.options} />;
   }
-  if (prompt && answersInCard(prompt.kind)) {
-    return <UserInputCard task={task} claude={prompt.kind === "claude_user_input"} detail={prompt.detail} respond={respond}
-      enabled={canAct} />;
-  }
-  if (prompt && prompt.kind.includes("cleanup")) return <StopChoices task={task} detail={prompt.detail} recovery={false} />;
-  if (!prompt && control?.recovery && control.running !== true) {
-    return <StopChoices task={task} detail={control.recovery_detail ?? null} recovery />;
-  }
-  if (prompt) return <ApprovalChoices task={task} prompt={prompt} asker={asker} />;
-  if (control?.workspace_conflict != null) return <OutsideChangesChoices task={task} />;
-  if (control?.limit_question) return <LimitCard task={task} question={control.limit_question} asker={asker} />;
-  if (control?.team_proposal) return <TeamProposalCard task={task} proposal={control.team_proposal} />;
-  if (control?.question != null) return <QuestionChoices task={task} question={control.question} options={control.question_options} />;
-  return null;
 }
 
 // Keys 1–9 pick a row while the sheet, not a text field, a dialog or an open
@@ -606,10 +598,9 @@ function UserInputCard({ task, claude, detail, respond, enabled }: {
 const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 
 // The rows start from the proposal; edits live in the sheet's draft until it is answered.
-function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamProposal }) {
+function TeamProposalCard({ task, proposal, whole }: { task: TaskView; proposal: TeamProposal; whole: boolean }) {
   const model = task.app;
   const app = useStoreKeys(model.store, ["crews"]);
-  const question = useStore(task.store, (s) => s.control?.question);
   const lead = useStore(task.store, (s) => s.taskCrew?.members.find((m) => m.lead) ?? null, sameJSON);
   useEffect(() => { if (app.crews === null) model.loadCrews(); }, []);
   const [draft, change] = useSheetDraft(task);
@@ -622,7 +613,6 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   const shown = rows.map((row) => ({ row, levels: effortLevelsFor(capabilities, row.model) }));
   const canAct = useCanAct(task);
   // Only Auto's whole-team proposal sets the push permission (E08).
-  const whole = question !== "Add to this team";
   const rowsApproval = teamApproval(rows);
   const team = rowsApproval && whole ? { ...rowsApproval, allow_push: !draft.askPush } : rowsApproval;
   const approvable = canAct && team !== null && shown.every(({ row, levels }) => row.effort !== null || levels.length === 0);
@@ -685,7 +675,6 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
             options={[["ask", "Ask me"], ["allow", "Allow"]]} />
         </div>
       ) : null}
-      {/* The core titles a proposal for a team already working "Add to this team". */}
       <SheetFooter title={whole ? "Start with this team" : "Add to team"} enabled={approvable} answer={approve}>
         <OwnAnswerRow index={null} prompt="Tell Lead what to change" value={typed} set={setTyped}
           submit={() => (typed.trim() !== "" ? reject() : approve())} />

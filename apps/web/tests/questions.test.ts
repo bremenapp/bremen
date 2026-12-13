@@ -196,7 +196,7 @@ test("a sheet's choice and words outlive the sheet's screen while its request st
   model.openTask(1);
   await host.reply("open_task", asking);
   const key = sheetKey(pane(model).store.state.control!)!;
-  const draft = model.sheetDraft(1, key);
+  const draft = model.drafts.sheet(1, key);
   draft.chosen = 0;
   draft.typed = "half an answer";
   // Another task and back: the same draft.
@@ -204,11 +204,11 @@ test("a sheet's choice and words outlive the sheet's screen while its request st
   await host.reply("open_task", taskView("two"));
   model.openTask(1);
   await host.reply("open_task", asking);
-  assert.equal(model.sheetDraft(1, key), draft);
+  assert.equal(model.drafts.sheet(1, key), draft);
   // The next question starts empty.
   pane(model).poll();
   await host.reply("poll", taskView("one", { question: "And the icon?", workflow_revision: 4 }));
-  const next = model.sheetDraft(1, sheetKey(pane(model).store.state.control!)!);
+  const next = model.drafts.sheet(1, sheetKey(pane(model).store.state.control!)!);
   assert.notEqual(next, draft);
   assert.equal(next.typed, "");
 });
@@ -221,7 +221,7 @@ test("a request that arrives over a question keeps the question's draft until th
   model.openTask(1);
   await host.reply("open_task", taskView("one", question));
   const key = sheetKey(pane(model).store.state.control!)!;
-  model.sheetDraft(1, key).typed = "half an answer";
+  model.drafts.sheet(1, key).typed = "half an answer";
   // A role asks for approval while the question waits.
   const approval = { id: 9, kind: "command_approval", detail: {} };
   pane(model).poll();
@@ -229,7 +229,7 @@ test("a request that arrives over a question keeps the question's draft until th
   assert.notEqual(sheetKey(pane(model).store.state.control!), key, "the approval shows first");
   pane(model).poll();
   await host.reply("poll", taskView("one", question));
-  assert.equal(model.sheetDraft(1, key).typed, "half an answer");
+  assert.equal(model.drafts.sheet(1, key).typed, "half an answer");
 });
 
 test("a limit question keeps its draft while only its usage figures change", async () => {

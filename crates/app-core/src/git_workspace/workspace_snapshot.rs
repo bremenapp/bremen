@@ -1,10 +1,11 @@
 //! Per-call workspace snapshots: start and end trees, and a backup before each
 //! restore, pinned by hidden refs. They serve call diffs, restore, undo and ref
 //! cleanup.
+use super::diff::{diff_trees, outside_checkout};
 use super::workspace::{
-    args, diff_trees, entry, git, identity, load, metadata, oid, open_regular, outside_checkout,
-    paths, relative, source_repository_present, validate, validate_link, without_filters, GitFiles,
-    Lock, PreviewPaths, METADATA_LIMIT, STAGE_PATHS,
+    args, entry, git, identity, load, metadata, oid, open_regular, paths, relative,
+    source_repository_present, validate, validate_link, without_filters, GitFiles, Lock,
+    PreviewPaths, METADATA_LIMIT, STAGE_PATHS,
 };
 use crate::{
     store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,

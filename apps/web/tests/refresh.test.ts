@@ -1,6 +1,6 @@
 // When the model reads the core again: change hints, retries after failed
 // reads, and quitting.
-// Failed reads retry after half a second (RefreshRead in src/app/model.ts).
+// Failed reads retry after half a second (RefreshRead in src/app/refresh.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, execution, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
@@ -352,7 +352,7 @@ test("Changes a running role is writing wait for its call to end or the run to e
 });
 
 test("a read that is not ready yet runs again after its wait, and a later failure backs off from the start", async () => {
-  const { RefreshRead } = await import("../src/app/model");
+  const { RefreshRead } = await import("../src/app/refresh");
   const read = new RefreshRead();
   read.begin();
   const before = performance.now();

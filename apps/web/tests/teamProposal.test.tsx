@@ -20,6 +20,7 @@ const lead = {
   } },
 };
 const proposal = {
+  awaiting_team: true,
   question: "Team for this task",
   team_proposal: { roles: [
     { role: null, name: "Coding", instructions: "Build", symbol: "code", model: opus, effort: "high", reason: "Builds the screens" },
