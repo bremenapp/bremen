@@ -1,9 +1,9 @@
 // Keyboard navigation through the sidebar, including tasks outside its loaded pages.
-import { all, draw, text, type, update } from "./support/dom";
+import { all, click, draw, text, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, quiet, setup } from "./support/app";
-import { home, task } from "./support/shell";
+import { home, task, waitFor } from "./support/shell";
 import { ChooserHost } from "../src/ui/Chooser";
 import { goToTask, nextTaskNeedingYou } from "../src/screens/Sidebar";
 
@@ -39,4 +39,38 @@ test("⌘K finds a task by folder and skips commands with no open task", async (
   const rows = all(screen, "[role=option]");
   assert.equal(rows.length, 1);
   assert.match(text(rows[0]!), /Review.*Bremen/);
+});
+
+test("⌘K searches unloaded folders once and opens a full task without moving the page cursor", async () => {
+  const host = quiet(setup());
+  const data = home({
+    tasks: [task(8)], next_before: 8,
+    notification_tasks: [8, 5, 2].map((id) => ({ id, title: null, request: "Review " + id, status: null, limit: null })),
+  });
+  host.auto.home = () => data;
+  const model = await opened(host, data);
+  const screen = await draw(<ChooserHost />);
+  await update(() => goToTask(model));
+  const field = screen.querySelector(".chooser-filter input");
+  assert.equal(host.sentCount("task_folders"), 0);
+  await type(field, "review");
+  assert.equal(host.request("task_folders").before, 8);
+  await type(field, "bremen");
+  await host.reply("task_folders", { 5: null, 2: "/work/Bremen" });
+  await waitFor(() => text(screen).includes("Review 2"), "older task");
+  assert.doesNotMatch(text(screen), /Review 5/);
+  await type(field, "no folder");
+  assert.match(text(screen), /Review 5/);
+  assert.equal(host.sentCount("task_folders"), 1);
+  const visits: number[] = [];
+  model.openTask = (id) => { visits.push(id); };
+  await click(all(screen, "[role=option]")[0]);
+  assert.equal(host.request("older_tasks").before, 6);
+  await host.reply("older_tasks", { tasks: [task(5, { no_folder: true })], next_before: null });
+  assert.deepEqual(visits, [5]);
+  assert.equal(model.taskRow(5)?.no_folder, true);
+  model.loadOlderTasks();
+  assert.equal(host.request("older_tasks").before, 8);
+  await host.reply("older_tasks", { tasks: [task(7), task(5), task(2)], next_before: null });
+  assert.deepEqual(model.taskRows().map((row) => row.id), [8, 7, 5, 2]);
 });

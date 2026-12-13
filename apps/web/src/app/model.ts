@@ -92,7 +92,14 @@ export interface OlderTasks {
   readonly rows: readonly TaskRow[];
   readonly cursor: number | null;
   readonly pages: number;
-  readonly loading: boolean;
+  readonly pending: symbol | null;
+}
+
+// A search result can arrive before the page it belongs to.
+function mergeRows(previous: readonly TaskRow[], incoming: readonly TaskRow[]): TaskRow[] {
+  const rows = new Map(previous.map((row) => [row.id, row]));
+  for (const row of incoming) rows.set(row.id, row);
+  return [...rows.values()].sort((a, b) => b.id - a.id);
 }
 
 export interface Detail {
@@ -193,7 +200,7 @@ export class AppModel {
   // passes it, as the model draws nothing.
   constructor(private readonly announce: (text: string, urgent?: boolean) => void = () => {}) {}
   readonly store = new Store<AppState>({
-    home: null, older: { rows: [], cursor: null, pages: 0, loading: false },
+    home: null, older: { rows: [], cursor: null, pages: 0, pending: null },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
@@ -272,6 +279,33 @@ export class AppModel {
 
   // ---- Derived values ------------------------------------------------------
 
+  // The palette already has every title in Home, but only loaded rows have folders.
+  async olderSearchRows(state = this.s) {
+    const before = state.home?.next_before;
+    if (before == null) return [];
+    const loaded = new Set(this.taskRows(state).map((row) => row.id));
+    const folders = await call(requests.taskFolders(before));
+    return (state.home?.notification_tasks ?? []).flatMap((row) => {
+      const folder = folders[row.id];
+      return folder !== undefined && !loaded.has(row.id) ? [{ ...row, project: folder }] : [];
+    });
+  }
+  // Opening an unloaded result needs the full row for role, file and merge controls.
+  // Fetch the page starting at that id without moving the sidebar cursor.
+  async openOlderTask(id: number, split: boolean): Promise<void> {
+    const { panes, screen, focus } = this.s;
+    try {
+      const [row] = (await call(requests.olderTasks(id + 1))).tasks;
+      if (this.s.closing || this.s.panes !== panes || this.s.screen !== screen || this.s.focus !== focus) return;
+      if (row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return;
+      const { older } = this.s;
+      this.set({ older: { ...older, rows: mergeRows(older.rows, [row]) } });
+      if (split) this.openInSplit(id, !row.prepared);
+      else this.openTask(id, !row.prepared);
+    } catch (error) {
+      this.failed(error);
+    }
+  }
   // Tasks, newest page first, then any older pages the user loaded. A task
   // still being created cannot be opened or trashed yet.
   taskRows(state = this.s): TaskRow[] {
@@ -673,14 +707,14 @@ export class AppModel {
     ).finally(() => this.scheduleRefresh());
   }
   loadOlderTasks(): void {
-    if (this.s.older.loading) return;
+    if (this.s.older.pending) return;
     this.readOlderPage(() => {});
   }
   // Trash and restore change which tasks the loaded pages hold; read them again.
   private reloadOlderTasks(): void {
-    const pages = this.s.older.pages + Number(this.s.older.loading);
-    if (pages === 0) return;
-    this.set({ older: { rows: [], cursor: null, pages: 0, loading: false } });
+    const pages = this.s.older.pages + Number(this.s.older.pending !== null);
+    if (pages === 0 && !this.s.older.rows.length) return;
+    this.set({ older: { rows: [], cursor: null, pages: 0, pending: null } });
     const next = (left: number) => { if (left > 0) this.readOlderPage(() => next(left - 1)); };
     next(pages);
   }
@@ -688,21 +722,21 @@ export class AppModel {
     const { older } = this.s;
     const cursor = this.olderCursor(this.s);
     if (!this.s.opened || this.s.closing || cursor === null) return;
-    const pending = { ...older, loading: true };
-    this.set({ older: pending });
-    call(requests.home(cursor)).then(
+    const pending = Symbol();
+    this.set({ older: { ...older, pending } });
+    call(requests.olderTasks(cursor)).then(
       (page) => {
-        if (this.s.older !== pending) return;
+        if (this.s.older.pending !== pending) return;
         this.set({
           older: {
-            rows: [...older.rows, ...page.tasks], cursor: page.next_before, pages: older.pages + 1, loading: false,
+            rows: mergeRows(this.s.older.rows, page.tasks), cursor: page.next_before, pages: older.pages + 1, pending: null,
           },
         });
         done();
       },
       (error) => {
-        if (this.s.older !== pending) return;
-        this.set({ older });
+        if (this.s.older.pending !== pending) return;
+        this.set({ older: { ...this.s.older, pending: null } });
         this.failed(error);
       },
     );
@@ -884,7 +918,7 @@ export class AppModel {
     // A link may name a task that doesn't exist or is in the Trash.
     if (this.s.home && !this.s.home.notification_tasks.some((row) => row.id === id)) return false;
     this.reattachRequested = false;
-    const prepared = this.taskRows().find((row) => row.id === id)?.prepared ?? true;
+    const prepared = this.taskRow(id)?.prepared ?? true;
     this.openTask(id, !prepared);
     return true;
   }
@@ -1380,48 +1414,54 @@ export class AppModel {
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
   }
-  // One request per task, in order, under one busy span; Home is applied once
-  // after the last.
+  // The host commits each task separately. If one fails, keep the last
+  // successful Home and offer Undo only for tasks that actually moved.
   archiveTasks(ids: readonly number[], archived = true): void {
-    if (ids.length === 0) return;
-    // One request per task in order; the host runs them one at a time anyway.
+    if (!ids.length) return;
+    const first = this.taskRow(ids[0]!);
+    const moved: number[] = [];
+    let home: HomeReply | null = null;
     const each = async () => {
-      let home: HomeReply | null = null;
-      for (const id of ids) home = await call(requests.archiveTask(id, archived));
-      return home as HomeReply;
+      for (const id of ids) {
+        home = await call(requests.archiveTask(id, archived));
+        moved.push(id);
+        if (archived) this.leaveTask(id);
+      }
     };
-    this.submit(each, {}, (home) => {
-      // The core closed the view and won't open it again until Restore, so
-      // the pane leaves as with Trash. The draft stays for that Restore.
-      if (archived) for (const id of ids) this.dropPane(id);
+    const settled = () => {
+      if (!home) return;
       this.updateHome(home);
       this.reloadOlderTasks();
       this.refreshArchive();
-    });
+      if (archived && first) {
+        const name = moved.length === 1 ? rowTitle(first) : `${moved.length} tasks`;
+        this.setNote({ kind: "archived", ids: moved, name });
+      }
+    };
+    this.submit(each, { settled }, () => {});
+  }
+  // Archive and Trash stop the shell. Restoring a task must not start another
+  // just because the previous pane had its terminal open.
+  private leaveTask(id: number): void {
+    this.shownTerminals.delete(id);
+    this.dropPane(id);
   }
   refreshArchive(): void {
     call(requests.archive()).then((value) => this.set({ archive: value }), () => {});
   }
   trashTask(id: number): void {
-    if (this.s.busy || this.s.closing) return;
-    this.set({ busy: true, error: null, errorOpensSettings: false });
-    call(requests.trashTask(id)).then(
-      (home) => {
-        this.dropPane(id);
-        this.drafts.forget(id);
-        this.markDrafted(id);
-        this.explainedRewinds.delete(id);
-        this.updateHome(home);
-        this.reloadOlderTasks();
-        this.refreshTrash();
-        this.refreshArchive();
-        this.finishedRequest();
-      },
-      (error) => {
-        this.failed(error);
-        this.finishedRequest();
-      },
-    );
+    const row = this.taskRow(id);
+    this.submit(requests.trashTask(id), {}, (home) => {
+      this.leaveTask(id);
+      this.drafts.forget(id);
+      this.markDrafted(id);
+      this.explainedRewinds.delete(id);
+      this.updateHome(home);
+      this.reloadOlderTasks();
+      this.refreshTrash();
+      this.refreshArchive();
+      if (row) this.setNote({ kind: "trashed", ids: [id], name: rowTitle(row) });
+    });
   }
   // No ID empties Trash.
   deleteTrashed(id?: number): void {

@@ -168,15 +168,17 @@ if [ -z "$rust$contract$web" ]; then
   exit 0
 fi
 
-# The web and Rust checks write separate outputs. Join before the contract
-# and app builds, which use the same npm installation as the web tests.
-web_pid=
-if [ -n "$web" ]; then
-  step web ./scripts/build-web.sh --check &
-  web_pid=$!
+# The web tests and CLI fixtures have separate npm installs. Start both
+# alongside Cargo and join before the contract and app builds.
+workers=
+start_step() {
+  step "$@" &
+  workers="$workers $!"
   n=$((n + 1))
-  trap 'wait "$web_pid" || :' EXIT
-fi
+}
+trap 'wait || :' EXIT
+if [ -n "$web" ]; then start_step web ./scripts/build-web.sh --check; fi
+if [ -n "$all" ]; then start_step cli-prepare ./scripts/check-cli.sh --prepare; fi
 if [ -n "$rust" ]; then
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
@@ -188,16 +190,14 @@ if [ -n "$all" ]; then
   export BREMEN_WORKSPACE_TESTS=1
   step test-build cargo test --workspace --all-targets --locked --no-run
 fi
-if [ -n "$web_pid" ]; then
-  trap - EXIT
-  wait "$web_pid"
-fi
+for pid in $workers; do wait "$pid"; done
+trap - EXIT
 if [ -n "$all" ]; then
   step contract ./scripts/check-contract.sh
-  step app ./scripts/build-macos.sh --debug
-  step cli-prepare ./scripts/check-cli.sh --prepare
   step rust-tests ./scripts/run-tests.py ${rest:+--except-core-lib}
   step cli-compatibility ./scripts/check-cli.sh --tests
+  # Bundling rewrites the web assets Cargo watches. Build it after the last test binary.
+  step app ./scripts/build-macos.sh --debug
   record_pass
   exit 0
 fi

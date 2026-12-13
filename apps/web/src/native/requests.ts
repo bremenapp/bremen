@@ -1,12 +1,12 @@
 // Host requests. Each operation fixes its reply schema, so a caller cannot pair
 // a request with an unrelated reply or build action permissions from arbitrary
 // keys. Fields left undefined are omitted from the JSON, as the host expects.
-import { arr, int, json, nullable, obj, str, type JSONValue, type Schema } from "./schema";
+import { arr, int, json, nullable, obj, record, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, FolderHead, HomeReply, MergeOutcome, MergePlan, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
-  StartEmptyReply, StorageStatus, TaskCreation, TaskRecap, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
+  StartEmptyReply, StorageStatus, TaskCreation, TaskRecap, TaskRow, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
   type ModelIdentity, type NotificationPreferences, type ProcessOwner, type RoleDefinition, type RoleOverride, type RoleReference, type ServerReference,
@@ -138,7 +138,11 @@ export const requests = {
   open: (directory: string) => request("open", HomeReply, { directory }),
   // Only after `open` of the same directory failed with damaged_store or newer_store.
   startEmpty: (directory: string) => request("start_empty", StartEmptyReply, { directory }),
-  home: (before?: number) => request("home", HomeReply, { before }),
+  home: () => request("home", HomeReply),
+  // By task id. A null project means No folder. Titles and statuses come from Home.
+  taskFolders: (before: number) => request("task_folders", record(nullable(str)), { before }),
+  // Scrolling changes only the sidebar rows. Home owns global counts and alerts.
+  olderTasks: (before: number) => request("older_tasks", obj({ tasks: arr(TaskRow), next_before: nullable(int) }), { before }),
   // Saves extension inheritance for newly created tasks and returns fresh Home.
   // Existing task snapshots and running executions keep their original value.
   setTaskExtensions: (enabled: boolean) => request("set_task_extensions", HomeReply, { enabled }),

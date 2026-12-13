@@ -370,7 +370,7 @@ test("an MCP form keeps its draft per task; declining never sends what was typed
 test("trashing the open task while hidden clears it, its draft and its form; restore opens nothing", async () => {
   const host = quiet(setup());
   host.auto.trash = () => ({ tasks: [], next_before: null });
-  host.auto.archive = () => ({ tasks: [], next_before: null });
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
@@ -378,9 +378,11 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   const prompt = { id: 9, kind: "mcp_elicitation", detail: {} };
   const form = model.drafts.sheet(1, formKey(prompt));
   form.values.set("name", { kind: "text", text: "discard on trash" });
+  model.rememberTerminal(1);
   model.trashTask(1);
   hidden(model);
   await host.reply("trash_task", home());
+  assert.equal(model.terminalShown(1), false);
   assert.equal(model.focused(), null);
   assert.equal(model.store.state.panes.length, 0);
   assert.equal(model.drafts.text(1), "");
@@ -396,7 +398,7 @@ test("trashing the open task while hidden clears it, its draft and its form; res
 
 test("archiving the open task leaves its pane, keeps its draft and never tries to reopen it", async () => {
   const host = quiet(setup());
-  host.auto.archive = () => ({ tasks: [], next_before: null });
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
@@ -416,7 +418,7 @@ test("archiving the open task leaves its pane, keeps its draft and never tries t
 
 test("archiving the right pane's task leaves the left pane; restoring opens nothing", async () => {
   const host = quiet(setup());
-  host.auto.archive = () => ({ tasks: [], next_before: null });
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
   const model = await opened(host, home({ tasks: [task(1), task(2)] }));
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
@@ -901,4 +903,32 @@ test("a role's model changed for this task and a team switch reread the team's m
   const sent = actionOf(host.request("action"));
   assert.deepEqual([sent.action, sent.session], ["switch_team", "team"]);
   assert.deepEqual(sent.team, { id: 2, revision: 1 });
+});
+
+test("a partial archive updates Home and offers Undo only for the tasks that moved", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [task(1)], archived_ms: {} });
+  const model = await opened(host, home({ tasks: [task(1), task(2)] }));
+  model.rememberTerminal(1);
+  model.rememberTerminal(2);
+  model.archiveTasks([1, 2]);
+  assert.equal(model.store.state.note, null);
+  await host.reply("archive_task", home({ tasks: [task(2)] }));
+  await host.fail("archive_task", "Task is busy");
+  assert.deepEqual(model.taskRows().map((row) => row.id), [2]);
+  assert.deepEqual(model.store.state.note, { kind: "archived", ids: [1], name: "Task 1" });
+  assert.equal(model.terminalShown(1), false);
+  assert.equal(model.terminalShown(2), true);
+  assert.match(model.store.state.error ?? "", /Task is busy/);
+});
+
+test("a refused move to Trash keeps the task and never offers Undo", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(1)] }));
+  model.rememberTerminal(1);
+  model.trashTask(1);
+  await host.fail("trash_task", "Task is busy");
+  assert.equal(model.store.state.note, null);
+  assert.equal(model.terminalShown(1), true);
+  assert.equal(model.taskRow(1)?.id, 1);
 });

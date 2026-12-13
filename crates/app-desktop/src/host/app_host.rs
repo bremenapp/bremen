@@ -464,10 +464,19 @@ impl AppHost {
     }
 
     // One page of tasks, newest first; the cursor points past its last row.
-    pub(super) fn page(&self, mut page: Vec<TaskListItem>) -> (Vec<TaskListItem>, Option<i64>) {
-        let has_more = page.len() > 50;
-        page.truncate(50);
+    fn page(&self, mut page: Vec<TaskListItem>) -> (Vec<TaskListItem>, Option<i64>) {
+        let has_more = page.len() > TASK_PAGE_SIZE;
+        page.truncate(TASK_PAGE_SIZE);
         let next_before = page.last().filter(|_| has_more).map(|task| task.id);
+        // A PR merged on GitHub whose output carried no time gets one lookup.
+        self.merge_times.request(
+            &self.directory.join("tasks.sqlite"),
+            page.iter()
+                .flat_map(|task| &task.pull_requests)
+                .filter(|pr| pr.state == "merged" && pr.merged_ms.is_none())
+                .map(|pr| pr.url.clone())
+                .collect::<Vec<_>>(),
+        );
         (page, next_before)
     }
 
@@ -515,18 +524,8 @@ impl AppHost {
     }
 
     pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
-        let mut overview = self.runtime.overview(before, 51)?;
-        let (tasks, next_before) = self.page(std::mem::take(&mut overview.tasks));
-        // A PR merged on GitHub whose output carried no time gets one lookup.
-        self.merge_times.request(
-            &self.directory.join("tasks.sqlite"),
-            tasks
-                .iter()
-                .flat_map(|task| &task.pull_requests)
-                .filter(|pr| pr.state == "merged" && pr.merged_ms.is_none())
-                .map(|pr| pr.url.clone())
-                .collect::<Vec<_>>(),
-        );
+        let overview = self.runtime.overview(before, TASK_PAGE_SIZE + 1)?;
+        let (tasks, next_before) = self.page(overview.tasks);
         // Older pages are read for their rows alone.
         let working_roles = if before.is_none() {
             self.working_roles(&tasks)?
@@ -1020,6 +1019,14 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
+            Request::TaskFolders { before } => {
+                Ok(serde_json::to_value(self.runtime.task_folders(before)?)?)
+            }
+            Request::OlderTasks { before } => {
+                let (tasks, next_before) =
+                    self.page(self.runtime.older_tasks(before, TASK_PAGE_SIZE + 1)?);
+                Ok(json!({ "tasks": tasks, "next_before": next_before }))
+            }
             Request::SetTaskExtensions { enabled } => {
                 let mut next = self.settings.clone();
                 next.task_execution.inherit_cli_extensions = enabled;
@@ -1823,6 +1830,7 @@ impl AppHost {
 
 /// Product decision: a finished or archived task untouched for 7 days is idle,
 /// and Clean up may remove its copy.
+const TASK_PAGE_SIZE: usize = 50;
 const IDLE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 fn idle_before() -> Result<i64> {

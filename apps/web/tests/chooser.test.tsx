@@ -62,3 +62,26 @@ test("a model waiting for a newer CLI is listed greyed, and Update is its pick",
   await click(waiting);
   assert.equal(updated, 1);
 });
+
+test("older matches render in pages and the keyboard can reach the last result", async () => {
+  const screen = await draw(<ChooserHost />);
+  let picked = "";
+  const choices = Array.from({ length: 120 }, (_, i) => ({
+    id: String(i), title: `Review ${i}`, pick: () => { picked = String(i); },
+  }));
+  await update(() => openChooser({
+    width: 600, filter: true, palette: true, sections: [],
+    loadSearch: async () => () => ({ title: "Older tasks", choices }),
+  }));
+  const field = search(screen)!;
+  await type(field, "review");
+  await update(() => {});
+  assert.equal(rows(screen).length, 50);
+  const list = screen.querySelector(".chooser-rows")!;
+  await update(() => { list.dispatchEvent(new window.Event("scroll") as unknown as Event); });
+  assert.equal(rows(screen).length, 100);
+  for (const key of ["ArrowUp", "Enter"]) {
+    await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+  }
+  assert.equal(picked, "119");
+});

@@ -147,9 +147,8 @@ test("older Home pages join below the first, and survive refreshing the first pa
   assert.equal(model.taskRows().length, 50);
   delete host.auto.home;
   model.loadOlderTasks();
-  const older = (r: Record<string, unknown>) => r.before != null;
-  assert.equal(host.request("home").before, 51);
-  await host.reply("home", page(42, 50, null, [42]), older);
+  assert.equal(host.request("older_tasks").before, 51);
+  await host.reply("older_tasks", { tasks: page(42, 50, null, [42]).tasks, next_before: null });
   assert.equal(model.taskRows().length, 59);
   assert.equal(model.isAlone(42), true);
   assert.equal(model.hasOlderTasks(), false);
