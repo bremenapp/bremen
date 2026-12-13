@@ -314,22 +314,13 @@ impl TaskRuntime {
         let tx = self.store.db.unchecked_transaction()?;
         let sql = self.scan(&format!("t.id < ?1 AND {UNARCHIVED}"));
         let mut scan = tx.prepare(&format!("{sql} LIMIT ?2"))?;
-        let rows = scan.query_map([before, i64::try_from(limit)?], saved_row)?;
+        let mut rows = scan.query([before, i64::try_from(limit)?])?;
         let mut tasks = Vec::new();
-        for row in rows {
-            let (id, state, mut saved, pull_requests, _, _, title) = row?;
-            saved.state = crate::store::decode(state)?;
-            self.check_sign_in(id, &mut saved)?;
-            let current = live.get(&id);
-            tasks.push(self.list_item(
-                &tx,
-                id,
-                saved.prepared,
-                status(&saved, current),
-                pull_requests,
-                title,
-                current,
-            )?);
+        while let Some(raw) = rows.next()? {
+            let row = self.listed_row(raw)?;
+            let current = live.get(&row.id);
+            let state = status(&row.saved, current);
+            tasks.push(self.list_item(&tx, row, state, current)?);
         }
         Ok(tasks)
     }
@@ -345,15 +336,14 @@ impl TaskRuntime {
         // every saved workflow, transcript, provider state, plan, catalog or
         // project tree.
         let mut scan = tx.prepare(&self.scan(UNARCHIVED))?;
-        let rows = scan.query_map([], saved_row)?;
+        let mut rows = scan.query([])?;
         let mut tasks = Vec::new();
         let mut response_needed = 0;
         let mut notification_tasks = Vec::new();
-        for row in rows {
-            let (id, state, mut saved, pull_requests, request, _matches, title) = row?;
-            saved.state = crate::store::decode(state)?;
-            self.check_sign_in(id, &mut saved)?;
-            let status = status(&saved, live.get(&id));
+        while let Some(raw) = rows.next()? {
+            let mut row = self.listed_row(raw)?;
+            let id = row.id;
+            let status = status(&row.saved, live.get(&id));
             // Tasks waiting for the user's answer, including one stopped on an
             // error (its failure card asks what to do); one the user stopped is not.
             response_needed += usize::from(status.as_ref().is_some_and(|s| {
@@ -364,15 +354,15 @@ impl TaskRuntime {
             // Reuse the badge scan and status calculation. No task/controller,
             // history, workspace or file reads for entries outside the page.
             // Read only for the few tasks stopped on a limit.
-            let cause = if saved.limit {
+            let cause = if row.saved.limit {
                 crate::limits::read(&tx, id)?.map(|question| question.cause())
             } else {
                 None
             };
             notification_tasks.push(TaskNotificationState {
                 id,
-                request,
-                title: title.clone(),
+                request: std::mem::take(&mut row.request),
+                title: row.title.clone(),
                 limit: cause,
                 status: status
                     .as_ref()
@@ -391,15 +381,7 @@ impl TaskRuntime {
             if id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
                 continue;
             }
-            tasks.push(self.list_item(
-                &tx,
-                id,
-                saved.prepared,
-                status,
-                pull_requests,
-                title,
-                live.get(&id),
-            )?);
+            tasks.push(self.list_item(&tx, row, status, live.get(&id))?);
         }
         Ok(TaskOverview {
             tasks,
@@ -424,19 +406,28 @@ impl TaskRuntime {
         Ok(())
     }
 
+    fn listed_row(&self, raw: &rusqlite::Row<'_>) -> Result<SavedRow> {
+        let mut row = saved_row(raw)?;
+        self.check_sign_in(row.id, &mut row.saved)?;
+        Ok(row)
+    }
+
     /// One sidebar or Archive row from its saved facts; reads the task's
     /// folder, PRs and last activity, so only rows on the page pay for it.
-    #[allow(clippy::too_many_arguments, reason = "the scan's columns for one row")]
     fn list_item(
         &self,
         tx: &rusqlite::Transaction<'_>,
-        id: i64,
-        prepared: bool,
+        row: SavedRow,
         status: Option<TaskStatus>,
-        pull_requests: Option<String>,
-        title: Option<String>,
         live: Option<&Live>,
     ) -> Result<TaskListItem> {
+        let SavedRow {
+            id,
+            saved,
+            pull_requests,
+            title,
+            ..
+        } = row;
         let task = self.store.task(id)?;
         let project = crate::git_workspace::project(tx, &task)?;
         let alone = self.store.alone_role(id, task.crew)?;
@@ -469,7 +460,7 @@ impl TaskRuntime {
             no_folder,
             state: task.state,
             crew: task.crew,
-            prepared,
+            prepared: saved.prepared,
             status,
             // Parsed only for the page; the badge scan above needs just pr_open.
             pull_requests: pull_requests
@@ -509,7 +500,6 @@ impl TaskRuntime {
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
             coalesce(f.pr_open,0),f.pull_requests,substr(t.request,1,180),
-            1,
             coalesce((SELECT title FROM task_details WHERE task_id=t.id),f.title),coalesce(f.workspace_conflict,0),
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending'),
             coalesce(f.paused,0),
@@ -529,22 +519,12 @@ impl TaskRuntime {
         let mut scan = tx.prepare(
             &self.scan("EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)"),
         )?;
-        let rows = scan.query_map([], saved_row)?;
+        let mut rows = scan.query([])?;
         let mut tasks = Vec::new();
-        for row in rows {
-            let (id, state, mut saved, pull_requests, _request, _matches, title) = row?;
-            saved.state = crate::store::decode(state)?;
-            self.check_sign_in(id, &mut saved)?;
-            let status = status(&saved, None);
-            tasks.push(self.list_item(
-                &tx,
-                id,
-                saved.prepared,
-                status,
-                pull_requests,
-                title,
-                None,
-            )?);
+        while let Some(raw) = rows.next()? {
+            let row = self.listed_row(raw)?;
+            let state = status(&row.saved, None);
+            tasks.push(self.list_item(&tx, row, state, None)?);
         }
         let times = self.store.archived_times()?;
         tasks.sort_by_key(|task| std::cmp::Reverse(times.get(&task.id).copied()));
@@ -570,11 +550,10 @@ impl TaskRuntime {
             .collect();
         let tx = self.store.db.unchecked_transaction()?;
         let mut scan = tx.prepare(&self.scan("1"))?;
-        let rows = scan.query_map([], saved_row)?;
+        let mut rows = scan.query([])?;
         let mut idle = Vec::new();
-        for row in rows {
-            let (id, state, mut saved, ..) = row?;
-            saved.state = crate::store::decode(state)?;
+        while let Some(raw) = rows.next()? {
+            let SavedRow { id, saved, .. } = saved_row(raw)?;
             if busy.contains(&id) || matches!(saved.state, TaskState::Running | TaskState::Stopping)
             {
                 continue;
@@ -613,22 +592,19 @@ impl TaskRuntime {
     }
 }
 
-type SavedRow = (
-    i64,
-    String,
-    Saved,
-    Option<String>,
-    String,
-    bool,
-    Option<String>,
-);
+struct SavedRow {
+    id: i64,
+    saved: Saved,
+    pull_requests: Option<String>,
+    request: String,
+    title: Option<String>,
+}
 
-fn saved_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SavedRow> {
-    Ok((
-        r.get::<_, i64>(0)?,
-        r.get::<_, String>(1)?,
-        Saved {
-            state: TaskState::Ready,
+fn saved_row(r: &rusqlite::Row<'_>) -> Result<SavedRow> {
+    Ok(SavedRow {
+        id: r.get(0)?,
+        saved: Saved {
+            state: crate::store::decode(r.get(1)?)?,
             prepared: r.get::<_, Option<i64>>(2)?.is_some(),
             action: r.get(3)?,
             question: r.get(4)?,
@@ -636,17 +612,16 @@ fn saved_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SavedRow> {
             owner: r.get(6)?,
             limit: r.get(7)?,
             pr_open: r.get(8)?,
-            workspace_conflict: r.get(13)?,
-            queued: r.get(14)?,
-            paused: r.get(15)?,
-            closed: r.get(16)?,
-            signed_out: r.get::<_, bool>(17)?.then_some(true),
+            workspace_conflict: r.get(12)?,
+            queued: r.get(13)?,
+            paused: r.get(14)?,
+            closed: r.get(15)?,
+            signed_out: r.get::<_, bool>(16)?.then_some(true),
         },
-        r.get::<_, Option<String>>(9)?,
-        r.get::<_, String>(10)?,
-        r.get::<_, bool>(11)?,
-        r.get::<_, Option<String>>(12)?,
-    ))
+        pull_requests: r.get(9)?,
+        request: r.get(10)?,
+        title: r.get(11)?,
+    })
 }
 
 #[cfg(test)]

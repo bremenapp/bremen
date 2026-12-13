@@ -235,11 +235,11 @@ function ChoiceList({ open }: { open: Open }) {
   const shown = useMemo(() => {
     const words = query.trim().toLowerCase();
     if (!words) return open.sections;
-    const sections = open.sections
+    const sections: ChoiceSection[] = open.sections
       .map((section) => ({ ...section, choices: section.choices.filter((c) => c.title.toLowerCase().includes(words) || c.folder?.toLowerCase().includes(words)) }))
       .filter((section) => section.choices.length > 0);
     const more = extra.search?.(words);
-    if (more?.choices.length) sections.push({ ...more, choices: [...more.choices] });
+    if (more?.choices.length) sections.push(more);
     return sections;
   }, [open, query, extra]);
   const pickable = shown.flatMap((s) => s.choices).filter((c) => c.enabled !== false);

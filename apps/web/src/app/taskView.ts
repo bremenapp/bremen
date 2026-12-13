@@ -398,11 +398,7 @@ export class TaskView {
     const epoch = this.generation;
     call(requests.diff(this.id, session)).then(
       (value) => {
-        this.changesRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.live) {
-          this.changesRefresh.needed = true;
-          return;
-        }
+        if (!this.acceptRead(this.changesRefresh, epoch)) return;
         // While a role writes, the comparison is not ready. That is no
         // failure, and the last files stay. Each such read compares the whole
         // work folder and throws the result away, so under a run the key
@@ -428,16 +424,19 @@ export class TaskView {
         if (this.s.control?.running === false) this.loadMergePlan(session);
       },
       (error) => {
-        this.changesRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.live) {
-          this.changesRefresh.needed = true;
-          return;
-        }
+        if (!this.acceptRead(this.changesRefresh, epoch)) return;
         this.changesRefresh.finish(false);
         if (key === this.currentChangesKey()) this.set({ changesError: message(error) });
         else this.changesRefresh.needed = true;
       },
     ).finally(() => this.scheduleRefresh());
+  }
+  // A read from a previous connection must be retried, even if it succeeded.
+  private acceptRead(read: RefreshRead, epoch: number): boolean {
+    if (this.generation === epoch && this.live) return true;
+    read.inFlight = false;
+    read.needed = true;
+    return false;
   }
   private loadExecution(session: string): void {
     // A team switch or a model changed for this task changes the roles'
@@ -457,11 +456,7 @@ export class TaskView {
     const epoch = this.generation;
     call(requests.taskExecution(this.id, session)).then(
       (snapshot) => {
-        this.executionRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.live) {
-          this.executionRefresh.needed = true;
-          return;
-        }
+        if (!this.acceptRead(this.executionRefresh, epoch)) return;
         this.executionRefresh.finish(true);
         this.executionLoaded = key;
         const config = snapshot.config;
@@ -484,11 +479,7 @@ export class TaskView {
         this.executionMembers = new Map(config.roles.map((role) => [role.id, { name: role.name, symbol: role.symbol }]));
       },
       () => {
-        this.executionRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.live) {
-          this.executionRefresh.needed = true;
-          return;
-        }
+        if (!this.acceptRead(this.executionRefresh, epoch)) return;
         this.executionRefresh.finish(false);
       },
     ).finally(() => this.scheduleRefresh());

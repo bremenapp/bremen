@@ -918,7 +918,7 @@ export class AppModel {
     // A link may name a task that doesn't exist or is in the Trash.
     if (this.s.home && !this.s.home.notification_tasks.some((row) => row.id === id)) return false;
     this.reattachRequested = false;
-    const prepared = this.taskRows().find((row) => row.id === id)?.prepared ?? true;
+    const prepared = this.taskRow(id)?.prepared ?? true;
     this.openTask(id, !prepared);
     return true;
   }
