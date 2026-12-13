@@ -413,7 +413,12 @@ impl Input {
                         .first()
                         .map_or_else(|| "pending".into(), |r| r.id.clone()),
                     blocks: attribute(
-                        blocks(&rows, chapter.ended_ms.is_some(), vec![]),
+                        blocks(
+                            &rows,
+                            chapter.ended_ms.is_some(),
+                            chapter.end_reason == Some(AttemptEndReason::Cancelled),
+                            vec![],
+                        ),
                         self.has_conversation()
                             && matches!(kind, LeadKind::Final | LeadKind::Conversation),
                     ),
@@ -451,7 +456,15 @@ impl Input {
                     exit_code: chapter.exit_code,
                     summary: end_label(chapter.end_reason).map(str::to_owned),
                     redo: self.redo(chapter),
-                    blocks: attribute(blocks(rows, chapter.ended_ms.is_some(), vec![]), false),
+                    blocks: attribute(
+                        blocks(
+                            rows,
+                            chapter.ended_ms.is_some(),
+                            chapter.end_reason == Some(AttemptEndReason::Cancelled),
+                            vec![],
+                        ),
+                        false,
+                    ),
                     live_label: if live { live_label(rows) } else { None },
                     last_output_ms: last_output(rows),
                 },
@@ -460,7 +473,11 @@ impl Input {
     }
     pub fn merge(&self, branch: &mut Branch, rows: &[&Row]) {
         let before = std::mem::take(&mut branch.blocks);
-        branch.blocks = attribute(blocks(rows, branch.ended_ms.is_some(), before), false);
+        let cancelled = branch.end_reason == Some(AttemptEndReason::Cancelled);
+        branch.blocks = attribute(
+            blocks(rows, branch.ended_ms.is_some(), cancelled, before),
+            false,
+        );
         if branch.state == BranchState::Now {
             branch.live_label = live_label(rows).or(branch.live_label.take());
         }
@@ -575,6 +592,22 @@ fn end_label(reason: Option<AttemptEndReason>) -> Option<&'static str> {
     })
 }
 
+/// The last failed command of a stopped call is the one the stop killed.
+fn cut_off(out: &mut [Block]) {
+    let last = out.iter_mut().rev().find_map(|block| match block {
+        Block::Tools { tally, .. } if tally.records.iter().any(|r| r.failed) => Some(tally),
+        _ => None,
+    });
+    let Some(tally) = last else {
+        return;
+    };
+    if let Some(record) = tally.records.iter_mut().rev().find(|r| r.failed) {
+        record.failed = false;
+        record.unobserved = true;
+        tally.failed -= 1;
+    }
+}
+
 #[derive(Default)]
 struct Tools {
     id: Option<String>,
@@ -637,7 +670,14 @@ impl Tools {
         self.references.clear();
     }
 }
-pub(super) fn blocks(rows: &[&Row], ended: bool, before: Vec<Block>) -> Vec<Block> {
+/// `cancelled`: the call ended on a stop. The CLI reports the command the stop
+/// killed as failed, so its last failed command reads as cut off instead.
+pub(super) fn blocks(
+    rows: &[&Row],
+    ended: bool,
+    cancelled: bool,
+    before: Vec<Block>,
+) -> Vec<Block> {
     let mut files: Vec<ToolTarget> = vec![];
     let mut out = before
         .into_iter()
@@ -814,6 +854,9 @@ pub(super) fn blocks(rows: &[&Row], ended: bool, before: Vec<Block>) -> Vec<Bloc
         }
     }
     tools.flush(&mut out, ended);
+    if cancelled {
+        cut_off(&mut out);
+    }
     let mut out = group(out);
     if ended && !files.is_empty() {
         out.push(Block::Files {

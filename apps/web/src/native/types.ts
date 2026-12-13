@@ -422,6 +422,9 @@ export const ControlSnapshot = obj({
   // Role calls working beside the Lead, oldest first. Each is stoppable on its
   // own; the Lead is not. Work calls behind a writer are queued_roles.
   running_roles: optional(arr(RunningRoleData)),
+  // Role calls asked to stop, alone or with the task, that have not ended;
+  // their rows say Stopping… until they end.
+  stopping_roles: optional(arr(int)),
   queued_roles: optional(arr(QueuedRoleData)),
   // While the task works, the steps of the Lead's plan that name a role and
   // are neither done nor running, less roles with a queued call; instructions
