@@ -1404,7 +1404,8 @@ impl AppHost {
                 if archived {
                     self.retire_worktree(task_id);
                 }
-                self.home(None)
+                // The caller refreshes Home once after all the selected tasks.
+                Ok(json!({ "archived": archived }))
             }
             Request::Archive {} => Ok(json!({
                 "tasks": self.runtime.archived()?,

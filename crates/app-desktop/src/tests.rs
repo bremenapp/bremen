@@ -1436,10 +1436,11 @@ fn archive_and_trash_rows_name_the_folder_like_home() -> Result<()> {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis(),
     )?;
-    host.dispatch(Request::ArchiveTask {
+    let moved = host.dispatch(Request::ArchiveTask {
         task_id: p.task.id,
         archived: true,
     })?;
+    assert_eq!(moved, json!({ "archived": true }));
     let archive = host.dispatch(Request::Archive {})?;
     // The row's line shows the day the task was archived.
     let at = archive["archived_ms"][p.task.id.to_string()]

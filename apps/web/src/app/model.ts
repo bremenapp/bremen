@@ -246,6 +246,8 @@ export class AppModel {
   }
 
   private homeRefresh = new RefreshRead();
+  // After an archive, the next Home cursor is the start of the older pages.
+  private reloadPages = false;
   private storageRefresh = new RefreshRead();
   private refreshTimer = new RefreshTimer();
   private reattachRequested = false;
@@ -696,15 +698,19 @@ export class AppModel {
     const storage = this.storageRefresh.ready;
     if (storage) this.storageRefresh.begin();
     this.homeRefresh.begin();
+    const reload = this.reloadPages;
+    this.reloadPages = false;
     call(requests.home()).then(
       (home) => {
         this.homeRefresh.finish(true);
         if (storage) this.storageRefresh.finish(true);
         if (this.s.closing) return;
         this.updateHome(home);
+        if (reload) this.reloadOlderTasks();
         if (storage) this.refreshRemovingTasks();
       },
       (error) => {
+        this.reloadPages ||= reload;
         this.homeRefresh.finish(false);
         // The independent storage read can still succeed, even after a cancelled quit.
         if (storage) {
@@ -1422,25 +1428,24 @@ export class AppModel {
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
   }
-  // The host commits each task separately. If one fails, keep the last
-  // successful Home and offer Undo only for tasks that actually moved.
+  // The host commits each task separately. Even on partial failure, read
+  // Home once and offer Undo only for tasks that actually moved.
   archiveTasks(ids: readonly number[], archived = true): void {
     if (!ids.length) return;
     const first = this.taskRow(ids[0]!);
     const moved: number[] = [];
-    let home: HomeReply | null = null;
     const each = async () => {
       for (const id of ids) {
-        home = await call(requests.archiveTask(id, archived));
+        await call(requests.archiveTask(id, archived));
         moved.push(id);
         if (archived) this.leaveTask(id);
       }
     };
     const settled = () => {
-      if (!home) return;
-      this.updateHome(home);
-      this.reloadOlderTasks();
-      this.refreshArchive();
+      if (!moved.length) return;
+      this.reloadPages = true;
+      this.refreshHome();
+      if (this.s.screen === "settings" && this.s.settingsSection === "archive") this.refreshArchive();
       if (archived && first) {
         const name = moved.length === 1 ? rowTitle(first) : `${moved.length} tasks`;
         this.setNote({ kind: "archived", ids: moved, name });

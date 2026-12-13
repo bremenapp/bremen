@@ -262,7 +262,7 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     })
 }
 
-const UNARCHIVED: &str = "NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)";
+const UNARCHIVED: &str = "coalesce(d.archived,0)=0";
 
 impl TaskRuntime {
     fn live_tasks(&self) -> HashMap<i64, Live> {
@@ -295,6 +295,7 @@ impl TaskRuntime {
                 coalesce(json_extract(g.data,'$.source'),t.workspace) END
              FROM tasks t LEFT JOIN git_workspaces g ON g.task_id=t.id
              LEFT JOIN chat_workspaces c ON c.task_id=t.id
+             LEFT JOIN task_details d ON d.task_id=t.id
              WHERE t.id < ?1 AND {UNARCHIVED}
              AND NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id)
              AND t.id NOT IN ({})",
@@ -496,18 +497,23 @@ impl TaskRuntime {
     /// Task rows of the scan's shape, newest first, outside Trash and the
     /// retired conversation containers.
     fn scan(&self, filter: &str) -> String {
-        format!("SELECT t.id,t.state,f.task_id,f.action,f.question,coalesce(f.active,0),
+        format!(
+            "SELECT t.id,t.state,f.task_id,f.action,f.question,coalesce(f.active,0),
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
             coalesce(f.pr_open,0),f.pull_requests,substr(t.request,1,180),
-            coalesce((SELECT title FROM task_details WHERE task_id=t.id),f.title),coalesce(f.workspace_conflict,0),
+            coalesce(d.title,f.title),coalesce(f.workspace_conflict,0),
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending'),
             coalesce(f.paused,0),
             EXISTS(SELECT 1 FROM task_quit_stops WHERE task_id=t.id),
-            EXISTS(SELECT 1 FROM task_stop_reasons WHERE task_id=t.id AND data='\"signed_out\"')
+            EXISTS(SELECT 1 FROM task_stop_reasons WHERE task_id=t.id AND data='\"signed_out\"'),
+            coalesce(d.archived,0) AS archived
             FROM tasks t LEFT JOIN orchestration_facts f ON f.task_id=t.id
+            LEFT JOIN task_details d ON d.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND {filter}
-            AND t.id NOT IN ({}) ORDER BY t.id DESC", self.store.legacy_conversation_tasks())
+            AND t.id NOT IN ({}) ORDER BY t.id DESC",
+            self.store.legacy_conversation_tasks()
+        )
     }
 
     /// Archived tasks as Home rows: folder, saved status, PRs and last
@@ -516,9 +522,7 @@ impl TaskRuntime {
     /// recorded the time follow, newest task first.
     pub fn archived(&self) -> Result<Vec<TaskListItem>> {
         let tx = self.store.db.unchecked_transaction()?;
-        let mut scan = tx.prepare(
-            &self.scan("EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)"),
-        )?;
+        let mut scan = tx.prepare(&self.scan("d.archived=1"))?;
         let mut rows = scan.query([])?;
         let mut tasks = Vec::new();
         while let Some(raw) = rows.next()? {
@@ -558,11 +562,7 @@ impl TaskRuntime {
             {
                 continue;
             }
-            let archived: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_details WHERE task_id=?1 AND archived=1)",
-                [id],
-                |r| r.get(0),
-            )?;
+            let archived: bool = raw.get("archived")?;
             let finished = match status(&saved, None) {
                 Some(status) => match status.kind {
                     TaskStatusKind::Done => true,

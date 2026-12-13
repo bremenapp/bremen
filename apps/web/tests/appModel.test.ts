@@ -406,7 +406,7 @@ test("archiving the open task leaves its pane, keeps its draft and never tries t
   // A poll on its way when the core closes the view fails, but it no longer applies.
   pane(model).poll();
   model.archiveTasks([1]);
-  await host.reply("archive_task", home());
+  await host.reply("archive_task", { archived: true });
   await host.fail("poll", "Reopen the task view");
   assert.equal(model.store.state.panes.length, 0);
   assert.equal(model.focused(), null);
@@ -426,12 +426,14 @@ test("archiving the right pane's task leaves the left pane; restoring opens noth
   model.openInSplit(2);
   await host.reply("open_task", taskView("two"));
   model.archiveTasks([2]);
-  await host.reply("archive_task", home({ tasks: [task(1)] }));
+  host.auto.home = () => home({ tasks: [task(1)] });
+  await host.reply("archive_task", { archived: true });
   assert.deepEqual(model.store.state.panes, [left]);
   assert.equal(model.store.state.focus, 0);
   assert.equal(model.focused()?.id, 1);
   model.archiveTasks([2], false);
-  await host.reply("archive_task", home({ tasks: [task(1), task(2)] }));
+  host.auto.home = () => home({ tasks: [task(1), task(2)] });
+  await host.reply("archive_task", { archived: false });
   assert.deepEqual(model.store.state.panes, [left]);
   assert.equal(host.count("open_task"), 0);
 });
@@ -908,6 +910,25 @@ test("a role's model changed for this task and a team switch reread the team's m
   assert.deepEqual(sent.team, { id: 2, revision: 1 });
 });
 
+test("a batch archive reads Home once and reloads older tasks from its new cursor", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(7), task(6), task(5)], next_before: 5 }));
+  model.loadOlderTasks();
+  await host.reply("older_tasks", { tasks: [task(4), task(3), task(2)], next_before: 2 });
+  host.auto.home = () => home({ tasks: [task(4), task(3), task(2)], next_before: 2 });
+  model.archiveTasks([7, 6, 5]);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(host.sentCount("home"), 0);
+    await host.reply("archive_task", { archived: true });
+  }
+  await waitFor(() => host.sentCount("older_tasks") === 2, "reload older tasks");
+  assert.equal(host.request("older_tasks").before, 2);
+  await host.reply("older_tasks", { tasks: [task(1)], next_before: null });
+  assert.deepEqual(model.taskRows().map((row) => row.id), [4, 3, 2, 1]);
+  assert.equal(host.sentCount("home"), 1);
+  assert.equal(host.sentCount("archive"), 0);
+});
+
 test("a partial archive updates Home and offers Undo only for the tasks that moved", async () => {
   const host = quiet(setup());
   host.auto.archive = () => ({ tasks: [task(1)], archived_ms: {} });
@@ -916,8 +937,12 @@ test("a partial archive updates Home and offers Undo only for the tasks that mov
   model.rememberTerminal(2);
   model.archiveTasks([1, 2]);
   assert.equal(model.store.state.note, null);
-  await host.reply("archive_task", home({ tasks: [task(2)] }));
+  host.auto.home = () => home({ tasks: [task(2)] });
+  await host.reply("archive_task", { archived: true });
+  assert.equal(host.sentCount("home"), 0);
   await host.fail("archive_task", "Task is busy");
+  await waitFor(() => model.taskRows().length === 1, "Home after the failure");
+  assert.equal(host.sentCount("home"), 1);
   assert.deepEqual(model.taskRows().map((row) => row.id), [2]);
   assert.deepEqual(model.store.state.note, { kind: "archived", ids: [1], name: "Task 1" });
   assert.equal(model.terminalShown(1), false);
