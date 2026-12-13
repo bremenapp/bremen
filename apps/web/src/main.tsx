@@ -4,7 +4,7 @@ import { runCommand, setCommandHandler } from "./app/commands";
 import { counted } from "./app/format";
 import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
-import { goToTask, loadSidebarChoices, nextTaskNeedingYou, openShownTask, stepTask } from "./screens/Sidebar";
+import { goToTask, loadSidebarChoices, pruneSeenActivity, nextTaskNeedingYou, openShownTask, stepTask } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
 import { prefetchXterm } from "./screens/panel/Terminal";
 import { showPaneTab, stepPaneFile, togglePane, toggleTerminal } from "./app/pane";
@@ -159,7 +159,7 @@ async function tell(title: string, message: string): Promise<void> {
 
 watchTips();
 watchAnnouncements();
-void loadSidebarChoices();
+const sidebarChoices = loadSidebarChoices();
 const root = document.getElementById("app");
 if (root) render(<App model={model} />, root);
 // WebKit can suspend animation frames until the hidden window is shown.
@@ -172,4 +172,8 @@ if (document.hidden) void document.fonts.ready.then(ready);
 else requestAnimationFrame(ready);
 prefetchXterm();
 void watchingCore.catch((error) => console.error("Could not listen for core changes", error))
-  .then(() => model.open());
+  .then(() => model.open())
+  .then(async () => {
+    await sidebarChoices;
+    if (model.store.state.opened) await pruneSeenActivity();
+  });

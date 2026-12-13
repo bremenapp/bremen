@@ -573,6 +573,7 @@ export class AppModel {
     this.requestRefresh(Scope.task);
   }
   private detached(): void {
+    this.folderFiles.clear();
     for (const pane of this.s.panes) pane.detach();
     void call(requests.detach()).catch(() => {});
   }

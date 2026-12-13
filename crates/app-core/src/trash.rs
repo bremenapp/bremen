@@ -182,6 +182,16 @@ impl Store {
         Ok(())
     }
 
+    /// Only forget read marks after purge. Archived and recoverable tasks
+    /// still have rows even though Home does not list them.
+    pub fn missing_task_ids(&self, ids: &[i64]) -> Result<Vec<i64>> {
+        let mut query = self.db.prepare(
+            "SELECT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE id=value)",
+        )?;
+        let rows = query.query_map([serde_json::to_string(ids)?], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Delete now instead of after the recovery period: bring the expiry
     /// forward so the next maintenance pass purges it. `None` empties Trash.
     /// An expired task can no longer be restored.
@@ -526,6 +536,13 @@ mod tests {
             .into_iter()
             .map(|t| t.task.id)
             .collect();
+        store.set_task_archived(active.id, true).unwrap();
+        assert_eq!(
+            store
+                .missing_task_ids(&[task.id, other.id, active.id])
+                .unwrap(),
+            [task.id]
+        );
         assert_eq!(left, [other.id], "Only the deleted task is purged");
         assert!(store.expire_trashed(Some(task.id)).is_err());
         store.expire_trashed(None).unwrap();

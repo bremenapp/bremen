@@ -270,6 +270,7 @@ export const requests = {
   // Merge into main, for a task whose repository has no remote: what it would
   // bring, then merge it, or Keep the branch until it moves.
   // Since you left's rows: the roles, checks and failed role of these tasks.
+  missingTaskIds: (ids: readonly number[]) => request("missing_task_ids", arr(int), { task_ids: ids }),
   taskRecaps: (taskIDs: readonly number[]) => request("task_recaps", arr(TaskRecap), { task_ids: taskIDs }),
   mergePlan: (taskID: number, session: string) =>
     request("merge_plan", nullable(MergePlan), { task_id: taskID, session }),

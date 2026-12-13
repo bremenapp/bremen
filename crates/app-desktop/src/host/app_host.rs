@@ -1652,6 +1652,9 @@ impl AppHost {
                 self.store.copy_crew(source, name)?;
                 self.home(None)
             }
+            Request::MissingTaskIds { task_ids } => {
+                Ok(json!(self.store.missing_task_ids(&task_ids)?))
+            }
             Request::TaskRecaps { task_ids } => {
                 ensure!(task_ids.len() <= 20, "Ask for at most 20 tasks");
                 Ok(json!(self.store.task_recaps(&task_ids)?))

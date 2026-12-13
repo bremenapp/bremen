@@ -8,7 +8,8 @@ import { providers } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle, statusLabel } from "../app/text";
-import { native } from "../native/host";
+import { call, native } from "../native/host";
+import { requests } from "../native/requests";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
@@ -37,6 +38,18 @@ export async function loadSidebarChoices(): Promise<void> {
   const [seen, folded, tidied] = await Promise.all(
     [native.defaultsGet("seenActivity"), native.defaultsGet("foldedGroups"), native.defaultsGet("tidiedGroups")]);
   remembered.set({ seen: parse(seen, {}), folded: parse(folded, []), tidied: parse(tidied, {}), loaded: true });
+}
+// Home omits older pages, Archive and Trash. Check the stored IDs once
+// after opening, without blocking the sidebar or replacing newer marks.
+export async function pruneSeenActivity(): Promise<void> {
+  const ids = Object.keys(remembered.state.seen).map(Number).filter(Number.isSafeInteger);
+  if (!ids.length) return;
+  const missing = await call(requests.missingTaskIds(ids)).catch(() => []);
+  if (!missing.length) return;
+  const seen = { ...remembered.state.seen };
+  for (const id of missing) delete seen[String(id)];
+  remembered.set({ seen });
+  await native.defaultsSet("seenActivity", JSON.stringify(seen));
 }
 // When each finished task was last seen, as the sidebar keeps it; New task's
 // Since you left reads the same marks.

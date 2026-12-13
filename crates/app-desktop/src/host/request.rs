@@ -358,6 +358,9 @@ pub(crate) enum Request {
         source: CrewRef,
         name: String,
     },
+    MissingTaskIds {
+        task_ids: Vec<i64>,
+    },
     /// What Since you left says about these tasks beside their status.
     TaskRecaps {
         task_ids: Vec<i64>,

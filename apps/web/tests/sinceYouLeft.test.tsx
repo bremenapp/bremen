@@ -4,10 +4,10 @@
 import { all, draw, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { opened, setup } from "./support/app";
+import { opened, setup, shell } from "./support/app";
 import { home, task, waitFor } from "./support/shell";
 import { NewTaskScreen } from "../src/screens/NewTask";
-import { loadSidebarChoices } from "../src/screens/Sidebar";
+import { loadSidebarChoices, pruneSeenActivity } from "../src/screens/Sidebar";
 
 const lead = { id: "lead", name: "Lead", symbol: "compass" };
 const coding = { id: "coding", name: "Coding", symbol: "code" };
@@ -53,4 +53,21 @@ test("rows summarize the result, the question and the failure, with the roles th
   ]);
   assert.deepEqual(rows.map((r) => r.querySelectorAll(".home-since-roles > *").length), [3, 1, 2]);
   assert.deepEqual(host.sent.filter((r) => r.op === "task_recaps").at(-1)?.task_ids, [1, 2, 3]);
+});
+
+test("read marks survive a failed check and only purged task IDs are forgotten", async () => {
+  const host = setup();
+  let saved = '{"1":42,"2":54}';
+  shell.commands.defaults_get = ({ key }) => key === "seenActivity" ? saved : null;
+  shell.commands.defaults_set = ({ value }) => { saved = String(value); };
+  await loadSidebarChoices();
+  const failed = pruneSeenActivity();
+  await host.fail("missing_task_ids", "Unavailable");
+  await failed;
+  assert.deepEqual(JSON.parse(saved), { 1: 42, 2: 54 });
+  const checked = pruneSeenActivity();
+  assert.deepEqual(host.request("missing_task_ids").task_ids, [1, 2]);
+  await host.reply("missing_task_ids", [2]);
+  await checked;
+  assert.deepEqual(JSON.parse(saved), { 1: 42 });
 });
