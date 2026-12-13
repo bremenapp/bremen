@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # Usage: scripts/run-tests.py [--ignored] [--exact] [--jobs N] [SPEC...]
 #
-# Builds every workspace test target with the selection check.sh uses
+# Main CI splits by measured runtime. One job runs app-core/app_core alone,
+# the other uses --except-core-lib to run every remaining target. Both keep
+# one process per test. Local --all runs both groups in one pool.
+#
+# Normally builds every workspace test target with the selection check.sh uses
 # (`cargo test --workspace --all-targets --no-run`), so every caller shares one
 # build of each crate instead of one per feature set. Then runs each selected
 # test in its own process, all targets in one pool of N processes (default:
@@ -54,7 +58,7 @@ def parse(argv):
     return ignored, exact, jobs, specs
 
 
-def binaries():
+def binaries(core_lib_only=False):
     """(package, target, package dir, executable) of every test target."""
     packages = {
         p["manifest_path"]: p["name"]
@@ -65,8 +69,9 @@ def binaries():
             ).stdout
         )["packages"]
     }
+    targets = ["-p", "app-core", "--lib"] if core_lib_only else ["--workspace", "--all-targets"]
     build = subprocess.run(
-        ["cargo", "test", "--workspace", "--all-targets", "--locked", "--no-run",
+        ["cargo", "test", *targets, "--locked", "--no-run",
          "--message-format=json-render-diagnostics"],
         cwd=ROOT, stdout=subprocess.PIPE, text=True,
     )
@@ -117,8 +122,16 @@ def select(found, ignored, exact, specs):
 
 
 def main():
-    ignored, exact, jobs, specs = parse(sys.argv[1:])
-    cases = select(binaries(), ignored, exact, specs)
+    rest = sys.argv[1:] == ["--except-core-lib"]
+    ignored, exact, jobs, specs = parse([] if rest else sys.argv[1:])
+    core = ("app-core", "app_core")
+    core_only = sys.argv[1:] == ["/".join(core)]
+    found = binaries(core_only)
+    if rest:
+        found = [target for target in found if target[:2] != core]
+    cases = select(found, ignored, exact, specs)
+    if (rest or core_only) and not cases:
+        sys.exit("No tests found for the requested CI group")
     times = {}
     try:
         with open(TIMES) as file:

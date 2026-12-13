@@ -35,7 +35,7 @@ Bremen 실험 작업이 연 PR은 Bremen이 기록·rebase·리뷰·병합까지
 
 ## 검사
 
-작업 중에는 `./scripts/check.sh`, PR 직전에 `./scripts/check.sh --all`을 한 번 돌린다. 실구독 테스트는 승인받았을 때만 `--ignored`로 돌린다. 앱 데이터는 `~/Library/Application Support/io.github.bremenapp.desktop`에 있고, 별도 데이터로 실행하려면 다음과 같이 한다.
+작업 중과 PR 직전에는 `./scripts/check.sh`로 변경 범위를 검사한다. PR의 CI도 변경 범위를 검사하고 main에서는 전체 검사를 실행한다. 실구독 테스트는 승인받았을 때만 `--ignored`로 돌린다. 앱 데이터는 `~/Library/Application Support/io.github.bremenapp.desktop`에 있고, 별도 데이터로 실행하려면 다음과 같이 한다.
 
 ```sh
 DESKTOP_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents/MacOS/DesktopApp
@@ -43,12 +43,11 @@ DESKTOP_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents
 
 실구독 없이 역할 호출·진행 중·결과 카드가 있는 작업 화면을 보려면 `scripts/app-check-data.sh`를 돌린다. 가짜 CLI로 데이터를 만들고, 실제 CLI를 받지 않도록 `DESKTOP_CLI_DOWNLOADS=off`로 앱 사본을 그 데이터로 연다.
 
-깨끗한 작업 트리에서 `--all`을 통과한 커밋은 다시 돌리지 않는다. 다른 PR이 먼저 병합돼 뒤처진 PR은 main을 합친 뒤 인자 없는 `./scripts/check.sh`로 확인한다.
+로컬에서 전체 검사가 필요하면 `./scripts/check.sh --all`을 실행한다. 작업 트리가 깨끗하면 스크립트가 같은 소스와 도구로 통과한 결과를 재사용한다. 변경 범위 검사 결과는 비교 기준까지 같아야 재사용한다.
+
+다른 PR이 먼저 병합돼 뒤처진 PR은 main을 합친 뒤 `./scripts/check.sh`로 확인한다. main에서 합친 변경이 이 PR의 파일·모듈·빌드 설정과 겹치지 않고 서로의 동작이나 테스트에 영향을 줄 수 없으면 합친 뒤의 확인을 생략한다.
 
 검사가 이 변경에 대해 새로 알려 줄 수 없으면 줄인다. 생략하거나 줄였다면 그 판단과 근거를 PR 본문 검증 절에 쓴다.
-
-- 문서나 주석만 바꿔 빌드·테스트 결과가 바뀔 수 없으면, PR 직전에도 `--all` 대신 인자 없는 `./scripts/check.sh`를 돌린다.
-- main에서 합친 변경이 이 PR의 파일·모듈·빌드 설정과 겹치지 않고 서로의 동작이나 테스트에 영향을 줄 수 없으면, 합친 뒤의 확인을 생략한다.
 
 소스 빌드는 모두 번들 ID가 같아서, 화면 조작 도구가 사용자가 빌드한 Bremen의 창을 잡을 수 있다. 릴리스와 소스 빌드는 같은 앱 데이터를 연다. 실제 앱은 `.app`을 복사해 `CFBundleIdentifier`를 바꾸고 `codesign --force --deep -s -`로 다시 서명한 사본을 별도 데이터로 띄워 점검한다. 실구독을 쓰는 실행은 테스트가 아니어도 승인받았을 때만 한다.
 
