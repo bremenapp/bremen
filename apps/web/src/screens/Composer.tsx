@@ -767,21 +767,22 @@ function Countdown({ until }: { until: number }) {
   return <span>{countdown(until)}</span>;
 }
 // Servers a role started keep running after it finishes, so they stay on the strip with a Stop.
-// Product decision: read every five seconds while a task runs or a server is
-// up, and the window shows.
+// Product decision: check every five seconds while a visible task, terminal
+// or server can have listeners. An idle task needs no timer.
 export function ServerStrip({ task }: { task: TaskView }) {
   const servers = useStore(task.store, (s) => s.servers);
   const shown = useStore(task.app.store, (s) => s.visible);
+  const terminal = useStore(task.panel, (s) => s.terminal);
+  const running = useStore(task.store, (s) => s.control?.running);
+  const session = useStore(task.store, (s) => s.connected ? s.control?.session : null);
+  const watch = shown && (running || terminal || servers.length > 0);
   useEffect(() => {
-    if (!shown) return;
-    const read = () => {
-      // A shell on screen can start a server while the model is idle.
-      if (task.store.state.control?.running === true || task.store.state.servers.length > 0 || task.panel.state.terminal) task.loadServers();
-    };
+    if (!watch || !session) return;
+    const read = () => task.loadServers(session);
     read();
     const timer = setInterval(read, 5000);
     return () => clearInterval(timer);
-  }, [shown]);
+  }, [task, session, watch]);
   if (servers.length === 0) return null;
   return (
     <div class="server-strip">

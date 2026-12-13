@@ -1,0 +1,30 @@
+// The server strip watches a visible terminal, even on an idle task.
+import { draw, update } from "./support/dom";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { opened, pane, quiet, setup, taskView } from "./support/app";
+import { toggleTerminal } from "../src/app/pane";
+import { ServerStrip } from "../src/screens/Composer";
+
+test("idle panes stop the server timer and unchanged replies keep the list", async (t) => {
+  const host = quiet(setup());
+  const app = await opened(host);
+  app.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  const task = pane(app);
+  const initial = task.store.state.servers;
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const timers = t.mock.method(globalThis, "setInterval");
+  await draw(<ServerStrip task={task} />);
+  assert.equal(timers.mock.callCount(), 0);
+  await update(() => toggleTerminal(task.panel));
+  assert.equal(host.sentCount("task_servers"), 1);
+  await host.reply("task_servers", { servers: [] });
+  assert.equal(task.store.state.servers, initial);
+  t.mock.timers.tick(5000);
+  assert.equal(host.sentCount("task_servers"), 2);
+  await host.reply("task_servers", { servers: [] });
+  await update(() => toggleTerminal(task.panel));
+  t.mock.timers.tick(5000);
+  assert.equal(host.sentCount("task_servers"), 2);
+});

@@ -17,6 +17,7 @@ import { composingKey } from "./sendsOnReturn";
 export interface Choice {
   readonly id: string;
   readonly title: string;
+  readonly folder?: string;
   // Quiet text at the end of the row: a commit age, a path, a reason.
   readonly detail?: string;
   // A small tag after the title, such as "default".
@@ -224,7 +225,7 @@ function ChoiceList({ open }: { open: Open }) {
     const words = query.trim().toLowerCase();
     if (!words) return open.sections;
     return open.sections
-      .map((section) => ({ ...section, choices: section.choices.filter((c) => c.title.toLowerCase().includes(words)) }))
+      .map((section) => ({ ...section, choices: section.choices.filter((c) => c.title.toLowerCase().includes(words) || c.folder?.toLowerCase().includes(words)) }))
       .filter((section) => section.choices.length > 0);
   }, [open, query]);
   const pickable = shown.flatMap((s) => s.choices).filter((c) => c.enabled !== false);

@@ -46,6 +46,12 @@ curl -fsSL https://github.com/bremenapp/bremen/releases/latest/download/install.
 
 3. 보안 항목에서 그래도 열기를 누르고 확인한다. 이 버튼은 막힌 뒤 한 시간쯤 남는다.
 
+## 첫 작업
+
+1. Subscriptions에서 Claude Code나 Codex 중 하나의 **Connect**를 누르고 로그인한다. 계정은 하나면 된다.
+2. **Choose a folder**를 누른다. 프로젝트를 선택하고 **Use this folder**를 누르거나, Bremen이 폴더를 만들도록 **Continue without a folder**를 누른다.
+3. New task에 목표를 적는다. **Auto**를 그대로 두면 Lead가 팀을 제안한다.
+
 ## 빌드와 실행
 
 macOS 26, Xcode 26 또는 그 Command Line Tools, [고정한 Rust 툴체인](rust-toolchain.toml), 웹 화면을 빌드할 Node.js 20 이상과 npm이 필요하다.

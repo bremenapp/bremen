@@ -14,7 +14,7 @@ set -eu
 # Native contract also run the contract check. --all runs every check and also
 # builds the debug app bundle.
 #
-# Tests run through scripts/run-tests.py: one workspace test build, then each
+# Tests run through scripts/run-tests.py: one build of the selected targets, then each
 # test in its own process in one pool. Every checkout runs its checks at once;
 # none waits for another, and the tests do not depend on an idle Mac.
 # Ordinary Rust tests use fixture CLIs. --all also runs scripts/check-cli.sh
@@ -185,6 +185,7 @@ if [ -n "$rust" ]; then
   step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
 fi
 if [ -n "$all" ]; then
+  export BREMEN_WORKSPACE_TESTS=1
   step test-build cargo test --workspace --all-targets --locked --no-run
 fi
 if [ -n "$web_pid" ]; then

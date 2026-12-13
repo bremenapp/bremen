@@ -5,9 +5,9 @@
 # the other uses --except-core-lib to run every remaining target. Both keep
 # one process per test. Local --all runs both groups in one pool.
 #
-# Normally builds every workspace test target with the selection check.sh uses
-# (`cargo test --workspace --all-targets --no-run`), so every caller shares one
-# build of each crate instead of one per feature set. Then runs each selected
+# Scoped checks build only the packages and targets requested. Full checks
+# reuse the workspace build for the contract and CLI fixtures, so Cargo does
+# not rebuild their dependencies with different features. Run each selected
 # test in its own process, all targets in one pool of N processes (default:
 # the CPU count). Running target binaries one after another, as `cargo test`
 # does, left cores idle while the largest binary finished its slowest tests.
@@ -58,18 +58,37 @@ def parse(argv):
     return ignored, exact, jobs, specs
 
 
-def binaries(core_lib_only=False):
+def build_targets(packages, specs):
+    if not specs or os.environ.get("BREMEN_WORKSPACE_TESTS"):
+        return ["--workspace", "--all-targets"]
+    args = []
+    targets = set()
+    for name in sorted({s[0] for s in specs}):
+        if name not in packages:
+            sys.exit(f"Unknown test package: {name}")
+        args.extend(["-p", name])
+        requested = {target for package, target, _ in specs if package == name}
+        for target in packages[name]["targets"]:
+            if "" not in requested and target["name"] not in requested:
+                continue
+            kind = target["kind"][0]
+            if kind == "lib":
+                targets.add(("--lib",))
+            elif kind in ("bin", "test", "bench", "example"):
+                targets.add((f"--{kind}", target["name"]))
+    if not targets:
+        sys.exit("No matching test targets")
+    return args + [arg for target in sorted(targets) for arg in target]
+
+
+def binaries(specs):
     """(package, target, package dir, executable) of every test target."""
-    packages = {
-        p["manifest_path"]: p["name"]
-        for p in json.loads(
-            subprocess.run(
-                ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
-                cwd=ROOT, check=True, capture_output=True, text=True,
-            ).stdout
-        )["packages"]
-    }
-    targets = ["-p", "app-core", "--lib"] if core_lib_only else ["--workspace", "--all-targets"]
+    packages = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout)["packages"]
+    targets = build_targets({p["name"]: p for p in packages}, specs)
+    by_manifest = {p["manifest_path"]: p["name"] for p in packages}
     build = subprocess.run(
         ["cargo", "test", *targets, "--locked", "--no-run",
          "--message-format=json-render-diagnostics"],
@@ -83,7 +102,7 @@ def binaries(core_lib_only=False):
         if message.get("reason") == "compiler-artifact" and message.get("executable") \
                 and message["profile"]["test"]:
             manifest = message["manifest_path"]
-            found.append((packages[manifest], message["target"]["name"],
+            found.append((by_manifest[manifest], message["target"]["name"],
                           os.path.dirname(manifest), message["executable"]))
     return found
 
@@ -126,7 +145,7 @@ def main():
     ignored, exact, jobs, specs = parse([] if rest else sys.argv[1:])
     core = ("app-core", "app_core")
     core_only = sys.argv[1:] == ["/".join(core)]
-    found = binaries(core_only)
+    found = binaries(specs)
     if rest:
         found = [target for target in found if target[:2] != core]
     cases = select(found, ignored, exact, specs)

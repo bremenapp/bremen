@@ -92,7 +92,6 @@ export interface OlderTasks {
   readonly rows: readonly TaskRow[];
   readonly cursor: number | null;
   readonly pages: number;
-  readonly more: boolean;
   readonly loading: boolean;
 }
 
@@ -194,7 +193,7 @@ export class AppModel {
   // passes it, as the model draws nothing.
   constructor(private readonly announce: (text: string, urgent?: boolean) => void = () => {}) {}
   readonly store = new Store<AppState>({
-    home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
+    home: null, older: { rows: [], cursor: null, pages: 0, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
@@ -304,11 +303,11 @@ export class AppModel {
     const row = this.taskRow(id, state);
     return !!row?.alone && row.no_folder;
   }
-  // A full page may have more behind it; Home pages hold 50 tasks.
-  static readonly homePage = 50;
+  private olderCursor(state: AppState): number | null {
+    return state.older.pages === 0 ? state.home?.next_before ?? null : state.older.cursor;
+  }
   hasOlderTasks(state = this.s): boolean {
-    if (!state.home) return false;
-    return state.older.pages === 0 ? state.home.tasks.length >= AppModel.homePage : state.older.more;
+    return this.olderCursor(state) !== null;
   }
   canAct(state = this.s): boolean {
     return state.opened && !state.busy && !state.closing;
@@ -679,30 +678,31 @@ export class AppModel {
   }
   // Trash and restore change which tasks the loaded pages hold; read them again.
   private reloadOlderTasks(): void {
-    const pages = this.s.older.pages;
+    const pages = this.s.older.pages + Number(this.s.older.loading);
     if (pages === 0) return;
-    this.set({ older: { rows: [], cursor: null, pages: 0, more: false, loading: false } });
+    this.set({ older: { rows: [], cursor: null, pages: 0, loading: false } });
     const next = (left: number) => { if (left > 0) this.readOlderPage(() => next(left - 1)); };
     next(pages);
   }
   private readOlderPage(done: () => void): void {
-    const { older, home } = this.s;
-    const cursor = older.pages === 0 ? home?.next_before : older.cursor;
-    if (!this.s.opened || this.s.closing || !(older.pages === 0 || older.more) || cursor == null) return;
-    this.set({ older: { ...older, loading: true } });
+    const { older } = this.s;
+    const cursor = this.olderCursor(this.s);
+    if (!this.s.opened || this.s.closing || cursor === null) return;
+    const pending = { ...older, loading: true };
+    this.set({ older: pending });
     call(requests.home(cursor)).then(
       (page) => {
-        const o = this.s.older;
+        if (this.s.older !== pending) return;
         this.set({
           older: {
-            rows: [...o.rows, ...page.tasks], cursor: page.next_before, pages: o.pages + 1,
-            more: page.tasks.length >= AppModel.homePage, loading: false,
+            rows: [...older.rows, ...page.tasks], cursor: page.next_before, pages: older.pages + 1, loading: false,
           },
         });
         done();
       },
       (error) => {
-        this.set({ older: { ...this.s.older, loading: false } });
+        if (this.s.older !== pending) return;
+        this.set({ older });
         this.failed(error);
       },
     );
@@ -738,13 +738,20 @@ export class AppModel {
     this.set({ firstRun: null });
     this.selectProject(path);
   }
+  canStartNewTask(state = this.s): boolean {
+    return state.opened && !state.closing
+      && (state.firstRun !== "subscriptions" || (state.home !== null && hasWorkingAccount(state.home)));
+  }
   // New task from anywhere, by button or ⌘N: no request and the default branch,
   // with the last team, in the given folder ("" for none) or else the last one.
   // Over a task the composer floats in that task's folder and the task stays;
   // anywhere else the New task screen opens. Asked again while a new task is
   // being written, it keeps the draft and puts the cursor back in its box.
   startNewTask(project?: string): void {
-    if (this.s.closing) return;
+    if (!this.canStartNewTask()) {
+      if (this.s.opened && !this.s.closing) this.openSettings("subscriptions");
+      return;
+    }
     if (this.newTaskOpen()) {
       if (project !== undefined && project !== this.s.project) this.selectProject(project);
       this.set({ newTaskAsked: this.s.newTaskAsked + 1 });

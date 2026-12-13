@@ -143,6 +143,7 @@ test("older Home pages join below the first, and survive refreshing the first pa
   host.auto.home = () => first;
   const model = await opened(host, first);
   assert.equal(model.hasOlderTasks(), true);
+  assert.equal(model.hasOlderTasks({ ...model.store.state, home: { ...model.store.state.home!, next_before: null } }), false);
   assert.equal(model.taskRows().length, 50);
   delete host.auto.home;
   model.loadOlderTasks();

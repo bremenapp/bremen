@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { runCommand } from "../app/commands";
 import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, hasWorkingAccount, type AppState, type SidebarNote } from "../app/model";
+import { AppModel, type AppState, type SidebarNote } from "../app/model";
 import { providers } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
@@ -90,9 +90,14 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
 // rest. `keep` stays in the order whatever it shows, so stepping starts after it.
 function needingYou(model: AppModel, state = model.store.state, keep: number | null = null): { id: number }[] {
   const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => needsAnswer(task.status)).map((task) => task.id));
-  const loaded = sidebarGroups(model.taskRows(state)).flatMap((g) => g.members.map((task) => task.id));
-  const later = [...waiting].filter((id) => !loaded.includes(id));
-  return [...loaded.filter((id) => waiting.has(id) || id === keep), ...later].map((id) => ({ id }));
+  const order: { id: number }[] = [];
+  for (const group of sidebarGroups(model.taskRows(state))) {
+    for (const { id } of group.members) {
+      if (waiting.delete(id) || id === keep) order.push({ id });
+    }
+  }
+  for (const id of waiting) order.push({ id });
+  return order;
 }
 
 // Product decision (E81): the button beside the traffic lights hides and
@@ -116,7 +121,7 @@ export function nextTaskNeedingYou(model: AppModel): void {
   if (next && next.id !== current) model.openTask(next.id, !(model.taskRow(next.id)?.prepared ?? true));
 }
 
-// ⌘K: tasks by name, the ones that need the user first, then each folder's in
+// ⌘K: tasks by name or folder, the ones that need the user first, then each folder's in
 // the sidebar's order, with the folder at the end; ⌘↩ opens one in Split View.
 // Under them the menu's actions with their shortcuts, and Settings' sections.
 // A team task adds a model change for each of its roles and Pick a saved team;
@@ -125,7 +130,7 @@ export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
   const task = (row: TaskRow, where: string): Choice => ({
-    id: `task ${row.id}`, title: rowTitle(row), selected: row.id === current,
+    id: `task ${row.id}`, title: rowTitle(row), folder: where, selected: row.id === current,
     leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
     trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
     pick: () => openTask(model, row), alt: () => openTask(model, row, true),
@@ -139,8 +144,9 @@ export function goToTask(model: AppModel): void {
   const action = (id: string, title: string, glyph: GlyphKind, shortcut: string | undefined, pick: () => void): Choice => ({
     id, title, shortcut, leading: <span class="palette-mark"><Glyph kind={glyph} /></span>, pick,
   });
-  const actions: Choice[] = [action("newTask", "New task", "plus", "⌘N", () => runCommand("newTask"))];
-  if (state.screen === "work") {
+  const actions: Choice[] = [];
+  if (model.canStartNewTask(state)) actions.push(action("newTask", "New task", "plus", "⌘N", () => runCommand("newTask")));
+  if (current !== null) {
     actions.push(
       action("showTeam", "Show Team", "panel", "⌥⌘1", () => runCommand("showTeam")),
       action("showPlan", "Show Plan", "panel", "⌥⌘2", () => runCommand("showPlan")),
@@ -159,7 +165,7 @@ export function goToTask(model: AppModel): void {
     pick: () => model.openSettings(section),
   }));
   openChooser({
-    width: 600, filter: true, palette: true, filterPrompt: "Go to a task or action", emptyMessage: "No tasks",
+    width: 600, filter: true, palette: true, filterPrompt: "Search tasks, folders and actions", emptyMessage: "No matches",
     sections: [
       ...(needed.length + rest.length > 0 ? [{ title: "Tasks", choices: [...needed, ...rest] }] : []),
       { title: "Actions", choices: actions },
@@ -316,7 +322,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   // Product decision: a row under Teams counts the tasks that need the user
   // and steps through them, so a waiting task is found without moving any row.
   // It shows only while one waits.
-  const needed = needingYou(model, s).length;
+  const needed = s.home?.response_needed ?? 0;
   const selected = model.currentTaskId(s);
   // In split view both tasks look selected; the focused pane's row is stronger.
   const shown = new Set(s.panes.map((pane) => pane.id));
@@ -388,7 +394,7 @@ export function Sidebar({ model }: { model: AppModel }) {
       </div>
       {/* E84: New task waits for the first subscription. */}
       <NavRow glyph="plus" title="New task" shortcut="⌘N" selected={newTaskOpen}
-        disabled={!s.opened || s.closing || (s.firstRun === "subscriptions" && s.home !== null && !hasWorkingAccount(s.home))}
+        disabled={!model.canStartNewTask(s)}
         action={() => model.startNewTask()} />
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       {needed > 0 ? (
@@ -406,7 +412,7 @@ export function Sidebar({ model }: { model: AppModel }) {
           : group(folderName(model, project), id, `New task in ${folderName(model, project)}`,
             () => model.startNewTask(project), members, project))}
         {/* Older tasks load once the end of the list comes into view. */}
-        {(s.older.pages === 0 && s.home?.next_before != null) || s.older.more
+        {model.hasOlderTasks(s)
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
           : null}
       </div>
@@ -786,7 +792,6 @@ export function Domino({ windows, tone }: { windows: readonly Window[]; tone: st
 
 // Every observed window per account, with the saved ceiling and time to reset.
 function UsagePopover({ model, usage, close }: { model: AppModel; usage: ProviderUsage[]; close: () => void }) {
-  useNow(30_000);
   useEffect(() => {
     const outside = (event: MouseEvent) => {
       if (!(event.target as Element).closest(".usage")) close();

@@ -4,7 +4,7 @@ set -eu
 # Round-trips real offline host replies through the web page's Native schemas
 # and decodes the requests the page builds back in Rust. Uses the Rust test
 # host::tests::bremen01::native_contract_matches_the_page, run through
-# scripts/run-tests.py so it reuses the workspace test build, and the checker
+# scripts/run-tests.py so full checks reuse the workspace build, and the checker
 # that scripts/build-web.sh --contract bundles. No subscription calls. Needs
 # Node.js and npm.
 cd "$(dirname "$0")/.."

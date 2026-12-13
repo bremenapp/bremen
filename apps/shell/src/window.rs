@@ -124,7 +124,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .title_bar_style(TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(LogicalPosition::new(15.0, 20.0))
-        // Hidden until the page drew its first frame, so it never opens blank.
+        // The page signals when its initial layout is ready.
         .visible(false)
         // A hidden window still reads Home for the Dock badge, notifications
         // and the sleep assertion.
