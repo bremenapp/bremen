@@ -39,7 +39,8 @@ if (__VALIDATE__) {
 }
 
 const model = new AppModel(announce);
-on("core-changed", (change) => model.changed(change));
+// Open starts the folder probe. Subscribe first so even its earliest reply reaches Home.
+const watchingCore = on("core-changed", (change) => model.changed(change));
 on("visibility", ({ visible, active }) => model.visibility(visible, active));
 on("find", find);
 on("open-task", (id) => model.openNotificationTask(id));
@@ -170,4 +171,5 @@ async function ready() {
 if (document.hidden) void document.fonts.ready.then(ready);
 else requestAnimationFrame(ready);
 prefetchXterm();
-void model.open();
+void watchingCore.catch((error) => console.error("Could not listen for core changes", error))
+  .then(() => model.open());

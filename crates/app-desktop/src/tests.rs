@@ -441,6 +441,36 @@ fn project_preferences_load_legacy_settings_and_edit_unavailable_folders_atomica
 }
 
 #[test]
+fn reopening_finds_a_deleted_project_without_losing_its_task() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let projects = tempfile::tempdir()?;
+    let root = projects.path().canonicalize()?;
+    let missing = root.join("old-prototype");
+    {
+        let mut host = AppHost::open(data.path())?;
+        for name in ["one", "old-prototype", "two"] {
+            let path = root.join(name);
+            fs::create_dir(&path)?;
+            host.store.create_task(name, &path)?;
+            host.settings.projects.push(path);
+        }
+        host.save_settings(&host.settings)?;
+    }
+    fs::remove_dir(&missing)?;
+    let host = AppHost::open(data.path())?;
+    let home = probed_home(&host, None)?;
+    assert_eq!(home["folder_missing"], json!([missing]));
+    assert!(home["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["project"] == json!(missing)));
+    fs::create_dir(&missing)?;
+    assert_eq!(probed_home(&host, None)?["folder_missing"], json!([]));
+    Ok(())
+}
+
+#[test]
 fn home_lists_saved_project_folders_that_are_gone() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
