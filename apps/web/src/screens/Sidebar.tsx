@@ -63,18 +63,13 @@ function closeTidy(id: string, count: number): void {
   void native.defaultsSet("tidiedGroups", JSON.stringify(tidied));
 }
 
-// ⌥-click or Open in Split View puts the task in the right pane.
-function openTask(model: AppModel, task: TaskRow, split = false): void {
-  if (split) model.openInSplit(task.id, !task.prepared);
-  else model.openTask(task.id, !task.prepared);
-}
 function dropTask(model: AppModel, task: TaskRow, side: Side): void {
   model.dropTask(task.id, side, !task.prepared);
 }
 // ⌘1–9: the nth task the sidebar shows.
 export function openShownTask(model: AppModel, index: number): void {
   const task = shownTasks(model.taskRows(), remembered.state.folded, openTasks(model.store.state))[index];
-  if (task) openTask(model, task);
+  if (task) void model.openListedTask(task.id);
 }
 
 // ⇧⌘[ and ⇧⌘]: the previous or next task the sidebar shows.
@@ -82,7 +77,7 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
   const state = model.store.state;
   const order = shownTasks(model.taskRows(), remembered.state.folded, openTasks(state));
   const task = stepFrom(order, model.currentTaskId(state), step);
-  if (task) openTask(model, task);
+  if (task) void model.openListedTask(task.id);
 }
 
 // The tasks that need the user, as the Dock badge counts them across every
@@ -118,7 +113,7 @@ export function nextTaskNeedingYou(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
   const next = stepFrom(needingYou(model, state, current), current, 1);
-  if (next && next.id !== current) model.openTask(next.id, !(model.taskRow(next.id)?.prepared ?? true));
+  if (next && next.id !== current) void model.openListedTask(next.id);
 }
 
 // ⌘K: tasks by name or folder, the ones that need the user first, then each folder's in
@@ -130,16 +125,11 @@ export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
   const task = (row: Pick<TaskRow, "id" | "title" | "request" | "status">, where: string): Choice => {
-    const open = (split: boolean) => {
-      const loaded = model.taskRow(row.id);
-      if (loaded) openTask(model, loaded, split);
-      else void model.openOlderTask(row.id, split);
-    };
     return {
       id: `task ${row.id}`, title: rowTitle(row), folder: where, selected: row.id === current,
       leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
       trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
-      pick: () => open(false), alt: () => open(true),
+      pick: () => model.openListedTask(row.id), alt: () => model.openListedTask(row.id, true),
     };
   };
   const needed: Choice[] = [];
@@ -264,7 +254,7 @@ const NOTES = {
   trashed: { text: (name: string) => <><span class="sidebar-note-name">{name}</span> moved to Trash</>, action: "Undo",
     run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) model.restoreTask(id); } },
   started: { text: (name: string) => <>Started <span class="sidebar-note-name">{name}</span></>, action: "Open",
-    run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) model.openTask(id); } },
+    run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) void model.openListedTask(id); } },
 } as const;
 function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
   const gone = () => { if (model.store.state.note === note) model.setNote(null); };
@@ -376,7 +366,7 @@ export function Sidebar({ model }: { model: AppModel }) {
             // A draft in a pane shows there, so only a task out of view gets the pencil.
             drafted={!shown.has(task.id) && s.drafted.includes(task.id)}
             disabled={disabled}
-            open={(split) => openTask(model, task, split)}
+            open={(split) => model.openListedTask(task.id, split)}
             drop={(side) => dropTask(model, task, side)}
             rename={(title) => model.renameTask(task.id, title)}
             archive={() => model.archiveTasks([task.id])}

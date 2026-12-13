@@ -267,7 +267,7 @@ function HomeBelow({ model }: { model: AppModel }) {
           const pr = row.pull_requests.at(-1);
           const recap = recaps.get(row.id) ?? null;
           return (
-            <button key={row.id} type="button" class="tactile row home-since" onClick={() => model.openTask(row.id)}>
+            <button key={row.id} type="button" class="tactile row home-since" onClick={() => model.openListedTask(row.id)}>
               <span class="home-since-mark">{k === "turn" ? <TurnDot /> : k === "failed" ? <ProblemMark size={10} /> : null}</span>
               <span class="home-since-words">
                 <span class="home-since-title">{rowTitle(row)}</span>

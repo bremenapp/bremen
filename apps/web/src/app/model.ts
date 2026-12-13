@@ -290,21 +290,30 @@ export class AppModel {
       return folder !== undefined && !loaded.has(row.id) ? [{ ...row, project: folder }] : [];
     });
   }
-  // Opening an unloaded result needs the full row for role, file and merge controls.
-  // Fetch the page starting at that id without moving the sidebar cursor.
-  async openOlderTask(id: number, split: boolean): Promise<void> {
-    const { panes, screen, focus } = this.s;
-    try {
-      const [row] = (await call(requests.olderTasks(id + 1))).tasks;
-      if (this.s.closing || this.s.panes !== panes || this.s.screen !== screen || this.s.focus !== focus) return;
-      if (row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return;
+  // A shortcut, notification or search can name a task beyond the sidebar.
+  // The last selection wins if two reads cross. Keep the scroll cursor intact.
+  private selection = 0;
+  async openListedTask(id: number, split = false): Promise<void> {
+    if (this.s.closing || this.s.busy) return;
+    const selection = ++this.selection;
+    let row = this.taskRow(id);
+    if (!row && this.s.home?.next_before != null) {
+      const { panes, screen, focus } = this.s;
+      const current = () => selection === this.selection && this.s.panes === panes
+        && this.s.screen === screen && this.s.focus === focus && !this.s.closing;
+      try {
+        [row] = (await call(requests.olderTasks(id + 1))).tasks;
+      } catch (error) {
+        if (current()) this.failed(error);
+        return;
+      }
+      if (!current() || row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return;
       const { older } = this.s;
       this.set({ older: { ...older, rows: mergeRows(older.rows, [row]) } });
-      if (split) this.openInSplit(id, !row.prepared);
-      else this.openTask(id, !row.prepared);
-    } catch (error) {
-      this.failed(error);
     }
+    const prepare = row?.prepared === false;
+    if (split) this.openInSplit(id, prepare);
+    else this.openTask(id, prepare);
   }
   // Tasks, newest page first, then any older pages the user loaded. A task
   // still being created cannot be opened or trashed yet.
@@ -918,8 +927,7 @@ export class AppModel {
     // A link may name a task that doesn't exist or is in the Trash.
     if (this.s.home && !this.s.home.notification_tasks.some((row) => row.id === id)) return false;
     this.reattachRequested = false;
-    const prepared = this.taskRow(id)?.prepared ?? true;
-    this.openTask(id, !prepared);
+    void this.openListedTask(id);
     return true;
   }
   // Opens a task from the sidebar, a shortcut or a link. A pane already
