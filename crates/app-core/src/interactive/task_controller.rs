@@ -460,8 +460,9 @@ impl TaskController {
         );
         // Before the revision check: the session that asked is gone, whatever
         // the view shows now.
+        let request_id = action.request_id();
         ensure!(
-            action.request_id().is_none() || action.request_id() != state.exited_request,
+            request_id.is_none() || request_id != state.exited_request,
             "The CLI exited before your answer reached it."
         );
         ensure!(
@@ -470,6 +471,11 @@ impl TaskController {
                 .is_none_or(|revision| state.revision == revision),
             "The task state changed. Choose again in the refreshed view."
         );
+        if request_id.is_some() {
+            state.respond(store, self.task_id, action)?;
+            self.execution.shared.ready.notify_all();
+            return Ok(());
+        }
         match &action {
             Action::EditPendingMessage {
                 message_id,
@@ -607,13 +613,6 @@ impl TaskController {
                     drop(state);
                     return self.start_recovery(revision, workflow_revision, owner);
                 }
-                return Ok(());
-            }
-            Action::RespondNative { .. }
-            | Action::RespondElicitation { .. }
-            | Action::Respond { .. } => {
-                state.respond(store, self.task_id, &self.session, action)?;
-                self.execution.shared.ready.notify_all();
                 return Ok(());
             }
             _ => {}

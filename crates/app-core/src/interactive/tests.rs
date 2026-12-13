@@ -115,6 +115,70 @@ fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
 }
 
 #[test]
+fn every_reply_checks_the_pending_request_before_validating_its_contents() -> Result<()> {
+    let (_root, mut controller, _) = fixture()?;
+    let mut host = InteractiveHost {
+        shared: controller.execution.shared.clone(),
+        input_request: None,
+    };
+    assert_eq!(host.poll_request("fixture_prompt", || Ok(json!({})))?, None);
+    let snapshot = controller.snapshot()?;
+    let id = snapshot.pending.unwrap().id;
+    let replies = |request_id, revision| {
+        let session = snapshot.session.clone();
+        [
+            Action::Respond {
+                session: session.clone(),
+                revision,
+                request_id,
+                accept: true,
+            },
+            Action::RespondNative {
+                session: session.clone(),
+                revision,
+                request_id,
+                response: json!({}),
+                instructions: None,
+                for_task: true,
+            },
+            Action::RespondElicitation {
+                session,
+                revision,
+                request_id,
+                decision: ElicitationDecision::Accept,
+                content: None,
+            },
+        ]
+    };
+    for action in replies(id + 1, snapshot.revision) {
+        let error = controller.apply(action).unwrap_err();
+        assert!(error.to_string().contains("another execution"));
+    }
+    host.shared.lock().cancelling = true;
+    for action in replies(id, snapshot.revision) {
+        let error = controller.apply(action).unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+    }
+    host.shared.lock().cancelling = false;
+    controller.apply(Action::Respond {
+        session: snapshot.session.clone(),
+        revision: snapshot.revision,
+        request_id: id,
+        accept: false,
+    })?;
+    // Use the current revision so only the consumed request blocks a second answer.
+    for action in replies(id, controller.snapshot()?.revision) {
+        let error = controller.apply(action).unwrap_err();
+        assert!(error.to_string().contains("already been handled"));
+    }
+    assert_eq!(
+        host.poll_request("fixture_prompt", || unreachable!())?,
+        Some(false)
+    );
+    Ok(())
+}
+
+#[test]
 fn snapshot_does_not_mix_a_concurrent_commit_with_its_first_read() -> Result<()> {
     let (_root, c, mut next) = fixture()?;
     let mut writer = Store::open(&c.store.path)?;
