@@ -1024,6 +1024,9 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
+            Request::TaskFolders { before } => {
+                Ok(serde_json::to_value(self.runtime.task_folders(before)?)?)
+            }
             Request::OlderTasks { before } => {
                 let (tasks, next_before) = self.page(self.runtime.older_tasks(before, 51)?);
                 self.request_merge_times(&tasks);

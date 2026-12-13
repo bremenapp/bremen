@@ -287,6 +287,23 @@ impl TaskRuntime {
             .collect()
     }
 
+    /// Fetch folder names only for a palette search beyond the first Home page.
+    /// A chat has no user folder. A Git task belongs to its source, not its checkout.
+    pub fn task_folders(&self, before: i64) -> Result<HashMap<i64, Option<String>>> {
+        let mut query = self.store.db.prepare(&format!(
+            "SELECT t.id, CASE WHEN c.task_id IS NULL THEN
+                coalesce(json_extract(g.data,'$.source'),t.workspace) END
+             FROM tasks t LEFT JOIN git_workspaces g ON g.task_id=t.id
+             LEFT JOIN chat_workspaces c ON c.task_id=t.id
+             WHERE t.id < ?1 AND {UNARCHIVED}
+             AND NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id)
+             AND t.id NOT IN ({})",
+            self.store.legacy_conversation_tasks()
+        ))?;
+        let rows = query.query_map([before], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Older sidebar pages need no new global badge or notification snapshot.
     pub fn older_tasks(&self, before: i64, limit: usize) -> Result<Vec<TaskListItem>> {
         ensure!(

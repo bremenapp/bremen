@@ -129,12 +129,19 @@ export function nextTaskNeedingYou(model: AppModel): void {
 export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
-  const task = (row: TaskRow, where: string): Choice => ({
-    id: `task ${row.id}`, title: rowTitle(row), folder: where, selected: row.id === current,
-    leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
-    trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
-    pick: () => openTask(model, row), alt: () => openTask(model, row, true),
-  });
+  const task = (row: Pick<TaskRow, "id" | "title" | "request" | "status">, where: string): Choice => {
+    const open = (split: boolean) => {
+      const loaded = model.taskRow(row.id);
+      if (loaded) openTask(model, loaded, split);
+      else void model.openOlderTask(row.id, split);
+    };
+    return {
+      id: `task ${row.id}`, title: rowTitle(row), folder: where, selected: row.id === current,
+      leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
+      trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
+      pick: () => open(false), alt: () => open(true),
+    };
+  };
   const needed: Choice[] = [];
   const rest: Choice[] = [];
   for (const g of sidebarGroups(model.taskRows())) {
@@ -165,6 +172,16 @@ export function goToTask(model: AppModel): void {
     pick: () => model.openSettings(section),
   }));
   openChooser({
+    loadSearch: model.hasOlderTasks(state) ? async () => {
+      const rows = (await model.olderSearchRows(state)).map((row) => ({
+        row, title: rowTitle(row).toLowerCase(), folder: folderName(model, row.project),
+      }));
+      return (words) => ({
+        title: "Older tasks",
+        choices: rows.filter(({ title, folder }) => title.includes(words) || folder.toLowerCase().includes(words))
+          .map(({ row, folder }) => task(row, folder)),
+      });
+    } : undefined,
     width: 600, filter: true, palette: true, filterPrompt: "Search tasks, folders and actions", emptyMessage: "No matches",
     sections: [
       ...(needed.length + rest.length > 0 ? [{ title: "Tasks", choices: [...needed, ...rest] }] : []),
@@ -413,7 +430,7 @@ export function Sidebar({ model }: { model: AppModel }) {
             () => model.startNewTask(project), members, project))}
         {/* Older tasks load once the end of the list comes into view. */}
         {model.hasOlderTasks(s)
-          ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
+          ? <OlderLoader key={s.older.pages} loading={s.older.pending !== null} load={() => model.loadOlderTasks()} />
           : null}
       </div>
       {s.note ? <NoteLine key={`${s.note.kind}-${s.note.ids.join()}`} model={model} note={s.note} /> : null}

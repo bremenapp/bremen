@@ -30,6 +30,9 @@ fn notification_snapshot_includes_old_hidden_and_chat_tasks_without_attaching() 
         .any(|t| t["id"] == oldest.id));
     let before = first["next_before"].as_i64().unwrap();
     let second = host.home(Some(before))?;
+    let folders = host.dispatch(Request::TaskFolders { before })?;
+    assert_eq!(folders.as_object().unwrap().len(), 7);
+    assert_eq!(folders[oldest.id.to_string()], json!(oldest.workspace));
     let page = host.dispatch(Request::OlderTasks { before })?;
     assert_eq!(
         page,
