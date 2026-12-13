@@ -75,7 +75,7 @@ test("Home and storage changes read only those, retry a failed read on their own
   // The open reply is Home with storage; neither is read again.
   await sleep(200);
   assert.equal(host.sentCount("home") + host.sentCount("storage"), 0);
-  assert.equal(model.store.state.selected, null);
+  assert.equal(model.focused(), null);
   assert.equal(host.sentCount("poll"), 0);
   hidden(model);
 
@@ -241,7 +241,7 @@ test("a reattach that returns after the user moved on or hid the window is dropp
   model.openTask(2);
   assert.equal(host.count("open_task"), 2);
   await host.reply("open_task", taskView("stale-retry"));
-  assert.equal(model.store.state.selected, 2);
+  assert.equal(model.focused()?.id, 2);
   assert.equal(pane(model).store.state.control === null, true);
   assert.equal(pane(model).store.state.connected, false);
   await host.reply("open_task", taskView("second"));

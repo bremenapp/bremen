@@ -81,7 +81,7 @@ export function openShownTask(model: AppModel, index: number): void {
 export function stepTask(model: AppModel, step: 1 | -1): void {
   const state = model.store.state;
   const order = shownTasks(model.taskRows(), remembered.state.folded, openTasks(state));
-  const task = stepFrom(order, state.screen === "work" ? state.selected : null, step);
+  const task = stepFrom(order, model.currentTaskId(state), step);
   if (task) openTask(model, task);
 }
 
@@ -111,7 +111,7 @@ export function SidebarToggle({ model }: { model: AppModel }) {
 // ⌥⌘] and Needs you: the next task that needs the user after the one shown.
 export function nextTaskNeedingYou(model: AppModel): void {
   const state = model.store.state;
-  const current = state.screen === "work" ? state.selected : null;
+  const current = model.currentTaskId(state);
   const next = stepFrom(needingYou(model, state, current), current, 1);
   if (next && next.id !== current) model.openTask(next.id, !(model.taskRow(next.id)?.prepared ?? true));
 }
@@ -123,7 +123,7 @@ export function nextTaskNeedingYou(model: AppModel): void {
 // a chat changes both from its message box.
 export function goToTask(model: AppModel): void {
   const state = model.store.state;
-  const current = state.screen === "work" ? state.selected : null;
+  const current = model.currentTaskId(state);
   const task = (row: TaskRow, where: string): Choice => ({
     id: `task ${row.id}`, title: rowTitle(row), selected: row.id === current,
     leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
@@ -294,7 +294,7 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // What the sidebar and the model helpers it calls (taskRows,
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
-  "busy", "closing", "home", "older", "opened", "screen", "selected", "panes", "creation",
+  "busy", "closing", "home", "older", "opened", "screen", "panes", "creation",
   "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted", "firstRun",
 ] as const;
 
@@ -317,6 +317,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   // and steps through them, so a waiting task is found without moving any row.
   // It shows only while one waits.
   const needed = needingYou(model, s).length;
+  const selected = model.currentTaskId(s);
   // In split view both tasks look selected; the focused pane's row is stronger.
   const shown = new Set(s.panes.map((pane) => pane.id));
   const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"
@@ -345,8 +346,8 @@ export function Sidebar({ model }: { model: AppModel }) {
           <TaskRowView
             key={task.id}
             task={task}
-            selected={s.screen === "work" && s.selected === task.id}
-            shown={s.screen === "work" && s.selected !== task.id && shown.has(task.id)}
+            selected={selected === task.id}
+            shown={s.screen === "work" && selected !== task.id && shown.has(task.id)}
             shortcut={held ? keyName(keys.indexOf(task)) : undefined}
             unread={unread(task)}
             // A draft in a pane shows there, so only a task out of view gets the pencil.

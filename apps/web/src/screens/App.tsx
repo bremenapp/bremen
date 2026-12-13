@@ -18,7 +18,7 @@ import { useLayerFocus } from "../ui/focus";
 
 export function App({ model }: { model: AppModel }) {
   const screen = useStore(model.store, (s) => s.screen);
-  const selected = useStore(model.store, (s) => s.selected);
+  const hasTask = useStore(model.store, (s) => model.focused(s) !== null);
   const firstFolder = useStore(model.store, (s) => s.firstRun === "folder");
   const failure = useStore(model.store, (s) => s.startupFailure);
   const floating = useStore(model.store, (s) => model.newTaskFloats(s));
@@ -42,7 +42,7 @@ export function App({ model }: { model: AppModel }) {
     content = <SettingsScreen model={model} />;
   } else if (screen === "teams") {
     content = <TeamsScreen model={model} />;
-  } else if (screen === "newTask" || selected === null) {
+  } else if (screen === "newTask" || !hasTask) {
     place = "newTask";
     // E87: the first run asks for the folder before New task opens in it.
     content = firstFolder ? <FirstFolderScreen model={model} /> : <NewTaskScreen model={model} />;
