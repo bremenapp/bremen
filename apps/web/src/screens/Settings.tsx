@@ -7,8 +7,9 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { byteSize, capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
-  type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, hasWorkingAccount, providers, signInFor,
+  type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, hasWorkingAccount, signInFor,
 } from "../app/model";
+import { providers } from "../app/usage";
 import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, cliCopyLine, cliCopySettled, cliLoginLine, connectionProblemTitle, rowTitle } from "../app/text";
 import { type Appearance, native, type NotificationPermission } from "../native/host";

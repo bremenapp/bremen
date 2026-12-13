@@ -1,7 +1,8 @@
 // Small pieces every screen shares: status marks, icons, buttons and tips.
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { type AppModel, providers } from "../app/model";
+import { type AppModel } from "../app/model";
+import { providers } from "../app/usage";
 import { useStore } from "../app/store";
 import type { ProviderUsage, TaskPullRequest } from "../native/types";
 import { native } from "../native/host";
@@ -272,7 +273,7 @@ export function IconAction({ icon, title, disabled, why, onClick }: {
 // it turns into the progress arc.
 export function UsageRefreshButton({ model, usages }: { model: AppModel; usages: readonly ProviderUsage[] }) {
   const reading = useStore(model.store, (s) => {
-    const refreshing = model.refreshingUsage(s);
+    const refreshing = model.usage.refreshing(s);
     return usages.some((u) => refreshing.has(`${u.provider}/${u.account}`));
   });
   return (

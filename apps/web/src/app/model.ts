@@ -1,8 +1,7 @@
 // The page's app state and its link to the core: what the screens show and
 // when they read the core. The shell keeps only the window and macOS services.
 // AppModel holds what spans the window: Home, New task, Settings, Teams, the
-// panes and the focus. A task's draft, attachments and message receipts stay
-// here by task ID, so a pane that shows the task again picks them up. A
+// panes and the focus. TaskDrafts keeps unsent input across pane changes. A
 // `core-changed` notice marks what to read again; a pane reads only when its
 // own task changed, and one timer here and one in each pane batch the reads.
 import { call, type MenuBarUsage, native, NativeFailure, type ShellEvents } from "../native/host";
@@ -10,18 +9,20 @@ import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type 
 import type { JSONValue } from "../native/schema";
 import type {
   TaskRecap,
-  AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, ControlSnapshot, CoreChange, CreatedTaskReply,
+  AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, FolderHead, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
-  ProviderConnectionInfo, ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
+  ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
-  TrashReply, UsageAccount, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
+  TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
   NotificationPreferences,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts, type Alert } from "./alerts";
-import { SheetDraft, sheetKeys } from "./sheet";
-import { basename, observedAt, usageFresh, usageOver } from "./format";
+import { providers, UsageReads } from "./usage";
+import { basename, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
-import type { WaitingModel } from "../ui/Chooser";
+import { CreationPoll, creationActive } from "./creation";
+import { TaskDrafts } from "./drafts";
+import { RefreshRead, RefreshTimer } from "./refresh";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
 import { TaskView } from "./taskView";
@@ -31,6 +32,14 @@ export type Screen = "work" | "newTask" | "settings" | "teams";
 // Settings' sections, in the order its list shows them.
 export const SETTINGS_SECTIONS = ["general", "subscriptions", "notifications", "archive", "advanced"] as const;
 export type SettingsSection = typeof SETTINGS_SECTIONS[number];
+
+// A model only a newer CLI copy offers (E61): listed greyed with why, and
+// `update` when picking it should ask Bremen to install that copy now.
+export interface WaitingModel {
+  readonly model: ModelIdentity;
+  readonly reason: string;
+  readonly update?: () => void;
+}
 
 export interface QueuedMessage {
   readonly id: number;
@@ -178,102 +187,12 @@ export interface AppState {
 // `all` is every scope a view refreshes; open terminals read on `terminal`.
 export const Scope = { task: 1, home: 2, storage: 4, terminal: 8, all: 7 } as const;
 
-// One scheduled read: needed, in flight, and when it may run again after a failure.
-export class RefreshRead {
-  needed = false;
-  inFlight = false;
-  readyAt = 0;
-  private delay = 500;
-  get ready(): boolean {
-    return this.needed && !this.inFlight && this.readyAt <= performance.now();
-  }
-  begin(): void {
-    this.needed = false;
-    this.inFlight = true;
-  }
-  resetRetry(): void {
-    this.delay = 500;
-    this.readyAt = performance.now();
-  }
-  // The answer is not ready yet, which is no failure: the read runs again
-  // after `wait`, and a later failure backs off from the start.
-  again(wait: number): void {
-    this.finish(true);
-    this.needed = true;
-    this.readyAt += wait;
-  }
-  finish(success: boolean): void {
-    this.inFlight = false;
-    if (success) {
-      this.resetRetry();
-    } else {
-      this.needed = true;
-      this.readyAt = performance.now() + this.delay;
-      this.delay = Math.min(this.delay * 2, 30_000);
-    }
-  }
-}
-
-// One timer for a set of reads: it fires at the earliest time a read is due,
-// and never sooner than 100 ms from now, so bursts of change notices share one
-// pass. Earlier schedules win; a later one leaves the timer as it is.
-export class RefreshTimer {
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private deadline: number | null = null;
-  schedule(deadlines: readonly number[], run: () => void): void {
-    if (deadlines.length === 0) return;
-    const deadline = Math.max(Math.min(...deadlines), performance.now() + 100);
-    if (this.deadline !== null && this.deadline <= deadline) return;
-    this.stop();
-    this.deadline = deadline;
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.deadline = null;
-      run();
-    }, deadline - performance.now());
-  }
-  // Every read that is wanted and not on its way.
-  static due(reads: readonly RefreshRead[]): number[] {
-    return reads.filter((r) => r.needed && !r.inFlight).map((r) => r.readyAt);
-  }
-  stop(): void {
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
-    this.deadline = null;
-  }
-}
-
-const usageKey = (provider: string, account: string) => `${provider}/${account}`;
-
-// Metadata from the latest host response, shared by model menus and usage marks.
-export const providers = {
-  connections: [] as readonly ProviderConnectionInfo[],
-  info(id: string): ProviderConnectionInfo | undefined {
-    return this.connections.find((c) => c.provider === id || c.usage_provider === id);
-  },
-  usage(id: string): string {
-    return this.info(id)?.usage_provider ?? id;
-  },
-  name(id: string): string {
-    return this.info(id)?.display_name ?? id;
-  },
-  order(id: string): number {
-    return this.info(id)?.model_menu_order ?? Number.MAX_SAFE_INTEGER;
-  },
-};
-
 // The most tasks one task_recaps request reads; the host refuses more.
 const RECAPS_AT_ONCE = 20;
 // Product decision: a folder's file list is read again after ten seconds.
 const MENTION_FILES_FRESH = 10_000;
 // Product decision: past 70% of a window the usage dots turn amber.
 const USAGE_WARN_FROM = 70;
-
-// Prompts answered in a form card: MCP elicitations and Codex and Claude
-// user-input questions.
-export function answersInCard(kind: string): boolean {
-  return kind === "mcp_elicitation" || kind === "codex_user_input" || kind === "claude_user_input";
-}
 
 export class AppModel {
   // `announce` reads text to VoiceOver, interrupting it when urgent; the page
@@ -324,9 +243,7 @@ export class AppModel {
   private storageRefresh = new RefreshRead();
   private refreshTimer = new RefreshTimer();
   private reattachRequested = false;
-  private drafts = new Map<number, string>();
-  private attachmentDrafts = new Map<number, TaskAttachment[]>();
-  private messageReceipts = new Map<number, { text: string; reply: number | null; to: number | null; id: string }>();
+  readonly drafts = new TaskDrafts();
   // Tasks whose terminal the user showed in this run. A pane that moves to
   // another task keeps its terminal hidden there, so no shell starts unasked.
   private shownTerminals = new Set<number>();
@@ -341,16 +258,15 @@ export class AppModel {
   private readonly pickedWho = new Map<string, Who>();
   // stay: the task was asked for from the floating composer, so the task on screen stays.
   private creationDone: { request: string | null; done: () => void; stay: boolean } | null = null;
-  private creationPolling = false;
-  private creationRetry: ReturnType<typeof setTimeout> | null = null;
-  private creationRetryDelay = 1000;
-  private creationReadyAt = 0;
+  private creationPoll = new CreationPoll(
+    () => this.s.opened && !this.s.closing ? this.s.creation : null,
+    (value) => this.applyCreation(value),
+    (error) => this.failed(error),
+  );
   private pendingNotificationTask: number | null = null;
-  private usageRequested = new Map<string, number>();
+  readonly usage = new UsageReads();
   private alerts = new TaskAlerts((provider) => providers.name(provider));
   attachmentDraftID = crypto.randomUUID();
-  // What the user chose and wrote on each task's sheet, while its request stands.
-  private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
   // The rewind whose reason the user sent, by task and restore checkpoint, so
   // opening the task again does not offer a second reason.
   private explainedRewinds = new Map<number, number>();
@@ -447,60 +363,12 @@ export class AppModel {
       }))
       .map((usage) => restarted(usage, now));
   }
-  refreshingUsage(state = this.s): Set<string> {
-    return new Set([
-      ...(state.home?.usage_refreshing ?? []).map((a) => usageKey(a.provider, a.account)), ...state.usageAsked,
-    ]);
-  }
-  private usageAccounts(): UsageAccount[] {
-    const seen = new Map<string, UsageAccount>();
-    for (const client of this.s.home?.clients ?? []) {
-      if (!client.account) continue;
-      const account = { provider: providers.usage(client.provider), account: client.account };
-      seen.set(usageKey(account.provider, account.account), account);
-    }
-    return [...seen.values()];
-  }
-  private scheduledUsage(): ProviderUsage[] {
-    const accounts = new Set(this.usageAccounts().map((a) => usageKey(a.provider, a.account)));
-    return (this.s.home?.usage ?? []).filter((usage) => accounts.has(usageKey(usage.provider, usage.account)));
-  }
-  private usageDue(key: string, observed: number | null, now: number): number {
-    const last = Math.max(observed ?? -Infinity, this.usageRequested.get(key) ?? -Infinity);
-    return Math.max(now, last + usageFresh);
-  }
-  private nextUsageRead(): number | null {
-    if (!this.s.visible || !this.s.active) return null;
-    const now = Date.now();
-    const refreshing = this.refreshingUsage();
-    const dues = this.usageAccounts()
-      .filter((a) => !refreshing.has(usageKey(a.provider, a.account)))
-      .map((a) => this.usageDue(usageKey(a.provider, a.account), observedAt(this.savedUsage(a)), now));
-    if (dues.length === 0) return null;
-    return performance.now() + (Math.min(...dues) - now);
-  }
-  private savedUsage(account: UsageAccount): ProviderUsage | undefined {
-    return this.s.home?.usage.find((u) => u.provider === account.provider && u.account === account.account);
-  }
   // The shared rule for every usage screen: read again what is older than the
   // fresh age, or everything shown when the user asks. Reads run in the
   // background and never mark the model busy.
   refreshUsage(usages: readonly ProviderUsage[], force = false): void {
     if (!this.s.opened || this.s.closing) return;
-    const now = Date.now();
-    const read = new Set((this.s.home?.usage ?? []).map((u) => usageKey(u.provider, u.account)));
-    const keys = new Map<string, UsageAccount>();
-    for (const usage of usages) keys.set(usageKey(usage.provider, usage.account), usage);
-    for (const account of this.usageAccounts()) {
-      const key = usageKey(account.provider, account.account);
-      if (!read.has(key) && !keys.has(key)) keys.set(key, account);
-    }
-    const refreshing = this.refreshingUsage();
-    for (const [key, account] of keys) {
-      if (refreshing.has(key)) continue;
-      const observed = observedAt(usages.find((u) => usageKey(u.provider, u.account) === key));
-      if (!force && this.usageDue(key, observed, now) > now) continue;
-      this.usageRequested.set(key, now);
+    for (const [key, account] of this.usage.due(this.s, usages, force)) {
       this.set({ usageAsked: [...this.s.usageAsked, key] });
       call(requests.refreshUsage(account.provider, account.account))
         .then((home) => { if (!this.s.closing) this.updateHome(home); })
@@ -611,7 +479,7 @@ export class AppModel {
       this.set({ opened: true, startupFailure: null });
       this.updateHome(home);
       if (home.clients.length === 0) this.set({ firstRun: "subscriptions", screen: "settings", settingsSection: "subscriptions", floatNew: false });
-      this.refreshUsage(this.scheduledUsage(), true);
+      this.refreshUsage(this.usage.scheduled(this.s), true);
       // The reply is Home, storage included; only a task being created reads on.
       this.requestRefresh(Scope.task);
       this.openPendingNotificationTask();
@@ -691,7 +559,7 @@ export class AppModel {
     if (!this.s.opened) return;
     if (scopes & Scope.task) {
       // A task being created has no pane yet.
-      this.pollCreation();
+      this.creationPoll.poll();
       for (const pane of this.s.panes) if (tasks === null || tasks.includes(pane.id)) pane.requestRefresh();
     }
     this.scheduleRefresh();
@@ -700,14 +568,14 @@ export class AppModel {
     const s = this.s;
     if (!s.opened || s.closing || s.busy) return;
     const deadlines = RefreshTimer.due([this.homeRefresh, this.storageRefresh]);
-    const usage = this.nextUsageRead();
+    const usage = this.usage.next(this.s);
     if (usage !== null) deadlines.push(usage);
     // At most one outstanding read of each scope. Failed reads back off
     // independently; a missing task view cannot freeze the app summary.
     this.refreshTimer.schedule(deadlines, () => {
       const s = this.s;
       if (!s.opened || s.closing || s.busy) return;
-      if (s.visible && s.active) this.refreshUsage(this.scheduledUsage());
+      if (s.visible && s.active) this.refreshUsage(this.usage.scheduled(this.s));
       if (this.homeRefresh.ready) this.readHome();
       if (this.storageRefresh.ready) this.readStorage();
       this.scheduleRefresh();
@@ -1105,40 +973,19 @@ export class AppModel {
   rememberTerminal(id: number): void {
     this.shownTerminals.add(id);
   }
-  savedDraft(id: number): string {
-    return this.drafts.get(id) ?? "";
-  }
-  savedAttachments(id: number): TaskAttachment[] {
-    return this.attachmentDrafts.get(id) ?? [];
-  }
   rememberDraft(id: number, draft: string): void {
-    this.drafts.set(id, draft);
+    this.drafts.remember(id, draft);
     this.markDrafted(id);
   }
-  // A sent message leaves the draft, and its attachments with it.
   clearDraft(id: number, sent: string, attachments: boolean): void {
-    if (this.drafts.get(id) === sent) this.drafts.set(id, "");
-    if (attachments) this.attachmentDrafts.delete(id);
+    this.drafts.clearSent(id, sent, attachments);
     this.markDrafted(id);
   }
   private markDrafted(id: number): void {
-    const has = (this.drafts.get(id) ?? "").trim() !== "";
+    const has = (this.drafts.text(id)).trim() !== "";
     if (has === this.s.drafted.includes(id)) return;
     this.set({ drafted: has ? [...this.s.drafted, id] : this.s.drafted.filter((task) => task !== id) });
   }
-  // A failed response may follow a committed answer. Keep its original
-  // question and identity even after a refresh shows the next workflow state.
-  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null): { text: string; reply: number | null; to: number | null; id: string } {
-    const saved = this.messageReceipts.get(id);
-    if (saved?.text !== text || saved.to !== to) {
-      this.messageReceipts.set(id, { text, reply, to, id: crypto.randomUUID().toUpperCase() });
-    }
-    return this.messageReceipts.get(id)!;
-  }
-  messageDelivered(id: number): void {
-    this.messageReceipts.delete(id);
-  }
-
   // ---- Actions -------------------------------------------------------------
 
   // Runs a state-changing request, or a chain of them; one runs at a time, and
@@ -1295,48 +1142,10 @@ export class AppModel {
   dismissCreation(): void {
     if (this.s.creation && !creationActive(this.s.creation)) this.set({ creation: null });
   }
-  private pollCreation(): void {
-    const creation = this.s.creation;
-    if (!creation || !creationActive(creation) || this.creationPolling || !this.s.opened || this.s.closing) return;
-    if (this.creationReadyAt > performance.now()) {
-      if (this.creationRetry === null) this.scheduleCreationPoll(this.creationReadyAt);
-      return;
-    }
-    this.creationPolling = true;
-    if (this.creationRetry !== null) clearTimeout(this.creationRetry);
-    this.creationRetry = null;
-    call(requests.pollTaskCreation(creation.operation_id)).then(
-      (value) => {
-        this.creationPolling = false;
-        this.creationRetryDelay = 1000;
-        this.applyCreation(value);
-      },
-      (error) => {
-        this.creationPolling = false;
-        this.failed(error);
-        this.creationReadyAt = performance.now() + this.creationRetryDelay;
-        this.scheduleCreationPoll();
-        this.creationRetryDelay = Math.min(this.creationRetryDelay * 2, 30_000);
-      },
-    );
-  }
-  private scheduleCreationPoll(at?: number): void {
-    if (this.creationRetry !== null) clearTimeout(this.creationRetry);
-    this.creationRetry = null;
-    if (!this.s.creation || !creationActive(this.s.creation) || this.s.closing) return;
-    const deadline = at ?? performance.now() + this.creationRetryDelay;
-    this.creationRetry = setTimeout(() => {
-      this.creationRetry = null;
-      this.pollCreation();
-    }, Math.max(0, deadline - performance.now()));
-  }
   private applyCreation(value: TaskCreation): void {
     const current = this.s.creation;
     if (current && current.operation_id !== value.operation_id) return;
-    if (this.creationRetry !== null) clearTimeout(this.creationRetry);
-    this.creationRetry = null;
-    this.creationReadyAt = performance.now();
-    this.creationRetryDelay = 1000;
+    this.creationPoll.reset();
     const news = creationNews(current, value);
     if (news) this.announce(news.text, news.urgent);
     switch (value.state) {
@@ -1365,7 +1174,7 @@ export class AppModel {
       default:
         this.set({ creation: value });
         // Change notifications drive polling; this only covers a missed one.
-        if (creationActive(value)) this.scheduleCreationPoll();
+        if (creationActive(value)) this.creationPoll.schedule();
     }
   }
   // A created task shows in the focused pane, or in the pane whose chat was
@@ -1578,12 +1387,9 @@ export class AppModel {
     call(requests.trashTask(id)).then(
       (home) => {
         this.dropPane(id);
-        this.drafts.delete(id);
+        this.drafts.forget(id);
         this.markDrafted(id);
-        this.attachmentDrafts.delete(id);
-        this.sheetDrafts.delete(id);
         this.explainedRewinds.delete(id);
-        this.messageReceipts.delete(id);
         this.updateHome(home);
         this.reloadOlderTasks();
         this.refreshTrash();
@@ -1633,8 +1439,7 @@ export class AppModel {
         if (owner === "new") {
           this.set({ newAttachments: [...this.s.newAttachments, item] });
         } else {
-          const list = [...(this.attachmentDrafts.get(owner) ?? []), item];
-          this.attachmentDrafts.set(owner, list);
+          const list = this.drafts.attach(owner, item);
           this.pane(owner)?.attached(list);
         }
       },
@@ -1643,11 +1448,6 @@ export class AppModel {
         this.failed(error);
       },
     );
-  }
-  removeTaskAttachment(task: number, id: string): TaskAttachment[] {
-    const list = (this.attachmentDrafts.get(task) ?? []).filter((a) => a.id !== id);
-    this.attachmentDrafts.set(task, list);
-    return list;
   }
   removeNewAttachment(id: string): void {
     this.set({ newAttachments: this.s.newAttachments.filter((a) => a.id !== id) });
@@ -1682,29 +1482,10 @@ export class AppModel {
       pane.setDraft(add(pane.store.state.draft));
       this.focusPane(this.s.panes.indexOf(pane));
     } else {
-      this.rememberDraft(task, add(this.drafts.get(task) ?? ""));
+      this.rememberDraft(task, add(this.drafts.text(task)));
       this.openTask(task);
     }
     for (const path of note.paths) this.attach(path, task, () => void native.discardPasted(path));
-  }
-
-  // ---- Sheet drafts ---------------------------------------------------------------
-
-  // The draft of a task's sheet for one request (app/sheet.ts sheetKey).
-  sheetDraft(task: number, key: string): SheetDraft {
-    let drafts = this.sheetDrafts.get(task);
-    if (!drafts) this.sheetDrafts.set(task, (drafts = new Map()));
-    let draft = drafts.get(key);
-    if (!draft) drafts.set(key, (draft = new SheetDraft(key)));
-    return draft;
-  }
-  // A request that is answered, withdrawn or replaced takes its draft along;
-  // one waiting behind another keeps it.
-  dropStaleSheet(task: number, control: ControlSnapshot): void {
-    const drafts = this.sheetDrafts.get(task);
-    if (!drafts) return;
-    const standing = new Set(sheetKeys(control));
-    for (const key of drafts.keys()) if (!standing.has(key)) drafts.delete(key);
   }
 
   // ---- Quitting -----------------------------------------------------------------
@@ -1732,7 +1513,7 @@ export class AppModel {
   async shutdown(): Promise<boolean> {
     this.set({ closing: true });
     for (const pane of this.s.panes) pane.close();
-    if (this.creationRetry !== null) clearTimeout(this.creationRetry);
+    this.creationPoll.reset();
     this.refreshTimer.stop();
     try {
       await call(requests.shutdown());
@@ -1756,9 +1537,6 @@ export type TaskActionName =
   | { kind: "continueOnModels"; models: readonly RoleModelChoice[] };
 
 
-export function creationActive(creation: TaskCreation): boolean {
-  return ["preparing", "creating", "stopping"].includes(creation.state);
-}
 // A connection check still under way; only connected, failed and cancelled end it.
 export function connectionRunning(connection: CLIConnectionProgress | null | undefined): boolean {
   return connection != null && !["connected", "failed", "cancelled"].includes(connection.stage);

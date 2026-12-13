@@ -3,6 +3,8 @@
 // reading and acting on its own task; the app model owns the panes. Task
 // screens take a TaskView instead of the app model, and a pane that shows
 // another task gets a new one.
+import { RefreshRead, RefreshTimer } from "./refresh";
+import { activeSheet, answersInCard } from "./sheet";
 import { citedCalls } from "./callLinks";
 import { fly } from "./flight";
 import { call, NativeFailure } from "../native/host";
@@ -15,9 +17,10 @@ import type {
 import { effortForModel } from "./effort";
 import { sameModel } from "./format";
 import {
-  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
+  message, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
+import { providers } from "./usage";
 import { browsers } from "./browser";
 import { closePaneRole, newPanel, showPaneRole, showPaneTab, type Panel, type PanelState } from "./pane";
 import { sameJSON, Store } from "./store";
@@ -133,7 +136,7 @@ export class TaskView {
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.savedDraft(id), attachments: app.savedAttachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [], pullRequest: null, merge: null, resultChecks: null,
+      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [], pullRequest: null, merge: null, resultChecks: null,
     });
   }
   private get s(): TaskState {
@@ -169,18 +172,11 @@ export class TaskView {
     return this.asksInSheet(state) || (state.control?.question ?? "").trim() !== "";
   }
   questionInSheet(state = this.s): boolean {
-    const control = state.control;
-    return control?.question != null && (control.question_options.length > 0 || !!control.team_proposal);
+    const kind = activeSheet(state.control)?.kind;
+    return kind === "question" || kind === "team";
   }
-  // What takes the composer's place as a sheet. The Lead asks with tools in two
-  // to four choices, so a question without choices is the Lead's prose reply,
-  // already in the thread and answered in the composer.
   asksInSheet(state = this.s): boolean {
-    const control = state.control;
-    if (!control) return false;
-    return control.pending !== null || (control.recovery !== null && control.running !== true)
-      || control.limit_question !== null || control.workspace_conflict !== null
-      || this.questionInSheet(state);
+    return activeSheet(state.control) !== null;
   }
   // The role a waiting request came from: the one at work, since the Lead waits on
   // the role it called. A question in the thread is the Lead's.
@@ -356,7 +352,7 @@ export class TaskView {
       this.executionRefresh.needed = true;
     }
     if (!sameJSON(previous, value)) this.set({ control: value });
-    this.app.dropStaleSheet(this.id, value);
+    this.app.drafts.dropStaleSheet(this.id, value);
   }
   private applyReport(value: TaskUsageReport | null, revision: number | null | undefined): void {
     if (value) this.set({ report: value });
@@ -750,6 +746,18 @@ export class TaskView {
     ).finally(() => this.scheduleRefresh());
   }
 
+  // Action replies carry control only. Read the thread delta immediately,
+  // or keep one pending read if a poll started before this action finished.
+  private afterAction(control: ControlSnapshot, home: boolean): void {
+    this.applyControl(control);
+    this.refreshAfterAction(home);
+  }
+  private refreshAfterAction(home: boolean): void {
+    this.taskRefresh.needed = true;
+    this.poll();
+    if (home) this.app.refreshHome();
+  }
+
   action(name: TaskActionName): void {
     const control = this.s.control;
     if (!this.canAct() || !control) return;
@@ -797,11 +805,7 @@ export class TaskView {
         break;
       case "continueOnModels": action = actions.continueOnModels({ ...workflow, models: name.models }); break;
     }
-    this.submit(requests.action(this.id, action), {}, (value) => {
-      this.applyControl(value.control);
-      this.poll();
-      this.app.refreshHome();
-    });
+    this.submit(requests.action(this.id, action), {}, (value) => this.afterAction(value.control, true));
   }
   // expected_text makes the core refuse a change to text that moved on meanwhile.
   editQueued(item: QueuedMessage, text: string): void {
@@ -809,10 +813,7 @@ export class TaskView {
     if (!control || !item.editable || text === item.text || text.trim() === "") return;
     this.submit(requests.action(this.id, actions.editPendingMessage({
       session: control.session, id: item.id, expectedText: item.text, text,
-    })), {}, (value) => {
-      this.applyControl(value.control);
-      this.poll();
-    });
+    })), {}, (value) => this.afterAction(value.control, false));
   }
   // A queued message goes now, as ⌥↩ sends: the Lead reads it at its next safe point.
   sendQueuedNow(item: QueuedMessage): void {
@@ -820,20 +821,14 @@ export class TaskView {
     if (!control || !item.held) return;
     this.submit(requests.action(this.id, actions.sendQueuedNow({
       session: control.session, id: item.id, expectedText: item.text,
-    })), {}, (value) => {
-      this.applyControl(value.control);
-      this.poll();
-    });
+    })), {}, (value) => this.afterAction(value.control, false));
   }
   deleteQueued(item: QueuedMessage): void {
     const control = this.s.control;
     if (!control || !item.editable) return;
     this.submit(requests.action(this.id, actions.deletePendingMessage({
       session: control.session, id: item.id, expectedText: item.text,
-    })), {}, (value) => {
-      this.applyControl(value.control);
-      this.poll();
-    });
+    })), {}, (value) => this.afterAction(value.control, false));
   }
   // The draft is kept with the task too, so it outlives the pane.
   setDraft(text: string): void {
@@ -901,7 +896,7 @@ export class TaskView {
     // A message to a role never answers the Lead's question.
     const reply = to !== undefined || (control.question === null && control.limit_question === null)
       ? null : control.workflow_revision;
-    const receipt = this.app.messageReceipt(this.id, text, reply, to ?? null);
+    const receipt = this.app.drafts.messageReceipt(this.id, text, reply, to ?? null);
     this.set({ busy: true });
     const epoch = this.generation;
     call(requests.action(this.id, actions.message({
@@ -909,7 +904,7 @@ export class TaskView {
     }))).then(
       (value) => {
         this.finished();
-        this.app.messageDelivered(this.id);
+        this.app.drafts.messageDelivered(this.id);
         sent?.();
         // A message to a role came from the role tab's box, not the Lead's.
         const draftText = composedDraft ?? text;
@@ -928,8 +923,7 @@ export class TaskView {
               if (shown && this.s.outgoing?.text === text) this.set({ outgoing: null });
             });
           }
-          this.poll();
-          this.app.refreshHome();
+          this.refreshAfterAction(true);
         }
         this.scheduleRefresh();
       },
@@ -940,7 +934,7 @@ export class TaskView {
         // back into the box to answer the new question.
         const mine = shown && this.s.outgoing?.text === text;
         if (mine && stale) this.set({ outgoing: null, draft: this.s.draft === "" ? text : this.s.draft });
-        if (stale) this.app.messageDelivered(this.id);
+        if (stale) this.app.drafts.messageDelivered(this.id);
         // A shown message that failed says so on its bubble, not the error line.
         this.failed(error, mine && !stale ? (reason) => this.set({ outgoing: { text, error: reason, queue } }) : undefined);
         if (stale) this.poll();
@@ -1123,10 +1117,9 @@ export class TaskView {
       onFailure: () => this.poll(),
       formError: (message) => { this.rewindFailure = { attempt, role, message, undo }; },
     }, (value) => {
-      this.applyControl(value.control);
       this.changesKey = null;
       this.changesRefresh.needed = true;
-      this.poll();
+      this.afterAction(value.control, false);
     });
   }
 
@@ -1178,11 +1171,7 @@ export class TaskView {
     const control = this.s.control;
     if (!control) return;
     this.submit(requests.action(this.id, actions.switchTeam({ session: control.session, revision: control.revision, team })), {},
-      (value) => {
-        this.applyControl(value.control);
-        this.poll();
-        this.app.refreshHome();
-      });
+      (value) => this.afterAction(value.control, true));
   }
   // ⌘K's "Change <role>'s model": the Team tab with that role's chip open.
   openRoleChip(role: string): void {
@@ -1242,7 +1231,7 @@ export class TaskView {
     this.set({ attachments: list });
   }
   removeAttachment(id: string): void {
-    this.set({ attachments: this.app.removeTaskAttachment(this.id, id) });
+    this.set({ attachments: this.app.drafts.removeAttachment(this.id, id) });
   }
   // The browser opens in this pane's column, in place of the panel; one in a
   // window of its own comes forward there instead.

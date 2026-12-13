@@ -6,7 +6,8 @@ import { control, deferredHost, execution, home, installShell, storage, view, wa
 
 export const shell = installShell();
 const module = await import("../../src/app/model");
-export const { AppModel, Scope, providers } = module;
+export const { AppModel, Scope } = module;
+export { providers } from "../../src/app/usage";
 export type Model = InstanceType<typeof AppModel>;
 // A core-changed notice for every task.
 export const every = (scopes: number) => ({ scopes, tasks: null });

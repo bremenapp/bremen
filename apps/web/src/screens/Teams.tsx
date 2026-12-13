@@ -8,13 +8,13 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { counted, day, duration, modelTitle, tokenCount } from "../app/format";
 import { wordRuns } from "../app/diff";
-import { type AppModel, bindingsOf } from "../app/model";
+import { type AppModel, type WaitingModel, bindingsOf } from "../app/model";
 import { editNote, roleEdits, type RoleFieldEdit } from "../app/roleEdits";
 import { useStore, useStoreKeys } from "../app/store";
 import type {
   CallTotals, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, RecordBook, RepoFiles, RoleDefinition, RoleOverride, RoleRevision,
 } from "../native/types";
-import { Chooser, type WaitingModel } from "../ui/Chooser";
+import { Chooser } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
 import { RoleGrass } from "../ui/Grass";
 import { showMenu } from "../ui/menu";

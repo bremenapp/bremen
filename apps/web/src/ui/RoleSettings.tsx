@@ -4,7 +4,8 @@ import { useState } from "preact/hooks";
 import { effortForModel, effortLevel, effortLevels, level } from "../app/effort";
 import { effortTitle, modelTitle, sameModel } from "../app/format";
 import type { Effort, ModelCapability, ModelIdentity } from "../native/types";
-import { modelSections, openUnder, type WaitingModel } from "./Chooser";
+import type { WaitingModel } from "../app/model";
+import { modelSections, openUnder } from "./Chooser";
 import { Button, Icon, ProviderMark } from "./common";
 
 // `plain` drops the platform mark where no list of platforms is shown, as a

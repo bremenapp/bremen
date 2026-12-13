@@ -6,6 +6,7 @@ import { citedCalls, sameCalls } from "../app/callLinks";
 import type { AppModel } from "../app/model";
 import { showPaneChanges, showPaneFile, type PanelFile } from "../app/pane";
 import { pathMatcher } from "../app/paths";
+import { activeSheet } from "../app/sheet";
 import { Store, useStore } from "../app/store";
 import type { TaskView } from "../app/taskView";
 import { rowTitle } from "../app/text";
@@ -126,7 +127,10 @@ function useBottomHeight(screen: { current: HTMLDivElement | null }) {
 function TaskBottom({ task }: { task: TaskView }) {
   const model = task.app;
   const waits = useStore(task.store, (s) => task.asksInSheet(s));
-  const limitWaiting = useStore(task.store, (s) => s.control?.limit_question?.waiting === true);
+  const limitWaiting = useStore(task.store, (s) => {
+    const sheet = activeSheet(s.control);
+    return sheet?.kind === "limit" && sheet.limit.waiting;
+  });
   // The task's own failures sit under it; the app's sit under the focused pane.
   const focused = useStore(model.store, (s) => model.focused(s) === task);
   const merging = useMergeAsks(task);

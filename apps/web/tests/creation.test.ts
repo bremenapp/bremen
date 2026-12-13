@@ -310,3 +310,17 @@ test("a task created from the floating composer is heard once, through its sideb
   await host.reply("new_task", creation("c1", "ready", { result: created }));
   assert.equal(heard.filter((text) => text.startsWith("Started")).length, 1);
 });
+
+test("a late creation poll cannot reopen a cancelled task", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home());
+  model.setNewRequest("first");
+  model.createTask(() => {});
+  await host.reply("new_task", creation("late", "creating"));
+  model.changed(every(Scope.task));
+  assert.equal(host.count("poll_task_creation"), 1);
+  model.cancelCreation();
+  await host.reply("cancel_task_creation", creation("late", "cancelled"));
+  await host.reply("poll_task_creation", creation("late", "creating"));
+  assert.equal(model.store.state.creation, null);
+});

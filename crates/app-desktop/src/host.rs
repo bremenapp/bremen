@@ -10,16 +10,20 @@ mod accounts;
 mod app_host;
 mod cli_checks;
 mod cli_copies;
+mod connection;
 mod diagnostics_report;
 mod notifications;
 mod quota_settings;
+mod request;
+mod task_creation;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
 use app_host::Settings;
 #[cfg(test)]
 pub(super) use app_host::Who;
-pub(super) use app_host::{AppHost, NewerSettings, Request, SETTINGS_VERSION};
+pub(super) use app_host::{AppHost, NewerSettings, SETTINGS_VERSION};
+pub(super) use request::Request;
 
 /// Maintenance needs current launchers for saved provider sessions.
 /// The provider session's saved storage location remains authoritative.

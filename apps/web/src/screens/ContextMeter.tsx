@@ -7,7 +7,7 @@
 // It reads only the usage report the task view already keeps.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { modelTitle, tokenCount } from "../app/format";
-import { providers } from "../app/model";
+import { providers } from "../app/usage";
 import { useStore } from "../app/store";
 import type { TaskView } from "../app/taskView";
 import { teamRoles, type TeamRole } from "../app/teamRoles";

@@ -1,6 +1,6 @@
 use super::*;
 use crate::git_workspace::creation::{capture_checkout, checkout_progress};
-use crate::git_workspace::workspace::copy_included_files;
+use crate::git_workspace::local_files::copy_included_files;
 use crate::git_workspace::{GitCommandError, GitCreationStage, GitFailure};
 use crate::TaskState;
 use std::fs;

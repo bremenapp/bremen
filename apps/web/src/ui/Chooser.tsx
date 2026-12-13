@@ -7,7 +7,8 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { modelTitle, sameModel } from "../app/format";
-import { providers } from "../app/model";
+import { type WaitingModel } from "../app/model";
+import { providers } from "../app/usage";
 import { Store, useStore } from "../app/store";
 import type { ModelCapability, ModelIdentity } from "../native/types";
 import { Button, Icon, ProviderMark, type Tactile } from "./common";
@@ -154,14 +155,6 @@ export function Chooser(props: {
 // asks where it went (Locate), since it can't be used where it was.
 export function folderChoice(path: string, title: string, missing: boolean, pick: () => void, locate: () => void): Choice {
   return { id: path, title, ...(missing ? { detail: "Locate…", pick: locate } : { pick }) };
-}
-
-// A model only a newer CLI copy offers (E61): listed greyed with why, and
-// `update` when picking it should ask Bremen to install that copy now.
-export interface WaitingModel {
-  readonly model: ModelIdentity;
-  readonly reason: string;
-  readonly update?: () => void;
 }
 
 // Models grouped by provider and account, in the order every model list uses.

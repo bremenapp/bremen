@@ -31,7 +31,7 @@ export function useSheetDraft(task: TaskView): [SheetDraft, (change: (draft: She
   const control = useStore(task.store, (s) => s.control);
   const key = useMemo(() => (control ? sheetKey(control) : null) ?? "", [control]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
-  const draft = task.app.sheetDraft(task.id, key);
+  const draft = task.app.drafts.sheet(task.id, key);
   return [draft, (change) => {
     change(draft);
     redraw(0);

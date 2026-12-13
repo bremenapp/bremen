@@ -7,7 +7,9 @@ import { activeMs, clock, countdown, counted, dayTime, duration, modelTitle, ser
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { effortForModel, level, limitWindow } from "../app/effort";
 import { recall, STATUS_LABEL } from "../app/text";
-import { creationActive, providers, signInFor, type QueuedMessage } from "../app/model";
+import { creationActive } from "../app/creation";
+import { signInFor, type QueuedMessage } from "../app/model";
+import { providers } from "../app/usage";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections } from "../ui/Chooser";

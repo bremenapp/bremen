@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { runCommand } from "../app/commands";
 import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, hasWorkingAccount, providers, SETTINGS_SECTIONS, type AppState, type SidebarNote } from "../app/model";
+import { AppModel, hasWorkingAccount, SETTINGS_SECTIONS, type AppState, type SidebarNote } from "../app/model";
+import { providers } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle, statusLabel } from "../app/text";

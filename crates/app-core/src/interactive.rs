@@ -22,8 +22,11 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::{self};
+mod approval;
+mod snapshot;
 mod task_controller;
+pub use snapshot::Snapshot;
 pub use task_controller::{
-    Action, ElicitationDecision, Prompt, RequestRetry, RuntimeConfig, Snapshot, TaskController,
+    Action, ElicitationDecision, Prompt, RequestRetry, RuntimeConfig, TaskController,
 };
 use task_controller::{Execution, InteractiveHost, RuntimeSettings, Shared, State};
