@@ -365,7 +365,8 @@ export class AppModel {
     return undefined;
   }
   // The name a project goes by: the user's, else its folder's.
-  projectName(path: string): string {
+  projectName(path: string | null): string {
+    if (!path) return "No folder";
     return this.s.home?.project_preferences[path]?.display_name ?? (basename(path) || path);
   }
   savedTeams(state = this.s): ExecutionSnapshot[] {
@@ -790,7 +791,7 @@ export class AppModel {
   }
   canStartNewTask(state = this.s): boolean {
     return state.opened && !state.closing
-      && (state.firstRun !== "subscriptions" || (state.home !== null && hasWorkingAccount(state.home)));
+      && (state.firstRun !== "subscriptions" || (state.home !== null && state.home.clients.some(workingAccount)));
   }
   // New task from anywhere, by button or ⌘N: no request and the default branch,
   // with the last team, in the given folder ("" for none) or else the last one.
@@ -1627,9 +1628,9 @@ export function signInFor(home: HomeReply | null, provider: string, client: Clie
   if (progress.adding) return client === null ? progress : null;
   return client === null || progress.account == null || progress.account === client.account ? progress : null;
 }
-// Some saved account is signed in and passed its last check.
-export function hasWorkingAccount(home: HomeReply): boolean {
-  return home.clients.some((c) => c.account != null && !c.connection_error);
+// A saved account is signed in and passed its last check.
+export function workingAccount(client: ClientConfiguration): boolean {
+  return client.account != null && !client.connection_error;
 }
 // The provider's check, when it is about this account: one with no account
 // yet, or for no account in particular, covers every line.

@@ -148,7 +148,7 @@ export function goToTask(model: AppModel): void {
   const needed: Choice[] = [];
   const rest: Choice[] = [];
   for (const g of sidebarGroups(model.taskRows())) {
-    const where = folderName(model, g.project);
+    const where = model.projectName(g.project);
     for (const row of g.members) (needsAnswer(row.status) ? needed : rest).push(task(row, where));
   }
   const action = (id: string, title: string, glyph: GlyphKind, shortcut: string | undefined, pick: () => void): Choice => ({
@@ -177,7 +177,7 @@ export function goToTask(model: AppModel): void {
   openChooser({
     loadSearch: model.hasOlderTasks(state) ? async () => {
       const rows = (await model.olderSearchRows(state)).map((row) => ({
-        row, title: rowTitle(row).toLowerCase(), folder: folderName(model, row.project),
+        row, title: rowTitle(row).toLowerCase(), folder: model.projectName(row.project),
       }));
       return (words) => ({
         title: "Older tasks",
@@ -248,11 +248,6 @@ function defaultAccountAction(model: AppModel): Choice | null {
     id: "switchDefaultAccount", title: "Switch default account", leading: <span class="palette-mark"><Glyph kind="people" /></span>,
     pick: () => openNext({ filterPrompt: "Filter accounts", emptyMessage: "No accounts", sections }),
   };
-}
-
-// A group's name: its folder's, or No folder.
-function folderName(model: AppModel, project: string | null): string {
-  return project === null ? "No folder" : model.projectName(project);
 }
 
 // Product decision: tasks archived or moved to Trash from the sidebar, or a
@@ -428,8 +423,8 @@ export function Sidebar({ model }: { model: AppModel }) {
       ) : null}
       <div class="sidebar-list">
         {groups.map(({ id, project, members }) => project === null
-          ? group(folderName(model, project), id, "New task with no folder", () => model.startNewTask(""), members)
-          : group(folderName(model, project), id, `New task in ${folderName(model, project)}`,
+          ? group(model.projectName(project), id, "New task with no folder", () => model.startNewTask(""), members)
+          : group(model.projectName(project), id, `New task in ${model.projectName(project)}`,
             () => model.startNewTask(project), members, project))}
         {/* Older tasks load once the end of the list comes into view. */}
         {model.hasOlderTasks(s)

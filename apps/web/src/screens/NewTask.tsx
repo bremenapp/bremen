@@ -4,7 +4,7 @@
 // the user and failures; a folder with no tasks yet offers small first tries.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { creationActive } from "../app/creation";
-import { AppModel, AUTO, checkForAccount, signInFor, hasWorkingAccount, connectionCheck, connectionProblem, connectionRunning, type AppState } from "../app/model";
+import { AppModel, AUTO, checkForAccount, signInFor, workingAccount, connectionCheck, connectionProblem, connectionRunning, type AppState } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
 import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
@@ -193,10 +193,10 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                     : <AutoChip key={glint} glint={glint > 0} />}
                 </Chooser>
                 <span class="new-task-where">
-                  <Chooser width={300} sections={folderChoices} tactile="plain" label={`Folder, ${s.project === "" ? "No folder" : model.projectName(s.project)}`}>
+                  <Chooser width={300} sections={folderChoices} tactile="plain" label={`Folder, ${model.projectName(s.project)}`}>
                     {/* A chosen folder that is gone shows the sidebar's red folder; the list offers Locate. */}
                     <span class={`folder-choice${s.project !== "" && model.folderMissing(s.project, s) ? " missing" : ""}`}><Glyph kind="folder" size={13} />
-                      <span>{s.project === "" ? "No folder" : model.projectName(s.project)}</span></span>
+                      <span>{model.projectName(s.project)}</span></span>
                   </Chooser>
                   {s.projectInfo?.git ? (
                     <Chooser width={300} filterPrompt="Filter branches" sections={branchChoices} tactile="plain" label={`Starting branch, ${branch}`}>
@@ -211,7 +211,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
               </div>
             </div>
           )}
-          {s.home && !hasWorkingAccount(s.home) ? (
+          {s.home && !s.home.clients.some(workingAccount) ? (
             <ConnectLines model={model} />
           ) : s.project !== "" && s.projectInfo?.setup ? (
             <FolderSetup model={model} path={s.project} setup={s.projectInfo.setup} busy={s.busy} />
