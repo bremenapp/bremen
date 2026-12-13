@@ -6,14 +6,19 @@ export const TASK_KEYS = 9;
 
 // The sidebar's groups: folders by first appearance, then No folder.
 export function sidebarGroups(rows: readonly TaskRow[]): { id: string; project: string | null; members: TaskRow[] }[] {
-  const groups: { id: string; project: string | null; members: TaskRow[] }[] = [];
+  const folders = new Map<string, TaskRow[]>();
+  const folderless: TaskRow[] = [];
   for (const row of rows) {
-    if (row.no_folder) continue;
-    let group = groups.find((g) => g.project === row.project);
-    if (!group) groups.push(group = { id: row.project, project: row.project, members: [] });
-    group.members.push(row);
+    if (row.no_folder) {
+      folderless.push(row);
+      continue;
+    }
+    const members = folders.get(row.project);
+    if (members) members.push(row);
+    else folders.set(row.project, [row]);
   }
-  const folderless = rows.filter((row) => row.no_folder);
+  const groups: { id: string; project: string | null; members: TaskRow[] }[] =
+    Array.from(folders, ([project, members]) => ({ id: project, project, members }));
   if (folderless.length > 0) groups.push({ id: "no-folder", project: null, members: folderless });
   return groups;
 }

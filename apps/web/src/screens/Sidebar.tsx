@@ -90,9 +90,14 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
 // rest. `keep` stays in the order whatever it shows, so stepping starts after it.
 function needingYou(model: AppModel, state = model.store.state, keep: number | null = null): { id: number }[] {
   const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => needsAnswer(task.status)).map((task) => task.id));
-  const loaded = sidebarGroups(model.taskRows(state)).flatMap((g) => g.members.map((task) => task.id));
-  const later = [...waiting].filter((id) => !loaded.includes(id));
-  return [...loaded.filter((id) => waiting.has(id) || id === keep), ...later].map((id) => ({ id }));
+  const order: { id: number }[] = [];
+  for (const group of sidebarGroups(model.taskRows(state))) {
+    for (const { id } of group.members) {
+      if (waiting.delete(id) || id === keep) order.push({ id });
+    }
+  }
+  for (const id of waiting) order.push({ id });
+  return order;
 }
 
 // Product decision (E81): the button beside the traffic lights hides and
@@ -316,7 +321,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   // Product decision: a row under Teams counts the tasks that need the user
   // and steps through them, so a waiting task is found without moving any row.
   // It shows only while one waits.
-  const needed = needingYou(model, s).length;
+  const needed = s.home?.response_needed ?? 0;
   const selected = model.currentTaskId(s);
   // In split view both tasks look selected; the focused pane's row is stronger.
   const shown = new Set(s.panes.map((pane) => pane.id));
@@ -406,7 +411,7 @@ export function Sidebar({ model }: { model: AppModel }) {
           : group(folderName(model, project), id, `New task in ${folderName(model, project)}`,
             () => model.startNewTask(project), members, project))}
         {/* Older tasks load once the end of the list comes into view. */}
-        {(s.older.pages === 0 && s.home?.next_before != null) || s.older.more
+        {model.hasOlderTasks(s)
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
           : null}
       </div>
