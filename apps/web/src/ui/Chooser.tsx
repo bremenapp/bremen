@@ -206,6 +206,8 @@ export function modelSections(
   });
 }
 
+// Draw broad palette matches a page at a time. Arrow keys still use the full list.
+const RESULT_PAGE = 50;
 const FILTER_FROM = 8;
 const MAX_ROWS_HEIGHT = 360;
 // Product decision: below this many pixels of rows, the list opens above the button instead.
@@ -224,6 +226,7 @@ export function ChooserHost() {
 
 function ChoiceList({ open }: { open: Open }) {
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(RESULT_PAGE);
   const [extra, setExtra] = useState<{ search?: Search; error?: boolean }>({});
   const started = useRef(false);
   useEffect(() => {
@@ -232,20 +235,21 @@ function ChoiceList({ open }: { open: Open }) {
     void open.loadSearch().then((search) => setExtra({ search }), () => setExtra({ error: true }));
   }, [query, open]);
   const filters = open.filter === true || open.sections.reduce((n, s) => n + s.choices.length, 0) >= FILTER_FROM;
+  const words = query.trim().toLowerCase();
+  const results = useMemo(() => words ? extra.search?.(words) : undefined, [words, extra]);
   const shown = useMemo(() => {
-    const words = query.trim().toLowerCase();
     if (!words) return open.sections;
     const sections: ChoiceSection[] = open.sections
       .map((section) => ({ ...section, choices: section.choices.filter((c) => c.title.toLowerCase().includes(words) || c.folder?.toLowerCase().includes(words)) }))
       .filter((section) => section.choices.length > 0);
-    const more = extra.search?.(words);
-    if (more?.choices.length) sections.push(more);
+    if (results?.choices.length) sections.push(results);
     return sections;
-  }, [open, query, extra]);
+  }, [open, words, results]);
   const pickable = shown.flatMap((s) => s.choices).filter((c) => c.enabled !== false);
   const [active, setActive] = useState<string | undefined>(
     () => (pickable.find((c) => c.selected) ?? pickable[0])?.id,
   );
+  const more = results && results.choices.length > limit;
   const list = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -300,7 +304,12 @@ function ChoiceList({ open }: { open: Open }) {
       const step = event.key === "ArrowDown" ? 1 : -1;
       reveal.current = true;
       const index = active === undefined ? (step > 0 ? -1 : ids.length) : ids.indexOf(active);
-      setActive(ids[(index + step + ids.length) % ids.length]);
+      const next = ids[(index + step + ids.length) % ids.length];
+      if (more) {
+        const at = results.choices.findIndex((choice) => choice.id === next);
+        if (at >= limit) setLimit(at + RESULT_PAGE);
+      }
+      setActive(next);
     } else if (event.key === "Enter") {
       event.preventDefault();
       const choice = pickable.find((c) => c.id === active);
@@ -323,17 +332,20 @@ function ChoiceList({ open }: { open: Open }) {
       {filters ? (
         <label class="chooser-filter">
           <Icon name="magnifier" size={open.palette ? 13 : 11} />
-          <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => setQuery(e.currentTarget.value)}
+          <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => { setQuery(e.currentTarget.value); setLimit(RESULT_PAGE); }}
             role="combobox" aria-expanded aria-controls={`${uid}-rows`} aria-activedescendant={activeId} aria-label={open.filterPrompt} />
           {open.palette ? <span class="palette-key">esc</span> : null}
         </label>
       ) : null}
       <div class="chooser-rows" ref={rowsRef} style={{ maxHeight: rowsHeight }} id={`${uid}-rows`} role="listbox" tabIndex={-1}
+        onScroll={({ currentTarget: rows }) => {
+          if (more && rows.scrollTop + rows.clientHeight >= rows.scrollHeight - 1) setLimit(limit + RESULT_PAGE);
+        }}
         aria-activedescendant={filters ? undefined : activeId}>
         {shown.map((section, index) => (
           <div key={section.title ?? index}>
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
-            {section.choices.map((choice) => {
+            {(more && section === results ? section.choices.slice(0, limit) : section.choices).map((choice) => {
               const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}${choice.description ? " described" : ""}${choice.dimmed ? " dimmed" : ""}`;
               const check = <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} /></span>;
               const body = choice.plate ? (
