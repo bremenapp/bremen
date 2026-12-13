@@ -21,6 +21,12 @@ set -eu
 # Merge stops where gh is signed out.
 # Each copy's bundle ID ends with its data folder's name, so a copy you left
 # open does not keep the next one from showing a window.
+# macOS would keep a WebKit and a Caches folder for each of those IDs in
+# ~/Library forever, so the copy runs with CFFIXED_USER_HOME in the data
+# folder: WebKit writes both there instead. HOME stays yours, so the CLIs
+# and gh resolve paths as before. User defaults ignore that setting and
+# still go to ~/Library/Preferences, so when the copy exits the launcher
+# deletes its domain and plist.
 # Build the app first with scripts/build-macos.sh --debug. --data-only prints
 # the folder and opens nothing; open it yourself the same way.
 
@@ -38,8 +44,11 @@ cp -R "$app" "$copy"
 id=io.github.bremenapp.desktop.check.$(basename "$data" | tr -cd 'A-Za-z0-9')
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $id" "$copy/Contents/Info.plist"
 codesign --force --deep -s - "$copy" 2>/dev/null
-mkdir -p "$data/gh"
-DESKTOP_APP_DATA="$data" DESKTOP_CLI_DOWNLOADS=off GH_CONFIG_DIR="$data/gh" \
-  nohup env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN "$copy/Contents/MacOS/DesktopApp" >/dev/null 2>&1 &
+mkdir -p "$data/gh" "$data/home"
+DESKTOP_APP_DATA="$data" DESKTOP_CLI_DOWNLOADS=off GH_CONFIG_DIR="$data/gh" CFFIXED_USER_HOME="$data/home" \
+  nohup env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN sh -c '
+    "$1"
+    env -u CFFIXED_USER_HOME defaults delete "$2" 2>/dev/null
+    rm -f "$HOME/Library/Preferences/$2.plist"' sh "$copy/Contents/MacOS/DesktopApp" "$id" >/dev/null 2>&1 &
 echo "Bundle ID $id"
 echo "Opened $copy"
