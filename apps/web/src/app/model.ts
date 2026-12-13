@@ -587,12 +587,15 @@ export class AppModel {
       (value) => {
         this.storageRefresh.finish(true);
         if (this.s.closing) return;
-        this.set({ storage: value });
-        // A pass may have removed tasks that were waiting to be deleted.
-        if (this.s.trash?.tasks.some((row) => trashRemoving(row))) this.refreshTrash();
+        this.applyStorage(value);
+        this.refreshRemovingTasks();
       },
       () => this.storageRefresh.finish(false),
     ).finally(() => this.scheduleRefresh());
+  }
+  private refreshRemovingTasks(): void {
+    // A storage pass may have finished deleting a task in the trash.
+    if (this.s.trash?.tasks.some((row) => trashRemoving(row))) this.refreshTrash();
   }
   private updateHome(home: HomeReply): void {
     providers.connections = home.connections ?? [];
@@ -647,14 +650,25 @@ export class AppModel {
     if (!this.homeRefresh.inFlight) this.readHome();
   }
   private readHome(): void {
+    // Home includes storage. Only claim notices already due when this read starts.
+    const storage = this.storageRefresh.ready;
+    if (storage) this.storageRefresh.begin();
     this.homeRefresh.begin();
     call(requests.home()).then(
       (home) => {
         this.homeRefresh.finish(true);
-        if (!this.s.closing) this.updateHome(home);
+        if (storage) this.storageRefresh.finish(true);
+        if (this.s.closing) return;
+        this.updateHome(home);
+        if (storage) this.refreshRemovingTasks();
       },
       (error) => {
         this.homeRefresh.finish(false);
+        // The independent storage read can still succeed, even after a cancelled quit.
+        if (storage) {
+          this.storageRefresh.inFlight = false;
+          this.storageRefresh.needed = true;
+        }
         if (!this.s.closing) this.failed(error);
       },
     ).finally(() => this.scheduleRefresh());

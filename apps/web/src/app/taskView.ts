@@ -260,7 +260,6 @@ export class TaskView {
         this.failed(error);
         this.needsReattach = true;
         this.taskRefresh.finish(false);
-        this.scheduleRefresh();
       },
     ).finally(() => this.scheduleRefresh());
     // The plan is read once the task's state arrives (applyState).
@@ -275,7 +274,6 @@ export class TaskView {
     this.generation++;
     this.set({ connected: false });
     this.applyView(view);
-    this.refreshPlan();
     if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
   // The window hid: the core drops every view, so this one reattaches when shown.
@@ -536,22 +534,18 @@ export class TaskView {
   poll(): void {
     if (!this.live || this.s.busy || this.taskRefresh.inFlight) return;
     const control = this.s.control;
-    if (this.needsReattach || !control) {
-      this.reconnect();
-    } else {
-      this.readUpdate(requests.poll(this.id, control.session, this.thread.headRevision, this.reportRevision ?? undefined),
-        (value) => this.applyView(value));
-    }
-  }
-  // Reattach only the view. Never replay execution, preparation or approvals.
-  private reconnect(): void {
-    this.taskRefresh.begin();
+    // Reattach only the view. Never replay execution, preparation or approvals.
+    const reconnect = this.needsReattach || !control;
+    const request = reconnect ? requests.openTask(this.id)
+      : requests.poll(this.id, control.session, this.thread.headRevision, this.reportRevision ?? undefined);
     const epoch = this.generation;
-    call(requests.openTask(this.id)).then(
+    this.taskRefresh.begin();
+    call(request).then(
       (value) => {
         this.taskRefresh.inFlight = false;
         if (this.generation !== epoch || !this.live) return;
         this.taskRefresh.finish(true);
+        if (!reconnect) return this.applyView(value);
         this.needsReattach = false;
         // A reader away from the end keeps their items and catches up from
         // the last applied revision. After the window was hidden, one
@@ -567,24 +561,6 @@ export class TaskView {
         } else {
           this.applyView(value, true);
         }
-      },
-      (error) => {
-        this.taskRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.live) return;
-        this.taskRefresh.finish(false);
-        this.failed(error);
-      },
-    ).finally(() => this.scheduleRefresh());
-  }
-  private readUpdate<Reply>(request: NativeRequest<Reply>, apply: (value: Reply) => void): void {
-    this.taskRefresh.begin();
-    const epoch = this.generation;
-    call(request).then(
-      (value) => {
-        this.taskRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.live) return;
-        this.taskRefresh.finish(true);
-        apply(value);
       },
       (error) => {
         this.taskRefresh.inFlight = false;

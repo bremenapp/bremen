@@ -47,6 +47,26 @@ test("a burst of task changes shares one poll, and a change during a poll is not
   assert.equal(pane(model).store.state.control?.session, "fresh");
 });
 
+test("Home covers simultaneous storage changes but not later ones or failed reads", async () => {
+  const host = setup();
+  const model = await opened(host);
+  const both = every(Scope.home | Scope.storage);
+  model.changed(both);
+  await waitFor(() => host.count("home") === 1);
+  assert.equal(host.sentCount("storage"), 0);
+  model.changed(every(Scope.storage));
+  await host.reply("home", home({ storage: { error: "first" } }));
+  assert.equal(model.store.state.storage?.error, "first");
+  await waitFor(() => host.count("storage") === 1);
+  await host.reply("storage", storage());
+  model.changed(both);
+  await waitFor(() => host.count("home") === 1);
+  await host.fail("home", "Home unavailable");
+  await waitFor(() => host.count("storage") === 1);
+  await host.reply("storage", { error: "latest" });
+  assert.equal(model.store.state.storage?.error, "latest");
+});
+
 test("Home and storage changes read only those, retry a failed read on their own, and task changes never read Home", async () => {
   const host = setup();
   host.auto.task_execution = () => execution();
