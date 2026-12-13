@@ -23,6 +23,9 @@ pub(crate) enum Request {
     Home {
         before: Option<i64>,
     },
+    OlderTasks {
+        before: i64,
+    },
     SetTaskExtensions {
         enabled: bool,
     },

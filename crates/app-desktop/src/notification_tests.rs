@@ -28,7 +28,13 @@ fn notification_snapshot_includes_old_hidden_and_chat_tasks_without_attaching() 
         .unwrap()
         .iter()
         .any(|t| t["id"] == oldest.id));
-    let second = host.home(Some(first["next_before"].as_i64().unwrap()))?;
+    let before = first["next_before"].as_i64().unwrap();
+    let second = host.home(Some(before))?;
+    let page = host.dispatch(Request::OlderTasks { before })?;
+    assert_eq!(
+        page,
+        json!({"tasks": second["tasks"], "next_before": second["next_before"]})
+    );
     assert_eq!(first["notification_tasks"], second["notification_tasks"]);
     // Change an older project task and chat without opening a task controller.
     let db = rusqlite::Connection::open(root.path().join("tasks.sqlite"))?;

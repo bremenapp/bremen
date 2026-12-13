@@ -690,7 +690,7 @@ export class AppModel {
     if (!this.s.opened || this.s.closing || cursor === null) return;
     const pending = { ...older, loading: true };
     this.set({ older: pending });
-    call(requests.home(cursor)).then(
+    call(requests.olderTasks(cursor)).then(
       (page) => {
         if (this.s.older !== pending) return;
         this.set({

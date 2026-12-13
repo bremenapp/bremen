@@ -262,14 +262,11 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     })
 }
 
+const UNARCHIVED: &str = "NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)";
+
 impl TaskRuntime {
-    pub fn overview(&self, before: Option<i64>, limit: usize) -> Result<TaskOverview> {
-        ensure!(
-            (1..=100).contains(&limit),
-            "task page must contain 1–100 entries"
-        );
-        let live = self
-            .tasks
+    fn live_tasks(&self) -> HashMap<i64, Live> {
+        self.tasks
             .iter()
             .map(|(&id, task)| {
                 let state = task.execution.shared.lock();
@@ -287,14 +284,50 @@ impl TaskRuntime {
                     },
                 )
             })
-            .collect::<HashMap<_, _>>();
+            .collect()
+    }
+
+    /// Older sidebar pages need no new global badge or notification snapshot.
+    pub fn older_tasks(&self, before: i64, limit: usize) -> Result<Vec<TaskListItem>> {
+        ensure!(
+            (1..=100).contains(&limit),
+            "task page must contain 1–100 entries"
+        );
+        let live = self.live_tasks();
+        let tx = self.store.db.unchecked_transaction()?;
+        let sql = self.scan(&format!("t.id < ?1 AND {UNARCHIVED}"));
+        let mut scan = tx.prepare(&format!("{sql} LIMIT ?2"))?;
+        let rows = scan.query_map([before, i64::try_from(limit)?], saved_row)?;
+        let mut tasks = Vec::new();
+        for row in rows {
+            let (id, state, mut saved, pull_requests, _, _, title) = row?;
+            saved.state = crate::store::decode(state)?;
+            self.check_sign_in(id, &mut saved)?;
+            let current = live.get(&id);
+            tasks.push(self.list_item(
+                &tx,
+                id,
+                saved.prepared,
+                status(&saved, current),
+                pull_requests,
+                title,
+                current,
+            )?);
+        }
+        Ok(tasks)
+    }
+
+    pub fn overview(&self, before: Option<i64>, limit: usize) -> Result<TaskOverview> {
+        ensure!(
+            (1..=100).contains(&limit),
+            "task page must contain 1–100 entries"
+        );
+        let live = self.live_tasks();
         let tx = self.store.db.unchecked_transaction()?;
         // Scan only compact task/control facts for the global badge. Do not load
         // every saved workflow, transcript, provider state, plan, catalog or
         // project tree.
-        let mut scan = tx.prepare(
-            &self.scan("NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)"),
-        )?;
+        let mut scan = tx.prepare(&self.scan(UNARCHIVED))?;
         let rows = scan.query_map([], saved_row)?;
         let mut tasks = Vec::new();
         let mut response_needed = 0;
@@ -388,7 +421,7 @@ impl TaskRuntime {
         live: Option<&Live>,
     ) -> Result<TaskListItem> {
         let task = self.store.task(id)?;
-        let location = self.store.workspace_location(id)?;
+        let project = crate::git_workspace::project(tx, &task)?;
         let alone = self.store.alone_role(id, task.crew)?;
         let no_folder: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM chat_workspaces WHERE task_id=?1)",
@@ -414,7 +447,7 @@ impl TaskRuntime {
             request: task.request.chars().take(180).collect(),
             title,
             workspace: task.workspace,
-            project: location.project,
+            project,
             alone,
             no_folder,
             state: task.state,

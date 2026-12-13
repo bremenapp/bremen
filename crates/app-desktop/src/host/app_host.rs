@@ -514,9 +514,7 @@ impl AppHost {
             .collect()
     }
 
-    pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
-        let mut overview = self.runtime.overview(before, 51)?;
-        let (tasks, next_before) = self.page(std::mem::take(&mut overview.tasks));
+    fn request_merge_times(&self, tasks: &[TaskListItem]) {
         // A PR merged on GitHub whose output carried no time gets one lookup.
         self.merge_times.request(
             &self.directory.join("tasks.sqlite"),
@@ -527,6 +525,12 @@ impl AppHost {
                 .map(|pr| pr.url.clone())
                 .collect::<Vec<_>>(),
         );
+    }
+
+    pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
+        let mut overview = self.runtime.overview(before, 51)?;
+        let (tasks, next_before) = self.page(std::mem::take(&mut overview.tasks));
+        self.request_merge_times(&tasks);
         // Older pages are read for their rows alone.
         let working_roles = if before.is_none() {
             self.working_roles(&tasks)?
@@ -1020,6 +1024,11 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
+            Request::OlderTasks { before } => {
+                let (tasks, next_before) = self.page(self.runtime.older_tasks(before, 51)?);
+                self.request_merge_times(&tasks);
+                Ok(json!({ "tasks": tasks, "next_before": next_before }))
+            }
             Request::SetTaskExtensions { enabled } => {
                 let mut next = self.settings.clone();
                 next.task_execution.inherit_cli_extensions = enabled;
