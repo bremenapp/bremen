@@ -26,8 +26,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const START_WAIT: Duration = Duration::from_secs(5);
-const TERM_WAIT: Duration = Duration::from_secs(2);
-const KILL_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const TERM_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const KILL_WAIT: Duration = Duration::from_secs(2);
 const STOP_POLL: Duration = Duration::from_millis(20);
 
 /// Waits between checks for a stop: 1 ms first, doubling up to `STOP_POLL`.
