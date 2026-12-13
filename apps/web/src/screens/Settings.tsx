@@ -7,7 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { byteSize, capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
-  type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, hasWorkingAccount, signInFor,
+  type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, workingAccount, signInFor,
 } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, cliCopyLine, cliCopySettled, cliLoginLine, connectionProblemTitle, rowTitle } from "../app/text";
@@ -137,10 +137,11 @@ function Subscriptions({ model }: { model: AppModel }) {
   const connections = home?.connections ?? [];
   const connected = connections.filter((c) => home?.clients.some((client) => client.provider === c.provider));
   const open = connections.filter((c) => !connected.includes(c));
-  const ready = firstRun && home && hasWorkingAccount(home);
+  const providers = new Set(firstRun ? home?.clients.filter(workingAccount).map((c) => c.provider) : []);
+  const ready = [...providers].map((p) => connections.find((c) => c.provider === p)?.cli_name ?? p);
   return (
     <>
-      {firstRun && !ready ? <p class="settings-lead">Connect one to start. Bremen uses its own copies of Claude Code and Codex. Your installations stay unchanged.</p> : null}
+      {firstRun && !ready.length ? <p class="settings-lead">Connect one to start. Bremen uses its own copies of Claude Code and Codex. Your installations stay unchanged.</p> : null}
       {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
       {firstRun ? null : <AutomaticUpdates model={model} />}
       {open.length > 0 && firstRun ? (
@@ -153,19 +154,14 @@ function Subscriptions({ model }: { model: AppModel }) {
           </div>
         </>
       ) : null}
-      {ready ? <ReadyBox model={model} /> : null}
+      {ready.length ? <ReadyBox model={model} ready={ready} waiting={open.map((c) => c.cli_name ?? c.provider)} /> : null}
     </>
   );
 }
 
 // E86: the first subscription works. Choose a folder (or ⏎) goes on to the
 // folder step; the CLIs not connected can be added here later.
-function ReadyBox({ model }: { model: AppModel }) {
-  const home = useStore(model.store, (s) => s.home);
-  const working = (home?.clients ?? []).filter((c) => c.account != null && !c.connection_error);
-  const names = (providers: readonly string[]) => providers.map((p) => home?.connections?.find((c) => c.provider === p)?.cli_name ?? p);
-  const ready = names([...new Set(working.map((c) => c.provider))]);
-  const waiting = names((home?.connections ?? []).map((c) => c.provider).filter((p) => !home?.clients.some((c) => c.provider === p)));
+function ReadyBox({ model, ready, waiting }: { model: AppModel; ready: string[]; waiting: string[] }) {
   useEffect(() => {
     const enter = (event: KeyboardEvent) => {
       if (event.key !== "Enter" || event.defaultPrevented || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
@@ -491,7 +487,7 @@ type Matches = (row: { title?: string | null; request: string; project: string; 
 
 // The row's folder, as the sidebar names it.
 function folderName(model: AppModel, row: { project: string; no_folder: boolean }): string {
-  return row.no_folder ? "No folder" : model.projectName(row.project);
+  return model.projectName(row.no_folder ? null : row.project);
 }
 
 function Archive({ model, matches }: { model: AppModel; matches: Matches }) {

@@ -47,6 +47,7 @@ test("opening reads Home, sets the Dock badge, and a sent message clears the dra
 test("a folder's files for @ are read once, then again after a while", async () => {
   let reads = 0;
   shell.core = (request) => {
+    if (request.op === "detach") return { ok: true, data: {} };
     assert.equal(request.op, "workspace_files");
     assert.equal(request.path, "/projects/demo");
     reads++;
@@ -56,6 +57,10 @@ test("a folder's files for @ are read once, then again after a while", async () 
   assert.deepEqual(await model.mentionFiles("/projects/demo"), [{ path: "src", folder: true }]);
   await model.mentionFiles("/projects/demo");
   assert.equal(reads, 1);
+  model.visibility(true, true);
+  model.visibility(false, false);
+  await model.mentionFiles("/projects/demo");
+  assert.equal(reads, 2);
 });
 
 test("a browser note joins the task's draft with its picture, and the browser opens for the task", async () => {

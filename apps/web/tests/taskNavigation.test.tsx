@@ -74,3 +74,24 @@ test("⌘K searches unloaded folders once and opens a full task without moving t
   await host.reply("older_tasks", { tasks: [task(7), task(5), task(2)], next_before: null });
   assert.deepEqual(model.taskRows().map((row) => row.id), [8, 7, 5, 2]);
 });
+
+test("a notification supersedes an older Needs you read and prepares the selected task", async () => {
+  const host = quiet(setup());
+  const status = { kind: "response_needed", reason: null, label: null, detail: null, resets_ms: null };
+  const data = home({
+    tasks: [task(8)], next_before: 8,
+    notification_tasks: [5, 2].map((id) => ({ id, title: null, request: "Review", status, limit: null })),
+  });
+  host.auto.home = () => data;
+  const model = await opened(host, data);
+  nextTaskNeedingYou(model);
+  assert.equal(host.request("older_tasks").before, 6);
+  model.openNotificationTask(2);
+  await host.reply("older_tasks", { tasks: [task(5)], next_before: null }, (r) => r.before === 6);
+  assert.equal(host.count("open_task"), 0);
+  await host.reply("older_tasks", { tasks: [task(2, { prepared: false, no_folder: true })], next_before: null });
+  assert.equal(host.request("prepare_task").task_id, 2);
+  assert.equal(model.taskRow(2)?.no_folder, true);
+  assert.equal(model.focused()?.id, 2);
+  assert.equal(model.hasOlderTasks(), true);
+});

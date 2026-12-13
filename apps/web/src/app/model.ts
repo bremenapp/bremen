@@ -246,6 +246,8 @@ export class AppModel {
   }
 
   private homeRefresh = new RefreshRead();
+  // After an archive, the next Home cursor is the start of the older pages.
+  private reloadPages = false;
   private storageRefresh = new RefreshRead();
   private refreshTimer = new RefreshTimer();
   private reattachRequested = false;
@@ -290,21 +292,30 @@ export class AppModel {
       return folder !== undefined && !loaded.has(row.id) ? [{ ...row, project: folder }] : [];
     });
   }
-  // Opening an unloaded result needs the full row for role, file and merge controls.
-  // Fetch the page starting at that id without moving the sidebar cursor.
-  async openOlderTask(id: number, split: boolean): Promise<void> {
-    const { panes, screen, focus } = this.s;
-    try {
-      const [row] = (await call(requests.olderTasks(id + 1))).tasks;
-      if (this.s.closing || this.s.panes !== panes || this.s.screen !== screen || this.s.focus !== focus) return;
-      if (row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return;
+  // A shortcut, notification or search can name a task beyond the sidebar.
+  // The last selection wins if two reads cross. Keep the scroll cursor intact.
+  private selection = 0;
+  async openListedTask(id: number, split = false): Promise<void> {
+    if (this.s.closing || this.s.busy) return;
+    const selection = ++this.selection;
+    let row = this.taskRow(id);
+    if (!row && this.s.home?.next_before != null) {
+      const { panes, screen, focus } = this.s;
+      const current = () => selection === this.selection && this.s.panes === panes
+        && this.s.screen === screen && this.s.focus === focus && !this.s.closing;
+      try {
+        [row] = (await call(requests.olderTasks(id + 1))).tasks;
+      } catch (error) {
+        if (current()) this.failed(error);
+        return;
+      }
+      if (!current() || row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return;
       const { older } = this.s;
       this.set({ older: { ...older, rows: mergeRows(older.rows, [row]) } });
-      if (split) this.openInSplit(id, !row.prepared);
-      else this.openTask(id, !row.prepared);
-    } catch (error) {
-      this.failed(error);
     }
+    const prepare = row?.prepared === false;
+    if (split) this.openInSplit(id, prepare);
+    else this.openTask(id, prepare);
   }
   // Tasks, newest page first, then any older pages the user loaded. A task
   // still being created cannot be opened or trashed yet.
@@ -354,7 +365,8 @@ export class AppModel {
     return undefined;
   }
   // The name a project goes by: the user's, else its folder's.
-  projectName(path: string): string {
+  projectName(path: string | null): string {
+    if (!path) return "No folder";
     return this.s.home?.project_preferences[path]?.display_name ?? (basename(path) || path);
   }
   savedTeams(state = this.s): ExecutionSnapshot[] {
@@ -562,6 +574,7 @@ export class AppModel {
     this.requestRefresh(Scope.task);
   }
   private detached(): void {
+    this.folderFiles.clear();
     for (const pane of this.s.panes) pane.detach();
     void call(requests.detach()).catch(() => {});
   }
@@ -687,15 +700,19 @@ export class AppModel {
     const storage = this.storageRefresh.ready;
     if (storage) this.storageRefresh.begin();
     this.homeRefresh.begin();
+    const reload = this.reloadPages;
+    this.reloadPages = false;
     call(requests.home()).then(
       (home) => {
         this.homeRefresh.finish(true);
         if (storage) this.storageRefresh.finish(true);
         if (this.s.closing) return;
         this.updateHome(home);
+        if (reload) this.reloadOlderTasks();
         if (storage) this.refreshRemovingTasks();
       },
       (error) => {
+        this.reloadPages ||= reload;
         this.homeRefresh.finish(false);
         // The independent storage read can still succeed, even after a cancelled quit.
         if (storage) {
@@ -774,7 +791,7 @@ export class AppModel {
   }
   canStartNewTask(state = this.s): boolean {
     return state.opened && !state.closing
-      && (state.firstRun !== "subscriptions" || (state.home !== null && hasWorkingAccount(state.home)));
+      && (state.firstRun !== "subscriptions" || (state.home !== null && state.home.clients.some(workingAccount)));
   }
   // New task from anywhere, by button or ⌘N: no request and the default branch,
   // with the last team, in the given folder ("" for none) or else the last one.
@@ -918,8 +935,7 @@ export class AppModel {
     // A link may name a task that doesn't exist or is in the Trash.
     if (this.s.home && !this.s.home.notification_tasks.some((row) => row.id === id)) return false;
     this.reattachRequested = false;
-    const prepared = this.taskRow(id)?.prepared ?? true;
-    this.openTask(id, !prepared);
+    void this.openListedTask(id);
     return true;
   }
   // Opens a task from the sidebar, a shortcut or a link. A pane already
@@ -1414,25 +1430,24 @@ export class AppModel {
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
   }
-  // The host commits each task separately. If one fails, keep the last
-  // successful Home and offer Undo only for tasks that actually moved.
+  // The host commits each task separately. Even on partial failure, read
+  // Home once and offer Undo only for tasks that actually moved.
   archiveTasks(ids: readonly number[], archived = true): void {
     if (!ids.length) return;
     const first = this.taskRow(ids[0]!);
     const moved: number[] = [];
-    let home: HomeReply | null = null;
     const each = async () => {
       for (const id of ids) {
-        home = await call(requests.archiveTask(id, archived));
+        await call(requests.archiveTask(id, archived));
         moved.push(id);
         if (archived) this.leaveTask(id);
       }
     };
     const settled = () => {
-      if (!home) return;
-      this.updateHome(home);
-      this.reloadOlderTasks();
-      this.refreshArchive();
+      if (!moved.length) return;
+      this.reloadPages = true;
+      this.refreshHome();
+      if (this.s.screen === "settings" && this.s.settingsSection === "archive") this.refreshArchive();
       if (archived && first) {
         const name = moved.length === 1 ? rowTitle(first) : `${moved.length} tasks`;
         this.setNote({ kind: "archived", ids: moved, name });
@@ -1613,9 +1628,9 @@ export function signInFor(home: HomeReply | null, provider: string, client: Clie
   if (progress.adding) return client === null ? progress : null;
   return client === null || progress.account == null || progress.account === client.account ? progress : null;
 }
-// Some saved account is signed in and passed its last check.
-export function hasWorkingAccount(home: HomeReply): boolean {
-  return home.clients.some((c) => c.account != null && !c.connection_error);
+// A saved account is signed in and passed its last check.
+export function workingAccount(client: ClientConfiguration): boolean {
+  return client.account != null && !client.connection_error;
 }
 // The provider's check, when it is about this account: one with no account
 // yet, or for no account in particular, covers every line.

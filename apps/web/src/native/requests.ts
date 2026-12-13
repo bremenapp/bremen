@@ -1,7 +1,7 @@
 // Host requests. Each operation fixes its reply schema, so a caller cannot pair
 // a request with an unrelated reply or build action permissions from arbitrary
 // keys. Fields left undefined are omitted from the JSON, as the host expects.
-import { arr, int, json, nullable, obj, record, str, type JSONValue, type Schema } from "./schema";
+import { arr, bool, int, json, nullable, obj, record, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
@@ -270,6 +270,7 @@ export const requests = {
   // Merge into main, for a task whose repository has no remote: what it would
   // bring, then merge it, or Keep the branch until it moves.
   // Since you left's rows: the roles, checks and failed role of these tasks.
+  missingTaskIds: (ids: readonly number[]) => request("missing_task_ids", arr(int), { task_ids: ids }),
   taskRecaps: (taskIDs: readonly number[]) => request("task_recaps", arr(TaskRecap), { task_ids: taskIDs }),
   mergePlan: (taskID: number, session: string) =>
     request("merge_plan", nullable(MergePlan), { task_id: taskID, session }),
@@ -283,7 +284,7 @@ export const requests = {
   taskPlan: (taskID: number) => request("task_plan", TaskPlanData, { task_id: taskID }),
   renameTask: (taskID: number, title: string) => request("rename_task", HomeReply, { task_id: taskID, title }),
   archiveTask: (taskID: number, archived: boolean) =>
-    request("archive_task", HomeReply, { task_id: taskID, archived }),
+    request("archive_task", obj({ archived: bool }), { task_id: taskID, archived }),
   archive: () => request("archive", ArchiveReply),
   importAttachment: (source: string, owner: { taskID?: number; draftID?: string }) =>
     request("import_attachment", AttachmentRecord, { source, task_id: owner.taskID, draft_id: owner.draftID }),

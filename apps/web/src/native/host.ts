@@ -225,7 +225,6 @@ export interface ShellEvents {
   // A context menu item was picked.
   "context-menu": string;
 }
-export function on<K extends keyof ShellEvents>(name: K, handle: (payload: ShellEvents[K]) => void): void {
-  if (!inShell()) return;
-  void listen<ShellEvents[K]>(name, (event) => handle(event.payload));
+export async function on<K extends keyof ShellEvents>(name: K, handle: (payload: ShellEvents[K]) => void): Promise<void> {
+  if (inShell()) await listen<ShellEvents[K]>(name, (event) => handle(event.payload));
 }

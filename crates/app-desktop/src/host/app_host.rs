@@ -1404,7 +1404,8 @@ impl AppHost {
                 if archived {
                     self.retire_worktree(task_id);
                 }
-                self.home(None)
+                // The caller refreshes Home once after all the selected tasks.
+                Ok(json!({ "archived": archived }))
             }
             Request::Archive {} => Ok(json!({
                 "tasks": self.runtime.archived()?,
@@ -1650,6 +1651,9 @@ impl AppHost {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store.copy_crew(source, name)?;
                 self.home(None)
+            }
+            Request::MissingTaskIds { task_ids } => {
+                Ok(json!(self.store.missing_task_ids(&task_ids)?))
             }
             Request::TaskRecaps { task_ids } => {
                 ensure!(task_ids.len() <= 20, "Ask for at most 20 tasks");

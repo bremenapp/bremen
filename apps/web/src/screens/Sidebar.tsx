@@ -8,7 +8,8 @@ import { providers } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle, statusLabel } from "../app/text";
-import { native } from "../native/host";
+import { call, native } from "../native/host";
+import { requests } from "../native/requests";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
@@ -38,6 +39,18 @@ export async function loadSidebarChoices(): Promise<void> {
     [native.defaultsGet("seenActivity"), native.defaultsGet("foldedGroups"), native.defaultsGet("tidiedGroups")]);
   remembered.set({ seen: parse(seen, {}), folded: parse(folded, []), tidied: parse(tidied, {}), loaded: true });
 }
+// Home omits older pages, Archive and Trash. Check the stored IDs once
+// after opening, without blocking the sidebar or replacing newer marks.
+export async function pruneSeenActivity(): Promise<void> {
+  const ids = Object.keys(remembered.state.seen).map(Number).filter(Number.isSafeInteger);
+  if (!ids.length) return;
+  const missing = await call(requests.missingTaskIds(ids)).catch(() => []);
+  if (!missing.length) return;
+  const seen = { ...remembered.state.seen };
+  for (const id of missing) delete seen[String(id)];
+  remembered.set({ seen });
+  await native.defaultsSet("seenActivity", JSON.stringify(seen));
+}
 // When each finished task was last seen, as the sidebar keeps it; New task's
 // Since you left reads the same marks.
 export function useSeenActivity(): { seen: Record<string, number>; loaded: boolean } {
@@ -63,18 +76,13 @@ function closeTidy(id: string, count: number): void {
   void native.defaultsSet("tidiedGroups", JSON.stringify(tidied));
 }
 
-// ⌥-click or Open in Split View puts the task in the right pane.
-function openTask(model: AppModel, task: TaskRow, split = false): void {
-  if (split) model.openInSplit(task.id, !task.prepared);
-  else model.openTask(task.id, !task.prepared);
-}
 function dropTask(model: AppModel, task: TaskRow, side: Side): void {
   model.dropTask(task.id, side, !task.prepared);
 }
 // ⌘1–9: the nth task the sidebar shows.
 export function openShownTask(model: AppModel, index: number): void {
   const task = shownTasks(model.taskRows(), remembered.state.folded, openTasks(model.store.state))[index];
-  if (task) openTask(model, task);
+  if (task) void model.openListedTask(task.id);
 }
 
 // ⇧⌘[ and ⇧⌘]: the previous or next task the sidebar shows.
@@ -82,7 +90,7 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
   const state = model.store.state;
   const order = shownTasks(model.taskRows(), remembered.state.folded, openTasks(state));
   const task = stepFrom(order, model.currentTaskId(state), step);
-  if (task) openTask(model, task);
+  if (task) void model.openListedTask(task.id);
 }
 
 // The tasks that need the user, as the Dock badge counts them across every
@@ -118,7 +126,7 @@ export function nextTaskNeedingYou(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
   const next = stepFrom(needingYou(model, state, current), current, 1);
-  if (next && next.id !== current) model.openTask(next.id, !(model.taskRow(next.id)?.prepared ?? true));
+  if (next && next.id !== current) void model.openListedTask(next.id);
 }
 
 // ⌘K: tasks by name or folder, the ones that need the user first, then each folder's in
@@ -130,22 +138,17 @@ export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
   const task = (row: Pick<TaskRow, "id" | "title" | "request" | "status">, where: string): Choice => {
-    const open = (split: boolean) => {
-      const loaded = model.taskRow(row.id);
-      if (loaded) openTask(model, loaded, split);
-      else void model.openOlderTask(row.id, split);
-    };
     return {
       id: `task ${row.id}`, title: rowTitle(row), folder: where, selected: row.id === current,
       leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
       trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
-      pick: () => open(false), alt: () => open(true),
+      pick: () => model.openListedTask(row.id), alt: () => model.openListedTask(row.id, true),
     };
   };
   const needed: Choice[] = [];
   const rest: Choice[] = [];
   for (const g of sidebarGroups(model.taskRows())) {
-    const where = folderName(model, g.project);
+    const where = model.projectName(g.project);
     for (const row of g.members) (needsAnswer(row.status) ? needed : rest).push(task(row, where));
   }
   const action = (id: string, title: string, glyph: GlyphKind, shortcut: string | undefined, pick: () => void): Choice => ({
@@ -174,7 +177,7 @@ export function goToTask(model: AppModel): void {
   openChooser({
     loadSearch: model.hasOlderTasks(state) ? async () => {
       const rows = (await model.olderSearchRows(state)).map((row) => ({
-        row, title: rowTitle(row).toLowerCase(), folder: folderName(model, row.project),
+        row, title: rowTitle(row).toLowerCase(), folder: model.projectName(row.project),
       }));
       return (words) => ({
         title: "Older tasks",
@@ -247,11 +250,6 @@ function defaultAccountAction(model: AppModel): Choice | null {
   };
 }
 
-// A group's name: its folder's, or No folder.
-function folderName(model: AppModel, project: string | null): string {
-  return project === null ? "No folder" : model.projectName(project);
-}
-
 // Product decision: tasks archived or moved to Trash from the sidebar, or a
 // task started from the floating New task, leave a line above Usage for 8
 // seconds with Undo or Open; a rule along its top drains over that time, so the
@@ -264,7 +262,7 @@ const NOTES = {
   trashed: { text: (name: string) => <><span class="sidebar-note-name">{name}</span> moved to Trash</>, action: "Undo",
     run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) model.restoreTask(id); } },
   started: { text: (name: string) => <>Started <span class="sidebar-note-name">{name}</span></>, action: "Open",
-    run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) model.openTask(id); } },
+    run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) void model.openListedTask(id); } },
 } as const;
 function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
   const gone = () => { if (model.store.state.note === note) model.setNote(null); };
@@ -376,7 +374,7 @@ export function Sidebar({ model }: { model: AppModel }) {
             // A draft in a pane shows there, so only a task out of view gets the pencil.
             drafted={!shown.has(task.id) && s.drafted.includes(task.id)}
             disabled={disabled}
-            open={(split) => openTask(model, task, split)}
+            open={(split) => model.openListedTask(task.id, split)}
             drop={(side) => dropTask(model, task, side)}
             rename={(title) => model.renameTask(task.id, title)}
             archive={() => model.archiveTasks([task.id])}
@@ -425,8 +423,8 @@ export function Sidebar({ model }: { model: AppModel }) {
       ) : null}
       <div class="sidebar-list">
         {groups.map(({ id, project, members }) => project === null
-          ? group(folderName(model, project), id, "New task with no folder", () => model.startNewTask(""), members)
-          : group(folderName(model, project), id, `New task in ${folderName(model, project)}`,
+          ? group(model.projectName(project), id, "New task with no folder", () => model.startNewTask(""), members)
+          : group(model.projectName(project), id, `New task in ${model.projectName(project)}`,
             () => model.startNewTask(project), members, project))}
         {/* Older tasks load once the end of the list comes into view. */}
         {model.hasOlderTasks(s)
