@@ -1,3 +1,4 @@
+import "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ThreadStore } from "../src/app/thread";
@@ -89,4 +90,36 @@ test("a waiting new query stays new when the saved items change and find searche
   // A new query is running when the saved items change: the search again stays new.
   assert.deepEqual(queueSearch(null, false, "abc", true), { text: "abc", again: false });
   assert.deepEqual(queueSearch(null, true, "abc", true), { text: "abc", again: true });
+});
+
+test("find skips the sheet question even outside the loaded page and keeps plain questions", () => {
+  const finds = new FindMatches();
+  const hits = [{ id: "a", ordinal: 1, count: 1 }, { id: "q", ordinal: Number.MAX_SAFE_INTEGER, count: 2 }];
+  finds.set(hits, true);
+  assert.equal(finds.total, 1);
+  assert.equal(finds.indexOf("q", 0), -1);
+  finds.set(hits, false);
+  assert.equal(finds.total, 3);
+  assert.equal(finds.indexOf("q", 0), 1);
+});
+
+test("find highlights the original text when lowercase expands a character", () => {
+  const finds = new FindMatches();
+  finds.light = () => {};
+  finds.open = true;
+  finds.at = 0;
+  finds.set([{ id: "a", ordinal: 1, count: 1 }]);
+  const column = document.createElement("div");
+  const row = document.createElement("div");
+  row.className = "entry";
+  row.dataset.id = "a";
+  column.append(row);
+  for (const [text, query, expected] of [
+    ["İab", "a", "a"], ["İa", "a", "a"], ["İ", "i", "İ"], ["İİ😃한", "😃한", "😃한"],
+    ["İstanbul", "i\u0307s", "İs"], ["한글ABC", "abc", "ABC"],
+  ] as const) {
+    row.textContent = text;
+    finds.words = query;
+    assert.equal(finds.paint(column)?.toString(), expected);
+  }
 });

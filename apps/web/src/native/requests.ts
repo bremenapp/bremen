@@ -169,7 +169,7 @@ export const requests = {
     request("poll", TaskViewReply, {
       task_id: taskID, session, since_revision: sinceRevision, report_revision: reportRevision,
     }),
-  threadEarlier: (taskID: number, beforeOrdinal: number, count = 40) =>
+  threadEarlier: (taskID: number, beforeOrdinal: number | null, count = 40) =>
     request("thread_earlier", ThreadBatch, { task_id: taskID, before_ordinal: beforeOrdinal, count }),
   threadLater: (taskID: number, afterOrdinal: number, count = 40) =>
     request("thread_later", ThreadBatch, { task_id: taskID, after_ordinal: afterOrdinal, count }),

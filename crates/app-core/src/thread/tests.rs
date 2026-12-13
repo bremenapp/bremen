@@ -103,6 +103,38 @@ fn a_long_first_request_shows_past_the_journal_detail_limit() {
 }
 
 #[test]
+fn question_cursor_round_trips_through_find_pages_and_changes() {
+    let (_root, store, task) = project();
+    let head = store.thread_open(task, 40).unwrap().head_revision;
+    store
+        .thread_runtime(task, false, Some("Unique question"))
+        .unwrap();
+    let hits = store.thread_find(task, "Unique question").unwrap();
+    let [hit] = hits.as_slice() else {
+        panic!("expected one question")
+    };
+    assert_eq!(hit.ordinal, 9_007_199_254_740_991);
+    let changes = store.thread_changes(task, head).unwrap();
+    assert_eq!(changes.items.last().unwrap().ordinal, hit.ordinal);
+    let latest = store.thread_open(task, 1).unwrap();
+    assert_eq!(latest.items[0].ordinal, hit.ordinal);
+    let around = store.thread_around(task, hit.ordinal, 1).unwrap();
+    assert_eq!(around.items[0].id, hit.id);
+    assert_eq!(around.has_later, Some(false));
+    let before = store.thread_earlier(task, hit.ordinal, 1).unwrap();
+    let previous = before.items[0].ordinal;
+    assert!(previous < hit.ordinal);
+    let later = store.thread_later(task, previous, 1).unwrap();
+    assert_eq!(later.items[0].id, hit.id);
+    assert_eq!(later.has_later, Some(false));
+    assert!(store
+        .thread_later(task, hit.ordinal, 1)
+        .unwrap()
+        .items
+        .is_empty());
+}
+
+#[test]
 fn lead_questions_discard_legacy_branch_origin() {
     let (_root, store, task) = project();
     store
@@ -209,6 +241,7 @@ fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
             3 => "Café CAFÉ café".to_owned(),
             7 => "Say \"quoted\" and \\slash\\".to_owned(),
             9 => "커밋 메시지 커밋".to_owned(),
+            30 => "İstanbul".to_owned(),
             n => format!("Notice {n}"),
         };
         timeline::append(&tx, task, timeline::entry(TimelineKind::Waiting, text)).unwrap();
@@ -229,6 +262,7 @@ fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
     assert_eq!(counts("\"quoted\""), [1]);
     assert_eq!(counts("\\slash"), [1]);
     assert_eq!(counts("커밋"), [2]);
+    assert_eq!(counts("İstanbul"), [1]);
     // LIKE's wildcards are literal words here.
     assert!(counts("notice_1").is_empty());
     assert!(counts("100%").is_empty());

@@ -202,7 +202,7 @@ pub(crate) enum Request {
 
     ThreadEarlier {
         task_id: i64,
-        before_ordinal: i64,
+        before_ordinal: Option<i64>,
         count: usize,
     },
     ThreadLater {
@@ -2616,11 +2616,10 @@ impl AppHost {
                 task_id,
                 before_ordinal,
                 count,
-            } => Ok(serde_json::to_value(self.store.thread_earlier(
-                task_id,
-                before_ordinal,
-                count,
-            )?)?),
+            } => Ok(serde_json::to_value(match before_ordinal {
+                Some(before) => self.store.thread_earlier(task_id, before, count)?,
+                None => self.store.thread_open(task_id, count)?,
+            })?),
             Request::ThreadLater {
                 task_id,
                 after_ordinal,

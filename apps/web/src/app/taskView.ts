@@ -168,6 +168,10 @@ export class TaskView {
   waitsForUser(state = this.s): boolean {
     return this.asksInSheet(state) || (state.control?.question ?? "").trim() !== "";
   }
+  questionInSheet(state = this.s): boolean {
+    const control = state.control;
+    return control?.question != null && (control.question_options.length > 0 || !!control.team_proposal);
+  }
   // What takes the composer's place as a sheet. The Lead asks with tools in two
   // to four choices, so a question without choices is the Lead's prose reply,
   // already in the thread and answered in the composer.
@@ -176,7 +180,7 @@ export class TaskView {
     if (!control) return false;
     return control.pending !== null || (control.recovery !== null && control.running !== true)
       || control.limit_question !== null || control.workspace_conflict !== null
-      || (control.question != null && (control.question_options.length > 0 || !!control.team_proposal));
+      || this.questionInSheet(state);
   }
   // The role a waiting request came from: the one at work, since the Lead waits on
   // the role it called. A question in the thread is the Lead's.
@@ -678,7 +682,7 @@ export class TaskView {
   // Back from a window away from the end: the latest items again.
   latest(count = 40): Promise<boolean> {
     if (!this.live || !this.thread.hasLater) return Promise.resolve(false);
-    return this.page(requests.threadEarlier(this.id, Number.MAX_SAFE_INTEGER, count), "window", true);
+    return this.page(requests.threadEarlier(this.id, null, count), "window", true);
   }
   // A window replaces the items an earlier or later page would join, so a
   // page asked for before a window lands no longer applies; nor does a window
