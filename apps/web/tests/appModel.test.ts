@@ -638,7 +638,7 @@ test("a cited call outside the loaded items opens after the items around it load
   pane(model).setDraft("Carry on");
   pane(model).sendMessage();
   await host.reply("action", { control: control() });
-  assert.equal(host.request("thread_earlier").before_ordinal, Number.MAX_SAFE_INTEGER);
+  assert.equal(host.request("thread_earlier").before_ordinal, null);
 });
 
 // A find match far from the loaded pages opens a window around it.

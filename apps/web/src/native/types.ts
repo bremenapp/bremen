@@ -758,6 +758,7 @@ export type TrunkItem = Infer<typeof TrunkItem>;
 
 // Rust materializes these display items in the event transaction. IDs survive
 // streaming; ordinal is order within this task, and revision changes with content.
+// The open question sorts last at Number.MAX_SAFE_INTEGER in pages and find results.
 // They are display identity, never execution authority. Pages count whole items.
 export const ThreadItem = obj({
   id: str,

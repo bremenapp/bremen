@@ -50,9 +50,9 @@ export class FindMatches {
   // The current match, counted over the whole thread.
   at = -1;
 
-  set(matches: readonly ThreadMatch[]): void {
-    this.matches = matches;
-    this.total = matches.reduce((sum, m) => sum + m.count, 0);
+  set(matches: readonly ThreadMatch[], questionInSheet = false): void {
+    this.matches = questionInSheet ? matches.filter((m) => m.ordinal !== Number.MAX_SAFE_INTEGER) : matches;
+    this.total = this.matches.reduce((sum, m) => sum + m.count, 0);
     this.serial++;
   }
   // The item of the current match, and which of that item's matches it is.
@@ -116,16 +116,34 @@ export function queueSearch(waiting: { text: string; again: boolean } | null, ru
   return { text, again: again && (waiting?.again ?? runningAgain) };
 }
 
+// Lowercasing can expand a character (İ becomes i plus a combining dot).
+// Map both ends of each match back to whole characters in the original node.
+// Ordinary text needs no map.
+function originalOffsets(text: string): number[] {
+  const offsets: number[] = [];
+  let start = 0;
+  for (const character of text) {
+    const length = character.toLowerCase().length;
+    for (let i = 0; i < length; i++) offsets.push(start);
+    start += character.length;
+  }
+  offsets.push(start);
+  return offsets;
+}
+
 function textRanges(row: HTMLElement, words: string): Range[] {
   const found: Range[] = [];
   const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     if (node.parentElement?.closest("svg, button.tactile.ghost")) continue;
-    const data = node.data.toLocaleLowerCase();
+    const data = node.data.toLowerCase();
+    const offsets = data.length === node.data.length ? null : originalOffsets(node.data);
     for (let at = data.indexOf(words); at >= 0; at = data.indexOf(words, at + words.length)) {
       const range = new Range();
-      range.setStart(node, at);
-      range.setEnd(node, at + words.length);
+      let end = at + words.length;
+      while (offsets && offsets[end] === offsets[end - 1]) end++;
+      range.setStart(node, offsets ? offsets[at]! : at);
+      range.setEnd(node, offsets ? offsets[end]! : end);
       found.push(range);
     }
   }
@@ -152,8 +170,8 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   // Whether the running search is a search again of the same words.
   const runningAgain = useRef(false);
   const waiting = useRef<{ text: string; again: boolean } | null>(null);
-  // Pages loading change what is shown, not what is saved; only the saved
-  // items' revision asks for a new count.
+  // The sheet can take a question out of the thread without changing its saved text.
+  const questionInSheet = useStore(task.store, (s) => task.questionInSheet(s));
   useStore(task.store, (s) => s.threadVersion);
   const head = task.thread.headRevision;
   const researching = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -167,7 +185,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   // A new query starts at the latest match, nearest the end; the same query
   // searched again keeps its place.
   const search = (text: string, again = false) => {
-    const words = text.trim().toLocaleLowerCase();
+    const words = text.trim().toLowerCase();
     const serial = ++searches.current;
     const kept = again ? matches.current : null;
     matches.words = words;
@@ -192,7 +210,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
       (reply) => {
         const current = serial === searches.current && matches.open && !waiting.current;
         if (current) {
-          matches.set(reply.matches);
+          matches.set(reply.matches, task.questionInSheet());
           const place = kept ? matches.indexOf(kept.id, kept.nth) : -1;
           matches.at = place >= 0 ? place : matches.total - 1;
           show(!again);
@@ -225,7 +243,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
       researching.current = null;
       if (matches.open && matches.words) search(matches.words, true);
     }, RESEARCH_MS);
-  }, [head]);
+  }, [head, questionInSheet]);
   useEffect(() => () => { if (researching.current) clearTimeout(researching.current); }, []);
 
   const owner = useRef(focused);

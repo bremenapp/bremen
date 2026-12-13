@@ -55,8 +55,7 @@ export function Thread({ task, alone, openRole, result }: {
   const outgoing = useStore(task.store, (s) => s.control?.running ? null : s.outgoing);
   const thread = task.thread;
   // A question the sheet asks shows there, as its title, and not here too.
-  const sheetAsks = useStore(task.store, (s) => s.control?.question != null
-    && (s.control.question_options.length > 0 || !!s.control.team_proposal));
+  const sheetAsks = useStore(task.store, (s) => task.questionInSheet(s));
   // A Lead run that ended before it wrote anything has only its name to show,
   // and a failure right after a failed call repeats that call's red line.
   const all = useMemo(

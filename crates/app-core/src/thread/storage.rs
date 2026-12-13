@@ -923,6 +923,24 @@ fn exists(db: &Connection, task: i64, filter: &str, ordinal: i64) -> Result<bool
         |r| r.get(0),
     )?)
 }
+// The open question sorts last in existing databases. JavaScript cannot
+// round-trip i64::MAX, so pages, changes and find share a safe cursor.
+const QUESTION_ORDINAL: i64 = (1 << 53) - 1;
+fn display_ordinal(ordinal: i64) -> i64 {
+    if ordinal == i64::MAX {
+        QUESTION_ORDINAL
+    } else {
+        ordinal
+    }
+}
+fn stored_ordinal(ordinal: i64) -> i64 {
+    if ordinal == QUESTION_ORDINAL {
+        i64::MAX
+    } else {
+        ordinal
+    }
+}
+
 const BEFORE: &str = "(?2 IS NULL OR ordinal<?2) ORDER BY ordinal DESC";
 const FROM: &str = "ordinal>=?2 ORDER BY ordinal";
 // Which pages a page shows: `around` holds items both sides of an ordinal, so
@@ -939,14 +957,22 @@ fn read_page(db: &Connection, task: i64, reach: Reach, count: usize) -> Result<T
         "thread item count must be between 1 and 200"
     );
     let (head_revision, total) = head(db, task)?;
-    let items = match reach {
+    let mut items = match reach {
         Reach::Before(before) => {
+            let before = before.map(stored_ordinal);
             let mut items = read_items(db, task, BEFORE, before, count)?;
             items.reverse();
             items
         }
-        Reach::After(after) => read_items(db, task, FROM, Some(after + 1), count)?,
+        Reach::After(after) => read_items(
+            db,
+            task,
+            "ordinal>?2 ORDER BY ordinal",
+            Some(stored_ordinal(after)),
+            count,
+        )?,
         Reach::Around(ordinal) => {
+            let ordinal = stored_ordinal(ordinal);
             let mut items = read_items(db, task, BEFORE, Some(ordinal), count / 2)?;
             items.reverse();
             let rest = count - items.len();
@@ -963,6 +989,9 @@ fn read_page(db: &Connection, task: i64, reach: Reach, count: usize) -> Result<T
         (_, Some(last)) => Some(exists(db, task, "ordinal>?2", last.ordinal)?),
         (_, None) => Some(false),
     };
+    for item in &mut items {
+        item.ordinal = display_ordinal(item.ordinal);
+    }
     Ok(ThreadPage {
         items,
         deleted: vec![],
@@ -992,10 +1021,13 @@ fn find(db: &Connection, task: i64, query: &str) -> Result<Vec<ThreadMatch>> {
     } else {
         "%".to_owned()
     };
+    // SQLite cannot match either half of the lowercase expansion of İ.
+    // Include those rows for the exact count below.
+    let dotted_i = words.contains(['i', '\u{307}']);
     let mut query = db.prepare(
-        "SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND data LIKE ?2 ESCAPE '\\'",
+        "SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND (data LIKE ?2 ESCAPE '\\' OR (?3 AND instr(data, 'İ')>0))",
     )?;
-    let rows = query.query_map(params![task, pattern], |r| {
+    let rows = query.query_map(params![task, pattern, dotted_i], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)?,
@@ -1011,7 +1043,11 @@ fn find(db: &Connection, task: i64, query: &str) -> Result<Vec<ThreadMatch>> {
             .map(|text| text.to_lowercase().matches(words.as_str()).count())
             .sum();
         if count > 0 {
-            matches.push(ThreadMatch { id, ordinal, count });
+            matches.push(ThreadMatch {
+                id,
+                ordinal: display_ordinal(ordinal),
+                count,
+            });
         }
     }
     // Reading in key order, not through the ordinal index, scans the long
@@ -1128,7 +1164,11 @@ impl Store {
         })? {
             let (id, ordinal, revision, raw) = row?;
             if let Some(raw) = raw {
-                items.push(store::decode::<Content>(raw)?.item(id, ordinal, revision));
+                items.push(store::decode::<Content>(raw)?.item(
+                    id,
+                    display_ordinal(ordinal),
+                    revision,
+                ));
             } else {
                 deleted.push(id);
             }
