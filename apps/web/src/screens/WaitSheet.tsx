@@ -10,7 +10,7 @@ import { EASE, stillMotion } from "../app/flight";
 import {
   activeSheet, type ActiveSheet, answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, numberChoice, parseFields,
   numberedQuestion, proposalRows, questionDraft, questionKey, teamApproval, text, userInputContent, userQuestions,
-  type Field, type FieldValue, type SheetDraft, type TeamRow,
+  type Field, type FieldValue, type TeamRow,
 } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
 import { sameJSON, useStore, useStoreKeys } from "../app/store";

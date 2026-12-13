@@ -74,7 +74,6 @@
   /* The chosen segment, raised over the soft track. */
   --segment-pill: var(--card);
   /* An unlit usage cell. */
-  --gauge: #E7E5E0;
   /* Product decision: red text stays at 4.5 to 1 or more on the paper, sheet,
      card and soft fill in both appearances, and --on-red, the text on a red
      button, at 4.5 to 1 or more on the red. */
@@ -199,7 +198,6 @@
     --selection: #22211F;
     --turn: #EAAA40;
     --segment-pill: #3A3936;
-    --gauge: #2D2C29;
     --red: #F26A55;
     --on-red: #1C1B1A;
     --added: #52C985;

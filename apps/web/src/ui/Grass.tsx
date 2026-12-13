@@ -4,7 +4,6 @@ import { useMemo } from "preact/hooks";
 import { counted, day } from "../app/format";
 import { tipped } from "./tips";
 
-const DAY_MS = 86_400_000;
 const MONTH = new Intl.DateTimeFormat("en-US", { month: "short" });
 
 function midnight(ms: number): number {

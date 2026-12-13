@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { runCommand } from "../app/commands";
 import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, hasWorkingAccount, SETTINGS_SECTIONS, type AppState, type SidebarNote } from "../app/model";
+import { AppModel, hasWorkingAccount, type AppState, type SidebarNote } from "../app/model";
 import { providers } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
@@ -12,10 +12,10 @@ import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
-import { openChooser, openNext, type Choice, type ChoiceSection } from "../ui/Chooser";
+import { openChooser, openNext, type Choice } from "../ui/Chooser";
 import { RoleTile } from "../ui/RoleTile";
 import { followRowDrag, type Side } from "./rowDrag";
-import { SETTINGS_SECTION_INFO } from "./settingsSections";
+import { SETTINGS_SECTIONS, SETTINGS_SECTION_INFO } from "../app/settingsSections";
 import { composingKey } from "../ui/sendsOnReturn";
 import { tipped } from "../ui/tips";
 import { ConnectionProblemLine } from "../ui/ConnectionProblemLine";
@@ -742,7 +742,7 @@ function UsageLine({ model, reading, open, toggle }: { model: AppModel; reading:
   const failure = model.usageReadHelp(reading);
   return (
     // An old read fades instead of passing for the current value.
-    <Button class="usage-line" tip={usageTip(model, reading, problem?.title ?? failure)} aria-expanded={open} onClick={toggle}
+    <Button class="usage-line" tip={usageTip(reading, problem?.title ?? failure)} aria-expanded={open} onClick={toggle}
       aria-label={`${name} usage`} style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}>
       <span class="usage-tile">{providerLetter(reading.provider)}</span>
       <span class="usage-name">{name}</span>
@@ -759,7 +759,7 @@ function initial(name: string): string {
 
 // One line per window with a reading: its figure and time to reset, model
 // windows included, then what keeps the account from reading.
-function usageTip(model: AppModel, reading: ProviderUsage, problem: string): string {
+function usageTip(reading: ProviderUsage, problem: string): string {
   const lines = reading.windows.filter((w) => w.used_percent != null).map((w) =>
     `${usageWindowLabel(w)} ${Math.round(w.used_percent ?? 0)}%${w.resets_ms != null ? `, resets in ${countdown(w.resets_ms)}` : ""}`);
   return [...lines, ...(problem ? [problem] : [])].join("\n") || providers.name(reading.provider);

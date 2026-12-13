@@ -107,8 +107,7 @@ function drawing(symbol: RoleSymbol): JSX.Element | null {
 // Product decision: in conversations and lists, marks are not solid ink. Role
 // marks draw in quiet gray with 1.1–1.8pt strokes, and the Lead mark is a brass
 // B on a soft tile with the same edge as role tiles.
-// A tile's corner for its size, shared by role and team tiles.
-export function tileRadius(size: number): number {
+function tileRadius(size: number): number {
   return size >= 28 ? 7 : size >= 22 ? 6 : 5;
 }
 

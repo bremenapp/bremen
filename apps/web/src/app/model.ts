@@ -25,14 +25,11 @@ import { TaskDrafts } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
+import type { SettingsSection } from "./settingsSections";
 import { TaskView } from "./taskView";
 import { terminalChanged } from "./terminal";
 
 export type Screen = "work" | "newTask" | "settings" | "teams";
-// Settings' sections, in the order its list shows them.
-export const SETTINGS_SECTIONS = ["general", "subscriptions", "notifications", "archive", "advanced"] as const;
-export type SettingsSection = typeof SETTINGS_SECTIONS[number];
-
 // A model only a newer CLI copy offers (E61): listed greyed with why, and
 // `update` when picking it should ask Bremen to install that copy now.
 export interface WaitingModel {

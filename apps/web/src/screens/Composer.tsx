@@ -14,7 +14,6 @@ import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections } from "../ui/Chooser";
 import { Button, Copyable, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, providerLetter } from "../ui/common";
-import { MarkLine } from "../ui/MarkLine";
 import { SignInLine } from "../ui/ConnectionProblemLine";
 import { focusMessageBox } from "../ui/dropTarget";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";

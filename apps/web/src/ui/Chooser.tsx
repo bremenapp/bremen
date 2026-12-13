@@ -10,7 +10,7 @@ import { modelTitle, sameModel } from "../app/format";
 import { type WaitingModel } from "../app/model";
 import { providers } from "../app/usage";
 import { Store, useStore } from "../app/store";
-import type { ModelCapability, ModelIdentity } from "../native/types";
+import type { ModelCapability } from "../native/types";
 import { Button, Icon, ProviderMark, type Tactile } from "./common";
 import { composingKey } from "./sendsOnReturn";
 

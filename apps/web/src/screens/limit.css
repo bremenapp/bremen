@@ -20,8 +20,5 @@
 .limit-others-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .limit-others-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .limit-others-preview { padding: 4px 0 0 38px; }
-/* A usage window as a row of cells (ui/UsageCells.tsx). */
-.gauge-row { display: flex; gap: 2px; }
-.gauge-cell { flex: 1; border-radius: 1.5px; }
 /* The confirm that continuing to 100% passes the saved cap. */
 .limit-confirm-text { flex: 1; min-width: 0; font-size: 13px; }
