@@ -121,6 +121,9 @@ pub struct Snapshot {
     pub running_commands: Vec<crate::RunningCommand>,
     /// Role calls working beside the Lead, oldest first.
     pub running_roles: Vec<crate::RunningRole>,
+    /// Role calls asked to stop, alone or with the task, that have not
+    /// ended yet; their rows say "Stopping…".
+    pub stopping_roles: Vec<i64>,
     pub queued_roles: Vec<crate::QueuedRole>,
     /// Role calls the Lead's plan names next, not started or queued yet,
     /// while the task works (E16).
@@ -594,6 +597,11 @@ impl TaskController {
                 .copied(),
             running_roles: if roles_working {
                 store.running_roles(self.task_id)?
+            } else {
+                Vec::new()
+            },
+            stopping_roles: if state.running {
+                store.stopping_roles(self.task_id)?
             } else {
                 Vec::new()
             },
