@@ -59,6 +59,6 @@ open target/macos/release/Bremen.app
 
 앱은 모든 화면을 웹 페이지(`apps/web`)로 그리는 Tauri 껍데기(`apps/shell`)다. `./scripts/build-macos.sh --debug`는 코어 응답을 모두 검사하는 디버그 앱을 빌드한다.
 
-작업 중에는 `./scripts/check.sh`를 실행한다. `./scripts/check-contract.sh`는 코어의 Native 데이터 계약을 웹 페이지의 스키마로 오프라인에서 확인한다. `./scripts/build-web.sh --check`는 웹 페이지의 타입을 검사하고 테스트를 실행한다.
+작업 중과 PR을 열기 전에 `./scripts/check.sh`를 실행한다. 로컬에서는 `origin/main`과 비교하고, PR에서는 병합 결과와 대상 브랜치의 기준 커밋을 비교해 변경 범위를 검사한다. 검사 범위를 판단할 수 없으면 전체 검사를 실행한다. `./scripts/check-contract.sh`는 코어의 Native 데이터 계약을 웹 페이지의 스키마로 오프라인에서 확인한다. `./scripts/build-web.sh --check`는 웹 페이지의 타입을 검사하고 테스트를 실행한다.
 
-PR을 열기 전에는 `./scripts/check.sh --all`을 실행한다. 일반 검사는 모의 CLI를 사용하며, 전체 검사는 Codex·Claude의 CLI 호환성 단계를 별도로 실행한다. 이 단계에는 Node.js와 npm이 필요하고 [테스트 의존성 잠금 파일](tools/test-cli/package-lock.json)의 두 CLI를 설치한다. `./scripts/check-cli.sh`로 이 단계만 실행할 수도 있다. 두 제공사 모두 별도 CLI 홈과 로컬 모의 서버를 사용하며 로그인이나 실구독 호출이 필요하지 않다.
+CI는 `main`에서 전체 검사를 실행한다. 로컬에서 전체를 검사하려면 `./scripts/check.sh --all`을 실행한다. 일반 검사는 모의 CLI를 사용하며, 전체 검사는 Codex·Claude의 CLI 호환성 단계를 별도로 실행한다. 이 단계에는 Node.js와 npm이 필요하고 [테스트 의존성 잠금 파일](tools/test-cli/package-lock.json)의 두 CLI를 설치한다. `./scripts/check-cli.sh`로 이 단계만 실행할 수도 있다. 두 제공사 모두 별도 CLI 홈과 로컬 모의 서버를 사용하며 로그인이나 실구독 호출이 필요하지 않다.

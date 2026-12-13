@@ -47,6 +47,9 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '26.0'
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # The PR merge commit and both parents include the exact base tree.
+          fetch-depth: 2
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Cache Rust dependencies
@@ -54,5 +57,25 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run the local checks
-        run: ./scripts/check.sh --all
+      - name: Check the changes in the proposed merge
+        if: github.event_name == 'pull_request'
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha }}
+        run: ./scripts/check.sh
+      - name: Check the app and all remaining tests
+        if: github.event_name != 'pull_request'
+        run: ./scripts/check.sh --ci-rest
+
+  core-lib:
+    needs: quick
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '26.0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Run app-core library tests
+        run: ./scripts/run-tests.py app-core/app_core

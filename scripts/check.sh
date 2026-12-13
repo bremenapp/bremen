@@ -1,10 +1,11 @@
 #!/bin/sh
 set -eu
 
-# Usage: scripts/check.sh [--all]
+# Usage: scripts/check.sh [--all | --ci-rest]
 #
-# Both modes first run scripts/check-docs.sh, which reads only text files.
-# Without --all, checks only what changed from origin/main (commits, staged,
+# CI checks a PR against CHECK_BASE (the exact base commit). On main,
+# --ci-rest runs everything except the app-core library tests in the other job.
+# Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
 # build of the core and host, without test-support) and the tests of the
 # changed modules plus changed integration test files; desktop host edits also
@@ -26,10 +27,9 @@ set -eu
 # checkout's target/, so it builds only the workspace crates. The clone shares
 # no files with the original after the first write to them.
 #
-# A passing --all on a clean working tree records its tree and toolchain in
-# the Git common directory, shared by every checkout. A later --all on the same
-# clean tree and toolchain, such as after a rebase that changed no file, prints
-# "already passed" and stops. CHECK_AGAIN=1 runs it anyway.
+# Local checks share passes across clean worktrees with the same tree and
+# toolchain. A scoped pass also requires the same base tree and cannot satisfy
+# --all. CHECK_AGAIN=1 forces a run. CI always runs its own checks.
 #
 # Each step prints one line; a failed step prints its log tail locally and its
 # full log in GitHub Actions. Full logs are in target/check/, one file per
@@ -42,10 +42,12 @@ if [ "$(uname -s)" != Darwin ]; then
   printf '%s\n' 'Run the checks on macOS to include process supervision and provider adapters.' >&2
   exit 1
 fi
+all= base= rest=
 case "${1-}" in
-  '') all= ;;
+  '') base=${CHECK_BASE:-$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)} ;;
   --all) all=1 ;;
-  *) printf '%s\n' 'Usage: scripts/check.sh [--all]' >&2; exit 1 ;;
+  --ci-rest) all=1 rest=1 ;;
+  *) printf '%s\n' 'Usage: scripts/check.sh [--all | --ci-rest]' >&2; exit 1 ;;
 esac
 
 # The tree fixes every file, lock files included. Outside it, these tools
@@ -60,16 +62,25 @@ pass_key() {
     } | shasum | cut -c1-16
   )"
 }
-passed() {
-  [ -z "${CHECK_AGAIN-}" ] && [ -n "$key" ] && grep -qxF "$key" "$passes" 2> /dev/null
-}
-
-key=
-if [ -n "$all" ]; then
-  passes="$(git rev-parse --git-common-dir)/app-check-passed"
-  key=$(pass_key)
-  if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
+passes="$(git rev-parse --git-common-dir)/app-check-passed"
+key= scope=all
+if [ -n "$base" ]; then
+  scope=$(git rev-parse --verify "$base^{tree}")
 fi
+if [ "${GITHUB_ACTIONS-}" != true ] && [ -z "$rest" ]; then
+  key=$(pass_key)
+  if [ -n "$key" ] && [ -z "${CHECK_AGAIN-}" ] &&
+      grep -qxF -e "$key all" -e "$key $scope" "$passes" 2> /dev/null; then
+    printf '%s\n' "already passed: $key ($scope)"
+    exit 0
+  fi
+fi
+record_pass() {
+  if [ -n "$key" ] && [ "$(pass_key)" = "$key" ]; then
+    { tail -n 99 "$passes" 2> /dev/null || :; printf '%s %s\n' "$key" "$scope"; } > "$passes.$$"
+    mv "$passes.$$" "$passes"
+  fi
+}
 
 # Clone before anything writes target/. cp -c makes copy-on-write clones on
 # APFS and fails elsewhere, leaving an ordinary cold build.
@@ -101,31 +112,12 @@ step() {
   fi
 }
 
-if [ -n "$all" ]; then
-  step docs ./scripts/check-docs.sh
-  step task-records python3 scripts/analyze-task.py --self-test
-  step fmt cargo fmt --all --check
-  step rust-style cargo run -p rust-style --locked --quiet
-  step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
-  step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
-  # The selection scripts/run-tests.py builds, so the test steps compile nothing.
-  step test-build cargo test --workspace --all-targets --locked --no-run
-  step web ./scripts/build-web.sh --check
-  step contract ./scripts/check-contract.sh
-  step app ./scripts/build-macos.sh --debug
-  step cli-prepare ./scripts/check-cli.sh --prepare
-  step rust-tests ./scripts/run-tests.py
-  step cli-compatibility ./scripts/check-cli.sh --tests
-  # Record the pass only if no file changed during the run.
-  if [ -n "$key" ] && [ "$(pass_key)" = "$key" ]; then
-    { tail -n 99 "$passes" 2> /dev/null || :; printf '%s\n' "$key"; } > "$passes.new"
-    mv "$passes.new" "$passes"
-  fi
-  exit 0
+changed=
+if [ -z "$all" ]; then
+  tracked=$(git diff --name-only --no-renames "$base" --)
+  untracked=$(git ls-files --others --exclude-standard)
+  changed=$(printf '%s\n' "$tracked" "$untracked" | sort -u)
 fi
-
-base=$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)
-changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
 rust= contract= web= core_lib= core_tests= desktop=
 for path in $changed; do
   case $path in
@@ -167,11 +159,23 @@ for path in $changed; do
   esac
 done
 
+if [ -n "$all" ]; then rust=1 web=1 contract=1; fi
 step docs ./scripts/check-docs.sh
 step task-records python3 scripts/analyze-task.py --self-test
 if [ -z "$rust$contract$web" ]; then
-  printf '%s\n' 'Nothing to check: no code changed from origin/main. Run with --all for every check.'
+  printf '%s\n' 'No code changed from the base commit. Run with --all for every check.'
+  record_pass
   exit 0
+fi
+
+# The web and Rust checks write separate outputs. Join before the contract
+# and app builds, which use the same npm installation as the web tests.
+web_pid=
+if [ -n "$web" ]; then
+  step web ./scripts/build-web.sh --check &
+  web_pid=$!
+  n=$((n + 1))
+  trap 'wait "$web_pid" || :' EXIT
 fi
 if [ -n "$rust" ]; then
   step fmt cargo fmt --all --check
@@ -180,8 +184,24 @@ if [ -n "$rust" ]; then
   # Test builds turn on app-core's test-support; lint the app build without it.
   step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
 fi
-# Selections for scripts/run-tests.py, which builds the same workspace tests as
-# --all whatever it runs.
+if [ -n "$all" ]; then
+  step test-build cargo test --workspace --all-targets --locked --no-run
+fi
+if [ -n "$web_pid" ]; then
+  trap - EXIT
+  wait "$web_pid"
+fi
+if [ -n "$all" ]; then
+  step contract ./scripts/check-contract.sh
+  step app ./scripts/build-macos.sh --debug
+  step cli-prepare ./scripts/check-cli.sh --prepare
+  step rust-tests ./scripts/run-tests.py ${rest:+--except-core-lib}
+  step cli-compatibility ./scripts/check-cli.sh --tests
+  record_pass
+  exit 0
+fi
+
+# Select test targets and prefixes for the changed files.
 specs=
 [ -z "$rust" ] || specs=rust-style
 if [ "$core_lib" = all ]; then
@@ -196,5 +216,5 @@ for name in $(printf '%s\n' $core_tests | sort -u); do
 done
 [ -z "$desktop" ] || specs="$specs app-desktop"
 [ -z "$specs" ] || step rust-tests ./scripts/run-tests.py $specs
-[ -z "$web" ] || step web ./scripts/build-web.sh --check
 [ -z "$contract" ] || step contract ./scripts/check-contract.sh
+record_pass
