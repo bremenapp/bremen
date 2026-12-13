@@ -41,7 +41,6 @@ const ICONS = {
   chevronRight: "M6 3.5 10.5 8 6 12.5",
   chevronDown: "M3.5 6 8 10.5 12.5 6",
   chevronLeft: "M10 3.5 5.5 8 10 12.5",
-  chevronUpDown: "M5 6 8 3l3 3M5 10l3 3 3-3",
   xmark: "M4 4l8 8M12 4l-8 8",
   checkmark: "M3 8.5 6.5 12 13 4.5",
   plus: "M8 3v10M3 8h10",
@@ -194,10 +193,6 @@ const PROVIDER_COLORS: Record<string, string[]> = {
 };
 export function providerColors(id: string): string[] {
   return PROVIDER_COLORS[providers.info(id)?.brand_key ?? ""] ?? ["var(--fog)"];
-}
-// The provider's one tint, for a mark drawn in a single colour.
-export function providerTint(id: string): string {
-  return providerColors(id)[0] ?? "var(--fog)";
 }
 // Product decision: a platform's mark is one letter chosen by its brand key,
 // not its display name, so Claude (C) and Codex (O, for OpenAI) never share

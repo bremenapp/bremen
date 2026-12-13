@@ -5,7 +5,7 @@ import type { ComponentChildren } from "preact";
 import { modelTitle } from "../app/format";
 import type { ModelIdentity, RoleSymbol } from "../native/types";
 import { Icon, ProviderMark } from "./common";
-import { RoleTile, tileRadius } from "./RoleTile";
+import { RoleTile } from "./RoleTile";
 
 // Three seats, fixed in size however many roles the team has.
 export function TeamGlyph({ size = 15 }: { size?: number }) {
@@ -15,16 +15,6 @@ export function TeamGlyph({ size = 15 }: { size?: number }) {
       <rect x="9" y="1.4" width="5.6" height="5.6" rx="1.6" />
       <rect x="5.2" y="9" width="5.6" height="5.6" rx="1.6" />
     </svg>
-  );
-}
-
-// The group glyph on a role's tile, where team and role marks stand in one
-// column, so both have one weight and their names line up.
-export function TeamTile({ size }: { size: number }) {
-  return (
-    <span class="role-tile" style={{ width: size, height: size, borderRadius: tileRadius(size) }} aria-hidden="true">
-      <TeamGlyph size={size * 0.64} />
-    </span>
   );
 }
 

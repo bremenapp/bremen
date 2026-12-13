@@ -25,14 +25,11 @@ import { TaskDrafts } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
 import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
+import type { SettingsSection } from "./settingsSections";
 import { TaskView } from "./taskView";
 import { terminalChanged } from "./terminal";
 
 export type Screen = "work" | "newTask" | "settings" | "teams";
-// Settings' sections, in the order its list shows them.
-export const SETTINGS_SECTIONS = ["general", "subscriptions", "notifications", "archive", "advanced"] as const;
-export type SettingsSection = typeof SETTINGS_SECTIONS[number];
-
 // A model only a newer CLI copy offers (E61): listed greyed with why, and
 // `update` when picking it should ask Bremen to install that copy now.
 export interface WaitingModel {
@@ -141,8 +138,6 @@ export interface AppState {
   // shortcuts and links act on.
   readonly panes: readonly TaskView[];
   readonly focus: number;
-  // The focused pane's task.
-  readonly selected: number | null;
   readonly workspaceRetry: { task: number; info: NonNullable<WorkspaceRetryInfoData["retry"]> } | null;
   readonly retryingTask: number | null;
   readonly crews: CrewsReply | null;
@@ -201,7 +196,7 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0, selected: null,
+    errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
@@ -237,6 +232,11 @@ export class AppModel {
   // The pane the sidebar, shortcuts and links act on.
   focused(state = this.s): TaskView | null {
     return state.panes[state.focus] ?? null;
+  }
+
+  // Settings and Teams keep the panes open without selecting a sidebar task.
+  currentTaskId(state = this.s): number | null {
+    return state.screen === "work" ? this.focused(state)?.id ?? null : null;
   }
 
   private homeRefresh = new RefreshRead();
@@ -587,12 +587,15 @@ export class AppModel {
       (value) => {
         this.storageRefresh.finish(true);
         if (this.s.closing) return;
-        this.set({ storage: value });
-        // A pass may have removed tasks that were waiting to be deleted.
-        if (this.s.trash?.tasks.some((row) => trashRemoving(row))) this.refreshTrash();
+        this.applyStorage(value);
+        this.refreshRemovingTasks();
       },
       () => this.storageRefresh.finish(false),
     ).finally(() => this.scheduleRefresh());
+  }
+  private refreshRemovingTasks(): void {
+    // A storage pass may have finished deleting a task in the trash.
+    if (this.s.trash?.tasks.some((row) => trashRemoving(row))) this.refreshTrash();
   }
   private updateHome(home: HomeReply): void {
     providers.connections = home.connections ?? [];
@@ -647,14 +650,25 @@ export class AppModel {
     if (!this.homeRefresh.inFlight) this.readHome();
   }
   private readHome(): void {
+    // Home includes storage. Only claim notices already due when this read starts.
+    const storage = this.storageRefresh.ready;
+    if (storage) this.storageRefresh.begin();
     this.homeRefresh.begin();
     call(requests.home()).then(
       (home) => {
         this.homeRefresh.finish(true);
-        if (!this.s.closing) this.updateHome(home);
+        if (storage) this.storageRefresh.finish(true);
+        if (this.s.closing) return;
+        this.updateHome(home);
+        if (storage) this.refreshRemovingTasks();
       },
       (error) => {
         this.homeRefresh.finish(false);
+        // The independent storage read can still succeed, even after a cancelled quit.
+        if (storage) {
+          this.storageRefresh.inFlight = false;
+          this.storageRefresh.needed = true;
+        }
         if (!this.s.closing) this.failed(error);
       },
     ).finally(() => this.scheduleRefresh());
@@ -738,18 +752,18 @@ export class AppModel {
     }
     for (const item of this.s.newAttachments) this.removeNewAttachment(item.id);
     this.attachmentDraftID = crypto.randomUUID();
-    const over = this.s.screen === "work" && this.s.selected !== null;
-    this.set({ newRequest: "", base: "", ...(over ? { floatNew: true } : { screen: "newTask" as const }) });
-    const folder = project ?? (over ? this.taskRow(this.s.selected)?.project : undefined);
+    const over = this.currentTaskId();
+    this.set({ newRequest: "", base: "", ...(over !== null ? { floatNew: true } : { screen: "newTask" as const }) });
+    const folder = project ?? (over !== null ? this.taskRow(over)?.project : undefined);
     if (folder !== undefined && folder !== this.s.project) this.selectProject(folder);
   }
   // A new task is being written: its screen, the empty window's, or the floating composer.
   newTaskOpen(state = this.s): boolean {
-    return state.screen === "newTask" || (state.screen === "work" && state.selected === null) || this.newTaskFloats(state);
+    return state.screen === "newTask" || (state.screen === "work" && !this.focused(state)) || this.newTaskFloats(state);
   }
   // The floating composer shows only over a task; leaving the task screen hides it.
   newTaskFloats(state = this.s): boolean {
-    return state.floatNew && state.screen === "work" && state.selected !== null;
+    return state.floatNew && this.currentTaskId(state) !== null;
   }
   // The note appears already filled, which VoiceOver would not read, so it is
   // also read out.
@@ -912,7 +926,7 @@ export class AppModel {
       if (this.s.screen !== "work") this.set({ screen: "work" });
       return;
     }
-    this.set({ focus: index, selected: this.s.panes[index]!.id, screen: "work" });
+    this.set({ focus: index, screen: "work" });
   }
   // The other pane takes the window.
   closePane(index: number): void {
@@ -925,7 +939,7 @@ export class AppModel {
     const split = panes.length > 1;
     if (split !== this.s.panes.length > 1) void native.setSplit(split);
     // With no task left, the floating composer has nothing to float over.
-    this.set({ panes, focus, selected: panes[focus]?.id ?? null, screen: "work", floatNew: this.s.floatNew && panes.length > 0 });
+    this.set({ panes, focus, screen: "work", floatNew: this.s.floatNew && panes.length > 0 });
   }
   // A pane shows a new view of `id`, keeping its panel's place. The core
   // closes the old task's view unless the same task opens again.

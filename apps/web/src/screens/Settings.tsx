@@ -7,9 +7,8 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { byteSize, capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
-  type AppModel, type SettingsSection, SETTINGS_SECTIONS, checkForAccount, connectionCheck, connectionProblem, connectionRunning, hasWorkingAccount, signInFor,
+  type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, hasWorkingAccount, signInFor,
 } from "../app/model";
-import { providers } from "../app/usage";
 import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, cliCopyLine, cliCopySettled, cliLoginLine, connectionProblemTitle, rowTitle } from "../app/text";
 import { type Appearance, native, type NotificationPermission } from "../native/host";
@@ -22,13 +21,11 @@ import { MarkLine } from "../ui/MarkLine";
 import { showMenu } from "../ui/menu";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
-import { SETTINGS_SECTION_INFO } from "./settingsSections";
+import { SETTINGS_SECTIONS, SETTINGS_SECTION_INFO } from "../app/settingsSections";
 import { Domino } from "./Sidebar";
 
 const REMOVED = "Bremen's history, worktrees and linked Codex conversations are permanently removed. Claude Code transcripts remain.";
 const KEPT = "Your project folders and branches stay. This can't be undone.";
-
-const SECTIONS = SETTINGS_SECTION_INFO;
 
 export function SettingsScreen({ model }: { model: AppModel }) {
   const section = useStore(model.store, (s) => s.settingsSection);
@@ -49,28 +46,20 @@ export function SettingsScreen({ model }: { model: AppModel }) {
           {SETTINGS_SECTIONS.map((id) => (
             <Button key={id} class={`settings-nav-row${id === section ? " on" : ""}`} aria-current={id === section ? "page" : undefined}
               onClick={() => model.openSettings(id)}>
-              <Icon name={SECTIONS[id].icon} size={13} />
-              <span>{SECTIONS[id].title}</span>
+              <Icon name={SETTINGS_SECTION_INFO[id].icon} size={13} />
+              <span>{SETTINGS_SECTION_INFO[id].title}</span>
             </Button>
           ))}
         </nav>
         <div class="page-scroll">
           <div class={`settings-page${section === "subscriptions" ? " wide" : ""}`} key={section}>
+            <h1 class="settings-title">{SETTINGS_SECTION_INFO[section].title}</h1>
             {page}
             <div class="settings-error"><ErrorLine model={model} /></div>
           </div>
         </div>
       </div>
     </div>
-  );
-}
-
-function Heading({ title, children }: { title: string; children?: ComponentChildren }) {
-  return (
-    <>
-      <h1 class="settings-title">{title}</h1>
-      {children ? <p class="settings-lead">{children}</p> : null}
-    </>
   );
 }
 
@@ -110,7 +99,6 @@ function General() {
   }, []);
   return (
     <>
-      <Heading title="General" />
       <div class="settings-box">
         <Row title="Appearance">
           <Segments value={appearance} width={102} choose={(value) => { setAppearance(value); void native.setAppearance(value); }}
@@ -151,7 +139,7 @@ function Subscriptions({ model }: { model: AppModel }) {
   const open = connections.filter((c) => !connected.includes(c));
   return (
     <>
-      <Heading title="Subscriptions">{firstRun ? "Connect one to start. Bremen runs its own copy of each tool; the claude and codex you installed stay as they are." : null}</Heading>
+      {firstRun ? <p class="settings-lead">Connect one to start. Bremen runs its own copy of each tool; the claude and codex you installed stay as they are.</p> : null}
       {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
       {firstRun ? null : <AutomaticUpdates model={model} />}
       {open.length > 0 && firstRun ? (
@@ -449,7 +437,6 @@ function Notifications({ model }: { model: AppModel }) {
   }
   return (
     <>
-      <Heading title="Notifications" />
       {line}
       <h2 class="settings-heading">Notify me when</h2>
       <div class="settings-box">
@@ -482,7 +469,6 @@ function ArchiveSection({ model }: { model: AppModel }) {
   const matches = (row: { title?: string | null; request: string }) => needle === "" || (row.title ?? row.request).toLocaleLowerCase().includes(needle);
   return (
     <>
-      <Heading title="Archive" />
       <div class="settings-lists">
         <Segments value={list} choose={setList}
           options={[["archive", `Archived ${archived}`], ["trash", `Trash ${trashed === 50 ? "50+" : trashed}`]]} />
@@ -619,7 +605,6 @@ function Advanced({ model }: { model: AppModel }) {
   const size = copies?.total_bytes == null ? null : byteSize(copies.total_bytes);
   return (
     <>
-      <Heading title="Advanced" />
       <h2 class="settings-heading">Task copies</h2>
       <div class="settings-box">
         <Row title="Location" note={location ? <span class="selectable">{size ? `${location} · ${size}` : location}</span> : null}>

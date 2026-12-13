@@ -381,7 +381,7 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   model.trashTask(1);
   hidden(model);
   await host.reply("trash_task", home());
-  assert.equal(model.store.state.selected, null);
+  assert.equal(model.focused(), null);
   assert.equal(model.store.state.panes.length, 0);
   assert.equal(model.drafts.text(1), "");
   assert.notEqual(model.drafts.sheet(1, formKey(prompt)), form);
@@ -389,7 +389,7 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   assert.equal(host.count("open_task"), 0);
   model.restoreTask(1);
   await host.reply("restore_task", home({ tasks: [task(1, { request: "Restored" })] }));
-  assert.equal(model.store.state.selected, null);
+  assert.equal(model.focused(), null);
   assert.equal(host.count("action"), 0);
   assert.equal(host.count("open_task"), 0);
 });
@@ -407,7 +407,7 @@ test("archiving the open task leaves its pane, keeps its draft and never tries t
   await host.reply("archive_task", home());
   await host.fail("poll", "Reopen the task view");
   assert.equal(model.store.state.panes.length, 0);
-  assert.equal(model.store.state.selected, null);
+  assert.equal(model.focused(), null);
   assert.equal(model.drafts.text(1), "unsent");
   await sleep(700);
   assert.equal(host.sentCount("open_task"), 1);
@@ -427,7 +427,7 @@ test("archiving the right pane's task leaves the left pane; restoring opens noth
   await host.reply("archive_task", home({ tasks: [task(1)] }));
   assert.deepEqual(model.store.state.panes, [left]);
   assert.equal(model.store.state.focus, 0);
-  assert.equal(model.store.state.selected, 1);
+  assert.equal(model.focused()?.id, 1);
   model.archiveTasks([2], false);
   await host.reply("archive_task", home({ tasks: [task(1), task(2)] }));
   assert.deepEqual(model.store.state.panes, [left]);
@@ -499,14 +499,14 @@ test("a notification click waits for the window, a running request and chained w
   shown(model);
   assert.equal(host.request("open_task").task_id, 99);
   await host.reply("open_task", taskView("notification"));
-  assert.equal(model.store.state.selected, 99);
+  assert.equal(model.focused()?.id, 99);
   assert.equal(pane(model).store.state.control?.session, "notification");
   // A click while another task opens shows its target at once; the older reply is dropped.
   model.openTask(2);
   model.openNotificationTask(100);
   await host.reply("open_task", taskView("stale-two"));
   await waitFor(() => host.count("open_task") === 1, "open_task");
-  assert.equal(model.store.state.selected, 100);
+  assert.equal(model.focused()?.id, 100);
   assert.equal(pane(model).store.state.busy, true);
   assert.equal(pane(model).store.state.control, null);
   assert.equal(host.request("open_task").task_id, 100);
@@ -721,10 +721,10 @@ test("a link or menu bar choice opens a known task and ignores an unknown one", 
   model.openNotificationTask(99);
   await sleep(0);
   assert.equal(host.count("open_task"), 0);
-  assert.equal(model.store.state.selected, null);
+  assert.equal(model.focused(), null);
   model.openNotificationTask(3);
   await waitFor(() => host.count("open_task") === 1, "open_task");
-  assert.equal(model.store.state.selected, 3);
+  assert.equal(model.focused()?.id, 3);
 });
 
 test("split view: each pane opens, polls and sends for its own task; the sidebar drives the focused pane", async () => {
@@ -747,6 +747,12 @@ test("split view: each pane opens, polls and sends for its own task; the sidebar
   assert.equal(split(), true);
   assert.deepEqual(seen(), [1, 2]);
   assert.equal(left.store.state.control?.session, "one");
+  assert.equal(model.currentTaskId(), 2);
+  model.setScreen("settings");
+  assert.equal(model.currentTaskId(), null);
+  assert.equal(model.focused(), right);
+  model.setScreen("work");
+  assert.equal(model.currentTaskId(), 2);
   // Each pane sends to its own task with its own session.
   left.setDraft("to one");
   left.sendMessage();
@@ -776,7 +782,7 @@ test("split view: each pane opens, polls and sends for its own task; the sidebar
   model.closePane(0);
   await waitFor(() => host.sentCount("close_view") === 2, "close_view");
   assert.deepEqual(model.store.state.panes, [right]);
-  assert.equal(model.store.state.selected, 2);
+  assert.equal(model.focused()?.id, 2);
   assert.equal(split(), false);
 });
 

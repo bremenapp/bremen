@@ -9,26 +9,27 @@ impl State {
         &mut self,
         store: &mut Store,
         task_id: i64,
-        session: &str,
         action: Action,
     ) -> Result<()> {
         let prompt = self
             .pending
             .as_ref()
+            .filter(|_| self.answer.is_none())
             .context("This request has already been handled")?;
+        ensure!(
+            action.request_id() == Some(prompt.id),
+            "This request belongs to another execution"
+        );
+        ensure!(!self.cancelling, "A cancelled execution cannot be answered");
+
         let answer = match action {
             Action::RespondNative {
-                request_id,
+                session,
                 response,
                 instructions,
                 for_task,
                 ..
             } => {
-                ensure!(
-                    prompt.id == request_id && self.answer.is_none(),
-                    "This request belongs to another execution"
-                );
-                ensure!(!self.cancelling, "A cancelled execution cannot be approved");
                 let approval = prompt
                     .approval
                     .as_ref()
@@ -47,7 +48,7 @@ impl State {
                     );
                     store.send_message_at(
                         task_id,
-                        &format!("approval-{session}-{request_id}"),
+                        &format!("approval-{session}-{}", prompt.id),
                         &text,
                         None,
                     )?;
@@ -58,42 +59,26 @@ impl State {
                 response
             }
             Action::RespondElicitation {
-                request_id,
-                decision,
-                content,
-                ..
+                decision, content, ..
             } => {
                 let approval = prompt
                     .approval
                     .as_ref()
-                    .filter(|approval| approval.takes_form());
-                ensure!(
-                    approval.is_some() && prompt.id == request_id && self.answer.is_none(),
-                    "This form response belongs to another request"
-                );
-                ensure!(!self.cancelling, "A cancelled execution cannot be answered");
+                    .filter(|approval| approval.takes_form())
+                    .context("This form response belongs to another request")?;
                 ensure!(
                     serde_json::to_vec(&content)?.len() <= 256 * 1024,
                     "The form response exceeds the input limit"
                 );
                 let decision = decision.into();
-                if let Some(approval) = approval {
-                    approval.validate_answer(decision, content.as_ref())?;
-                }
+                approval.validate_answer(decision, content.as_ref())?;
                 ApprovalResponse {
                     decision,
                     content,
                     answered: None,
                 }
             }
-            Action::Respond {
-                request_id, accept, ..
-            } => {
-                ensure!(
-                    prompt.id == request_id && self.answer.is_none(),
-                    "This request was already handled or belongs to another execution"
-                );
-                ensure!(!self.cancelling, "A cancelled execution cannot be approved");
+            Action::Respond { accept, .. } => {
                 let decision = if accept {
                     ApprovalDecision::Approve
                 } else {

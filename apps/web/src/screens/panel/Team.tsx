@@ -19,7 +19,7 @@ import type { AccountLabel } from "../../native/types";
 import { modelSections, openUnder } from "../../ui/Chooser";
 import { EffortRow, effortLevelsFor } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
-import { Button, Glyph, Icon, providerLetter } from "../../ui/common";
+import { Glyph, Icon, providerLetter } from "../../ui/common";
 import { SaveTeam, saveState } from "../thread/Result";
 
 export function TeamPanel({ view }: { view: TaskView }) {

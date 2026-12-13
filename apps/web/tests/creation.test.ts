@@ -29,7 +29,7 @@ test("a new task is created in the background and opens only when it is ready", 
   assert.equal("mode" in request, false);
   await host.reply("new_task", creation("c1", "preparing"));
   assert.equal(state().creation?.state, "preparing");
-  assert.equal(state().selected, null);
+  assert.equal(model.focused(), null);
   // The reserved task is hidden from the sidebar until it can be opened.
   assert.equal(model.taskRows().some((row) => row.id === 9), false);
   model.setNewRequest("edited while creation was pending");
@@ -38,7 +38,8 @@ test("a new task is created in the background and opens only when it is ready", 
   assert.equal(state().creation?.progress?.phase, "checking_out");
   model.changed(every(Scope.task));
   await host.reply("poll_task_creation", creation("c1", "ready", { result: created }));
-  assert.equal(state().selected, 1);
+  assert.equal(model.focused()?.id, 1);
+  assert.equal(host.sentCount("task_plan"), 1);
   assert.equal(pane(model).store.state.connected, true);
   assert.equal(state().creation, null);
   assert.match(state().startNotices[1] ?? "", /main/);
@@ -216,7 +217,7 @@ test("over a task, New task floats and the created task joins the sidebar withou
   model.createTask(() => { dismissed = true; });
   const created = { task_id: 1, view: taskView("created"), home: start, run_error: null };
   await host.reply("new_task", creation("c1", "ready", { result: created }));
-  assert.equal(state().selected, 9);
+  assert.equal(model.focused()?.id, 9);
   assert.deepEqual([state().note?.kind, state().note?.ids], ["started", [1]]);
   assert.equal(state().floatNew, false);
   assert.equal(state().newRequest, "");
@@ -227,7 +228,7 @@ test("over a task, New task floats and the created task joins the sidebar withou
   model.createTask(() => {});
   model.closeNewTask();
   await host.reply("new_task", creation("c2", "ready", { result: { ...created, task_id: 2 } }));
-  assert.equal(state().selected, 9);
+  assert.equal(model.focused()?.id, 9);
   // Elsewhere the screen opens as before, and leaving it closes nothing stale.
   model.setScreen("settings");
   model.startNewTask();
