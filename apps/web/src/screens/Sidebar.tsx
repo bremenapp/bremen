@@ -379,13 +379,13 @@ export function Sidebar({ model }: { model: AppModel }) {
             open={(split) => openTask(model, task, split)}
             drop={(side) => dropTask(model, task, side)}
             rename={(title) => model.renameTask(task.id, title)}
-            archive={() => archiveWithUndo(model, [task])}
-            trash={() => trashWithUndo(model, task)}
+            archive={() => model.archiveTasks([task.id])}
+            trash={() => model.trashTask(task.id)}
           />
         ))}
         {!closed && tidyShows(done.length, tidied[id]) ? (
           <TidyLine count={done.length} disabled={disabled}
-            archive={() => archiveWithUndo(model, done)} close={() => closeTidy(id, done.length)} />
+            archive={() => model.archiveTasks(done.map((task) => task.id))} close={() => closeTidy(id, done.length)} />
         ) : null}
       </div>
     );
@@ -461,19 +461,6 @@ function TidyLine({ count, disabled, archive, close }: { count: number; disabled
       </Button>
     </div>
   );
-}
-
-function archiveWithUndo(model: AppModel, tasks: readonly TaskRow[]): void {
-  model.archiveTasks(tasks.map((task) => task.id));
-  const name = tasks.length === 1 ? rowTitle(tasks[0]!) : `${tasks.length} tasks`;
-  model.setNote({ kind: "archived", ids: tasks.map((task) => task.id), name });
-}
-
-// Move to Trash asks nothing: a running task stops, and Undo or Settings ›
-// Archive restores it for 30 days.
-function trashWithUndo(model: AppModel, task: TaskRow): void {
-  model.trashTask(task.id);
-  model.setNote({ kind: "trashed", ids: [task.id], name: rowTitle(task) });
 }
 
 // ↑ and ↓ move between the rows, folder headers included, and Home and End go

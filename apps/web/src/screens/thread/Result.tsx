@@ -114,10 +114,7 @@ function ResultFooter({ task, merged, local, pr, opens }: {
   const asking = useStore(task.store, (s) => s.pullRequest !== null);
   const saving = saveState(row ?? null, crew);
   if (!row || (!merged && !saving && !opens)) return null;
-  const archive = () => {
-    task.app.archiveTasks([row.id]);
-    task.app.setNote({ kind: "archived", ids: [row.id], name: rowTitle(row) });
-  };
+  const archive = () => task.app.archiveTasks([row.id]);
   return (
     <div class="result-foot">
       {merged ? <span class="result-merged"><PullRequestGlyph state="merged" size={11} />

@@ -1414,48 +1414,54 @@ export class AppModel {
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
   }
-  // One request per task, in order, under one busy span; Home is applied once
-  // after the last.
+  // The host commits each task separately. If one fails, keep the last
+  // successful Home and offer Undo only for tasks that actually moved.
   archiveTasks(ids: readonly number[], archived = true): void {
-    if (ids.length === 0) return;
-    // One request per task in order; the host runs them one at a time anyway.
+    if (!ids.length) return;
+    const first = this.taskRow(ids[0]!);
+    const moved: number[] = [];
+    let home: HomeReply | null = null;
     const each = async () => {
-      let home: HomeReply | null = null;
-      for (const id of ids) home = await call(requests.archiveTask(id, archived));
-      return home as HomeReply;
+      for (const id of ids) {
+        home = await call(requests.archiveTask(id, archived));
+        moved.push(id);
+        if (archived) this.leaveTask(id);
+      }
     };
-    this.submit(each, {}, (home) => {
-      // The core closed the view and won't open it again until Restore, so
-      // the pane leaves as with Trash. The draft stays for that Restore.
-      if (archived) for (const id of ids) this.dropPane(id);
+    const settled = () => {
+      if (!home) return;
       this.updateHome(home);
       this.reloadOlderTasks();
       this.refreshArchive();
-    });
+      if (archived && first) {
+        const name = moved.length === 1 ? rowTitle(first) : `${moved.length} tasks`;
+        this.setNote({ kind: "archived", ids: moved, name });
+      }
+    };
+    this.submit(each, { settled }, () => {});
+  }
+  // Archive and Trash stop the shell. Restoring a task must not start another
+  // just because the previous pane had its terminal open.
+  private leaveTask(id: number): void {
+    this.shownTerminals.delete(id);
+    this.dropPane(id);
   }
   refreshArchive(): void {
     call(requests.archive()).then((value) => this.set({ archive: value }), () => {});
   }
   trashTask(id: number): void {
-    if (this.s.busy || this.s.closing) return;
-    this.set({ busy: true, error: null, errorOpensSettings: false });
-    call(requests.trashTask(id)).then(
-      (home) => {
-        this.dropPane(id);
-        this.drafts.forget(id);
-        this.markDrafted(id);
-        this.explainedRewinds.delete(id);
-        this.updateHome(home);
-        this.reloadOlderTasks();
-        this.refreshTrash();
-        this.refreshArchive();
-        this.finishedRequest();
-      },
-      (error) => {
-        this.failed(error);
-        this.finishedRequest();
-      },
-    );
+    const row = this.taskRow(id);
+    this.submit(requests.trashTask(id), {}, (home) => {
+      this.leaveTask(id);
+      this.drafts.forget(id);
+      this.markDrafted(id);
+      this.explainedRewinds.delete(id);
+      this.updateHome(home);
+      this.reloadOlderTasks();
+      this.refreshTrash();
+      this.refreshArchive();
+      if (row) this.setNote({ kind: "trashed", ids: [id], name: rowTitle(row) });
+    });
   }
   // No ID empties Trash.
   deleteTrashed(id?: number): void {
