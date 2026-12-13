@@ -926,6 +926,15 @@ fn next_launch(store: &Store) -> Result<()> {
 
 #[test]
 fn a_quit_that_can_save_nothing_ends_the_clis_and_the_next_launch_shows_the_card() -> Result<()> {
+    let log = crate::diagnostics::install_for_tests();
+    // The longest quit the code allows: a save that starts just before the
+    // deadline waits for the database, then the CLIs whose stop it could not
+    // save get their TERM and KILL waits. The slack covers a slow runner.
+    let longest = QUIT_LIMIT
+        + crate::store::BUSY_WAIT
+        + crate::supervisor::TERM_WAIT
+        + crate::supervisor::KILL_WAIT
+        + std::time::Duration::from_secs(2);
     // `partial`: the worker's call stops save before the lock comes back.
     for partial in [false, true] {
         let mut w = working()?;
@@ -947,12 +956,12 @@ fn a_quit_that_can_save_nothing_ends_the_clis_and_the_next_launch_shows_the_card
         };
         let started = std::time::Instant::now();
         w.app.shutdown()?;
-        assert!(
-            started.elapsed()
-                <= QUIT_LIMIT + crate::store::BUSY_WAIT + std::time::Duration::from_secs(2),
-            "the quit took {:?}",
-            started.elapsed()
-        );
+        let took = started.elapsed();
+        if took > longest {
+            crate::diagnostics::flush(std::time::Duration::from_secs(2));
+            let lines = std::fs::read_to_string(log).unwrap_or_default();
+            panic!("the quit took {took:?}; its diagnostics:\n{lines}");
+        }
         for (child, _) in &mut clis {
             crate::supervisor::tests::until(|| child.try_wait().is_ok_and(|e| e.is_some()));
         }
