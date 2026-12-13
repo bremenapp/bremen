@@ -77,5 +77,10 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - name: Install pinned Rust toolchain
         run: rustup show
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run app-core library tests
         run: ./scripts/run-tests.py app-core/app_core
