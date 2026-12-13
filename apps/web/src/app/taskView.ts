@@ -1164,14 +1164,15 @@ export class TaskView {
   // ---- Servers ---------------------------------------------------------------
 
   // Servers a role left running. They outlive the role, so the list has its own read.
-  loadServers(): void {
-    const control = this.s.control;
-    if (!control) {
-      this.set({ servers: [] });
-      return;
-    }
-    call(requests.taskServers(this.id, control.session)).then(
-      (value) => { if (!this.closed) this.set({ servers: value.servers }); },
+  loadServers(session: string): void {
+    if (!this.live || !this.s.connected || this.s.control?.session !== session) return;
+    const previous = this.s.servers;
+    call(requests.taskServers(this.id, session)).then(
+      ({ servers }) => {
+        // A stop or a new view may have replaced the list during this read.
+        if (this.live && this.s.control?.session === session && this.s.servers === previous
+          && !sameJSON(previous, servers)) this.set({ servers });
+      },
       () => {},
     );
   }

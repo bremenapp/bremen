@@ -63,7 +63,8 @@ if (args.has("--tests")) {
     // WebKit on macOS 26.
     target: "safari26",
     minify: !debug,
-    sourcemap: debug ? "inline" : false,
+    // Web Inspector can load source maps without putting them in every page load.
+    sourcemap: debug ? "linked" : false,
     legalComments: "none",
     define: { __VALIDATE__: debug ? "true" : "false" },
     metafile: true,

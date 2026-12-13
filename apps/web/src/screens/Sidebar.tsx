@@ -786,7 +786,6 @@ export function Domino({ windows, tone }: { windows: readonly Window[]; tone: st
 
 // Every observed window per account, with the saved ceiling and time to reset.
 function UsagePopover({ model, usage, close }: { model: AppModel; usage: ProviderUsage[]; close: () => void }) {
-  useNow(30_000);
   useEffect(() => {
     const outside = (event: MouseEvent) => {
       if (!(event.target as Element).closest(".usage")) close();
