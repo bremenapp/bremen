@@ -9,6 +9,7 @@ import { reviews, removeComments, type ReviewComment, type PlanComment } from ".
 interface Draft {
   text: string;
   attachments: TaskAttachment[];
+  explained?: number;
   receipt?: { text: string; reply: number | null; to: number | null; id: string };
   comments?: ReviewComment[];
   plan?: PlanComment[];
@@ -56,7 +57,7 @@ export class TaskDrafts {
 
   private save(id: number, change: Partial<Draft>): void {
     const entry = { text: "", attachments: [], ...this.entries.get(id), ...change };
-    const keep = entry.text || entry.attachments.length || entry.receipt || entry.comments?.length || entry.plan?.length;
+    const keep = entry.explained || entry.text || entry.attachments.length || entry.receipt || entry.comments?.length || entry.plan?.length;
     if (keep) this.entries.set(id, entry);
     else this.entries.delete(id);
     if (!this.prefix) return;
@@ -69,6 +70,12 @@ export class TaskDrafts {
   }
   // What the user chose and wrote on each task's sheet, while its request stands.
   private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
+  explainedRewind(id: number): number | null {
+    return this.entries.get(id)?.explained ?? null;
+  }
+  rewindExplained(id: number, explained: number): void {
+    this.save(id, { explained });
+  }
   text(id: number): string {
     return this.entries.get(id)?.text ?? "";
   }

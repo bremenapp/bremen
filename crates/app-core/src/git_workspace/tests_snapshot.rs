@@ -1410,7 +1410,7 @@ fn a_later_review_marks_a_blocking_problem_fixed_with_the_writing_calls_change()
         .unwrap()
         .contains(&format!("#{id} cart.py:2 Empty carts pay shipping")));
 
-    role(&mut p, true, Some("a\nreturn 0 if empty else FLAT\nb\n"));
+    let writer = role(&mut p, true, Some("a\nreturn 0 if empty else FLAT\nb\n"));
     let second = role(&mut p, false, None);
     p.store.block(&second, fixed.clone()).unwrap();
     assert!(p.store.block(&second, fixed).is_err());
@@ -1428,6 +1428,14 @@ fn a_later_review_marks_a_blocking_problem_fixed_with_the_writing_calls_change()
         Some("No blocking problems from reviews are open.")
     );
     assert_eq!(p.store.open_problems(task.id).unwrap(), None);
+    let latest = checkpoint(&p, &task);
+    let restored = p.store.restore_attempt(task.id, writer.id, latest).unwrap();
+    let reopened = &p.store.blocking_problems(task.id).unwrap()[0];
+    assert!(reopened.fixed_in.is_none() && reopened.fix.is_none());
+    p.store
+        .undo_workspace_restore(task.id, restored.id, restored.id)
+        .unwrap();
+    assert_eq!(&p.store.blocking_problems(task.id).unwrap()[0], problem);
 }
 
 #[test]

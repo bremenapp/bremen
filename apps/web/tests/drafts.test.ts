@@ -16,6 +16,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
   try {
     const before = new TaskDrafts();
     before.open("a");
+    before.rewindExplained(1, 42);
     before.remember(1, "one");
     before.attach(1, { name: "a", path: "/a", id: "1" });
     const receipt = before.messageReceipt(1, "one", 7);
@@ -32,6 +33,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     after.clearSent(1, "one", true);
     after.forget(2);
     after.open("a");
+    assert.equal(after.explainedRewind(1), 42);
     assert.equal(after.text(1), "two");
     assert.deepEqual(after.attachments(1), []);
     assert.equal(reviews.state.plan.length, 0);

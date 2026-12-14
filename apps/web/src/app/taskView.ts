@@ -1018,7 +1018,7 @@ export class TaskView {
   rewindToExplain(state = this.s): WorkspaceRestoreStatus | null {
     const status = this.workspaceRestoreNotice(state);
     return status !== null && !restoreFailed(status) && status.checkpoint.workspace_snapshot?.phase === "restore"
-      && status.checkpoint.id !== this.app.explainedRewind(this.id) ? status : null;
+      && status.checkpoint.id !== this.app.drafts.explainedRewind(this.id) ? status : null;
   }
   canExplainRewind(state = this.s): boolean {
     return this.rewindToExplain(state) !== null && this.canSendReview(state);
@@ -1027,7 +1027,7 @@ export class TaskView {
     const status = this.rewindToExplain();
     if (!status || !this.canExplainRewind()) return;
     this.sendReview(rewindReasonMessage(status, reason, this.app.isAlone(this.id)), () => {
-      this.app.rewindExplained(this.id, status.checkpoint.id);
+      this.app.drafts.rewindExplained(this.id, status.checkpoint.id);
       sent();
     });
   }

@@ -1035,6 +1035,9 @@ impl Store {
                     .as_mut()
                     .and_then(|s| s.restore.as_mut())
                     .context("Missing restore record")?;
+                crate::blocking_problem::restore_problems(
+                    &tx, task_id, attempt_id, saved.id, undo_of,
+                )?;
                 restore.applied = true;
                 restore.pending = false;
                 if let Some(mut flow) = crate::orchestration::storage::read_state(&tx, task_id)? {

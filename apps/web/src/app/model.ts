@@ -274,10 +274,6 @@ export class AppModel {
   readonly usage = new UsageReads();
   private alerts = new TaskAlerts((provider) => providers.name(provider));
   attachmentDraftID = crypto.randomUUID();
-  // The rewind whose reason the user sent, by task and restore checkpoint, so
-  // opening the task again does not offer a second reason.
-  private explainedRewinds = new Map<number, number>();
-
   // ---- Derived values ------------------------------------------------------
 
   // The palette already has every title in Home, but only loaded rows have folders.
@@ -328,12 +324,6 @@ export class AppModel {
   taskRow(id: number | null, state = this.s): TaskRow | undefined {
     if (id === null) return undefined;
     return state.home?.tasks.find((row) => row.id === id) ?? state.older.rows.find((row) => row.id === id);
-  }
-  explainedRewind(task: number): number | null {
-    return this.explainedRewinds.get(task) ?? null;
-  }
-  rewindExplained(task: number, checkpoint: number): void {
-    this.explainedRewinds.set(task, checkpoint);
   }
   // The role when one role works alone on the task; null when a team works.
   aloneRole(id: number | null, state = this.s): RoleIdentity | null {
@@ -1496,7 +1486,6 @@ export class AppModel {
       this.leaveTask(id);
       this.drafts.forget(id);
       this.markDrafted(id);
-      this.explainedRewinds.delete(id);
       this.updateHome(home);
       this.reloadOlderTasks();
       this.refreshTrash();
