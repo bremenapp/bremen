@@ -43,10 +43,6 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-if [ "$(uname -s)" != Darwin ]; then
-  printf '%s\n' 'Run the checks on macOS to include process supervision and provider adapters.' >&2
-  exit 1
-fi
 all= base= rest=
 case "${1-}" in
   '') base=${CHECK_BASE:-$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)} ;;
@@ -54,6 +50,22 @@ case "${1-}" in
   --ci-rest) all=1 rest=1 ;;
   *) printf '%s\n' 'Usage: scripts/check.sh [--all | --ci-rest]' >&2; exit 1 ;;
 esac
+
+changed=
+if [ -z "$all" ]; then
+  tracked=$(git diff --name-only --no-renames "$base" --)
+  untracked=$(git ls-files --others --exclude-standard)
+  changed=$(printf '%s\n' "$tracked" "$untracked" | sort -u)
+fi
+# The Ubuntu job checked the same tree with the pinned toolchain.
+quick=
+if [ "${GITHUB_ACTIONS-}" = true ] && [ "${QUICK_CHECKS-}" = success ]; then quick=1; fi
+. ./scripts/check-scope.sh
+# Only PRs with no native work can use Linux after the Ubuntu source checks.
+if [ "$(uname -s)" != Darwin ] && { [ -z "$quick" ] || [ "$split" != no-cargo ]; }; then
+  printf '%s\n' 'Run the checks on macOS to include process supervision and provider adapters.' >&2
+  exit 1
+fi
 
 # The tree fixes every file, lock files included. Outside it, these tools
 # change results: the OS and Xcode build and sign the app, Node.js the page and
@@ -124,16 +136,6 @@ step() {
   fi
 }
 
-changed=
-if [ -z "$all" ]; then
-  tracked=$(git diff --name-only --no-renames "$base" --)
-  untracked=$(git ls-files --others --exclude-standard)
-  changed=$(printf '%s\n' "$tracked" "$untracked" | sort -u)
-fi
-# The Ubuntu job checked the same tree with the pinned toolchain.
-quick=
-if [ "${GITHUB_ACTIONS-}" = true ] && [ "${QUICK_CHECKS-}" = success ]; then quick=1; fi
-. ./scripts/check-scope.sh
 if [ -n "$fallback" ]; then
   printf '%s\n' "$fallback changes the build or checks; running --all."
   exec "$0" --all
