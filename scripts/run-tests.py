@@ -177,6 +177,14 @@ def desktop_cases(cases, paths):
 CONTRACT = ("app-desktop", "app_desktop", ["host::tests::bremen01::native_contract_matches_the_page"])
 
 
+def missing_core_groups(cases, specs):
+    # Check every requested module, even when other groups matched.
+    prefixes = {prefix for package, target, filters in specs
+                if (package, target) == ("app-core", "app_core") for prefix in filters}
+    names = [case[3] for case in cases if case[0].startswith("app-core/app_core ")]
+    return sorted(prefix for prefix in prefixes if not any(name.startswith(prefix) for name in names))
+
+
 def main():
     args = sys.argv[1:]
     contract = args[:1] in (["--with-contract"], ["--contract-only"])
@@ -194,6 +202,11 @@ def main():
     targets = specs + [CONTRACT] if contract and (only or specs) else specs
     found = binaries(targets)
     cases = [] if only else desktop_cases(select(found, ignored, exact, specs), paths)
+    if os.environ.get("BREMEN_CHECK_SCOPE") and not (ignored or exact):
+        missing = missing_core_groups(cases, specs)
+        if missing:
+            print("No runnable core tests for " + ", ".join(missing))
+            return os.EX_CONFIG  # check.sh reruns the full suite.
     if not cases and (os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest" or sys.argv[1:] == ["app-core"]):
         sys.exit("No tests found for the requested CI group")
     if contract:

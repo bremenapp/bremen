@@ -8,7 +8,9 @@ set -eu
 # Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
 # build of the core and host, without test-support) and the tests of the
-# changed modules plus changed integration test files; desktop edits run the Native
+# changed modules plus changed integration test files. An unmatched core
+# module runs --all so tests in other modules and crates still cover it.
+# Desktop edits run the Native
 # contract and the affected test groups (all for shared or unknown files); Tauri shell edits run the
 # Rust lints; web page edits type-check and test the page, and edits to its
 # Native contract also run the contract check. --all runs every check and also
@@ -102,6 +104,13 @@ step() {
   if "$@" > "$log" 2>&1; then
     printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
   else
+    if [ "$?" -eq 78 ] && [ "$name" = rust-tests ] && [ -z "$all" ]; then
+      # run-tests.py reports EX_CONFIG when a module has no runnable group.
+      tail -n 1 "$log"
+      echo 'Running all checks for the affected code.'
+      unset BREMEN_CHECK_SCOPE
+      exec "$0" --all
+    fi
     printf 'FAIL %4ss  %s  (%s)\n' $(($(date +%s) - start)) "$name" "$log"
     if [ "${GITHUB_ACTIONS-}" = true ]; then
       cat "$log"
@@ -219,6 +228,7 @@ if [ -n "$all" ]; then
 fi
 
 # Select test targets and prefixes for the changed files.
+export BREMEN_CHECK_SCOPE=1
 specs=
 if [ -n "$rust" ] && [ -z "$quick" ]; then specs=rust-style; fi
 if [ "$core_lib" = all ]; then

@@ -7,6 +7,17 @@ from unittest.mock import patch
 runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
 
 
+class CoreSelection(unittest.TestCase):
+    def test_each_changed_module_needs_a_runnable_test_in_the_core_library(self):
+        cases = [("app-core/app_core abc::tests::one", ".", "", "abc::tests::one"),
+                 ("app-desktop/app_desktop store::test", ".", "", "store::test")]
+        missing = runner["missing_core_groups"]
+        self.assertEqual(missing(cases, [("app-core", "app_core", ["abc::", "store::"])]), ["store::"])
+        self.assertEqual(missing(cases, [("app-core", "app_core", ["abc::"])]), [])
+        self.assertEqual(missing([], [("app-core", "app_core", ["new::"])]), ["new::"])
+        self.assertEqual(missing(cases, [("app-core", "other", ["other::"])]), [])
+
+
 class DesktopSelection(unittest.TestCase):
     def test_keep_related_groups_and_other_targets(self):
         groups = [(f"app-desktop/app_desktop host::tests::{group}::test",)
