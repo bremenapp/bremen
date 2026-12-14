@@ -32,20 +32,21 @@ done
 # A push in the task's worktree leaves its result in `bremen-push` in the
 # task's Git folder: Git's exit status; after a failure, whether HEAD was on no
 # branch and whether the repository had no remote, when no refspec or remote
-# was named; then the end of Git's error output. Only that stream passes
-# through tee, so the role sees Git's own output except the progress meter,
+# was named; then bounded tails of stderr and porcelain ref status. Each
+# stream is forwarded separately so the role sees Git's own output except the progress meter,
 # which Git shows only to a terminal. Git does not translate its ref status
 # markers, which Bremen classifies.
 push() {
-    # A dry run or help pushes nothing, so it leaves no result. A porcelain
-    # push prints its ref status to standard output, which the role reads
-    # unchanged, so it keeps the previous result too.
+    porcelain=0
     for arg in "${args[@]:$((i + 1))}"; do
-        case $arg in -n | --dry-run | -h | --help | --porcelain) exec "$real" "$@" ;; esac
+        case $arg in
+            -n | --dry-run | -h | --help) exec "$real" "$@" ;;
+            --porcelain) porcelain=1 ;;
+        esac
     done
     record=$task/bremen-push
     partial=$record.$$ detached=0 no_remote=0 named=0
-    trap '/bin/rm -f "$partial" "$partial.err" "$partial.fifo"' EXIT
+    trap '/bin/rm -f "$partial" "$partial.err" "$partial.fifo" "$partial.out" "$partial.stdout"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -54,16 +55,25 @@ push() {
     # a FIFO as a background job, whose PID bash 3.2 reports. Without a FIFO,
     # Git's error output would go to a plain file, so Git runs unrecorded.
     /usr/bin/mkfifo -m 600 "$partial.fifo" 2>/dev/null || exec "$real" "$@"
+    if [ "$porcelain" = 1 ]; then
+        /usr/bin/mkfifo -m 600 "$partial.stdout" 2>/dev/null || exec "$real" "$@"
+        /usr/bin/tee "$partial.out" <"$partial.stdout" &
+        stdout=$!
+    fi
     /usr/bin/tee "$partial.err" <"$partial.fifo" >&2 &
     tee=$!
-    "$real" "$@" 2>"$partial.fifo"
+    if [ "$porcelain" = 1 ]; then
+        "$real" "$@" >"$partial.stdout" 2>"$partial.fifo"
+    else
+        "$real" "$@" 2>"$partial.fifo"
+    fi
     status=$?
     # tee writes each read at once and exits within a few checks after Git,
     # so the first checks do not sleep. While such a child keeps the stream
     # open, the shim waits up to about a second more for tee to write Git's
     # last lines, then leaves tee forwarding the child's output to the role.
     waited=0
-    while [ "$waited" -lt 250 ] && kill -0 "$tee" 2>/dev/null; do
+    while [ "$waited" -lt 250 ] && { kill -0 "$tee" 2>/dev/null || { [ "$porcelain" = 1 ] && kill -0 "$stdout" 2>/dev/null; }; }; do
         [ "$waited" -ge 200 ] && /bin/sleep 0.01
         waited=$((waited + 1))
     done
@@ -82,7 +92,13 @@ push() {
     fi
     {
         printf 'bremen-push 1\nexit %s\ndetached %s\nno_remote %s\n\n' "$status" "$detached" "$no_remote"
-        /usr/bin/tail -c 4096 "$partial.err"
+        if [ "$porcelain" = 1 ]; then
+            /usr/bin/tail -c 2047 "$partial.out"
+            printf '\n'
+            /usr/bin/tail -c 2048 "$partial.err"
+        else
+            /usr/bin/tail -c 4096 "$partial.err"
+        fi
     } >"$partial" 2>/dev/null && /bin/mv -f "$partial" "$record" 2>/dev/null
     exit "$status"
 }

@@ -13,7 +13,7 @@ use std::time::UNIX_EPOCH;
 
 /// Name of the record in the task's Git folder; `git.sh` writes it.
 pub(super) const RECORD: &str = "bremen-push";
-/// The shim keeps the last 4096 bytes of Git's error output after its header.
+/// The shim keeps the last 4096 bytes of Git's status and error output after its header.
 const LIMIT: usize = 4096 + 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,15 +107,23 @@ fn parse(bytes: &[u8], at_ms: i64) -> Result<PushResult> {
             if remote.is_none() {
                 remote = shown(&without_credentials(destination));
             }
-        } else if line.starts_with(' ') && line.contains(" -> ") {
-            // ` <flag> <summary> <from> -> <to> [(<reason>)]`
-            let to = line
-                .split_once(" -> ")
-                .and_then(|(_, rest)| rest.split_whitespace().next());
+        } else if (line.starts_with(' ') && line.contains(" -> "))
+            || line.as_bytes().get(1) == Some(&b'\t')
+        {
+            // Porcelain uses flag, from:to and summary separated by tabs.
+            let to = if line.as_bytes().get(1) == Some(&b'\t') {
+                line.split('\t')
+                    .nth(1)
+                    .and_then(|refs| refs.split_once(':'))
+                    .map(|(_, to)| to)
+            } else {
+                line.split_once(" -> ")
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+            };
             if let (None, Some(to)) = (&branch, to) {
                 branch = shown(to.strip_prefix("refs/heads/").unwrap_or(to));
             }
-            if line.starts_with(" ! ") {
+            if line.starts_with(" ! ") || line.starts_with("!\t") {
                 if line.contains("[rejected]")
                     && ["(fetch first)", "(non-fast-forward)", "(stale info)"]
                         .iter()

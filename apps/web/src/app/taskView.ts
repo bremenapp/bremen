@@ -135,7 +135,7 @@ export class TaskView {
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", outgoing: null, chatSettings: null, servers: [], pullRequest: null, merge: null, resultChecks: null,
+      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", outgoing: app.drafts.retry(id), chatSettings: null, servers: [], pullRequest: null, merge: null, resultChecks: null,
     });
   }
   private get s(): TaskState {
@@ -864,17 +864,17 @@ export class TaskView {
     // A message to a role never answers the Lead's question.
     const reply = to !== undefined || (control.question === null && control.limit_question === null)
       ? null : control.workflow_revision;
-    const receipt = this.app.drafts.messageReceipt(this.id, text, reply, to ?? null);
+    const receipt = this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined);
     this.set({ busy: true });
     const epoch = this.generation;
     call(requests.action(this.id, actions.message({
-      session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined, to, queue: queue || undefined,
+      session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined, to, queue: (receipt.queue ?? queue) || undefined,
     }))).then(
       (value) => {
         this.finished();
-        if (composedDraft === undefined) this.app.drafts.messageDelivered(this.id);
+        if (composedDraft === undefined) this.app.drafts.messageDelivered(this.id, receipt.id);
         else {
-          this.app.clearDraft(this.id, composedDraft, attachments);
+          this.app.clearDraft(this.id, composedDraft, attachments, receipt.id);
           if (!this.closed) this.set({
             draft: this.s.draft === composedDraft ? "" : this.s.draft,
             attachments: this.app.drafts.attachments(this.id),
@@ -888,7 +888,7 @@ export class TaskView {
           // The shown message gives way once the thread or the queue holds it.
           if (to === undefined) {
             void this.latest().finally(() => {
-              if (shown && this.s.outgoing?.text === text) this.set({ outgoing: null });
+              if (shown && this.s.outgoing?.text === text) this.set({ outgoing: this.app.drafts.retry(this.id) });
             });
           }
           this.refreshAfterAction(true);
@@ -901,8 +901,12 @@ export class TaskView {
         // A question that changed first is no failure to retry: the text goes
         // back into the box to answer the new question.
         const mine = shown && this.s.outgoing?.text === text;
-        if (mine && stale) this.set({ outgoing: null, draft: this.s.draft === "" ? text : this.s.draft });
-        if (stale) this.app.drafts.messageDelivered(this.id);
+        if (mine && stale) {
+          const draft = this.s.draft && this.s.draft !== text ? text + "\n\n" + this.s.draft : text;
+          this.setDraft(draft);
+          this.set({ outgoing: null });
+        }
+        if (stale) this.app.drafts.messageDelivered(this.id, receipt.id);
         // A shown message that failed says so on its bubble, not the error line.
         this.failed(error, mine && !stale ? (reason) => this.set({ outgoing: { text, error: reason, queue } }) : undefined);
         if (stale) this.poll();

@@ -798,9 +798,13 @@ export type CallRun = Infer<typeof CallRun>;
 export const ResultChecks = obj({
   // True if the task recorded any finished command, including failed commands.
   has_finished_commands: optional(bool),
+  // Latest standalone gh pr create command, independent of the push.
+  pr_create_failed: optional(bool),
   tests: arr(obj({
     label: str,
     passed: bool,
+    // An observed file edit or restore followed this runner's last test.
+    outdated: optional(bool),
     count: nullable(int),
     attempt_id: int,
     role: nullable(RoleIdentity),

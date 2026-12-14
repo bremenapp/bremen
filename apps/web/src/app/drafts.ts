@@ -7,11 +7,20 @@ import { SheetDraft, sheetKeys } from "./sheet";
 import { openTaskStorage, readTaskState, writeTaskState } from "./taskStorage";
 import { forgetViewed, resetViewed } from "./viewed";
 
+interface Receipt {
+  text: string;
+  reply: number | null;
+  to: number | null;
+  id: string;
+  queue?: boolean;
+}
+
 interface Draft {
   text: string;
   attachments: TaskAttachment[];
   explained?: number;
-  receipt?: { text: string; reply: number | null; to: number | null; id: string };
+  receipt?: Receipt;
+  pending?: Receipt[];
 }
 
 export class TaskDrafts {
@@ -32,7 +41,7 @@ export class TaskDrafts {
 
   private save(id: number, change: Partial<Draft>): void {
     const entry = { text: "", attachments: [], ...this.entries.get(id), ...change };
-    const keep = entry.explained || entry.text || entry.attachments.length || entry.receipt;
+    const keep = entry.explained || entry.text || entry.attachments.length || entry.receipt || entry.pending?.length;
     if (keep) this.entries.set(id, entry);
     else this.entries.delete(id);
     writeTaskState(`draft:${id}`, keep ? entry : null);
@@ -56,9 +65,9 @@ export class TaskDrafts {
     this.save(id, { text: draft });
   }
   // A sent message leaves the draft, and its attachments with it.
-  clearSent(id: number, sent: string, attachments: readonly TaskAttachment[]): void {
+  clearSent(id: number, sent: string, attachments: readonly TaskAttachment[], delivery?: string): void {
     this.save(id, {
-      receipt: undefined,
+      ...this.delivered(id, delivery),
       text: this.text(id) === sent ? "" : this.text(id),
       attachments: this.attachments(id).filter(item => !attachments.some(sentItem => sentItem.id === item.id)),
     });
@@ -75,15 +84,37 @@ export class TaskDrafts {
   }
   // A failed response may follow a committed answer. Keep its original
   // question and identity even after a refresh shows the next workflow state.
-  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null): NonNullable<Draft["receipt"]> {
-    const saved = this.entries.get(id)?.receipt;
-    if (saved?.text !== text || saved.to !== to) {
-      this.save(id, { receipt: { text, reply, to, id: crypto.randomUUID().toUpperCase() } });
+  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null, queue?: boolean): Receipt {
+    const entry = this.entries.get(id);
+    const saved = entry?.receipt;
+    const pending = entry?.pending ?? [];
+    if (queue !== undefined) {
+      const retry = pending.find(item => item.text === text);
+      if (retry) return retry;
     }
-    return this.entries.get(id)?.receipt!;
+    const receipt = saved?.text === text && saved.to === to
+      ? saved : { text, reply, to, id: crypto.randomUUID().toUpperCase() };
+    if (queue === undefined) this.save(id, { receipt });
+    else this.save(id, { pending: [...pending, { ...receipt, queue }], receipt: saved === receipt ? undefined : saved });
+    return receipt;
   }
-  messageDelivered(id: number): void {
-    this.save(id, { receipt: undefined });
+
+  // Only a message displaced by newer typing needs a separate retry bubble.
+  // Otherwise the composer already holds it after reopening.
+  retry(id: number) {
+    const entry = this.entries.get(id);
+    const item = entry?.pending?.find(message => message.text !== entry.text);
+    return item ? { text: item.text, queue: item.queue, error: "Delivery not confirmed" } : null;
+  }
+
+  private delivered(id: number, delivery?: string): Partial<Draft> {
+    const entry = this.entries.get(id);
+    return delivery && entry?.receipt?.id !== delivery
+      ? { pending: entry?.pending?.filter(item => item.id !== delivery) }
+      : { receipt: undefined };
+  }
+  messageDelivered(id: number, delivery?: string): void {
+    this.save(id, this.delivered(id, delivery));
   }
 
   // The draft of a task's sheet for one request (app/sheet.ts sheetKey).

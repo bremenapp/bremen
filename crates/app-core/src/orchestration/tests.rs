@@ -2985,7 +2985,49 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         effort: a.assignment.selection.as_ref().map(|s| s.effort.clone()),
     };
     assert!(!run(&work).model.is_empty() && run(&work).effort.is_some());
-    assert!(checks.tests.iter().all(|t| t.run == run(&work)));
+    assert!(checks
+        .tests
+        .iter()
+        .all(|t| t.run == run(&work) && !t.outdated));
+    f.tool(
+        work.id,
+        "edit-after-tests",
+        AgentToolStatus::Completed,
+        AgentTool::FileChange {
+            paths: vec!["cart.py".into()],
+        },
+    )?;
+    f.command(
+        work.id,
+        "rerun",
+        AgentToolStatus::Completed,
+        "npm test",
+        Some(0),
+        "",
+    )?;
+    f.command(
+        work.id,
+        "create-pr",
+        AgentToolStatus::Failed,
+        "gh pr create --fill",
+        Some(1),
+        "",
+    )?;
+    let rerun = f.store.result_checks(f.flow.task_id)?;
+    assert!(rerun.pr_create_failed);
+    f.command(
+        work.id,
+        "retry-pr",
+        AgentToolStatus::Completed,
+        "gh pr create --fill",
+        Some(0),
+        "",
+    )?;
+    assert!(!f.store.result_checks(f.flow.task_id)?.pr_create_failed);
+    assert_eq!(rerun.tests.len(), 5);
+    for test in rerun.tests {
+        assert_eq!(test.outdated, test.label != "npm test");
+    }
 
     f.store
         .finish_attempt(work.id, Outcome::Succeeded, stopped())?;

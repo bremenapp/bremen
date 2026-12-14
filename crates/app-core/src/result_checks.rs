@@ -11,12 +11,15 @@ use crate::{
     store, AgentTool, AgentToolRun, AgentToolStatus, Effort, Purpose, RoleIdentity, Store,
 };
 use anyhow::Result;
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ResultChecks {
     /// Distinguish missing command evidence from unrecognized commands.
     pub has_finished_commands: bool,
+    /// The last standalone gh pr create failed. A chain has no per-step exit.
+    pub pr_create_failed: bool,
     /// One per test runner, in the order each first ran.
     pub tests: Vec<TestRun>,
     pub review: Option<ReviewCheck>,
@@ -29,6 +32,8 @@ pub struct TestRun {
     pub label: String,
     /// The command that ran it exited 0.
     pub passed: bool,
+    /// A recorded edit or applied restore followed this run.
+    pub outdated: bool,
     /// Tests the runner's summary says passed; none without that line.
     pub count: Option<u64>,
     pub attempt_id: i64,
@@ -69,16 +74,31 @@ impl Store {
     /// The rows for the task's result card. Reads the task's finished
     /// commands; call it while the task is not working.
     pub fn result_checks(&self, task_id: i64) -> Result<ResultChecks> {
+        // Tool ids order observations even when several arrive in the same
+        // millisecond. Restores happen between attempts, outside the tool log.
+        let restore: Option<i64> = self.db.query_row(
+            "SELECT json_extract(data,'$.created_ms') FROM checkpoints WHERE task_id=?1
+             AND json_extract(data,'$.workspace_snapshot.restore.applied')=1 ORDER BY id DESC LIMIT 1",
+            [task_id], |r| r.get(0)).optional()?;
         let mut query = self.db.prepare(
-            "SELECT data FROM agent_tools WHERE task_id=?1 AND json_extract(data,'$.tool.Command') IS NOT NULL ORDER BY id",
+            "SELECT data FROM agent_tools WHERE task_id=?1 AND (json_extract(data,'$.tool.Command') IS NOT NULL OR json_extract(data,'$.tool.FileChange') IS NOT NULL) ORDER BY id",
         )?;
         let rows = query
             .query_map([task_id], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut tests: Vec<TestRun> = Vec::new();
         let mut has_finished_commands = false;
+        let mut pr_create_failed = false;
         for raw in rows {
             let run: AgentToolRun = store::decode(raw)?;
+            if matches!(run.tool, AgentTool::FileChange { .. })
+                && run.status == AgentToolStatus::Completed
+            {
+                for test in &mut tests {
+                    test.outdated = true;
+                }
+                continue;
+            }
             let AgentTool::Command {
                 command,
                 exit_code,
@@ -98,11 +118,21 @@ impl Store {
             let finished =
                 run.status == AgentToolStatus::Completed && exit_code.is_none_or(|code| code == 0);
             let text = output.as_deref().unwrap_or("");
-            for label in crate::orchestration::command_steps(&command)
-                .iter()
-                .filter_map(|step| test_label(step))
-            {
+            let steps = crate::orchestration::command_steps(&command);
+            if let [step] = steps.as_slice() {
+                let mut words = step.split_whitespace();
+                if words.next().and_then(|w| w.rsplit('/').next()) == Some("gh")
+                    && words.next() == Some("pr")
+                    && words.next() == Some("create")
+                    && !words.any(|w| matches!(w, "-h" | "--help"))
+                {
+                    pr_create_failed = !finished;
+                }
+            }
+            for label in steps.iter().filter_map(|step| test_label(step)) {
                 let value = TestRun {
+                    outdated: restore
+                        .is_some_and(|time| run.started_ms.is_none_or(|start| start <= time)),
                     count: passed_count(&label, text),
                     passed: finished && failed_count(&label, text).unwrap_or(0) == 0,
                     label,
@@ -147,6 +177,7 @@ impl Store {
             tests,
             review,
             has_finished_commands,
+            pr_create_failed,
         })
     }
 }
