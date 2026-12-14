@@ -3,6 +3,7 @@
 //! report. Account names, emails, projects and tasks stay out, as they do in
 //! the log itself.
 use super::{AppHost, Result};
+use app_core::providers::Provider;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
@@ -22,7 +23,7 @@ impl AppHost {
             "macOS {}",
             macos_version().as_deref().unwrap_or("(unknown)")
         )?;
-        for provider in super::app_host::DESKTOP_PROVIDERS {
+        for provider in Provider::ALL {
             let copy = self.cli_copies.status(provider);
             let accounts = self
                 .settings

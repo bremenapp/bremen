@@ -20,8 +20,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) const DESKTOP_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
-
 /// The settings version this build reads and writes.
 pub(crate) const SETTINGS_VERSION: u32 = 1;
 
@@ -575,7 +573,7 @@ impl AppHost {
             "folder_missing": folder_missing,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
-            "connections": (DESKTOP_PROVIDERS.map(|provider| json!({
+            "connections": (Provider::ALL.map(|provider| json!({
                 "provider": provider,
                 "usage_provider": provider.identity().0,
                 "display_name": provider.properties().display_name,

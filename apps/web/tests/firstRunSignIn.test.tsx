@@ -69,3 +69,33 @@ test("Connect prepares one subscription and continues without a second click", a
   await waitFor(() => host.count("begin_connection") === 1, "connect after download");
   assert.equal(host.request("begin_connection").provider, "openai");
 });
+
+// Only the mock host offers a third subscription. Its request key, usage ID,
+// display name and executable deliberately differ.
+test("a third subscription installs, cancels and reconnects by its host key", async () => {
+  const host = quiet(setup());
+  const claude = { ...codex, provider: "claude", usage_provider: "anthropic", display_name: "Claude", cli_name: "Claude Code", brand_key: "anthropic", model_menu_order: 0 };
+  const third = { ...codex, provider: "fixture_google", usage_provider: "google", display_name: "Gemini", cli_name: "Fixture Tool",
+    brand_key: "google", model_menu_order: 2, multiple_accounts: false, login_command: "fixture login" };
+  const data = (patch: Record<string, unknown>) => home({ connections: [claude, codex,
+    { ...third, cli: { ...third.cli, version: null, ready: null, ...patch } }] });
+  host.auto.home = () => data({});
+  const model = await opened(host, data({}));
+  const screen = await draw(<SettingsScreen model={model} />);
+  const row = () => all(screen, ".settings-line").find(line => text(line).includes("Gemini"))!;
+  const press = (label: string) => click(all(row(), "button").find(b => text(b) === label)!);
+  assert.doesNotMatch(text(screen), /Fixture Tool/);
+  await press("Connect");
+  assert.equal(host.request("retry_cli_download").provider, "fixture_google");
+  const installing = { version: "1.0.0", received: 100, total: 200 };
+  await host.reply("retry_cli_download", data({ installing }));
+  await press("Cancel");
+  assert.equal(host.request("cancel_cli_download").provider, "fixture_google");
+  await host.reply("cancel_cli_download", data({ failure: { version: null, message: "Cancelled", retry_at_ms: null } }));
+  assert.equal(host.sentCount("begin_connection"), 0);
+  await press("Try again");
+  assert.equal(host.request("retry_cli_download").provider, "fixture_google");
+  await host.reply("retry_cli_download", data({ version: "1.0.0" }));
+  assert.equal(host.request("begin_connection").provider, "fixture_google");
+  assert.equal(host.sentCount("begin_connection"), 1);
+});

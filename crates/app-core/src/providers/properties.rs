@@ -126,19 +126,8 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn application_properties_preserve_the_two_cli_contracts() {
+    fn application_properties_preserve_the_supported_cli_contracts() {
         let cases = [
-            (
-                Provider::Codex,
-                "codex",
-                "ChatGPT",
-                "Codex",
-                "openai",
-                true,
-                true,
-                "openai",
-                ModelCatalogSource::CodexModelList,
-            ),
             (
                 Provider::Claude,
                 "claude",
@@ -149,6 +138,17 @@ mod tests {
                 false,
                 "anthropic",
                 ModelCatalogSource::ClaudeInitialize,
+            ),
+            (
+                Provider::Codex,
+                "codex",
+                "ChatGPT",
+                "Codex",
+                "openai",
+                true,
+                true,
+                "openai",
+                ModelCatalogSource::CodexModelList,
             ),
         ];
         assert_eq!(Provider::ALL, cases.map(|c| c.0));

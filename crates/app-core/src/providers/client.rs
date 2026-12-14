@@ -32,7 +32,8 @@ pub enum Provider {
     Claude,
 }
 impl Provider {
-    pub const ALL: [Self; 2] = [Self::Codex, Self::Claude];
+    /// Supported subscriptions in Settings order. Model menus have their own order.
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
 
     #[must_use]
     pub fn identity(self) -> (&'static str, &'static str) {
