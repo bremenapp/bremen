@@ -82,5 +82,7 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run app-core library tests
-        run: ./scripts/run-tests.py app-core/app_core
+      - name: Run app-core tests
+        run: ./scripts/run-tests.py app-core
+      - name: Check offline CLI compatibility
+        run: ./scripts/check-cli.sh
