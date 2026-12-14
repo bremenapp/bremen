@@ -21,6 +21,9 @@ def duration(start, end):
 
 
 def timings(job):
+    # Queued jobs may have a placeholder started_at equal to created_at.
+    if job["status"] not in ("in_progress", "completed"):
+        return "-", "-"
     waited = duration(job["created_at"], job["started_at"])
     # GitHub can carry a previous result into a partial rerun. Its old
     # start predates the new job record, so neither interval belongs here.
