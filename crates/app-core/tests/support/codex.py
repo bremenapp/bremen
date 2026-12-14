@@ -1,11 +1,33 @@
 #!/usr/bin/python3 -S
 # Keep version and help probes lightweight. Load session dependencies only when needed.
-import os, sys, time, fcntl
+import os, sys, time
+base = os.path.dirname(os.path.abspath(__file__))
+if os.environ.get('BREMEN_PORT'):
+    with open(os.path.join(base, 'ports'), 'a') as log: log.write(os.environ['BREMEN_PORT']+'\n')
+if os.path.exists(os.path.join(base, 'trace-metadata')):
+    with open(os.path.join(base, 'processes'), 'a') as log: log.write('process\n')
+mode_file = os.path.join(base, 'mode')
+home = os.environ.get('CODEX_HOME')
+if home and os.path.exists(os.path.join(home, 'fixture-mode')):
+    mode_file = os.path.join(home, 'fixture-mode')
+try:
+    with open(mode_file) as source: fixture_mode = source.read()
+except FileNotFoundError:
+    fixture_mode = ''
+# Provider::fixture_script substitutes the newest tested release.
+tested_version = '@TESTED_VERSION@'
+fixture_version = fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else tested_version
+if '--version' in sys.argv:
+ with open(os.path.join(base, 'version-reads'), 'a') as log: log.write('version\n')
+ print('codex-cli '+fixture_version);sys.exit(0)
+if '--help' in sys.argv:
+ print('login --config');sys.exit(0)
+
+import fcntl
 from contextlib import contextmanager
 from pathlib import Path
-root = Path(__file__).parent
-if os.environ.get('BREMEN_PORT'):
-    with (root/'ports').open('a') as log: log.write(os.environ['BREMEN_PORT']+'\n')
+root = Path(base)
+profile = Path(home) if home else None
 
 @contextmanager
 def native_records_lock():
@@ -21,21 +43,8 @@ def publish_json(path, value):
     temporary.write_text(json.dumps(value))
     temporary.replace(path)
 
-if (root/"trace-metadata").exists():
- with (root/"processes").open("a") as log: log.write("process\n")
-profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else None
-fixture_mode_path = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
-fixture_mode = fixture_mode_path.read_text() if fixture_mode_path.exists() else ''
-# Provider::fixture_script substitutes the newest tested release.
-tested_version = '@TESTED_VERSION@'
-fixture_version = fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else tested_version
 if sys.argv[1:] == ['update']:
  os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
-if '--version' in sys.argv:
- with (root/'version-reads').open('a') as log: log.write('version\n')
- print('codex-cli '+fixture_version);sys.exit(0)
-if '--help' in sys.argv:
- print('login --config');sys.exit(0)
 import json
 if 'generate-json-schema' in sys.argv:
  out = Path(sys.argv[sys.argv.index('--out')+1])
