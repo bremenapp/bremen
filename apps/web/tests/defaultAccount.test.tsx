@@ -75,11 +75,23 @@ test("a missing model needs confirmation before switching the default", async ()
   const screen = await draw(<><SettingsScreen model={model} /><ModalHost /></>);
   const button = (label: string) => all(screen, "button").find((b) => text(b) === label)!;
   await click(button("Make default"));
-  await host.reply("set_default_account", { missing_models: ["model-a"] });
+  const choice = { product: "codex", model: "model-a", affected: ["Task #42 · Lead"], alternatives: ["model-b"], replacement: null };
+  await host.reply("set_default_account", { missing_models: [choice] });
   await update(() => {});
   assert.match(text(screen.querySelector(".dialog")), /model-a/);
   assert.equal(model.store.state.home?.default_accounts?.openai, "personal");
-  await click(button("Change anyway"));
-  assert.deepEqual(host.request("set_default_account").confirmed_missing, ["model-a"]);
+  assert.match(text(screen.querySelector(".dialog")), /Task #42 · Lead/);
+  await click(button("Cancel"));
+  assert.equal(host.count("set_default_account"), 0);
+  await click(button("Make default"));
+  await host.reply("set_default_account", { missing_models: [choice] });
+  await update(() => {});
+  const field = screen.querySelector("select[aria-label='Replacement for model-a']") as HTMLSelectElement;
+  await update(() => {
+    field.value = "model-b";
+    field.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await click(button("Change default"));
+  assert.deepEqual(host.request("set_default_account").confirmed_missing, [{ ...choice, replacement: "model-b" }]);
   await host.reply("set_default_account", data({ default_accounts: { openai: "work" } }));
 });

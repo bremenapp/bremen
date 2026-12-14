@@ -10,7 +10,7 @@ import type { JSONValue } from "../native/schema";
 import type {
   TaskRecap,
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, CoreChange, CreatedTaskReply,
-  CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, FolderHead, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
+  MissingModelChoice, CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, FolderHead, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
@@ -526,6 +526,12 @@ export class AppModel {
       const drafted = this.drafts.open(boot.dataDirectory, resetDrafts, () => {
         this.set({ error: "Local storage unavailable. Drafts and review marks may be lost when you close this window.", errorOpensSettings: false });
       });
+      const pending = readTaskState<unknown>("connecting");
+      if (Array.isArray(pending)) {
+        for (const provider of pending) {
+          if (typeof provider === "string") this.connecting.set(provider, "resume");
+        }
+      }
       const saved = readTaskState<NewDraft>("new");
       if (saved && typeof saved.newRequest === "string" && Array.isArray(saved.newAttachments)
         && typeof saved.project === "string" && typeof saved.base === "string" && saved.newChoice && saved.attachmentDraftID) {
@@ -661,15 +667,7 @@ export class AppModel {
   private updateHome(home: HomeReply): void {
     providers.connections = home.connections ?? [];
     this.set({ home, storage: home.storage });
-    this.signInIfSignedOut(home);
-    for (const provider of this.connectAfterInstall) {
-      const copy = home.connections?.find(c => c.provider === provider)?.cli;
-      if (!copy || copy.failure) this.connectAfterInstall.delete(provider);
-      else if (copy.version && !this.s.busy) {
-        this.connectAfterInstall.delete(provider);
-        this.connect(provider);
-      }
-    }
+    this.continueConnections(home);
     const who = home.new_task_defaults?.who;
     if (!this.whoChosen && who) this.set({ newChoice: who });
     if (!this.projectChosen) {
@@ -1121,8 +1119,14 @@ export class AppModel {
     this.submit(requests.setCliAutoUpdate(enabled), {}, (home) => this.updateHome(home));
   }
   cancelCliDownload(provider: string): void {
-    this.connectAfterInstall.delete(provider);
+    this.finishConnecting(provider);
     this.submit(requests.cancelCliDownload(provider), {}, (home) => this.updateHome(home));
+  }
+  removeCliCopy(provider: string): void {
+    this.submit(requests.removeCliCopy(provider), {}, (home) => {
+      this.finishConnecting(provider);
+      this.updateHome(home);
+    });
   }
   retryCliDownload(provider: string): void {
     this.submit(requests.retryCliDownload(provider), {}, (home) => this.updateHome(home));
@@ -1137,32 +1141,57 @@ export class AppModel {
   // only to a new account and can be changed under usage limits afterwards.
   beginConnection(provider: string, account?: string, executable?: string): void {
     const settled = () => this.set({ connectionAsked: null });
-    if (this.submit(requests.beginConnection({ provider, account, executable, maxPercent: 100 }), { settled }, (home) => this.updateHome(home))) {
+    if (this.submit(requests.beginConnection({ provider, account, executable, maxPercent: 100 }), { settled, formError: message => {
+      this.finishConnecting(provider);
+      this.set({ error: message, errorOpensSettings: false });
+    } }, (home) => this.updateHome(home))) {
       this.set({ connectionAsked: provider });
     }
   }
-  // Connect: check the CLI, and when it turns out signed out, run its
-  // sign-in in the browser (E84, E85); the check runs again once it ends.
+  // Only the provider key survives an interrupted install. Sign-in always
+  // follows a fresh connection check, never a saved login result.
+  private readonly connecting = new Map<string, "resume" | "install" | "check">();
+  private saveInstalls(): void {
+    const pending = [...this.connecting].filter(([, stage]) => stage !== "check").map(([provider]) => provider);
+    writeTaskState("connecting", pending.length ? pending : null);
+  }
+  private finishConnecting(provider: string): void {
+    const stage = this.connecting.get(provider);
+    if (this.connecting.delete(provider) && stage !== "check") this.saveInstalls();
+  }
   connect(provider: string, account?: string): void {
+    if (this.s.busy || this.s.closing) return;
     const copy = this.s.home?.connections?.find(c => c.provider === provider)?.cli;
-    if (!account && copy && !copy.version) {
-      this.submit(requests.retryCliDownload(provider), {}, (home) => {
-        this.connectAfterInstall.add(provider);
-        this.updateHome(home);
-      });
+    if (copy && !copy.version) {
+      if (account) return this.retryCliDownload(provider);
+      this.connecting.set(provider, "install");
+      this.saveInstalls();
+      this.submit(requests.retryCliDownload(provider), { formError: message => {
+        this.finishConnecting(provider);
+        this.set({ error: message, errorOpensSettings: false });
+      } }, home => this.updateHome(home));
       return;
     }
-    this.signInWhenSignedOut.add(provider);
+    this.finishConnecting(provider);
+    this.connecting.set(provider, "check");
     this.beginConnection(provider, account);
   }
-  private readonly connectAfterInstall = new Set<string>();
-  private readonly signInWhenSignedOut = new Set<string>();
-  private signInIfSignedOut(home: HomeReply): void {
-    for (const provider of this.signInWhenSignedOut) {
-      const check = connectionCheck(home, provider);
-      if (connectionRunning(check)) continue;
-      this.signInWhenSignedOut.delete(provider);
-      if (check?.stage === "failed" && check.failure?.kind === "signed_out") this.signIn(provider, check.account ?? undefined);
+  private continueConnections(home: HomeReply): void {
+    for (const [provider, stage] of this.connecting) {
+      if (this.s.busy || this.s.closing) return;
+      if (stage === "check") {
+        const check = connectionCheck(home, provider);
+        if (connectionRunning(check)) continue;
+        this.finishConnecting(provider);
+        if (check?.stage === "failed" && check.failure?.kind === "signed_out") this.signIn(provider, check.account ?? undefined);
+        continue;
+      }
+      const copy = home.connections?.find(c => c.provider === provider)?.cli;
+      if (!copy || home.clients.some(c => c.provider === provider) || (copy.failure && copy.failure.retry_at_ms == null)) {
+        this.finishConnecting(provider);
+      } else if (copy.version || (stage === "resume" && !copy.installing && !copy.failure)) {
+        this.connect(provider);
+      }
     }
   }
   // The CLI's own sign-in; asked again while it waits, the CLI opens the browser again.
@@ -1193,12 +1222,11 @@ export class AppModel {
   addAccount(provider: string): void {
     this.submit(requests.addAccount(provider), {}, (home) => this.updateHome(home));
   }
-  setDefaultAccount(usageProvider: string, account: string, confirm: (title: string, message: string, action: string, perform: () => void) => void): void {
-    const change = (confirmed?: readonly string[]) => this.submit(requests.setDefaultAccount(usageProvider, account, confirmed), {}, (reply) => {
-      if ("missing_models" in reply) {
-        confirm("Change the default account?", `This account doesn’t list these models: ${reply.missing_models.join(", ")}. Roles that follow the default may fail on their next call.`,
-          "Change anyway", () => change(reply.missing_models));
-      } else this.updateHome(reply);
+  setDefaultAccount(usageProvider: string, account: string,
+    review: (missing: readonly MissingModelChoice[], accept: (choices: readonly MissingModelChoice[]) => void) => void): void {
+    const change = (confirmed?: readonly MissingModelChoice[]) => this.submit(requests.setDefaultAccount(usageProvider, account, confirmed), {}, (reply) => {
+      if ("missing_models" in reply) review(reply.missing_models, change);
+      else this.updateHome(reply);
     });
     change();
   }
@@ -1207,6 +1235,7 @@ export class AppModel {
   }
   // A queued check stops at once; a running one when the CLI's current read returns.
   cancelConnection(provider: string): void {
+    this.finishConnecting(provider);
     this.submit(requests.cancelConnection(provider), {}, (home) => this.updateHome(home));
   }
   // Without confirmed uses this only previews what removal would clear. The

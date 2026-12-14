@@ -94,29 +94,6 @@ pub(crate) struct Release {
 }
 
 impl Release {
-    /// The vendor's newest release. Claude follows `latest`, because the
-    /// `stable` channel can trail the version Bremen pins.
-    pub fn latest(provider: Provider, sources: &Sources, cancel: &AtomicBool) -> Result<Self> {
-        match provider {
-            Provider::Claude => {
-                let version = String::from_utf8(fetch_small(
-                    &format!("{}/latest", sources.claude),
-                    sources,
-                    cancel,
-                )?)?;
-                Self::of(provider, version.trim(), sources, cancel)
-            }
-            Provider::Codex => {
-                let release = json(
-                    &format!("{}/channels/latest", sources.codex),
-                    sources,
-                    cancel,
-                )?;
-                Self::codex(&release, None, sources)
-            }
-        }
-    }
-
     /// One exact version.
     pub fn of(
         provider: Provider,
@@ -152,22 +129,20 @@ impl Release {
                     sources,
                     cancel,
                 )?;
-                Self::codex(&release, Some(version), sources)
+                Self::codex(&release, version, sources)
             }
         }
     }
 
-    fn codex(release: &Value, expected: Option<&str>, sources: &Sources) -> Result<Self> {
+    fn codex(release: &Value, expected: &str, sources: &Sources) -> Result<Self> {
         let version = release["tag_name"]
             .as_str()
             .and_then(|tag| tag.strip_prefix("rust-v"))
             .context("The Codex release has no version")?;
-        if let Some(expected) = expected {
-            ensure!(
-                version == expected,
-                "The Codex release is {version}, not {expected}"
-            );
-        }
+        ensure!(
+            version == expected,
+            "The Codex release is {version}, not {expected}"
+        );
         let asset = release["assets"]
             .as_array()
             .into_iter()

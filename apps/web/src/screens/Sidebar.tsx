@@ -13,7 +13,7 @@ import { requests } from "../native/requests";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
-import { confirm } from "../ui/Modal";
+import { reviewDefault } from "./DefaultAccount";
 import { openChooser, openNext, type Choice } from "../ui/Chooser";
 import { RoleTile } from "../ui/RoleTile";
 import { followRowDrag, type Side } from "./rowDrag";
@@ -240,7 +240,7 @@ function defaultAccountAction(model: AppModel): Choice | null {
       choices: clients.map((client) => ({
         id: `account ${info.provider} ${client.account}`, title: client.label ?? client.account_email ?? client.account!,
         selected: client.account === current,
-        pick: () => { if (client.account !== current) model.setDefaultAccount(info.usage_provider, client.account!, confirm); },
+        pick: () => { if (client.account !== current) model.setDefaultAccount(info.usage_provider, client.account!, reviewDefault); },
       })),
     }];
   });

@@ -247,7 +247,7 @@ impl Checks {
                             Err(error) => {
                                 copy_failed = error
                                     .downcast_ref::<app_core::providers::CompatibilityError>()
-                                    .is_some_and(|e| e.version_gap() == Some(true));
+                                    .is_some_and(|e| e.incompatible_response());
                                 let mut rejected = client.clone();
                                 if rejected.reject_connection(&error).is_ok() {
                                     connection = Some(rejected);

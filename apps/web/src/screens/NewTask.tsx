@@ -332,16 +332,13 @@ function focusGoal(): void {
   document.querySelector<HTMLTextAreaElement>(".new-task-editor textarea")?.focus();
 }
 
-// The CLIs Settings lists, in its order.
-const CLIS = ["claude", "codex"];
-
 // Product decision: until one account works, New task lists each CLI under
 // the box with the one thing it needs: Connect, its check under way, or its
 // problem with the fix to copy. A launch with no saved account opens
 // Subscriptions instead (the first run); these lines serve one that left it.
 function ConnectLines({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
-  const infos = CLIS.flatMap((provider) => s.home?.connections?.find((c) => c.provider === provider) ?? []);
+  const infos = s.home?.connections ?? [];
   return (
     <div class="connect-lines">
       {infos.map((info) => {
@@ -353,13 +350,13 @@ function ConnectLines({ model }: { model: AppModel }) {
         return (
           <div key={info.provider} class="connect-line">
             <ProviderMark provider={info.usage_provider} size={7} />
-            <span class="connect-name">{info.cli_name}</span>
+            <span class="connect-name">{info.display_name}</span>
             {signIn ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
               : check && connectionRunning(check) ? <ConnectionRunning model={model} check={check} /> : problem ? (
               <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={connect}
                 signIn={() => model.signIn(info.provider, client?.account ?? undefined)} disabled={s.busy} />
             ) : (
-              <Button tactile="ghost" class="settings-action" disabled={s.busy || !info.cli?.version} onClick={connect}>{info.cli?.version ? "Connect" : "Installing…"}</Button>
+              <Button tactile="ghost" class="settings-action" disabled={s.busy || !!info.cli?.installing} onClick={connect}>{info.cli?.installing ? "Installing…" : info.cli?.failure ? "Try again" : "Connect"}</Button>
             )}
           </div>
         );

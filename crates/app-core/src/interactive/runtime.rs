@@ -216,21 +216,16 @@ impl TaskRuntime {
         Ok(ids)
     }
 
-    /// Switch only if saved choices and running teams have no new missing models.
+    /// Preview missing models across saved roles, teams and all restorable work.
     pub fn change_default_account(
         &self,
         provider: &str,
         account: &str,
         catalog: &[crate::ModelCapabilities],
-        confirmed_missing: Option<&[String]>,
-    ) -> Result<Option<Vec<String>>> {
-        self.store.change_default_account(
-            provider,
-            account,
-            catalog,
-            &self.account_tasks()?,
-            confirmed_missing,
-        )
+        confirmed_missing: Option<&[crate::MissingModelChoice]>,
+    ) -> Result<Option<Vec<crate::MissingModelChoice>>> {
+        self.store
+            .change_default_account(provider, account, catalog, confirmed_missing)
     }
 
     /// Running workers and durable, unconfirmed owners both keep their accounts.

@@ -777,7 +777,7 @@ fn add_account_signs_a_new_profile_in_and_make_default_moves_only_the_default() 
         account: "second@example.test".into(),
         confirmed_missing,
     };
-    assert_eq!(host.dispatch(change(Some(vec!["stale".into()])))?, warning);
+    assert_eq!(host.dispatch(change(Some(vec![])))?, warning);
     assert_eq!(host.store.default_accounts()?["openai"], first_account);
     let confirmed = serde_json::from_value(warning["missing_models"].clone())?;
     host.dispatch(change(Some(confirmed)))?;

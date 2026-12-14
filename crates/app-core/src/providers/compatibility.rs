@@ -166,18 +166,22 @@ pub struct CompatibilityError {
     detail: String,
 }
 impl CompatibilityError {
+    /// An unexpected CLI response that retrying cannot resolve. Login, usage
+    /// limits and network failures provide no evidence against the release.
+    #[must_use]
+    pub fn incompatible_response(&self) -> bool {
+        self.cause == FailureCause::Unverified && !self.retryable
+    }
+
     /// Only a failure the CLI version could explain names the tested versions.
     /// Every other cause has its own remedy, and a tested version already
     /// matches the list. Some(true) when the CLI is newer than every tested
     /// version, Some(false) when it is older, None when the version does
     /// not explain the failure.
-    #[must_use]
-    pub fn version_gap(&self) -> Option<bool> {
-        (self.cause == FailureCause::Unverified
-            && !self.retryable
-            && !self.provider.is_tested_version(&self.version))
-        .then(|| newer(&self.version, self.provider.tested_versions()))
-        .flatten()
+    fn version_gap(&self) -> Option<bool> {
+        (self.incompatible_response() && !self.provider.is_tested_version(&self.version))
+            .then(|| newer(&self.version, self.provider.tested_versions()))
+            .flatten()
     }
 }
 impl std::fmt::Display for CompatibilityError {

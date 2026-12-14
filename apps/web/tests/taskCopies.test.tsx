@@ -59,3 +59,15 @@ test("Copy diagnostics copies the report", async () => {
   assert.deepEqual(copied[0], { text: "Bremen 1.2.0" });
   await waitFor(() => button(screen, "Copied") !== undefined, "Copied");
 });
+
+test("Advanced confirms removal of a disconnected CLI separately from task copies", async () => {
+  const data = copies({ cli_bytes: [{ provider: "claude", bytes: 120_000_000 }] });
+  const { host, screen } = await advanced(data);
+  await host.reply("measure_task_copies", home(data));
+  assert.match(text(screen), /120 MB/);
+  await click(button(screen, "Remove…"));
+  assert.equal(host.count("remove_cli_copy"), 0);
+  await click(button(screen.querySelector(".dialog")!, "Remove"));
+  assert.equal(host.request("remove_cli_copy").provider, "claude");
+  await host.reply("remove_cli_copy", home(copies()));
+});

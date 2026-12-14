@@ -653,10 +653,7 @@ fn decode_config(db: &Connection, data: &str) -> Result<CrewConfig> {
     } else {
         serde_json::from_value(value)?
     };
-    let defaults = crate::accounts::defaults(db)?;
-    crate::accounts::each_model(&mut config, |model| {
-        crate::accounts::follow(model, &defaults);
-    });
+    crate::accounts::each_model(&mut config, crate::accounts::resolver(db)?);
     Ok(config)
 }
 

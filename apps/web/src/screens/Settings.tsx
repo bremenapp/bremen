@@ -16,6 +16,7 @@ import type { CLIConnectionProgress, ClientConfiguration, NotificationPreference
 import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
+import { reviewDefault } from "./DefaultAccount";
 import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
 import { MarkLine } from "../ui/MarkLine";
 import { showMenu } from "../ui/menu";
@@ -363,7 +364,7 @@ function AccountLine({ model, info, client, many, running }: {
             {isDefault ? <span class="account-default">Default</span>
               : client.account != null ? (
                 <Button class="settings-button" disabled={s.busy}
-                  onClick={() => model.setDefaultAccount(info.usage_provider, client.account!, confirm)}>Make default</Button>
+                  onClick={() => model.setDefaultAccount(info.usage_provider, client.account!, reviewDefault)}>Make default</Button>
               ) : null}
             <Button tactile="ghost" class="icon-action" tip="More" aria-label={`${title} actions`} disabled={s.busy}
               onClick={(event) => showMenu(event, [{ title: "Check again", run: check }, "separator", { title: "Disconnect…", run: disconnect }])}>
@@ -589,6 +590,7 @@ function homeRelative(path: string): string {
 function Advanced({ model }: { model: AppModel }) {
   const [data, setData] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const home = useStore(model.store, (s) => s.home);
   const copies = useStore(model.store, (s) => s.storage)?.task_copies;
   const [cleanup, setCleanup] = useState<string | null>(null);
   useEffect(() => {
@@ -619,6 +621,22 @@ function Advanced({ model }: { model: AppModel }) {
               })}>Clean up…</Button>
         </Row>
       </div>
+      {!!copies?.cli_bytes?.length && <>
+        <h2 class="settings-heading">CLI copies</h2>
+        <div class="settings-box">
+          {copies.cli_bytes.map(({ provider, bytes }) => {
+            const info = home?.connections?.find((item) => item.provider === provider);
+            const name = info?.cli_name ?? provider;
+            const connected = home?.clients.some((client) => client.provider === provider);
+            return <Row key={provider} title={name} note={byteSize(bytes)}>
+              {connected ? "Connected" : <Button class="settings-button" disabled={copies.measuring || !!info?.cli?.installing}
+                onClick={() => confirm(`Remove Bremen’s copy of ${name}?`,
+                  "Your terminal tools and sign-in stay on this Mac. Bremen downloads its copy again when you connect.",
+                  "Remove", () => model.removeCliCopy(provider))}>Remove…</Button>}
+            </Row>;
+          })}
+        </div>
+      </>}
       <h2 class="settings-heading">Help</h2>
       <div class="settings-box">
         <Row title="Copy diagnostics" note="Versions, settings and the last hour of the log, without your code or keys">

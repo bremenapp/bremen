@@ -1049,6 +1049,22 @@ impl AppHost {
                 self.retry_cli_copy(provider);
                 self.home(None)
             }
+            Request::RemoveCliCopy { provider } => {
+                ensure!(
+                    !self
+                        .settings
+                        .runtime
+                        .clients
+                        .iter()
+                        .any(|c| c.provider == provider),
+                    "Disconnect the subscription first."
+                );
+                ensure!(self.cli_idle(provider)?, "Wait for the CLI to finish.");
+                self.cli_copies.remove(provider)?;
+                self.cli_logins.forget(provider);
+                self.measure_task_copies()?;
+                self.home(None)
+            }
             Request::UpdateCli { provider } => {
                 self.cli_copies.request(provider);
                 self.tend_cli_copies()?;
