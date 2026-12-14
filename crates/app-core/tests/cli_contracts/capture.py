@@ -3,6 +3,7 @@
 
 Usage: capture.py --codex /absolute/codex --claude /absolute/claude [--write]
 Without --write, compare the installed binaries with the committed captures.
+--write records the observed output, package versions and native binary hashes.
 On a tested-version change, recapture with that release and review the diff;
 never relabel an old capture. Rust tests bind captures to the tested versions.
 
@@ -16,6 +17,8 @@ directory, and the network stays denied.
 """
 
 import argparse
+import difflib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -191,6 +194,43 @@ def capture(codex, claude, root):
     return result
 
 
+def differences(expected, actual):
+    """Compare each field separately so multiline help stays readable in CI."""
+    def lines(value):
+        return (value if isinstance(value, str) else json.dumps(value, indent=2, sort_keys=True)).split("\n")
+
+    for provider in sorted(expected.keys() | actual.keys()):
+        before, after = expected.get(provider, {}), actual.get(provider, {})
+        for field in sorted(before.keys() | after.keys()):
+            label = f"{provider}.{field}"
+            if field not in before or field not in after:
+                yield f"{label}: " + ("added" if field in after else "removed")
+            elif before[field] != after[field]:
+                yield from difflib.unified_diff(lines(before[field]), lines(after[field]),
+                                                f"saved/{label}", f"observed/{label}", lineterm="", n=1)
+
+
+def record_sources(captured, codex, claude):
+    path = Path(__file__).with_name("sources.json")
+    sources = json.loads(path.read_text())
+    locked = json.loads((path.resolve().parents[4] / "tools/test-cli/package.json").read_text())["dependencies"]
+    for name, package, executable in [("codex", "@openai/codex", codex), ("claude", "@anthropic-ai/claude-code", claude)]:
+        version = locked[package]
+        if version not in captured[name]["version"].split():
+            raise SystemExit(f"{name}: expected {version}, got {captured[name]['version'].strip()}")
+        source = sources[name]
+        old = source["captured_version"]
+        source["captured_version"] = version
+        source["tested_versions"] = [version if v == old else v for v in source["tested_versions"]]
+        source["sources"] = [url.replace(f"/rust-v{old}/", f"/rust-v{version}/") for url in source["sources"]]
+        with open(executable, "rb") as binary:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+                digest.update(chunk)
+            source["binary_sha256"] = digest.hexdigest()
+    path.write_text(json.dumps(sources, indent=2) + "\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", required=True)
@@ -200,8 +240,12 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="bremen-cli-contract-", dir="/private/tmp") as directory:
         captured = capture(str(Path(args.codex).resolve()), str(Path(args.claude).resolve()), Path(directory))
     destination = Path(__file__).with_name("output.json")
+    expected = json.loads(destination.read_text())
+    if captured != expected:
+        print("\n".join(differences(expected, captured)))
+        if not args.write:
+            raise SystemExit("CLI output changed. Review the diff, then run ./scripts/check-cli.sh --recapture.")
     if args.write:
+        record_sources(captured, args.codex, args.claude)
         destination.write_text(json.dumps(captured, indent=2) + "\n")
-    else:
-        assert captured == json.loads(destination.read_text()), "CLI output changed; review and recapture the contract"
     print("CLI output contract verified" if not args.write else "CLI output contract captured")

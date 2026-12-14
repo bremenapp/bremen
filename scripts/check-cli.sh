@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Usage: scripts/check-cli.sh [--prepare | --tests]
+# Usage: scripts/check-cli.sh [--prepare | --tests | --recapture]
 #
 # Install the locked Codex and Claude CLIs, compare their text with the
 # committed CLI contract, then run only the offline sandbox, approval and
@@ -11,6 +11,9 @@ set -eu
 # No account or model calls: both drivers use isolated homes and loopback APIs.
 # The explicit --ignored list excludes subscription and account-metadata tests.
 # Node.js and npm are required. Update tools/test-cli through the weekly Dependabot PR.
+# --recapture installs the locked releases and updates output.json and sources.json.
+# Review the diff, check the Codex schema and update the tested versions in Rust
+# before running the full suite. CI only compares, never rewrites the snapshots.
 # --prepare only installs and compares the CLI text; --tests only runs the
 # tests. check.sh --all runs --prepare before its other tests and --tests after.
 
@@ -19,15 +22,16 @@ cd "$(dirname "$0")/.."
 case "${1-}" in
   '') prepare=1 run_tests=1 ;;
   --prepare) prepare=1 run_tests= ;;
+  --recapture) prepare=1 run_tests= ;;
   --tests) prepare= run_tests=1 ;;
-  *) printf '%s\n' 'Usage: scripts/check-cli.sh [--prepare | --tests]' >&2; exit 1 ;;
+  *) printf '%s\n' 'Usage: scripts/check-cli.sh [--prepare | --tests | --recapture]' >&2; exit 1 ;;
 esac
 export MACOSX_DEPLOYMENT_TARGET=26.0
 cli_bin="$(pwd)/tools/test-cli/node_modules/.bin"
 export PATH="$cli_bin:$PATH"
 if [ -n "$prepare" ]; then
-  # Reinstall only when the lock changed since the last install.
-  if [ ! -f tools/test-cli/node_modules/.package-lock.json ] ||
+  # Recapture always uses a clean install of the locked binaries.
+  if [ "${1-}" = --recapture ] || [ ! -f tools/test-cli/node_modules/.package-lock.json ] ||
     [ tools/test-cli/package-lock.json -nt tools/test-cli/node_modules/.package-lock.json ]; then
     npm ci --prefix tools/test-cli --include=optional --no-audit --no-fund
   fi
@@ -39,7 +43,8 @@ if [ -n "$prepare" ]; then
   # releases. When the lock moves, recapture with capture.py --write and review.
   for codex_native in tools/test-cli/node_modules/@openai/codex-darwin-*/vendor/*/bin/codex; do break; done
   [ -x "$codex_native" ] || { printf '%s\n' 'The locked native Codex binary is missing.' >&2; exit 1; }
-  python3 crates/app-core/tests/cli_contracts/capture.py --codex "$(pwd)/$codex_native" \
+  if [ "${1-}" = --recapture ]; then set -- --write; else set --; fi
+  python3 crates/app-core/tests/cli_contracts/capture.py "$@" --codex "$(pwd)/$codex_native" \
     --claude "$(pwd)/tools/test-cli/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
 fi
 [ -n "$run_tests" ] || exit 0
