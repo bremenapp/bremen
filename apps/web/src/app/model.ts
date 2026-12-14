@@ -1040,8 +1040,8 @@ export class AppModel {
     this.drafts.clearSent(id, sent, attachments, delivery);
     this.markDrafted(id);
   }
-  private markDrafted(id: number): void {
-    const has = (this.drafts.text(id)).trim() !== "";
+  markDrafted(id: number): void {
+    const has = this.drafts.hasInput(id);
     if (has === this.s.drafted.includes(id)) return;
     this.set({ drafted: has ? [...this.s.drafted, id] : this.s.drafted.filter((task) => task !== id) });
   }

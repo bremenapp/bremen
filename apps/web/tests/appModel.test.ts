@@ -33,7 +33,7 @@ test("a close and reopen during opening reattaches fresh; stale replies never ap
   assert.equal(pane(model).store.state.control?.session, "task-two");
 });
 
-test("a failed send shows Not sent and retries with the same message ID; newer typing survives", async () => {
+test("a failed send shows an error and retries with the same message ID; newer typing survives", async () => {
   const host = quiet(setup());
   const model = await opened(host);
   model.openTask(2);
@@ -207,8 +207,8 @@ test("an answer's receipt survives a changed question and another task's send", 
   await host.reply("poll", taskView("two"));
   model.openTask(1);
   await host.reply("open_task", withQuestion("one", null, 4));
-  assert.equal(pane(model).store.state.draft, "yes");
-  pane(model).sendMessage();
+  assert.equal(pane(model).store.state.outgoing?.text, "yes");
+  pane(model).retryOutgoing();
   const retry = actionOf(host.request("action"));
   assert.equal(retry.message_id, first.message_id);
   assert.equal(retry.reply_to, 3);
@@ -265,8 +265,8 @@ test("an invalid reply changes nothing on screen, blocks actions and keeps the d
   assert.equal(pane(model).store.state.error, null);
   model.openTask(1);
   await host.reply("open_task", good);
-  assert.equal(pane(model).store.state.draft, "keep my input");
-  pane(model).sendMessage();
+  assert.equal(pane(model).store.state.outgoing?.uncertain, true);
+  pane(model).retryOutgoing();
   assert.equal(actionOf(host.request("action")).message_id, receipt);
   await host.reply("action", { control: good.control });
   await waitFor(() => host.count("poll") > 0, "poll");
@@ -978,4 +978,28 @@ test("a refused move to Trash keeps the task and never offers Undo", async () =>
   assert.equal(model.store.state.note, null);
   assert.equal(model.terminalShown(1), true);
   assert.equal(model.taskRow(1)?.id, 1);
+});
+
+test("identical new messages get distinct ids and retry only confirms the original", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const view = taskView("one");
+  await host.reply("open_task", view);
+  const task = pane(model);
+  task.setDraft("yes");
+  task.sendMessage();
+  const first = actionOf(host.request("action")).message_id;
+  await host.fail("action", "Host failed");
+  assert.equal(task.store.state.outgoing?.uncertain, false);
+  task.setDraft("yes");
+  task.sendMessage();
+  assert.notEqual(actionOf(host.request("action")).message_id, first);
+  task.setDraft("yes");
+  await host.reply("action", { control: view.control });
+  await waitFor(() => task.store.state.outgoing?.id === first, "original receipt");
+  task.retryOutgoing();
+  assert.equal(actionOf(host.request("action")).message_id, first);
+  await host.reply("action", { control: view.control });
+  assert.equal(task.store.state.draft, "yes");
 });

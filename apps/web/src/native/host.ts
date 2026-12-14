@@ -13,6 +13,7 @@ export class NativeFailure extends Error {
   constructor(
     message: string,
     readonly detail: {
+      hostReported?: boolean;
       invalidResponse?: boolean;
       staleQuestion?: boolean;
       staleTerminal?: boolean;
@@ -58,6 +59,7 @@ export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply>
   if (typeof reply.error !== "string" || reply.error === "") throw new NativeFailure(invalid, { invalidResponse: true });
   const access = reply.folder_access;
   throw new NativeFailure(reply.error, {
+    hostReported: true,
     staleQuestion: reply.stale_question === true,
     staleTerminal: reply.stale_terminal === true,
     folderAccess: access === "pending" || access === "denied" ? access : undefined,

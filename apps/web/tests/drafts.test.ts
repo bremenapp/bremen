@@ -49,8 +49,8 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     assert.equal(data.size, 0);
 
     before.open("/data");
-    before.remember(1, "still writing");
     const failed = before.messageReceipt(1, "older", 3, null, false);
+    before.remember(1, "still writing");
     const host = quiet(setup());
     const model = await opened(host);
     assert.deepEqual(model.store.state.drafted, [1]);

@@ -3,6 +3,7 @@
 // reading and acting on its own task; the app model owns the panes. Task
 // screens take a TaskView instead of the app model, and a pane that shows
 // another task gets a new one.
+import type { Receipt } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
 import { activeSheet, answersInCard } from "./sheet";
 import { citedCalls } from "./callLinks";
@@ -63,12 +64,8 @@ export interface TaskState {
   readonly attachments: readonly TaskAttachment[];
   // The role tab's own box: text only, kept while the pane shows the task.
   readonly roleDraft: string;
-  // A message from the box to the Lead, shown at once until the core has it.
-  // Failed when the send did not reach the core; Retry sends the same text.
-  // A message to the Lead shown before the core has it; `error` is why it
-  // never reached the core, shown on the bubble instead of the error line.
-  // `queue`: sent with ↩ to wait for the Lead, which a retry keeps.
-  readonly outgoing: { readonly text: string; readonly error: string | null; readonly queue?: boolean } | null;
+  // A retry carries the original id, queue choice and question revision.
+  readonly outgoing: (Receipt & { error: string | null; uncertain: boolean }) | null;
   readonly chatSettings: ChatSettingsReply | null;
   readonly servers: TaskServersReply["servers"];
   // Open PR's card above the box: what the push sends, and once allowed the
@@ -809,25 +806,16 @@ export class TaskView {
     }
     const { draft, attachments } = this.s;
     const queue = !now;
-    if (attachments.length === 0) return this.sendShown(draft, true, queue);
+    if (attachments.length === 0) return this.send(draft, { shown: true, queue });
     const epoch = this.generation;
     call(requests.attachmentInput(this.id, attachments.map((a) => a.id))).then(
       (input) => { if (this.generation === epoch) this.send(draft + input.text, { composedDraft: draft, queue, attachments }); },
       (error) => { if (this.generation === epoch) this.failed(error); },
     );
   }
-  // A message typed to the Lead shows at once and leaves the box; the saved
-  // draft stays until the core has it, so a failed send survives a reopen.
-  // A retry leaves newer typing in the box alone.
-  private sendShown(text: string, fromBox = false, queue = false): void {
-    if (!this.canAct() || !this.s.control || text.trim() === "") return;
-    const outgoing = { text, error: null, queue };
-    this.set(fromBox ? { outgoing, draft: "" } : { outgoing });
-    this.send(text, { composedDraft: text, shown: true, queue });
-  }
   retryOutgoing(): void {
-    const outgoing = this.s.outgoing;
-    if (outgoing?.error != null) this.sendShown(outgoing.text, false, outgoing.queue === true);
+    const retry = this.s.outgoing;
+    if (retry?.error != null) this.send(retry.text, { shown: true, retry });
   }
   // A chosen option answers exactly like typing its label; the draft stays as it is.
   answer(option: QuestionOption): void {
@@ -856,6 +844,7 @@ export class TaskView {
     sent?: () => void;
     to?: number;
     shown?: boolean;
+    retry?: Receipt;
     queue?: boolean;
   } = {}): void {
     const { composedDraft, attachments = [], sent, to, shown, queue } = options;
@@ -864,7 +853,11 @@ export class TaskView {
     // A message to a role never answers the Lead's question.
     const reply = to !== undefined || (control.question === null && control.limit_question === null)
       ? null : control.workflow_revision;
-    const receipt = this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined);
+    const receipt = options.retry ?? this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined);
+    if (shown) {
+      this.set({ outgoing: { ...receipt, error: null, uncertain: false }, ...(options.retry ? {} : { draft: "" }) });
+      this.app.markDrafted(this.id);
+    }
     this.set({ busy: true });
     const epoch = this.generation;
     call(requests.action(this.id, actions.message({
@@ -872,8 +865,10 @@ export class TaskView {
     }))).then(
       (value) => {
         this.finished();
-        if (composedDraft === undefined) this.app.drafts.messageDelivered(this.id, receipt.id);
-        else {
+        if (composedDraft === undefined) {
+          this.app.drafts.messageDelivered(this.id, receipt.id);
+          if (shown) this.app.markDrafted(this.id);
+        } else {
           this.app.clearDraft(this.id, composedDraft, attachments, receipt.id);
           if (!this.closed) this.set({
             draft: this.s.draft === composedDraft ? "" : this.s.draft,
@@ -888,7 +883,7 @@ export class TaskView {
           // The shown message gives way once the thread or the queue holds it.
           if (to === undefined) {
             void this.latest().finally(() => {
-              if (shown && this.s.outgoing?.text === text) this.set({ outgoing: this.app.drafts.retry(this.id) });
+              if (shown && this.s.outgoing?.id === receipt.id) this.set({ outgoing: this.app.drafts.retry(this.id) });
             });
           }
           this.refreshAfterAction(true);
@@ -900,15 +895,15 @@ export class TaskView {
         const stale = error instanceof NativeFailure && error.detail.staleQuestion === true;
         // A question that changed first is no failure to retry: the text goes
         // back into the box to answer the new question.
-        const mine = shown && this.s.outgoing?.text === text;
+        const mine = shown && this.s.outgoing?.id === receipt.id;
         if (mine && stale) {
-          const draft = this.s.draft && this.s.draft !== text ? text + "\n\n" + this.s.draft : text;
+          const draft = this.s.draft ? text + "\n\n" + this.s.draft : text;
           this.setDraft(draft);
           this.set({ outgoing: null });
         }
         if (stale) this.app.drafts.messageDelivered(this.id, receipt.id);
         // A shown message that failed says so on its bubble, not the error line.
-        this.failed(error, mine && !stale ? (reason) => this.set({ outgoing: { text, error: reason, queue } }) : undefined);
+        this.failed(error, mine && !stale ? (reason) => this.set({ outgoing: { ...receipt, error: reason, uncertain: !(error instanceof NativeFailure && error.detail.hostReported) } }) : undefined);
         if (stale) this.poll();
         this.scheduleRefresh();
       },

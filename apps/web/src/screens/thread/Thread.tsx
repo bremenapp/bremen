@@ -597,7 +597,7 @@ export function Thread({ task, alone, openRole, result }: {
           })}
           {outgoing ? (
             <UserBubble text={outgoing.text} delivery={null} flight={false} outgoing
-              failed={outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} /> : undefined} />
+              failed={outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} uncertain={outgoing.uncertain} /> : undefined} />
           ) : null}
           {result}
         </div>
