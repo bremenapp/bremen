@@ -27,8 +27,24 @@ jobs:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      split: ${{ steps.scope.outputs.split }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Split full checks for main and shared test fixtures
+        id: scope
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          split=true
+          if [ -n "$CHECK_BASE" ]; then
+            # Include deletions and moves out of the shared directory.
+            fixtures=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD -- crates/app-core/tests/support/)
+            if [ -z "$fixtures" ]; then split=false; fi
+          fi
+          echo "split=$split" >> "$GITHUB_OUTPUT"
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Check formatting
@@ -60,17 +76,17 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check the changes in the proposed merge
-        if: github.event_name == 'pull_request'
+        if: needs.quick.outputs.split != 'true'
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha }}
         run: ./scripts/check.sh
       - name: Check the app and all remaining tests
-        if: github.event_name != 'pull_request'
+        if: needs.quick.outputs.split == 'true'
         run: ./scripts/check.sh --ci-rest
 
   core-lib:
     needs: quick
-    if: github.event_name != 'pull_request'
+    if: needs.quick.outputs.split == 'true'
     runs-on: macos-26
     timeout-minutes: 40
     env:
