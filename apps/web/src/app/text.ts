@@ -174,8 +174,7 @@ export function cliCopyLine(copy: CliCopy | null | undefined, cli: string, autom
   } else if (copy.version && automatic) {
     parts.push("updates itself");
   } else if (!copy.version) {
-    // Bremen downloads one CLI at a time; the other waits its turn.
-    parts.push("Waiting to install");
+    parts.push("Downloads when you connect");
   }
   return parts.join(" · ");
 }

@@ -662,6 +662,14 @@ export class AppModel {
     providers.connections = home.connections ?? [];
     this.set({ home, storage: home.storage });
     this.signInIfSignedOut(home);
+    for (const provider of this.connectAfterInstall) {
+      const copy = home.connections?.find(c => c.provider === provider)?.cli;
+      if (!copy || copy.failure) this.connectAfterInstall.delete(provider);
+      else if (copy.version && !this.s.busy) {
+        this.connectAfterInstall.delete(provider);
+        this.connect(provider);
+      }
+    }
     const who = home.new_task_defaults?.who;
     if (!this.whoChosen && who) this.set({ newChoice: who });
     if (!this.projectChosen) {
@@ -1113,6 +1121,7 @@ export class AppModel {
     this.submit(requests.setCliAutoUpdate(enabled), {}, (home) => this.updateHome(home));
   }
   cancelCliDownload(provider: string): void {
+    this.connectAfterInstall.delete(provider);
     this.submit(requests.cancelCliDownload(provider), {}, (home) => this.updateHome(home));
   }
   retryCliDownload(provider: string): void {
@@ -1135,9 +1144,18 @@ export class AppModel {
   // Connect: check the CLI, and when it turns out signed out, run its
   // sign-in in the browser (E84, E85); the check runs again once it ends.
   connect(provider: string, account?: string): void {
+    const copy = this.s.home?.connections?.find(c => c.provider === provider)?.cli;
+    if (!account && copy && !copy.version) {
+      this.submit(requests.retryCliDownload(provider), {}, (home) => {
+        this.connectAfterInstall.add(provider);
+        this.updateHome(home);
+      });
+      return;
+    }
     this.signInWhenSignedOut.add(provider);
     this.beginConnection(provider, account);
   }
+  private readonly connectAfterInstall = new Set<string>();
   private readonly signInWhenSignedOut = new Set<string>();
   private signInIfSignedOut(home: HomeReply): void {
     for (const provider of this.signInWhenSignedOut) {

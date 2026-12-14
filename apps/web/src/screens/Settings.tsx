@@ -254,7 +254,7 @@ function CliCopyHead({ model, info, note, children }: { model: AppModel; info: P
       </span>
       <span class="spacer" />
       {installing ? <Button class="settings-text-button" disabled={s.busy} onClick={() => model.cancelCliDownload(info.provider)}>Cancel</Button>
-        : copy?.failure ? <Button class="settings-button" disabled={s.busy} onClick={() => model.retryCliDownload(info.provider)}>Try again</Button>
+        : copy?.failure ? <Button class="settings-button" disabled={s.busy} onClick={() => copy.version ? model.retryCliDownload(info.provider) : model.connect(info.provider)}>Try again</Button>
         : copy?.ready && !automatic && !copy.requested ? <Button class="settings-button" disabled={s.busy} onClick={() => model.updateCli(info.provider)}>Update</Button>
         : null}
       {children}
@@ -298,9 +298,9 @@ function AddLine({ model, info, firstRun = false }: { model: AppModel; info: Pro
               onClick={() => model.signIn(info.provider, unfinished.account ?? undefined)}>Try again</Button>
             : connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
             // E85: while the copy installs, its Cancel is the line's only button.
-            : info.cli?.installing ? null
+            : info.cli?.installing || (info.cli?.failure && !info.cli.version) ? null
             : <Button tactile={signedIn ? "solid" : "row"} class={`settings-button${signedIn ? " primary" : ""}`}
-              disabled={s.busy || !info.cli?.version} onClick={check_}>Connect</Button>}
+              disabled={s.busy} onClick={check_}>Connect</Button>}
         </CliCopyHead>
       </div>
       {signIn && !signIn.running && !unfinished ? (

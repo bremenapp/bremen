@@ -48,3 +48,22 @@ test("⌘N returns to Subscriptions until the first account works", async () => 
   await click(screen.querySelector(".first-ready-go"));
   assert.equal(model.store.state.firstRun, "folder");
 });
+
+test("Connect prepares one subscription and continues without a second click", async () => {
+  const host = quiet(setup());
+  const missing = { ...codex, cli: { ...codex.cli, version: null, ready: null } };
+  const data = home({ connections: [missing] });
+  host.auto.home = () => data;
+  const model = await opened(host, data);
+  const screen = await draw(<SettingsScreen model={model} />);
+  assert.equal(host.sentCount("retry_cli_download"), 0);
+  await click(all(screen, "button").find(b => text(b) === "Connect")!);
+  assert.equal(host.request("retry_cli_download").provider, "openai");
+  const installing = { version: "0.9.0", received: 0, total: null };
+  await host.reply("retry_cli_download", home({ connections: [{ ...missing, cli: { ...missing.cli, installing } }] }));
+  assert.equal(host.sentCount("begin_connection"), 0);
+  host.auto.home = () => home({ connections: [codex] });
+  model.refreshHome();
+  await waitFor(() => host.count("begin_connection") === 1, "connect after download");
+  assert.equal(host.request("begin_connection").provider, "openai");
+});

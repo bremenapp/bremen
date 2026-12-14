@@ -1,7 +1,7 @@
 //! Bremen's own copy of each provider CLI, in `<app data>/clis/<cli>/<version>`.
 //! Tasks run only these copies, never the user's own `claude` or `codex`.
 //!
-//! The first copy is the version Bremen was tested with. Every six hours
+//! Connect installs the tested copy on demand. Every six hours
 //! Bremen looks for a newer release, downloads it next to the current copy,
 //! and runs the same model-free connection check a new account gets. A
 //! release that passes is ready; the host switches to it when no task runs
@@ -233,10 +233,16 @@ impl CliCopies {
     }
 
     pub fn status(&self, provider: Provider) -> CopyStatus {
-        self.lock()
-            .get(&provider)
-            .map(|e| e.status.clone())
-            .unwrap_or_default()
+        let mut status = self.lock()[&provider].status.clone();
+        // Include the release lookup before the first download progress event.
+        if status.version.is_none() && status.installing.is_none() && self.busy(provider) {
+            status.installing = Some(Installing {
+                version: tested_version(provider).into(),
+                received: 0,
+                total: None,
+            });
+        }
+        status
     }
 
     /// The runnable file tasks use for `provider`, once a copy is installed.
@@ -257,15 +263,14 @@ impl CliCopies {
             || self.queue.iter().any(|w| w.provider() == provider)
     }
 
-    /// Install every missing copy and look for newer releases that are due.
-    /// `verifier` gives the account to check a provider's new release with.
-    pub fn schedule(&mut self, mut verifier: impl FnMut(Provider) -> Option<Verifier>) {
+    /// Only a saved subscription or an explicit Connect needs a copy.
+    pub fn schedule(&mut self, provider: Provider, verifier: Option<Verifier>) {
         let now = now_ms();
-        for provider in Provider::ALL {
-            if self.busy(provider) {
-                continue;
-            }
-            let (installed, due) = {
+        if self.busy(provider) {
+            return;
+        }
+        let (installed, due) =
+            {
                 let entries = self.lock();
                 let entry = &entries[&provider];
                 let waiting = entry
@@ -282,15 +287,14 @@ impl CliCopies {
                     !waiting && entry.next_check_ms <= now && entry.status.ready.is_none(),
                 )
             };
-            if !due {
-                continue;
-            }
-            if !installed {
-                self.queue.push_back(Want::First(provider));
-            } else if let Some(verifier) = verifier(provider) {
-                self.queue
-                    .push_back(Want::Newer(provider, Box::new(verifier)));
-            }
+        if !due {
+            return;
+        }
+        if !installed {
+            self.queue.push_back(Want::First(provider));
+        } else if let Some(verifier) = verifier {
+            self.queue
+                .push_back(Want::Newer(provider, Box::new(verifier)));
         }
         self.start_next();
     }
@@ -325,13 +329,7 @@ impl CliCopies {
             entry.status.failure = None;
             entry.next_check_ms = 0;
         }
-        self.schedule(|p| {
-            if p == provider {
-                verifier.clone()
-            } else {
-                None
-            }
-        });
+        self.schedule(provider, verifier);
         crate::bridge::changed();
     }
 
@@ -897,6 +895,25 @@ mod tests {
     }
 
     #[test]
+    fn connect_installs_only_the_selected_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sources = releases(
+            &root.join("releases"),
+            &root.join("home"),
+            tested_version(Provider::Claude),
+            tested_version(Provider::Codex),
+        );
+        let mut copies = CliCopies::open(&root.join("data"), sources);
+        copies.retry(Provider::Claude, None);
+        assert!(copies.status(Provider::Claude).installing.is_some());
+        assert!(!copies.busy(Provider::Codex));
+        wait(&mut copies);
+        assert!(copies.executable(Provider::Claude).unwrap().is_file());
+        assert!(!copies.folder(Provider::Codex).exists());
+    }
+
+    #[test]
     fn first_copies_are_the_tested_versions_in_app_data_and_leave_the_users_cli_alone() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -909,9 +926,13 @@ mod tests {
             tested_version(Provider::Codex),
         );
         let mut copies = CliCopies::open(&data, sources);
-        copies.schedule(|_| None);
+        for provider in Provider::ALL {
+            copies.schedule(provider, None);
+        }
         wait(&mut copies);
-        copies.schedule(|_| None);
+        for provider in Provider::ALL {
+            copies.schedule(provider, None);
+        }
         wait(&mut copies);
         for provider in Provider::ALL {
             let status = copies.status(provider);
@@ -959,7 +980,9 @@ mod tests {
         let provider = Provider::Claude;
         let mut copies = CliCopies::open(&data, sources.clone());
         copies.lock().get_mut(&provider).unwrap().status.version = Some("2.1.0".into());
-        copies.schedule(|_| None);
+        for provider in Provider::ALL {
+            copies.schedule(provider, None);
+        }
         wait(&mut copies);
         assert_eq!(
             copies.status(provider).ready.as_deref(),
@@ -991,7 +1014,9 @@ mod tests {
             https_only: false,
         };
         let mut copies = CliCopies::open(&root.join("data"), sources);
-        copies.schedule(|_| None);
+        for provider in Provider::ALL {
+            copies.schedule(provider, None);
+        }
         wait(&mut copies);
         let status = copies.status(Provider::Claude);
         assert!(status.version.is_none());
@@ -1002,7 +1027,9 @@ mod tests {
             "the first wait is a minute"
         );
         // Nothing is scheduled before the retry time.
-        copies.schedule(|_| None);
+        for provider in Provider::ALL {
+            copies.schedule(provider, None);
+        }
         assert!(!copies.busy(Provider::Claude));
     }
 
@@ -1017,7 +1044,9 @@ mod tests {
             tested_version(Provider::Codex),
         );
         let mut copies = CliCopies::open(&root.join("data"), sources);
-        copies.schedule(|_| None);
+        for provider in Provider::ALL {
+            copies.schedule(provider, None);
+        }
         copies.cancel(Provider::Claude);
         copies.cancel(Provider::Codex);
         wait(&mut copies);

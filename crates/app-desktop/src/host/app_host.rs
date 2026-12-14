@@ -1047,6 +1047,7 @@ impl AppHost {
                 self.home(None)
             }
             Request::RetryCliDownload { provider } => {
+                ensure!(self.cli_copies_scheduled, "CLI downloads are disabled");
                 self.retry_cli_copy(provider);
                 self.home(None)
             }

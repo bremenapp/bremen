@@ -43,16 +43,17 @@ impl AppHost {
                     self.cli_logins.read(provider, &executable);
                 }
             }
-        }
-        if self.cli_copies_scheduled {
-            let verifier = |provider| self.cli_verifier(provider);
-            let verifiers: Vec<_> = Provider::ALL.iter().map(|p| (*p, verifier(*p))).collect();
-            self.cli_copies.schedule(|provider| {
-                verifiers
-                    .iter()
-                    .find(|(p, _)| *p == provider)
-                    .and_then(|(_, v)| v.clone())
-            });
+            if self.cli_copies_scheduled
+                && (connected
+                    || self
+                        .cli_copies
+                        .status(provider)
+                        .failure
+                        .is_some_and(|f| f.retry_at_ms.is_some()))
+            {
+                self.cli_copies
+                    .schedule(provider, self.cli_verifier(provider));
+            }
         }
         Ok(())
     }
