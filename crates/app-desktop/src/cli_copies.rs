@@ -9,8 +9,8 @@
 //! release that fails the check stays unused, and `state.json` remembers it so a
 //! restart does not download it again. A failed download keeps the current
 //! copy and tries again later, waiting longer each time. Each provider runs at most one download or
-//! check at a time. Keep the prior copy until the next launch so a
-//! missing replacement can fall back without downloading anything.
+//! check at a time. Keep one prior copy across launches to recover
+//! from a missing or incompatible replacement without a download.
 use crate::cli_release::{self, Release, Sources};
 use anyhow::{Context, Result};
 use app_core::providers::{Client, CompatibilityError, Provider};
@@ -86,6 +86,7 @@ pub(crate) struct CopyStatus {
 #[derive(Default)]
 struct Entry {
     previous: Option<String>,
+    rollback: bool,
     status: CopyStatus,
     failures: u32,
     next_check_ms: u64,
@@ -202,9 +203,20 @@ impl CliCopies {
                 .unverified
                 .get(cli_release::key(provider))
                 .filter(|u| cli_release::newer(&u.version, version.as_deref().unwrap_or("0")));
+            let previous = saved
+                .previous
+                .get(key)
+                .filter(|older| {
+                    version
+                        .as_ref()
+                        .is_some_and(|v| cli_release::newer(v, older))
+                        && cli_release::executable(provider, &folder.join(older)).is_file()
+                })
+                .cloned();
             entries.insert(
                 provider,
                 Entry {
+                    previous,
                     status: CopyStatus {
                         version,
                         unverified: unverified.map(|u| u.version.clone()),
@@ -265,24 +277,27 @@ impl CliCopies {
         if self.busy(provider) {
             return;
         }
-        let (installed, due) =
-            {
-                let entries = self.lock();
-                let entry = &entries[&provider];
-                let waiting = entry
-                    .status
-                    .failure
-                    .as_ref()
-                    .is_some_and(|f| f.retry_at_ms.is_none_or(|at| at > now));
-                // A newer tested baseline is still an update. Do not download
-                // it repeatedly while waiting for the user's Update action.
-                (
-                    entry.status.version.as_deref().is_some_and(|version| {
-                        !cli_release::newer(tested_version(provider), version)
-                    }),
-                    !waiting && entry.next_check_ms <= now && entry.status.ready.is_none(),
-                )
-            };
+        let (installed, due) = {
+            let entries = self.lock();
+            let entry = &entries[&provider];
+            let waiting = entry
+                .status
+                .failure
+                .as_ref()
+                .is_some_and(|f| f.retry_at_ms.is_none_or(|at| at > now));
+            // A newer tested baseline is still an update. Do not download
+            // it repeatedly while waiting for the user's Update action.
+            (
+                entry.status.version.as_deref().is_some_and(|version| {
+                    entry.status.unverified.as_deref() == Some(tested_version(provider))
+                        || !cli_release::newer(tested_version(provider), version)
+                }),
+                !entry.rollback
+                    && !waiting
+                    && entry.next_check_ms <= now
+                    && entry.status.ready.is_none(),
+            )
+        };
         if !due {
             return;
         }
@@ -408,7 +423,7 @@ impl CliCopies {
                 }
             }
             if let Some(version) = changed_current {
-                if let Err(error) = self.save(provider, &version, None) {
+                if let Err(error) = self.save(provider, &version, None, None) {
                     app_core::diagnostic!("cli copy", "could not save the copy version: {error:#}");
                 }
             }
@@ -431,39 +446,70 @@ impl CliCopies {
         first
     }
 
-    /// Switch to the ready release when `idle` and automatic updates are on
-    /// or Update was pressed. Older copies are deleted afterwards.
+    /// Ignore late results for an executable the host has already replaced.
+    pub fn reject_current(&mut self, provider: Provider, executable: &Path) {
+        if self.executable(provider).as_deref() != Some(executable) {
+            return;
+        }
+        if let Some(entry) = self.lock().get_mut(&provider) {
+            entry.rollback = entry.previous.is_some();
+        }
+    }
+
+    /// A rejected update goes back to the previous copy as soon as it is idle.
+    /// Forward updates also require automatic updates or an explicit request.
     pub fn switch_if_ready(
         &mut self,
         provider: Provider,
         automatic: bool,
         idle: bool,
     ) -> Option<Switched> {
-        let (from, to) = {
+        if !idle || self.busy(provider) {
+            return None;
+        }
+        let (from, to, rollback) = {
             let entries = self.lock();
-            let status = &entries[&provider].status;
-            let to = status.ready.clone()?;
-            if !idle || !(automatic || status.requested) {
+            let entry = &entries[&provider];
+            let status = &entry.status;
+            let to = if entry.rollback {
+                entry.previous.clone()?
+            } else if automatic || status.requested {
+                status.ready.clone()?
+            } else {
                 return None;
-            }
-            (status.version.clone(), to)
+            };
+            (status.version.clone(), to, entry.rollback)
         };
         let executable = self.path(provider, &to);
         if !executable.is_file() {
             let mut entries = self.lock();
-            let status = &mut entries.get_mut(&provider)?.status;
+            let entry = entries.get_mut(&provider)?;
+            if rollback {
+                entry.previous = None;
+                entry.rollback = false;
+                return None;
+            }
+            let status = &mut entry.status;
             status.ready = None;
             status.requested = false;
             return None;
         }
-        if let Err(error) = self.save(provider, &to, from.as_deref()) {
+        let previous = if rollback { None } else { from.clone() };
+        let rejected = from.clone().filter(|_| rollback);
+        if let Err(error) = self.save(provider, &to, previous.as_deref(), rejected.as_deref()) {
             app_core::diagnostic!("cli copy", "could not save the copy version: {error:#}");
             return None;
         }
         {
             let mut entries = self.lock();
             let entry = entries.get_mut(&provider)?;
-            entry.previous = from.clone();
+            entry.previous = previous;
+            entry.rollback = false;
+            if rollback {
+                entry.status.unverified = rejected;
+                entry.status.failure = None;
+                entry.next_check_ms = 0;
+            }
             let status = &mut entry.status;
             status.version = Some(to.clone());
             status.ready = None;
@@ -474,7 +520,7 @@ impl CliCopies {
         Some(Switched { provider, from, to })
     }
 
-    /// Keep the current and staged copies and one fallback until relaunch.
+    /// Keep only the current and staged copies and one fallback.
     /// The host calls this only while no task runs the CLI.
     pub fn prune_unused(&self, provider: Provider) {
         if self.busy(provider) {
@@ -506,11 +552,26 @@ impl CliCopies {
         }
     }
 
-    fn save(&self, provider: Provider, version: &str, previous: Option<&str>) -> Result<()> {
+    fn save(
+        &self,
+        provider: Provider,
+        version: &str,
+        previous: Option<&str>,
+        rejected: Option<&str>,
+    ) -> Result<()> {
         self.change_saved(|saved| {
             let key = cli_release::key(provider);
             saved.current.insert(key.into(), version.into());
             saved.previous.remove(key);
+            if let Some(version) = rejected {
+                saved.unverified.insert(
+                    key.into(),
+                    Unverified {
+                        version: version.into(),
+                        new_models: vec![],
+                    },
+                );
+            }
             if let Some(previous) = previous {
                 saved.previous.insert(key.into(), previous.into());
             }
@@ -975,11 +1036,28 @@ mod tests {
         assert!(copies.switch_if_ready(provider, false, true).is_some());
         let old = data.join("clis/claude/2.1.0");
         fs::create_dir_all(&old).unwrap();
-        let reopened = CliCopies::open(&data, sources);
+        fs::write(old.join("claude"), b"last good").unwrap();
+        let mut reopened = CliCopies::open(&data, sources.clone());
         reopened.prune_unused(provider);
-        assert!(!old.exists());
+        assert!(old.exists());
         assert_eq!(
             reopened.status(provider).version.as_deref(),
+            Some(tested_version(provider))
+        );
+        reopened.reject_current(provider, &old.join("claude"));
+        assert!(reopened.switch_if_ready(provider, true, true).is_none());
+        reopened.reject_current(provider, &reopened.executable(provider).unwrap());
+        assert!(reopened.switch_if_ready(provider, true, false).is_none());
+        assert_eq!(
+            reopened.switch_if_ready(provider, false, true).unwrap().to,
+            "2.1.0"
+        );
+        let mut restored = CliCopies::open(&data, sources);
+        restored.schedule(provider, None);
+        assert!(!restored.busy(provider));
+        assert_eq!(restored.status(provider).version.as_deref(), Some("2.1.0"));
+        assert_eq!(
+            restored.status(provider).unverified.as_deref(),
             Some(tested_version(provider))
         );
     }

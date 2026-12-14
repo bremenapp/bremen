@@ -47,6 +47,7 @@ impl Recovery {
 pub(super) struct Observation {
     pub recovery: Recovery,
     pub required_error: Option<String>,
+    pub copy_failed: bool,
     pub checked_at: u64,
     pub connection: Option<Client>,
     pub catalog: Vec<app_core::ModelCapabilities>,
@@ -62,6 +63,7 @@ impl Observation {
         Self {
             recovery,
             required_error,
+            copy_failed: false,
             checked_at: now(),
             connection: None,
             catalog: Vec::new(),
@@ -185,6 +187,7 @@ impl Checks {
                             let connection =
                                 updated.reject_connection(&error).is_ok().then_some(updated);
                             let mut row = Observation::new(recovery, Some(error.to_string()));
+                            row.copy_failed = true;
                             row.checked_at = checked_at;
                             row.connection = connection;
                             rows.push(row);
@@ -196,6 +199,7 @@ impl Checks {
                     }
                     let mut connection = None;
                     let mut catalog = Vec::new();
+                    let mut copy_failed = false;
                     let required_error = if version.is_some()
                         && (version != client.cli_version
                             || client.compatibility.is_none()
@@ -241,6 +245,9 @@ impl Checks {
                                 None
                             }
                             Err(error) => {
+                                copy_failed = error
+                                    .downcast_ref::<app_core::providers::CompatibilityError>()
+                                    .is_some_and(|e| e.version_gap() == Some(true));
                                 let mut rejected = client.clone();
                                 if rejected.reject_connection(&error).is_ok() {
                                     connection = Some(rejected);
@@ -254,6 +261,7 @@ impl Checks {
                     let mut row = Observation::new(recovery, required_error);
                     row.checked_at = checked_at;
                     row.connection = connection;
+                    row.copy_failed = copy_failed;
                     row.catalog = catalog;
                     rows.push(row);
                 }

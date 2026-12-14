@@ -272,3 +272,38 @@ fn an_unsaved_cli_check_still_lets_the_user_stop_work() -> Result<()> {
     assert!(host.settings.runtime.clients[0].compatibility.is_none());
     Ok(())
 }
+
+#[test]
+fn a_broken_managed_copy_restores_the_previous_executable_and_rechecks_it() -> Result<()> {
+    let (p, host, executable) = provider_fixture(FixtureProvider::Codex)?;
+    drop(host);
+    let copies = p.root.path().canonicalize()?.join("clis");
+    let good = copies.join("codex/0.174.0/bin");
+    let broken = copies.join("codex/0.175.0/bin");
+    fs::create_dir_all(&good)?;
+    fs::create_dir_all(&broken)?;
+    std::os::unix::fs::symlink(&executable, good.join("codex"))?;
+    for name in ["codex-code-mode-host", "native-runtime"] {
+        std::os::unix::fs::symlink(executable.with_file_name(name), good.join(name))?;
+    }
+    fs::write(broken.join("codex"), "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(
+        broken.join("codex"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )?;
+    fs::write(
+        copies.join("state.json"),
+        br#"{"current":{"codex":"0.175.0"},"previous":{"codex":"0.174.0"}}"#,
+    )?;
+    let mut host = AppHost::open(p.root.path())?;
+    until(&mut host, |host, _| {
+        let client = &host.settings.runtime.clients[0];
+        client.executable == good.join("codex")
+            && !host.cli_checks.busy()
+            && client.compatibility.is_some()
+    })?;
+    let state: Value = serde_json::from_slice(&fs::read(copies.join("state.json"))?)?;
+    assert_eq!(state["current"]["codex"], "0.174.0");
+    assert_eq!(state["unverified"]["codex"]["version"], "0.175.0");
+    Ok(())
+}

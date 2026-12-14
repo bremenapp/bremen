@@ -16,6 +16,10 @@ impl AppHost {
             {
                 let name = provider.properties().cli_name;
                 let text = match &switched.from {
+                    Some(from) if crate::cli_release::newer(from, &switched.to) => format!(
+                        "Restored {name} {} after {from} failed its check",
+                        switched.to
+                    ),
                     Some(from) => format!("Updated {name} {from} → {}", switched.to),
                     None => format!("Installed {name} {}", switched.to),
                 };
