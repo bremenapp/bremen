@@ -5159,7 +5159,14 @@ fn starting_empty_moves_a_failed_store_and_its_attachments_aside() -> Result<()>
     assert!(crate::startup::start_empty(root.path()).is_err());
     drop(claim);
     assert_eq!(fs::read(&database)?, saved);
+    let journal = root.path().join("tasks.sqlite-journal");
+    fs::write(&journal, b"rollback journal")?;
     let moved = crate::startup::start_empty(root.path())?;
+    assert_eq!(
+        fs::read(moved.join("tasks.sqlite-journal"))?,
+        b"rollback journal"
+    );
+    assert!(!journal.try_exists()?);
     assert_eq!(fs::read(moved.join("tasks.sqlite"))?, saved);
     assert_eq!(fs::read(moved.join("attachments/saved"))?, b"picture");
     assert!(!attachment.try_exists()?);

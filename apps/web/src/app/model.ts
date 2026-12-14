@@ -1155,8 +1155,11 @@ export class AppModel {
   measureTaskCopies(): void {
     void call(requests.measureTaskCopies()).then((home) => { if (!this.s.closing) this.updateHome(home); }, () => {});
   }
-  cleanUpTaskCopies(tasks: readonly number[]): void {
-    this.submit(requests.cleanUpTaskCopies(tasks), {}, (reply) => this.updateHome(reply.home));
+  cleanUpTaskCopies(tasks: readonly number[], done: (removed: number) => void): void {
+    this.submit(requests.cleanUpTaskCopies(tasks), {}, (reply) => {
+      this.updateHome(reply.home);
+      done(reply.removed);
+    });
   }
   // The diagnostics text goes to the clipboard; a failure shows as any other.
   async copyDiagnostics(): Promise<boolean> {

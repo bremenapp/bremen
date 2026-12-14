@@ -11,7 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The task database and the files SQLite keeps beside it.
-const STORE_FILES: [&str; 3] = ["tasks.sqlite", "tasks.sqlite-wal", "tasks.sqlite-shm"];
+const STORE_FILES: [&str; 4] = [
+    "tasks.sqlite",
+    "tasks.sqlite-wal",
+    "tasks.sqlite-shm",
+    "tasks.sqlite-journal",
+];
 
 /// What the startup screen offers. Neither the task store nor the settings
 /// record which app version saved them, so the newer kinds carry only the
@@ -178,14 +183,10 @@ fn move_aside(directory: &Path) -> Result<PathBuf> {
     // the moved tasks' numbers, which name their Git hook state and Antigravity
     // conversations. The database goes last, so its WAL never sits beside the
     // empty store the next Open creates.
-    for name in [
-        "attachments",
-        "tasks.git-hooks",
-        "tasks.sqlite.gemini",
-        "tasks.sqlite-wal",
-        "tasks.sqlite-shm",
-        "tasks.sqlite",
-    ] {
+    for name in ["attachments", "tasks.git-hooks", "tasks.sqlite.gemini"]
+        .into_iter()
+        .chain(STORE_FILES.into_iter().rev())
+    {
         match fs::rename(directory.join(name), aside.join(name)) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -195,6 +196,7 @@ fn move_aside(directory: &Path) -> Result<PathBuf> {
             }
         }
     }
+    fs::File::open(&aside)?.sync_all()?;
     fs::File::open(&directory)?.sync_all()?;
     app_core::diagnostic!("host", "moved the task store aside");
     Ok(aside)
