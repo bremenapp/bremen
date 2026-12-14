@@ -83,23 +83,22 @@ impl Store {
         let mut query = self.db.prepare(
             "SELECT data FROM agent_tools WHERE task_id=?1 AND (json_extract(data,'$.tool.Command') IS NOT NULL OR json_extract(data,'$.tool.FileChange') IS NOT NULL) ORDER BY id",
         )?;
-        let rows = query
-            .query_map([task_id], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // A long task can have many megabytes of command output. Decode
+        // one row at a time and retain only the evidence for the card.
+        let mut rows = query.query([task_id])?;
+        let mut last_edit = None;
         // A filtered rerun cannot clear a failure of another command. Keep
         // command text and directories internal, never in the card payload.
         let mut scopes = std::collections::HashMap::new();
         let mut runs: Vec<(i64, TestRun)> = Vec::new();
         let mut has_finished_commands = false;
         let mut pr_create_failed = false;
-        for raw in rows {
-            let run: AgentToolRun = store::decode(raw)?;
+        while let Some(row) = rows.next()? {
+            let run: AgentToolRun = store::decode(row.get(0)?)?;
             if matches!(run.tool, AgentTool::FileChange { .. })
                 && run.status == AgentToolStatus::Completed
             {
-                for (_, test) in &mut runs {
-                    test.outdated = true;
-                }
+                last_edit = Some(run.id);
                 continue;
             }
             let AgentTool::Command {
@@ -159,7 +158,8 @@ impl Store {
         // Keep the runner order stable. Prefer a current result, then
         // a failure, then the latest observation of equal standing.
         let mut shown: Vec<(i64, TestRun)> = Vec::new();
-        for (id, test) in runs {
+        for (id, mut test) in runs {
+            test.outdated |= last_edit.is_some_and(|edit| id < edit);
             match shown.iter_mut().find(|(_, old)| old.label == test.label) {
                 None => shown.push((id, test)),
                 Some((old_id, old)) => {
