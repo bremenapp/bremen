@@ -457,7 +457,7 @@ fn reopening_finds_a_deleted_project_without_losing_its_task() -> Result<()> {
         host.save_settings(&host.settings)?;
     }
     fs::remove_dir(&missing)?;
-    let host = AppHost::open(data.path())?;
+    let mut host = AppHost::open(data.path())?;
     let home = probed_home(&host, None)?;
     assert_eq!(home["folder_missing"], json!([missing]));
     assert!(home["tasks"]
@@ -467,6 +467,28 @@ fn reopening_finds_a_deleted_project_without_losing_its_task() -> Result<()> {
         .any(|t| t["project"] == json!(missing)));
     fs::create_dir(&missing)?;
     assert_eq!(probed_home(&host, None)?["folder_missing"], json!([]));
+
+    // A later move must be detected even after a successful probe.
+    let moved = root.join("moved");
+    fs::rename(&missing, &moved)?;
+    assert_eq!(
+        probed_home(&host, None)?["folder_missing"],
+        json!([missing])
+    );
+    host.dispatch(Request::RelocateProject {
+        project: missing.clone(),
+        to: moved.clone(),
+    })?;
+    drop(host);
+    let reopened = AppHost::open(data.path())?;
+    let home = probed_home(&reopened, None)?;
+    let projects = home["projects"].as_array().unwrap();
+    assert!(projects.contains(&json!(moved)) && !projects.contains(&json!(missing)));
+    assert!(home["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["project"] == json!(missing)));
     Ok(())
 }
 
