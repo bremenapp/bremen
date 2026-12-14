@@ -558,6 +558,7 @@ test("an Archive row reads folder, Merged or the status, and the day it was arch
   assert.equal(archiveNote(task(3, { last_activity_ms: null }) as TaskRow, "demo", undefined), "demo");
   const host = quiet(setup());
   const model = await opened(host);
+  model.openSettings("archive");
   model.refreshArchive();
   await host.reply("archive", { tasks: [merged], archived_ms: { "1": archived } });
   assert.equal(model.store.state.archive?.tasks[0]?.project, "/projects/demo");
