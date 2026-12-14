@@ -535,6 +535,7 @@ export class AppModel {
         this.set({ newRequest, newAttachments, newChoice, project, base });
       }
       this.set({ opened: true, startupFailure: null, drafted });
+      if (this.s.newAttachments.length) this.checkDraftAttachments();
       this.updateHome(home);
       if (this.projectChosen && this.s.project) this.selectProject(this.s.project, false);
       if (home.clients.length === 0) this.set({ firstRun: "subscriptions", screen: "settings", settingsSection: "subscriptions", floatNew: false });
@@ -1551,6 +1552,20 @@ export class AppModel {
     });
     this.folderFiles.set(folder, { at: now, list });
     return list;
+  }
+  private checkDraftAttachments(): void {
+    const draft = this.attachmentDraftID;
+    const saved = this.s.newAttachments;
+    void this.trackAttachment("new", call(requests.draftAttachmentIDs(draft)).then((ids) => {
+      if (this.attachmentDraftID !== draft) return;
+      const missing = this.s.newAttachments.filter((item) => saved.includes(item) && !ids.includes(item.id));
+      if (!missing.length) return;
+      this.set({
+        newAttachments: this.s.newAttachments.filter((item) => !missing.includes(item)),
+        error: "Attach these files again before sending: " + missing.map((item) => item.name).join(", "),
+        errorOpensSettings: false,
+      });
+    }));
   }
   // Count clipboard reads and file imports separately. A paste can start
   // several copies. Only the composer that owns them waits for the last one.

@@ -290,6 +290,8 @@ export const requests = {
   archive: () => request("archive", ArchiveReply),
   importAttachment: (source: string, owner: { taskID?: number; draftID?: string }) =>
     request("import_attachment", AttachmentRecord, { source, task_id: owner.taskID, draft_id: owner.draftID }),
+  // Only unclaimed, unexpired files still present in this draft.
+  draftAttachmentIDs: (draftID: string) => request("draft_attachment_ids", arr(str), { draft_id: draftID }),
   discardDraftAttachment: (id: string, draftID: string) =>
     request("discard_draft_attachment", json, { id, draft_id: draftID }),
   // Append text to the user's message only after selecting the attachment IDs.

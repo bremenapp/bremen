@@ -75,8 +75,17 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     pane(model).openRole("second-call");
     assert.equal(pane(model).store.state.roleDraft, "");
     pane(model).setRoleDraft("for two");
+    for (const id of ["kept", "expired"]) {
+      model.attach("/" + id, "new");
+      await host.reply("import_attachment", { id, name: id, path: "/" + id, bytes: 1, sha256: "0" });
+    }
     const nextHost = quiet(setup());
     const next = await opened(nextHost);
+    next.createTask(() => {});
+    assert.equal(nextHost.count("new_task"), 0);
+    await nextHost.reply("draft_attachment_ids", ["kept"]);
+    assert.deepEqual(next.store.state.newAttachments.map(a => a.id), ["kept"]);
+    assert.match(next.store.state.error ?? "", /expired/);
     assert.equal(next.store.state.newRequest, "next task");
     assert.equal(next.store.state.base, "refs/heads/topic");
     assert.deepEqual(next.store.state.newChoice, { kind: "team", id: 4 });
@@ -91,6 +100,9 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     pane(next).openRole("first-call");
     assert.equal(pane(next).store.state.roleDraft, "");
     next.setNewRequest("");
+    assert.equal(data.has('task:"/data":new'), true);
+    next.removeNewAttachment("kept");
+    await nextHost.reply("discard_draft_attachment", {});
     assert.equal(data.has('task:"/data":new'), false);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);

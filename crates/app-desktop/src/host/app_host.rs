@@ -1251,6 +1251,9 @@ impl AppHost {
                 task_id,
                 draft_id.as_deref(),
             )?)?),
+            Request::DraftAttachmentIds { draft_id } => {
+                Ok(json!(self.store.draft_attachment_ids(&draft_id)?))
+            }
             Request::DiscardDraftAttachment { id, draft_id } => {
                 // The page may start another draft while a task it sent is
                 // still being created; that task claims the file when it ends.

@@ -212,6 +212,27 @@ impl Store {
         File::open(directory)?.sync_all()?;
         Ok(attachment)
     }
+    /// Reconcile a reopened composer with unclaimed copies still on disk.
+    pub fn draft_attachment_ids(&self, draft: &str) -> Result<Vec<String>> {
+        let cutoff = store::now()?.saturating_sub(crate::trash::RETENTION_MS);
+        let mut query = self
+            .db
+            .prepare("SELECT data FROM attachments WHERE task_id IS NULL AND draft_id=?1")?;
+        let mut ids = Vec::new();
+        for row in query.query_map([draft], |row| row.get::<_, String>(0))? {
+            let file: Attachment = store::decode(row?)?;
+            if file.created_ms < cutoff {
+                continue;
+            }
+            match file.path.symlink_metadata() {
+                Ok(meta) if meta.is_file() && meta.len() == file.bytes => ids.push(file.id),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(ids)
+    }
     pub fn task_attachments(&self, id: i64) -> Result<Vec<Attachment>> {
         self.task(id)?;
         let mut q = self
@@ -490,6 +511,25 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn draft_recovery_skips_missing_expired_and_unrelated_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let source = root.join("note.txt");
+        fs::write(&source, "note")?;
+        let mut store = Store::open(&root.join("tasks.sqlite"))?;
+        let keep = store.import_attachment(&source, None, Some("draft"))?;
+        store.import_attachment(&source, None, Some("other"))?;
+        let missing = store.import_attachment(&source, None, Some("draft"))?;
+        fs::remove_file(missing.path)?;
+        let old = store.import_attachment(&source, None, Some("draft"))?;
+        store.db.execute(
+            "UPDATE attachments SET data=json_set(data,'$.created_ms',0) WHERE id=?1",
+            [old.id],
+        )?;
+        assert_eq!(store.draft_attachment_ids("draft")?, [keep.id]);
+        Ok(())
+    }
     #[test]
     fn copied_attachments_survive_source_changes_reopen_and_archive_then_purge() -> Result<()> {
         let root = tempfile::tempdir()?;
