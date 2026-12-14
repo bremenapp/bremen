@@ -8,8 +8,8 @@ set -eu
 # Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
 # build of the core and host, without test-support) and the tests of the
-# changed modules plus changed integration test files; desktop host edits also
-# run the host tests and the Native contract check; Tauri shell edits run the
+# changed modules plus changed integration test files; desktop edits run the Native
+# contract and the affected test groups (all for shared or unknown files); Tauri shell edits run the
 # Rust lints; web page edits type-check and test the page, and edits to its
 # Native contract also run the contract check. --all runs every check and also
 # builds the debug app bundle.
@@ -118,7 +118,7 @@ if [ -z "$all" ]; then
   untracked=$(git ls-files --others --exclude-standard)
   changed=$(printf '%s\n' "$tracked" "$untracked" | sort -u)
 fi
-rust= contract= web= core_lib= core_tests= desktop=
+rust= contract= web= core_lib= core_tests= desktop= desktop_paths=
 for path in $changed; do
   case $path in
     *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
@@ -146,6 +146,9 @@ for path in $changed; do
         */*) core_tests="$core_tests $(grep -lw "${file%%/*}" crates/app-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
         *) core_tests="$core_tests ${file%.rs}" ;;
       esac ;;
+    crates/app-desktop/src/*)
+      rust=1 contract=1
+      desktop_paths="$desktop_paths ${path#crates/app-desktop/src/}" ;;
     crates/app-desktop/*) rust=1 desktop=1 contract=1 ;;
     scripts/check-contract.sh) contract=1 ;;
     apps/shell/* | scripts/build-macos.sh) rust=1 ;;
@@ -154,13 +157,14 @@ for path in $changed; do
       web=1 contract=1 ;;
     apps/web/* | scripts/build-web.sh) web=1 ;;
     tools/rust-style/*) rust=1 ;;
-    scripts/check.sh | scripts/run-tests.py | .github/workflows/core.yml) rust=1 contract=1 ;;
+    scripts/check.sh | scripts/run-tests.py | scripts/test-checks.py | .github/workflows/core.yml) rust=1 contract=1 ;;
     *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
   esac
 done
 
 if [ -n "$all" ]; then rust=1 web=1 contract=1; fi
 step docs ./scripts/check-docs.sh
+step check-selection python3 scripts/test-checks.py
 step task-records python3 scripts/analyze-task.py --self-test
 if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'No code changed from the base commit. Run with --all for every check.'
@@ -216,7 +220,11 @@ for name in $(printf '%s\n' $core_tests | sort -u); do
   [ -f "crates/app-core/tests/$name.rs" ] || continue
   specs="$specs app-core/$name"
 done
-[ -z "$desktop" ] || specs="$specs app-desktop"
+if [ -n "$desktop" ]; then
+  specs="$specs app-desktop"
+elif [ -n "$desktop_paths" ]; then
+  specs="$specs --desktop $desktop_paths"
+fi
 [ -z "$specs" ] || step rust-tests ./scripts/run-tests.py $specs
 [ -z "$contract" ] || step contract ./scripts/check-contract.sh
 record_pass

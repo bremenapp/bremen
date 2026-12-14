@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Usage: scripts/run-tests.py [--ignored] [--exact] [--jobs N] [SPEC...]
+# Usage: scripts/run-tests.py [--ignored] [--exact] [--jobs N] [SPEC...] [--desktop PATH...]
 #
 # Main CI runs app-core and its offline CLI fixtures together. The other
 # job excludes app-core test targets at build time. Local --all runs both
@@ -143,9 +143,44 @@ def select(found, ignored, exact, specs):
     return cases
 
 
+# --desktop takes paths relative to app-desktop/src. Only narrow leaf
+# changes with known coverage. The native contract still runs separately.
+DESKTOP_GROUPS = {
+    "host/notifications.rs": ("notifications::",),
+    "host/diagnostics_report.rs": ("copy_diagnostics_",),
+    "folder_probe.rs": ("project_preferences_", "reopening_finds_a_deleted_project",
+                        "home_lists_saved_project_folders", "a_folder_check_",
+                        "relocating_a_project_", "removing_a_project_"),
+    "notification_tests.rs": ("notifications::",),
+    "recommendation_tests.rs": ("recommendations::",),
+    "quota_tests.rs": ("quotas::",),
+    "cli_checks_tests.rs": ("cli_checks::",),
+    "account_tests.rs": ("accounts::", "quotas::"),  # quotas imports accounts::remove
+    "bremen01_tests.rs": ("bremen01::",),
+}
+
+
+def desktop_cases(cases, paths):
+    if not paths or any(path not in DESKTOP_GROUPS for path in paths):
+        return cases
+    groups = {"app-desktop/app_desktop host::tests::" + prefix
+              for path in paths for prefix in DESKTOP_GROUPS[path]}
+    # A renamed or deleted test must not silently leave an empty filter.
+    if any(not any(case[0].startswith(group) for case in cases) for group in groups):
+        return cases
+    return [case for case in cases if not case[0].startswith("app-desktop/app_desktop ")
+            or case[0].startswith(tuple(groups))]
+
+
 def main():
-    ignored, exact, jobs, specs = parse(sys.argv[1:])
-    cases = select(binaries(specs), ignored, exact, specs)
+    args = sys.argv[1:]
+    paths = []
+    if "--desktop" in args:
+        index = args.index("--desktop")
+        paths = args[index + 1:]
+        args = args[:index] + ["app-desktop"]
+    ignored, exact, jobs, specs = parse(args)
+    cases = desktop_cases(select(binaries(specs), ignored, exact, specs), paths)
     if not cases and (os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest" or sys.argv[1:] == ["app-core"]):
         sys.exit("No tests found for the requested CI group")
     times = {}
