@@ -22,6 +22,7 @@ interface Draft {
   receipt?: Receipt;
   pending?: Receipt[];
   separateInput?: boolean;
+  roles?: Record<string, string>;
 }
 
 export class TaskDrafts {
@@ -45,7 +46,7 @@ export class TaskDrafts {
 
   private save(id: number, change: Partial<Draft>): void {
     const entry = { text: "", attachments: [], ...this.entries.get(id), ...change, separateInput: true };
-    const keep = entry.explained || entry.text || entry.attachments.length || entry.receipt || entry.pending?.length;
+    const keep = entry.roles || entry.explained || entry.text || entry.attachments.length || entry.receipt || entry.pending?.length;
     if (keep) this.entries.set(id, entry);
     else this.entries.delete(id);
     writeTaskState(`draft:${id}`, keep ? entry : null);
@@ -61,6 +62,15 @@ export class TaskDrafts {
   }
   text(id: number): string {
     return this.entries.get(id)?.text ?? "";
+  }
+  role(id: number, entry: string): string {
+    return this.entries.get(id)?.roles?.[entry] ?? "";
+  }
+  rememberRole(id: number, entry: string, text: string): void {
+    const roles = { ...this.entries.get(id)?.roles };
+    if (text) roles[entry] = text;
+    else delete roles[entry];
+    this.save(id, { roles: Object.keys(roles).length ? roles : undefined });
   }
   attachments(id: number): TaskAttachment[] {
     return this.entries.get(id)?.attachments ?? [];

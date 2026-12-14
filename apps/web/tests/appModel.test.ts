@@ -489,7 +489,7 @@ test("typing and an unchanged poll do not redraw the thread", async () => {
   assert.equal(pane(model).store.state.threadVersion, version);
 });
 
-test("a new task starts empty on the default branch and keeps the last team", async () => {
+test("a new task keeps the request, team and branch across settings", async () => {
   const host = quiet(setup());
   const model = await opened(host, home({ clients: [{ provider: "claude", executable: "claude", account: "account" }] }));
   model.setNewRequest("결제 재시도 막기");
@@ -497,9 +497,9 @@ test("a new task starts empty on the default branch and keeps the last team", as
   model.setBase("refs/heads/dev");
   model.setScreen("settings");
   model.startNewTask();
-  assert.equal(model.store.state.newRequest, "");
+  assert.equal(model.store.state.newRequest, "결제 재시도 막기");
   assert.deepEqual(model.store.state.newChoice, { kind: "team", id: 5 });
-  assert.equal(model.store.state.base, "");
+  assert.equal(model.store.state.base, "refs/heads/dev");
   // Asked again while it is being written, the draft stays and its box takes the cursor.
   model.setNewRequest("결제 재시도 막기");
   model.startNewTask();

@@ -62,7 +62,7 @@ export interface TaskState {
   readonly taskPlan: TaskPlanData | null;
   readonly draft: string;
   readonly attachments: readonly TaskAttachment[];
-  // The role tab's own box: text only, kept while the pane shows the task.
+  // The role tab's own box: text only, restored for this call.
   readonly roleDraft: string;
   // A retry carries the original id, queue choice and question revision.
   readonly outgoing: (Receipt & { error: string | null; uncertain: boolean }) | null;
@@ -615,7 +615,7 @@ export class TaskView {
   // A role conversation, by its thread entry, opens as the panel's role tab.
   // The tab's box is for one call: text typed for another does not carry over.
   openRole(entry: string): void {
-    if (this.panel.state.role !== entry) this.set({ roleDraft: "" });
+    if (this.panel.state.role !== entry) this.set({ roleDraft: this.app.drafts.role(this.id, entry) });
     showPaneRole(this.panel, entry);
   }
   // Closing it leaves the Lead conversation where the reader has it.
@@ -793,6 +793,8 @@ export class TaskView {
     this.app.rememberDraft(this.id, text);
   }
   setRoleDraft(text: string): void {
+    const entry = this.panel.state.role;
+    if (entry !== null) this.app.drafts.rememberRole(this.id, entry, text);
     this.set({ roleDraft: text });
   }
   // `to` is the role call the message goes to directly, from the role tab's
@@ -802,7 +804,11 @@ export class TaskView {
   sendMessage(to?: number, now = false): void {
     if (to !== undefined) {
       const text = this.s.roleDraft;
-      return this.send(text, { to, sent: () => { if (this.s.roleDraft === text) this.set({ roleDraft: "" }); } });
+      const entry = this.panel.state.role;
+      return this.send(text, { to, sent: () => {
+        if (entry !== null && this.app.drafts.role(this.id, entry) === text) this.app.drafts.rememberRole(this.id, entry, "");
+        if (this.panel.state.role === entry && this.s.roleDraft === text) this.set({ roleDraft: "" });
+      } });
     }
     const { draft, attachments } = this.s;
     const queue = !now;

@@ -21,6 +21,7 @@ import { providers, UsageReads } from "./usage";
 import { basename, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
 import { CreationPoll, creationActive } from "./creation";
+import { readTaskState, writeTaskState } from "./taskStorage";
 import { TaskDrafts } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
 import { sameJSON, Store } from "./store";
@@ -194,6 +195,10 @@ const MENTION_FILES_FRESH = 10_000;
 // Product decision: past 70% of a window the usage dots turn amber.
 const USAGE_WARN_FROM = 70;
 
+type NewDraft = Pick<AppState, "newRequest" | "newAttachments" | "newChoice" | "project" | "base"> & {
+  attachmentDraftID: ReturnType<typeof crypto.randomUUID>;
+};
+
 export class AppModel {
   // `announce` reads text to VoiceOver, interrupting it when urgent; the page
   // passes it, as the model draws nothing.
@@ -212,6 +217,13 @@ export class AppModel {
   private set(patch: Partial<AppState>): void {
     const before = this.s;
     this.store.set(patch);
+    if (before.opened && (before.newRequest !== this.s.newRequest || before.newAttachments !== this.s.newAttachments
+      || before.project !== this.s.project || before.base !== this.s.base || before.newChoice !== this.s.newChoice)) {
+      const { newRequest, newAttachments, newChoice, project, base } = this.s;
+      if (newRequest || newAttachments.length) {
+        writeTaskState("new", { newRequest, newAttachments, newChoice, project, base, attachmentDraftID: this.attachmentDraftID } satisfies NewDraft);
+      } else if (before.newRequest || before.newAttachments.length) writeTaskState("new", null);
+    }
     // Going anywhere else ends the first run's step: Subscriptions for
     // another place to work, the folder step for anything but New task.
     const firstRun = this.s.firstRun;
@@ -513,8 +525,17 @@ export class AppModel {
       const drafted = this.drafts.open(boot.dataDirectory, resetDrafts, () => {
         this.set({ error: "Local storage unavailable. Drafts and review marks may be lost when you close this window.", errorOpensSettings: false });
       });
+      const saved = readTaskState<NewDraft>("new");
+      if (saved && typeof saved.newRequest === "string" && Array.isArray(saved.newAttachments)
+        && typeof saved.project === "string" && typeof saved.base === "string" && saved.newChoice && saved.attachmentDraftID) {
+        const { newRequest, newAttachments, newChoice, project, base } = saved;
+        this.attachmentDraftID = saved.attachmentDraftID;
+        this.projectChosen = this.whoChosen = true;
+        this.set({ newRequest, newAttachments, newChoice, project, base });
+      }
       this.set({ opened: true, startupFailure: null, drafted });
       this.updateHome(home);
+      if (this.projectChosen && this.s.project) this.selectProject(this.s.project, false);
       if (home.clients.length === 0) this.set({ firstRun: "subscriptions", screen: "settings", settingsSection: "subscriptions", floatNew: false });
       this.refreshUsage(this.usage.scheduled(this.s), true);
       // The reply is Home, storage included; only a task being created reads on.
@@ -796,11 +817,10 @@ export class AppModel {
       this.set({ newTaskAsked: this.s.newTaskAsked + 1 });
       return;
     }
-    for (const item of this.s.newAttachments) this.removeNewAttachment(item.id);
-    this.attachmentDraftID = crypto.randomUUID();
+    const writing = this.s.newRequest !== "" || this.s.newAttachments.length > 0;
     const over = this.currentTaskId();
-    this.set({ newRequest: "", base: "", ...(over !== null ? { floatNew: true } : { screen: "newTask" as const }) });
-    const folder = project ?? (over !== null ? this.taskRow(over)?.project : undefined);
+    this.set({ ...(writing ? {} : { base: "" }), ...(over !== null ? { floatNew: true } : { screen: "newTask" as const }) });
+    const folder = project ?? (!writing && over !== null ? this.taskRow(over)?.project : undefined);
     if (folder !== undefined && folder !== this.s.project) this.selectProject(folder);
   }
   // A new task is being written: its screen, the empty window's, or the floating composer.
