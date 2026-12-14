@@ -17,6 +17,7 @@ test("a long paste is saved, attached, and its temporary copy removed", async ()
   shell.commands.paste_text = () => "/tmp/bremen-paste-1/9/Pasted text, 200 lines.txt";
   const attached: string[] = [];
   const model = {
+    trackAttachment: (_owner: number, work: Promise<void>) => work,
     attach: (path: string, _newTask: boolean, done: () => void) => {
       attached.push(path);
       done();

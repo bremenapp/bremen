@@ -325,3 +325,22 @@ test("a late creation poll cannot reopen a cancelled task", async () => {
   await host.reply("poll_task_creation", creation("late", "creating"));
   assert.equal(model.store.state.creation, null);
 });
+
+test("a new task waits for every attachment and keeps the text after a failed copy", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.setNewRequest("read this");
+  model.attach("/one", "new");
+  model.attach("/two", "new");
+  model.createTask(() => {});
+  assert.equal(host.count("new_task"), 0);
+  await host.reply("import_attachment", { id: "first", task_id: null, name: "one", path: "/one", bytes: 1, sha256: "a" });
+  model.createTask(() => {});
+  assert.equal(host.count("new_task"), 0);
+  await host.fail("import_attachment", "copy failed");
+  assert.equal(model.store.state.newRequest, "read this");
+  assert.equal(host.count("new_task"), 0);
+  model.createTask(() => {});
+  assert.deepEqual(host.request("new_task").attachments, ["first"]);
+  await host.reply("new_task", creation("c", "preparing"));
+});

@@ -25,11 +25,12 @@ import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } fro
 import { MarkLine } from "../ui/MarkLine";
 
 function sendable(state: AppState): boolean {
-  return state.opened && !state.busy && state.home !== null && state.home.clients.length !== 0
+  return state.opened && !state.busy && !state.importing.includes("new") && state.home !== null && state.home.clients.length !== 0
     && (state.project === "" || state.projectInfo?.git != null) && state.newRequest.trim() !== "";
 }
 // Why Send is off, for its tip (E82).
 function whyNotSend(model: AppModel, state: AppState): string | undefined {
+  if (state.importing.includes("new")) return "Waiting for attachments";
   const app = model.whyNot(state);
   if (app) return app;
   if (state.home === null || state.home.clients.length === 0) return "Connect Claude Code or Codex in Settings first";

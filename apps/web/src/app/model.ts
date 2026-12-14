@@ -156,6 +156,7 @@ export interface AppState {
   // Empty means the repository's default branch, resolved when the task is created.
   readonly base: string;
   readonly projectInfo: ProjectInfoReply | null;
+  readonly importing: readonly (number | "new")[];
   readonly newAttachments: readonly TaskAttachment[];
   // The new-task composer floats over the task on screen, which stays there.
   readonly floatNew: boolean;
@@ -208,7 +209,7 @@ export class AppModel {
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
-    projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
+    projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
   private get s(): AppState {
@@ -1207,7 +1208,7 @@ export class AppModel {
 
   // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
-    if (this.s.creation && creationActive(this.s.creation)) return;
+    if (this.s.importing.includes("new") || (this.s.creation && creationActive(this.s.creation))) return;
     const { newRequest: request, project, base, newAttachments, floatNew: stay } = this.s;
     this.submit(requests.newTask({
       project: project === "" ? undefined : project, base: project === "" ? "" : base, who: this.whoChoice(),
@@ -1551,24 +1552,34 @@ export class AppModel {
     this.folderFiles.set(folder, { at: now, list });
     return list;
   }
-  // An attachment joins the new task's draft, or a task's draft in the pane that shows it.
+  // Count clipboard reads and file imports separately. A paste can start
+  // several copies. Only the composer that owns them waits for the last one.
+  async trackAttachment(owner: number | "new", work: Promise<unknown>): Promise<void> {
+    this.set({ importing: [...this.s.importing, owner] });
+    try {
+      await work;
+    } catch (error) {
+      this.failed(error);
+    } finally {
+      const importing = [...this.s.importing];
+      importing.splice(importing.indexOf(owner), 1);
+      this.set({ importing });
+    }
+  }
   attach(source: string, owner: number | "new", done: () => void = () => {}): void {
-    call(requests.importAttachment(source, owner === "new" ? { draftID: this.attachmentDraftID } : { taskID: owner })).then(
-      (record) => {
-        done();
-        const item = { id: record.id, name: record.name, path: record.path };
-        if (owner === "new") {
-          this.set({ newAttachments: [...this.s.newAttachments, item] });
-        } else {
-          const list = this.drafts.attach(owner, item);
-          this.pane(owner)?.attached(list);
-        }
-      },
-      (error) => {
-        done();
-        this.failed(error);
-      },
-    );
+    const draftID = this.attachmentDraftID;
+    const copy = call(requests.importAttachment(source, owner === "new" ? { draftID } : { taskID: owner }));
+    void this.trackAttachment(owner, copy.then((record) => {
+      const item = { id: record.id, name: record.name, path: record.path };
+      if (owner !== "new") {
+        const list = this.drafts.attach(owner, item);
+        this.pane(owner)?.attached(list);
+      } else if (draftID === this.attachmentDraftID) {
+        this.set({ newAttachments: [...this.s.newAttachments, item] });
+      } else {
+        return call(requests.discardDraftAttachment(item.id, draftID));
+      }
+    }).finally(done));
   }
   removeNewAttachment(id: string): void {
     this.set({ newAttachments: this.s.newAttachments.filter((a) => a.id !== id) });

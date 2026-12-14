@@ -110,9 +110,10 @@ function MessageField({ task, to, openCall }: {
   // The role tab's box keeps its own text and takes no attachments.
   const draft = to ? s.roleDraft : s.draft;
   const setDraft = (text: string) => (toNow.current ? task.setRoleDraft(text) : task.setDraft(text));
-  const sendable = canAct && (draft.trim() !== "" || (!to && s.attachments.length > 0));
+  const importing = useStore(model.store, (state) => !to && state.importing.includes(task.id));
+  const sendable = canAct && !importing && (draft.trim() !== "" || (!to && s.attachments.length > 0));
   // Why the send buttons are off, for their tips (E82).
-  const why = canAct ? "Write a message first" : task.whyNot();
+  const why = importing ? "Waiting for attachments" : canAct ? "Write a message first" : task.whyNot();
   const stoppable = s.control?.can_cancel === true;
   // The Lead's suggested next message takes the placeholder's place; Tab fills
   // it in. A message to one role's call is not the Lead's to suggest.

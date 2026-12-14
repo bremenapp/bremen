@@ -810,6 +810,7 @@ export class TaskView {
         if (this.panel.state.role === entry && this.s.roleDraft === text) this.set({ roleDraft: "" });
       } });
     }
+    if (this.app.store.state.importing.includes(this.id)) return;
     const { draft, attachments } = this.s;
     const queue = !now;
     if (attachments.length === 0) return this.send(draft, { shown: true, queue });
