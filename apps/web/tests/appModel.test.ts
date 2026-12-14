@@ -1029,3 +1029,26 @@ test("an attachment lookup reserves the send and a failed lookup releases it", a
   assert.equal(task.store.state.draft, "next");
   assert.equal(task.store.state.attachments.length, 0);
 });
+
+test("attachment retries keep the ID and a stale question restores the files and readable draft", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(2);
+  await host.reply("open_task", taskView("two"));
+  model.attach("/item", 2);
+  await host.reply("import_attachment", { id: "a", task_id: 2, name: "item", path: "/item", bytes: 10, sha256: "0" });
+  const task = pane(model);
+  task.setDraft("read");
+  task.sendMessage();
+  await host.reply("attachment_input", { text: "\n\nAttached files (saved local copies):\n[]" });
+  const id = field(host.request("action"), "action", "message_id");
+  task.setDraft("next");
+  await host.fail("action", "offline");
+  task.retryOutgoing();
+  assert.equal(field(host.request("action"), "action", "message_id"), id);
+  assert.equal(host.sentCount("attachment_input"), 1);
+  await host.fail("action", "Question changed before receipt", { staleQuestion: true });
+  assert.equal(task.store.state.draft, "read\n\nnext");
+  assert.equal(task.store.state.attachments[0]?.id, "a");
+  assert.equal(task.store.state.outgoing, null);
+});

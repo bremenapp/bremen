@@ -319,7 +319,7 @@ function QueueTray({ task, queued, outgoing }: {
         <div class={`queue-item outgoing${outgoing.error !== null ? " failed" : ""}`}>
           <div class="queue-line">
             <span class="queue-mark"><Icon name="queue" size={12} /></span>
-            <span class="queue-text">{outgoing.text}</span>
+            <span class="queue-text">{outgoing.input?.text.trim() || outgoing.input?.attachments.map(a => a.name).join(", ") || outgoing.text}</span>
             {outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} uncertain={outgoing.uncertain} /> : null}
           </div>
         </div>

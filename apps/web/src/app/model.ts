@@ -1058,10 +1058,6 @@ export class AppModel {
     this.drafts.remember(id, draft);
     this.markDrafted(id);
   }
-  clearDraft(id: number, sent: string, attachments: readonly TaskAttachment[], delivery: string): void {
-    this.drafts.clearSent(id, sent, attachments, delivery);
-    this.markDrafted(id);
-  }
   markDrafted(id: number): void {
     const has = this.drafts.hasInput(id);
     if (has === this.s.drafted.includes(id)) return;
@@ -1588,6 +1584,7 @@ export class AppModel {
       const item = { id: record.id, name: record.name, path: record.path };
       if (owner !== "new") {
         const list = this.drafts.attach(owner, item);
+        this.markDrafted(owner);
         this.pane(owner)?.attached(list);
       } else if (draftID === this.attachmentDraftID) {
         this.set({ newAttachments: [...this.s.newAttachments, item] });
