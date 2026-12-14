@@ -1018,8 +1018,6 @@ fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<(
 
 #[test]
 fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Result<()> {
-    // One deadline here is never met, so this test waits the short time.
-    app_core::shorten_deadlines();
     let mut p = Project::try_new()?;
     let client = p.fixture(FixtureProvider::Claude)?;
     let mut host = AppHost::open(p.root.path())?;
@@ -1045,6 +1043,8 @@ fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Resul
         "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
         [p.task.id],
     )?;
+    // Keep normal deadlines for discovery and setup.
+    app_core::shorten_deadlines();
     p.mode(FixtureProvider::Claude, "turn-start-stall")?;
     run(&mut host)?;
     // The Lead took its input but never reported system/init, before any
