@@ -3,8 +3,9 @@
 import { all, click, draw, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { opened, quiet, setup } from "./support/app";
-import { home, waitFor } from "./support/shell";
+import { opened, quiet, setup, taskView } from "./support/app";
+import { home, waitFor, task } from "./support/shell";
+import { FirstFolderScreen } from "../src/screens/FirstFolder";
 import { SettingsScreen } from "../src/screens/Settings";
 
 const codex = {
@@ -51,7 +52,7 @@ test("⌘N returns to Subscriptions until the first account works", async () => 
   assert.equal(model.store.state.firstRun, "folder");
 });
 
-test("Connect prepares one subscription and continues without a second click", async () => {
+test("first launch connects once and starts a task without a folder", async () => {
   const host = quiet(setup());
   const missing = { ...codex, cli: { ...codex.cli, version: null, ready: null } };
   const data = home({ connections: [missing] });
@@ -68,6 +69,25 @@ test("Connect prepares one subscription and continues without a second click", a
   model.refreshHome();
   await waitFor(() => host.count("begin_connection") === 1, "connect after download");
   assert.equal(host.request("begin_connection").provider, "openai");
+  const connected = { connections: [codex], clients: [{provider:"openai",executable:"codex",account:"work"}] };
+  host.auto.home = () => home(connected);
+  await host.reply("begin_connection", home(connected));
+  await waitFor(() => !!screen.querySelector(".first-ready-go"), "first working account");
+  await click(screen.querySelector(".first-ready-go"));
+  const folders = await draw(<FirstFolderScreen model={model} />);
+  await click(all(folders, "button").find(b => text(b) === "Continue without a folder"));
+  model.setNewRequest("Explain this design");
+  model.createTask(() => {});
+  assert.equal(host.request("new_task").project, undefined);
+  const created = home({ ...connected, tasks: [task(1, { no_folder: true, project: "/data/chats/1" })] });
+  host.auto.home = () => created;
+  await host.reply("new_task", {
+    operation_id: "first", state: "ready", progress: { phase: "ready", stage: "start_lead", task_id: 1, percent: null },
+    result: { task_id: 1, view: taskView("first", { running: true }), home: created, run_error: null },
+  });
+  assert.equal(model.focused()?.id, 1);
+  assert.equal(host.sentCount("new_task"), 1);
+  assert.equal(host.sentCount("begin_connection"), 1);
 });
 
 // Only the mock host offers a third subscription. Its request key, usage ID,

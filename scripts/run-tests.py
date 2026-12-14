@@ -3,7 +3,7 @@
 #
 # Split CI runs app-core and its offline CLI fixtures together. The other
 # job excludes app-core test targets at build time. Local --all runs both
-# groups in one pool.
+# groups in one pool. Only full checks run the offline multi-launch journey.
 #
 # Scoped checks build only the packages and targets requested. Full checks
 # reuse the workspace build for the contract and CLI fixtures, so Cargo does
@@ -181,6 +181,13 @@ def desktop_cases(cases, paths):
 CONTRACT = ("app-desktop", "app_desktop", ["host::tests::bremen01::native_contract_matches_the_page"])
 
 
+def scoped_cases(cases):
+    # The first-run UI and individual recovery paths run in scoped checks.
+    # Replaying the whole team and reopening a paged history belongs to --all.
+    journey = "app-desktop/app_desktop host::tests::offline_team_journey_survives_restart_and_a_large_history"
+    return [case for case in cases if case[0] != journey]
+
+
 def missing_core_groups(cases, specs):
     # Check every requested module, even when other groups matched.
     prefixes = {prefix for package, target, filters in specs
@@ -207,6 +214,7 @@ def main():
     found = binaries(targets)
     cases = [] if only else desktop_cases(select(found, ignored, exact, specs), paths)
     if os.environ.get("BREMEN_CHECK_SCOPE") and not (ignored or exact):
+        cases = scoped_cases(cases)
         missing = missing_core_groups(cases, specs)
         if missing:
             print("No runnable core tests for " + ", ".join(missing))

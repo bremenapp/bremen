@@ -1220,6 +1220,14 @@ fn web_panel_fixture() -> Result<()> {
 #[test]
 #[ignore = "creates a retained, offline-only data directory for checking the real app"]
 fn app_check_fixture() -> Result<()> {
+    let (p, _) = offline_team_tasks()?;
+    println!("DESKTOP_APP_DATA={}", p.root.keep().display());
+    Ok(())
+}
+
+// The real app preview and the automated restart check use the same offline
+// provider, worktrees and recorded tool runs. Only the preview keeps its data.
+fn offline_team_tasks() -> Result<(Project, [i64; 3])> {
     let (p, mut host) = fixture()?;
     init_creation_project(&p)?;
     let roles = host.store.roles()?;
@@ -1362,7 +1370,84 @@ fn app_check_fixture() -> Result<()> {
     })?;
     host.dispatch(Request::Shutdown {})?;
     drop(host);
-    println!("DESKTOP_APP_DATA={}", p.root.keep().display());
+    Ok((p, [tasks[0].id, tasks[1].id, tasks[2].id]))
+}
+
+#[test]
+fn offline_team_journey_survives_restart_and_a_large_history() -> Result<()> {
+    let (p, [done, waiting, ready]) = offline_team_tasks()?;
+    let mut host = AppHost::open(p.root.path())?;
+    let home = host.dispatch(Request::Home { before: None })?;
+    assert!(!home["clients"].as_array().unwrap().is_empty());
+    let view = host.dispatch(Request::OpenTask { task_id: done })?;
+    let tests = view["result_checks"]["tests"].as_array().unwrap();
+    let run = tests.iter().find(|t| t["label"] == "unittest").unwrap();
+    assert_eq!(run["passed"], true);
+    let output = host.dispatch(Request::Reference {
+        task_id: done,
+        session: view["control"]["session"].as_str().unwrap().into(),
+        reference: app_core::timeline::TimelineReference::Tool(run["tool_id"].as_i64().unwrap()),
+    })?;
+    assert!(output.as_str().unwrap().contains("unittest"));
+    let found = host.dispatch(Request::ThreadFind {
+        task_id: done,
+        query: "greet.py".into(),
+    })?;
+    assert!(!found["matches"].as_array().unwrap().is_empty());
+    let before = host.store.report(waiting)?.attempts.len();
+    let question = host.dispatch(Request::OpenTask { task_id: waiting })?;
+    assert_eq!(
+        question["control"]["question_options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(question["control"]["running"], false);
+    let fresh = host.dispatch(Request::OpenTask { task_id: ready })?;
+    assert_eq!(fresh["control"]["can_run"], true);
+    assert_eq!(fresh["control"]["running"], false);
+    host.dispatch(Request::ArchiveTask {
+        task_id: done,
+        archived: true,
+    })?;
+    assert!(host.dispatch(Request::OpenTask { task_id: done }).is_err());
+
+    // Move all three past the first page. Paging must not lose a task or
+    // wake the unanswered Lead, including after reopening the data store.
+    for index in 0..105 {
+        host.store
+            .create_task(&format!("History {index}"), &p.workspace)?;
+    }
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut host = AppHost::open(p.root.path())?;
+    let mut page = host.dispatch(Request::Home { before: None })?;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        for row in page["tasks"].as_array().unwrap() {
+            assert!(seen.insert(row["id"].as_i64().unwrap()));
+        }
+        let Some(before) = page["next_before"].as_i64() else {
+            break;
+        };
+        page = host.dispatch(Request::OlderTasks { before })?;
+    }
+    assert!(seen.len() >= 107 && seen.contains(&waiting) && seen.contains(&ready));
+    assert!(!seen.contains(&done));
+    host.dispatch(Request::ArchiveTask {
+        task_id: done,
+        archived: false,
+    })?;
+    let reopened = host.dispatch(Request::OpenTask { task_id: done })?;
+    assert_eq!(reopened["result_checks"], view["result_checks"]);
+    let resumed = host.dispatch(Request::OpenTask { task_id: waiting })?;
+    assert_eq!(
+        resumed["control"]["question_options"],
+        question["control"]["question_options"]
+    );
+    assert_eq!(host.store.report(waiting)?.attempts.len(), before);
+    host.dispatch(Request::Shutdown {})?;
     Ok(())
 }
 

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { opened, quiet, setup } from "./support/app";
 import { home, task, waitFor } from "./support/shell";
 import { ChooserHost } from "../src/ui/Chooser";
-import { goToTask, nextTaskNeedingYou } from "../src/screens/Sidebar";
+import { Sidebar, goToTask, nextTaskNeedingYou } from "../src/screens/Sidebar";
 
 test("Needs you follows folder order, then unloaded tasks, then wraps", async () => {
   const status = { kind: "response_needed", reason: null, label: null, detail: null, resets_ms: null };
@@ -94,4 +94,23 @@ test("a notification supersedes an older Needs you read and prepares the selecte
   assert.equal(model.taskRow(2)?.no_folder, true);
   assert.equal(model.focused()?.id, 2);
   assert.equal(model.hasOlderTasks(), true);
+});
+
+test("the sidebar marks a missing project after the asynchronous folder probe and clears it on return", async () => {
+  const host = quiet(setup());
+  const projects = ["/repo/one", "/repo/old-prototype", "/repo/two"];
+  const data = (folder_missing: string[]) => home({
+    projects, folder_missing, tasks: projects.map((project, i) => task(i + 1, { project })),
+  });
+  const model = await opened(host, data([]));
+  const screen = await draw(<Sidebar model={model} />);
+  assert.equal(all(screen, ".group-missing").length, 0);
+  host.auto.home = () => data([projects[1]!]);
+  model.refreshHome();
+  await waitFor(() => all(screen, ".group-missing").length === 1, "the missing folder");
+  assert.equal(screen.querySelector(".group-missing")?.getAttribute("aria-label"), "old-prototype folder not found");
+  host.auto.home = () => data([]);
+  model.refreshHome();
+  await waitFor(() => !screen.querySelector(".group-missing"), "the folder returning");
+  assert.equal(model.taskRows().length, 3);
 });
