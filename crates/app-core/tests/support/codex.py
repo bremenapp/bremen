@@ -1,5 +1,6 @@
-#!/usr/bin/python3
-import json, os, sys, time, sqlite3, hashlib, subprocess, shlex, threading, re, fcntl
+#!/usr/bin/python3 -S
+# Keep version and help probes lightweight. Load session dependencies only when needed.
+import os, sys, time, fcntl
 from contextlib import contextmanager
 from pathlib import Path
 root = Path(__file__).parent
@@ -35,6 +36,7 @@ if '--version' in sys.argv:
  print('codex-cli '+fixture_version);sys.exit(0)
 if '--help' in sys.argv:
  print('login --config');sys.exit(0)
+import json
 if 'generate-json-schema' in sys.argv:
  out = Path(sys.argv[sys.argv.index('--out')+1])
  def schema(methods, definitions={}):
@@ -88,6 +90,7 @@ def account_identity():
  source = profile/'fixture-account' if profile else root/'fixture-account'
  return source.read_text() if source.exists() else 'account-fixture'
 
+import threading, re
 thread_id = 'fixture-thread'
 turn = None
 count = 0
@@ -121,6 +124,7 @@ def reply(i, v):
         elif kind == 'eof':
             # Hold the store's write lock so the host saves this quota only
             # after the close; write and close are separate syscalls.
+            import sqlite3
             db = sqlite3.connect(os.path.realpath(root/'tasks.sqlite'), isolation_level=None)
             db.execute('BEGIN IMMEDIATE')
             os.write(sys.stdout.fileno(), (json.dumps(response)+'\n').encode())
@@ -211,6 +215,7 @@ def native_permission(plan, item, method):
             notify('account/updated', {})
         if not metadata(answer.get('method'), answer.get('id')): break
     if answer.get('method') == 'turn/interrupt':
+        import sqlite3
         db = sqlite3.connect('file:'+os.path.realpath(root/'tasks.sqlite')+'?mode=ro', uri=True)
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
@@ -303,6 +308,7 @@ def native_work(plan):
                     exitCode=process.returncode, aggregatedOutput=output)
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
     for index, command in enumerate(plan.get('native_commands', [])):
+        import shlex, subprocess
         item = {'type':'commandExecution','id':turn+'-command-'+str(index),'status':'inProgress',
                 'command':shlex.join(command),'cwd':os.getcwd(),'aggregatedOutput':None,'exitCode':None}
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
@@ -386,7 +392,7 @@ hook_state = next((a for a in sys.argv if a.startswith('hooks.state=')), '')
 hooks_declared = []
 if hook_groups:
     group = r'\{matcher="([^"]*)",hooks=\[\{type="command",command="([^"]*)",timeout=(\d+)\}\]\}'
-    assert re.fullmatch(r'hooks\.PreToolUse=\[' + group + '(,' + group + ')*\]', hook_groups), hook_groups
+    assert re.fullmatch(r'hooks\.PreToolUse=\[' + group + '(,' + group + r')*\]', hook_groups), hook_groups
     hooks_declared = [{'matcher':matcher, 'hooks':[{'type':'command','command':command,'timeout':int(timeout)}]}
         for matcher, command, timeout in re.findall(group, hook_groups)]
 HOOK_HASHES = ['sha256:4bf26cbe96c4232d230ed934119ed2ba1db0ef7da5bc78762c8d1ae74504a5fc',
@@ -434,6 +440,7 @@ for line in sys.stdin:
         database_path = database_home/'state_5.sqlite'
         database_path.touch()
         if runtime is None:
+            import subprocess
             runtime = subprocess.Popen([str(root/'native-runtime'), str(database_path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             assert runtime.stdout.readline() == b'ready\n'
         reply(i, {'process':{'id':runtime.pid}, 'gauges':[]})
@@ -670,6 +677,7 @@ for line in sys.stdin:
         if mode() == 'request': send({'id':'server-request','method':'item/permissions/requestApproval','params':{'threadId':thread_id,'turnId':turn}})
         notify('turn/plan/updated', {'threadId':thread_id,'turnId':turn,'plan':[{'step':'Change fixture file','status':'completed'}]})
         path = Path('owned.txt' if mode()=='file-tool' else 'result.txt')
+        import hashlib
         expected = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
         if native:
             # A reply deferred until completion cannot wait for a host approval.
@@ -683,6 +691,7 @@ for line in sys.stdin:
             if (root/'child-ends-before-interrupt').exists():
                 send({'id':i,'error':{'code':-32600,'message':'no active turn to interrupt'}}); continue
             (root/'child-interrupted').touch(); reply(i,{}); continue
+        import sqlite3
         db = sqlite3.connect('file:'+os.path.realpath(root/'tasks.sqlite')+'?mode=ro', uri=True)
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
