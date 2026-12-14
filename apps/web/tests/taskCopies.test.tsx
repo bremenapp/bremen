@@ -30,11 +30,13 @@ test("Advanced measures the copies and Clean up asks with the count and size fir
   await click(button(screen, "Clean up…"));
   const dialog = screen.querySelector(".dialog");
   assert.match(text(dialog), /Remove 2 task copies\?/);
-  assert.match(text(dialog), /frees 1\.2 GB/);
+  assert.match(text(dialog), /free up to 1\.2 GB/);
   assert.match(text(dialog), /Branches stay/);
   assert.equal(host.count("clean_up_task_copies"), 0);
   await click(button(dialog!, "Remove"));
   assert.deepEqual(host.request("clean_up_task_copies").tasks, [4, 9]);
+  await host.reply("clean_up_task_copies", { removed: 1, home: home(copies({ idle: [] })) });
+  await waitFor(() => text(screen).includes("Removed 1 task copy. Kept 1"), "cleanup result");
 });
 
 test("Clean up waits while measuring and when no copy is idle", async () => {

@@ -5,6 +5,21 @@ use std::process::Command;
 const SOURCES: [&str; 2] = ["server_socket", "process_record"];
 
 fn main() {
+    // Ship only versions whose offline contracts have been captured and reviewed.
+    println!("cargo:rerun-if-changed=tests/cli_contracts/sources.json");
+    let contracts: serde_json::Value =
+        serde_json::from_str(include_str!("tests/cli_contracts/sources.json"))
+            .expect("CLI capture metadata must be valid JSON");
+    for provider in ["codex", "claude"] {
+        let version = contracts[provider]["captured_version"]
+            .as_str()
+            .expect("Each CLI contract records its captured version");
+        println!(
+            "cargo:rustc-env={}_CLI_VERSION={version}",
+            provider.to_uppercase()
+        );
+    }
+
     for source in SOURCES {
         println!("cargo:rerun-if-changed=src/{source}.c");
     }

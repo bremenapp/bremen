@@ -13,13 +13,16 @@ export interface Receipt {
   to: number | null;
   id: string;
   queue?: boolean;
+  input?: { text: string; attachments: readonly TaskAttachment[] };
+  failure?: { error: string; uncertain: boolean };
 }
 
 interface Draft {
   text: string;
   attachments: TaskAttachment[];
   explained?: number;
-  receipt?: Receipt;
+  receipt?: Receipt; // Legacy single recipient.
+  direct?: Receipt[];
   pending?: Receipt[];
   separateInput?: boolean;
   roles?: Record<string, string>;
@@ -37,6 +40,10 @@ export class TaskDrafts {
       if (typeof saved?.text !== "string" || !Array.isArray(saved.attachments)) continue;
       // Older versions kept the last send in the box until confirmation.
       if (!saved.separateInput && saved.pending?.some(p => p.text === saved.text)) saved.text = "";
+      if (saved.receipt) {
+        saved.direct = [saved.receipt];
+        delete saved.receipt;
+      }
       this.entries.set(id, saved);
     }
     restoreReviews();
@@ -46,7 +53,7 @@ export class TaskDrafts {
 
   private save(id: number, change: Partial<Draft>): void {
     const entry = { text: "", attachments: [], ...this.entries.get(id), ...change, separateInput: true };
-    const keep = entry.roles || entry.explained || entry.text || entry.attachments.length || entry.receipt || entry.pending?.length;
+    const keep = entry.roles || entry.explained || entry.text || entry.attachments.length || entry.direct?.length || entry.pending?.length;
     if (keep) this.entries.set(id, entry);
     else this.entries.delete(id);
     writeTaskState(`draft:${id}`, keep ? entry : null);
@@ -76,18 +83,10 @@ export class TaskDrafts {
     return this.entries.get(id)?.attachments ?? [];
   }
   hasInput(id: number): boolean {
-    return !!(this.text(id).trim() || this.entries.get(id)?.pending?.length);
+    return !!(this.text(id).trim() || this.attachments(id).length || this.entries.get(id)?.pending?.length);
   }
   remember(id: number, draft: string): void {
     this.save(id, { text: draft });
-  }
-  // A sent message leaves the draft, and its attachments with it.
-  clearSent(id: number, sent: string, attachments: readonly TaskAttachment[], delivery?: string): void {
-    this.save(id, {
-      ...this.delivered(id, delivery),
-      text: this.text(id) === sent ? "" : this.text(id),
-      attachments: this.attachments(id).filter(item => !attachments.some(sentItem => sentItem.id === item.id)),
-    });
   }
   attach(owner: number, item: TaskAttachment): TaskAttachment[] {
     const list = [...this.attachments(owner), item];
@@ -101,29 +100,50 @@ export class TaskDrafts {
   }
   // A failed response may follow a committed answer. Keep its original
   // question and identity even after a refresh shows the next workflow state.
-  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null, queue?: boolean): Receipt {
+  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null, queue?: boolean, input?: Receipt["input"]): Receipt {
     const entry = this.entries.get(id);
-    const saved = entry?.receipt;
-    if (queue === undefined && saved?.text === text && saved.to === to) return saved;
-    const receipt = { text, reply, to, id: crypto.randomUUID().toUpperCase(), ...(queue === undefined ? {} : { queue }) };
-    if (queue === undefined) this.save(id, { receipt });
-    else this.save(id, { pending: [...(entry?.pending ?? []), receipt], text: "" });
+    const direct = entry?.direct ?? [];
+    const saved = direct.find(item => item.to === to && item.text === text);
+    if (queue === undefined && saved) return saved;
+    const receipt: Receipt = input && saved ? { ...saved } : { text, reply, to, id: crypto.randomUUID().toUpperCase() };
+    if (queue === undefined) {
+      this.save(id, { direct: [...direct.filter(item => item.to !== to), receipt] });
+    } else {
+      receipt.queue = queue;
+      if (input) receipt.input = input;
+      this.save(id, {
+        direct: direct.filter(item => item.id !== receipt.id),
+        pending: [...(entry?.pending ?? []), receipt],
+        text: this.text(id) === (input?.text ?? text) ? "" : this.text(id),
+        attachments: this.attachments(id).filter(a => !input?.attachments.some(sent => sent.id === a.id)),
+      });
+    }
     return receipt;
   }
 
   retry(id: number) {
     const item = this.entries.get(id)?.pending?.[0];
-    return item ? { ...item, error: "Delivery not confirmed", uncertain: true } : null;
+    return item ? { ...item, ...(item.failure ?? { error: "Delivery not confirmed", uncertain: true }) } : null;
   }
 
-  private delivered(id: number, delivery?: string): Partial<Draft> {
-    const entry = this.entries.get(id);
-    return delivery && entry?.receipt?.id !== delivery
-      ? { pending: entry?.pending?.filter(item => item.id !== delivery) }
-      : { receipt: undefined };
+  deliveryStatus(id: number, delivery: string, failure?: Receipt["failure"]): void {
+    const pending = this.entries.get(id)?.pending;
+    if (pending?.some(item => item.id === delivery)) {
+      this.save(id, { pending: pending.map(item => item.id === delivery ? { ...item, failure } : item) });
+    }
   }
-  messageDelivered(id: number, delivery?: string): void {
-    this.save(id, this.delivered(id, delivery));
+
+  messageDelivered(id: number, delivery: string, restore = false): void {
+    const entry = this.entries.get(id);
+    const sent = restore && entry?.pending?.find(item => item.id === delivery);
+    this.save(id, {
+      direct: entry?.direct?.filter(item => item.id !== delivery),
+      pending: entry?.pending?.filter(item => item.id !== delivery),
+      ...(sent ? {
+        text: [sent.input?.text ?? sent.text, this.text(id)].filter(Boolean).join("\n\n"),
+        attachments: [...(sent.input?.attachments ?? []), ...this.attachments(id)],
+      } : {}),
+    });
   }
 
   // The draft of a task's sheet for one request (app/sheet.ts sheetKey).

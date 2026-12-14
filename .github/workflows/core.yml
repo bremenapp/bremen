@@ -114,13 +114,18 @@ jobs:
       - name: Run app-core tests and prepare offline CLIs
         if: needs.quick.outputs.split == 'full'
         run: |
-          ./scripts/check-cli.sh --prepare &
-          prepare=$!
-          status=0
-          # Keep other tests moving while fixture CLIs wait for I/O.
-          ./scripts/run-tests.py --jobs 4 app-core || status=$?
-          wait "$prepare"
-          exit "$status"
+          # A separate process group lets us stop Cargo too if CLI setup fails.
+          set -m
+          ./scripts/run-tests.py --jobs 4 app-core &
+          tests=$!
+          if ./scripts/check-cli.sh --prepare; then
+            wait "$tests"
+          else
+            status=$?
+            kill -TERM -- "-$tests" 2>/dev/null || :
+            wait "$tests" || :
+            exit "$status"
+          fi
       - name: Check offline CLI compatibility
         if: needs.quick.outputs.split == 'full'
         run: ./scripts/check-cli.sh --tests

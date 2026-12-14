@@ -30,6 +30,9 @@ libc = "0.2"
 tempfile = "3"
 time = { version = "0.3", default-features = false, features = ["parsing"] }
 
+[build-dependencies]
+serde_json = "1"
+
 [dev-dependencies]
 app-core = { path = ".", features = ["short-waits", "test-support"] }
 tempfile = "3"

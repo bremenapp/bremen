@@ -99,11 +99,67 @@ fn size(path: &Path) -> u64 {
 /// Git finds no uncommitted change, untracked files included. Git takes no
 /// optional lock, so a task's own Git use is never held up.
 fn clean(copy: &Path) -> bool {
+    // A missing worktree pointer must not let Git report a clean parent.
+    if !copy.join(".git").is_file() || copy.is_symlink() {
+        return false;
+    }
     Command::new("git")
-        .args(["--no-optional-locks", "status", "--porcelain"])
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ])
         .current_dir(copy)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean;
+    use std::fs;
+    use std::process::Command;
+
+    #[test]
+    fn hidden_untracked_files_and_missing_worktree_pointers_keep_the_copy() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let copy = root.path().join("copy");
+        let git = |args: &[&str]| -> anyhow::Result<()> {
+            let result = Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .output()?;
+            anyhow::ensure!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            Ok(())
+        };
+        git(&["init", "-q"])?;
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ])?;
+        git(&["worktree", "add", "--detach", "copy"])?;
+        git(&["config", "status.showUntrackedFiles", "no"])?;
+        assert!(clean(&copy));
+        fs::write(copy.join("notes.txt"), b"local changes")?;
+        assert!(!clean(&copy));
+        fs::create_dir(copy.join("nested"))?;
+        assert!(!clean(&copy.join("nested")));
+        Ok(())
+    }
 }

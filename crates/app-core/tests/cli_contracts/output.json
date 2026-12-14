@@ -70,7 +70,7 @@
     }
   },
   "claude": {
-    "version": "2.1.337 (Claude Code)\n",
+    "version": "2.1.345 (Claude Code)\n",
     "help": "Usage: claude auth login [options]\n\nSign in to your Anthropic account\n\nOptions:\n  --claudeai       Use Claude subscription (default)\n  --console        Use Anthropic Console (API usage billing) instead of Claude\n                   subscription\n  --email <email>  Fill in the email address on the login page\n  -h, --help       Display help for command\n  --sso            Log in with SSO\n",
     "accounts": {
       "signed-out": {

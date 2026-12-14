@@ -810,14 +810,22 @@ export class TaskView {
         if (this.panel.state.role === entry && this.s.roleDraft === text) this.set({ roleDraft: "" });
       } });
     }
-    if (this.app.store.state.importing.includes(this.id)) return;
+    if (!this.canAct() || this.app.store.state.importing.includes(this.id)) return;
     const { draft, attachments } = this.s;
     const queue = !now;
     if (attachments.length === 0) return this.send(draft, { shown: true, queue });
     const epoch = this.generation;
+    // Reserve this send before asking the host for the attachment paths.
+    this.set({ busy: true });
     call(requests.attachmentInput(this.id, attachments.map((a) => a.id))).then(
-      (input) => { if (this.generation === epoch) this.send(draft + input.text, { composedDraft: draft, queue, attachments }); },
-      (error) => { if (this.generation === epoch) this.failed(error); },
+      (input) => {
+        this.finished();
+        if (this.generation === epoch) this.send(draft + input.text, { shown: true, queue, input: { text: draft, attachments } });
+      },
+      (error) => {
+        this.finished();
+        if (this.generation === epoch) this.failed(error);
+      },
     );
   }
   retryOutgoing(): void {
@@ -846,23 +854,26 @@ export class TaskView {
     this.send(`Continue with what I discussed with ${role}.`, { sent });
   }
   private send(text: string, options: {
-    composedDraft?: string;
-    attachments?: readonly TaskAttachment[];
+    input?: Receipt["input"];
     sent?: () => void;
     to?: number;
     shown?: boolean;
     retry?: Receipt;
     queue?: boolean;
   } = {}): void {
-    const { composedDraft, attachments = [], sent, to, shown, queue } = options;
+    const { input, sent, to, shown, queue } = options;
     const control = this.s.control;
     if (!this.canAct() || !control || text.trim() === "") return;
     // A message to a role never answers the Lead's question.
     const reply = to !== undefined || (control.question === null && control.limit_question === null)
       ? null : control.workflow_revision;
-    const receipt = options.retry ?? this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined);
+    const receipt = options.retry ?? this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined, input);
     if (shown) {
-      this.set({ outgoing: { ...receipt, error: null, uncertain: false }, ...(options.retry ? {} : { draft: "" }) });
+      if (options.retry) this.app.drafts.deliveryStatus(this.id, receipt.id);
+      this.set({
+        outgoing: { ...receipt, error: null, uncertain: false },
+        draft: this.app.drafts.text(this.id), attachments: this.app.drafts.attachments(this.id),
+      });
       this.app.markDrafted(this.id);
     }
     this.set({ busy: true });
@@ -872,16 +883,8 @@ export class TaskView {
     }))).then(
       (value) => {
         this.finished();
-        if (composedDraft === undefined) {
-          this.app.drafts.messageDelivered(this.id, receipt.id);
-          if (shown) this.app.markDrafted(this.id);
-        } else {
-          this.app.clearDraft(this.id, composedDraft, attachments, receipt.id);
-          if (!this.closed) this.set({
-            draft: this.s.draft === composedDraft ? "" : this.s.draft,
-            attachments: this.app.drafts.attachments(this.id),
-          });
-        }
+        this.app.drafts.messageDelivered(this.id, receipt.id);
+        if (shown) this.app.markDrafted(this.id);
         sent?.();
         if (this.generation === epoch && this.live) {
           this.applyControl(value.control);
@@ -903,14 +906,19 @@ export class TaskView {
         // A question that changed first is no failure to retry: the text goes
         // back into the box to answer the new question.
         const mine = shown && this.s.outgoing?.id === receipt.id;
-        if (mine && stale) {
-          const draft = this.s.draft ? text + "\n\n" + this.s.draft : text;
-          this.setDraft(draft);
-          this.set({ outgoing: null });
+        if (stale) {
+          this.app.drafts.messageDelivered(this.id, receipt.id, true);
+          this.app.markDrafted(this.id);
+          if (shown) this.set({
+            draft: this.app.drafts.text(this.id), attachments: this.app.drafts.attachments(this.id),
+            ...(mine ? { outgoing: this.app.drafts.retry(this.id) } : {}),
+          });
         }
-        if (stale) this.app.drafts.messageDelivered(this.id, receipt.id);
-        // A shown message that failed says so on its bubble, not the error line.
-        this.failed(error, mine && !stale ? (reason) => this.set({ outgoing: { ...receipt, error: reason, uncertain: !(error instanceof NativeFailure && error.detail.hostReported) } }) : undefined);
+        this.failed(error, shown && !stale ? (reason) => {
+          const failure = { error: reason, uncertain: !(error instanceof NativeFailure && error.detail.hostReported) };
+          this.app.drafts.deliveryStatus(this.id, receipt.id, failure);
+          if (mine) this.set({ outgoing: { ...receipt, ...failure } });
+        } : undefined);
         if (stale) this.poll();
         this.scheduleRefresh();
       },
@@ -1213,6 +1221,7 @@ export class TaskView {
   }
   removeAttachment(id: string): void {
     this.set({ attachments: this.app.drafts.removeAttachment(this.id, id) });
+    this.app.markDrafted(this.id);
   }
   // The browser opens in this pane's column, in place of the panel; one in a
   // window of its own comes forward there instead.

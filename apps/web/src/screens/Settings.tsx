@@ -590,6 +590,7 @@ function Advanced({ model }: { model: AppModel }) {
   const [data, setData] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const copies = useStore(model.store, (s) => s.storage)?.task_copies;
+  const [cleanup, setCleanup] = useState<string | null>(null);
   useEffect(() => {
     void native.bootstrap().then((boot) => setData(boot?.dataDirectory ?? null));
     model.measureTaskCopies();
@@ -604,11 +605,18 @@ function Advanced({ model }: { model: AppModel }) {
         <Row title="Location" note={location ? <span class="selectable">{size ? `${location} · ${size}` : location}</span> : null}>
           <Button class="settings-button" onClick={() => void native.showAppData("task_copies")}>Show in Finder</Button>
         </Row>
-        <Row title="Free space" note="Removes copies of finished tasks untouched for 7 days">
+        <Row title="Free space" note={cleanup ? <span role="status">{cleanup}</span> : "Finished or archived tasks untouched for 7 days"}>
           <Button class="settings-button" disabled={!copies || copies.measuring || idle.length === 0}
             onClick={() => confirm(`Remove ${idle.length} task ${idle.length === 1 ? "copy" : "copies"}?`,
-              `This frees ${byteSize(copies?.idle_bytes ?? 0)}. Copies with uncommitted changes stay. Branches stay, and a task makes its copy again when it runs.`,
-              "Remove", () => model.cleanUpTaskCopies(idle))}>Clean up…</Button>
+              `This can free up to ${byteSize(copies?.idle_bytes ?? 0)}. Copies with uncommitted changes stay. Branches stay, and a task makes its copy again when it runs.`,
+              "Remove", () => {
+                setCleanup(null);
+                model.cleanUpTaskCopies(idle, (removed) => {
+                  const kept = idle.length - removed;
+                  setCleanup(`Removed ${removed} task ${removed === 1 ? "copy" : "copies"}.` +
+                    (kept ? ` Kept ${kept} that couldn’t be removed safely.` : ""));
+                });
+              })}>Clean up…</Button>
         </Row>
       </div>
       <h2 class="settings-heading">Help</h2>

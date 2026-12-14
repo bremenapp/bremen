@@ -932,7 +932,7 @@ export type ShutdownStatus = Infer<typeof ShutdownStatus>;
 // Why `open` failed, beside the failure's text (NativeFailure.detail.startup).
 // The store and settings record no app version, only these numbers.
 // - damaged_store: SQLite can't read the task database at `path`; `files`
-//   names which of tasks.sqlite, tasks.sqlite-wal and tasks.sqlite-shm exist.
+//   names which of tasks.sqlite, tasks.sqlite-wal, tasks.sqlite-shm and tasks.sqlite-journal exist.
 // - newer_store: a newer build saved the database with a higher schema.
 // - newer_settings: a newer build saved settings.json at `path`. Equal
 //   versions mean that build added settings without raising the version;
