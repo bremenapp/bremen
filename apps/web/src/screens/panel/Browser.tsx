@@ -6,11 +6,11 @@
 // In split view a project's browser shows in one pane: the focused one.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { basename } from "../../app/format";
-import { browsers, browserFor, DESKTOP_WIDTH, layers, overlapped, watchLayers, type BrowserState } from "../../app/browser";
+import { browsers, browserFor, DESKTOP_WIDTH, layers, overlapped, watchLayers } from "../../app/browser";
 import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
 import { rowTitle } from "../../app/text";
-import { native } from "../../native/host";
+import { native, type BrowserState } from "../../native/host";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Glyph, Icon } from "../../ui/common";
 import { composingKey } from "../../ui/sendsOnReturn";

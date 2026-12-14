@@ -496,7 +496,7 @@ fn a_first_turn_without_init_ends_as_an_unresponsive_cli() {
     // Give version discovery and the handshake their normal deadlines.
     // Only the first turn is meant to stall.
     crate::shorten_deadlines();
-    let start_wait = crate::provider_io::deadline(super::claude_attempt::FIRST_TURN_START);
+    let start_wait = super::claude_attempt::first_turn_wait();
     s.start_turn(&mut p.store, "start").unwrap();
     let sent = Instant::now();
     let error = loop {

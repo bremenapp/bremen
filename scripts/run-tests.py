@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Usage: scripts/run-tests.py [--ignored] [--exact] [--jobs N] [SPEC...]
+# Usage: scripts/run-tests.py [--with-contract | --contract-only] [--ignored] [--exact] [--jobs N] [SPEC...] [--desktop PATH...]
 #
 # Main CI runs app-core and its offline CLI fixtures together. The other
 # job excludes app-core test targets at build time. Local --all runs both
@@ -134,7 +134,7 @@ def select(found, ignored, exact, specs):
             if prefixes and not hits:
                 continue
             matched.update(hits)
-            cases.append((f"{package}/{target} {name}", directory, executable, name))
+            cases.append((f"{package}/{target} {name}", directory, executable, name, ignored))
     if exact:
         missing = {p for s in specs for p in s[2]} - matched
         if missing:
@@ -143,11 +143,61 @@ def select(found, ignored, exact, specs):
     return cases
 
 
+# --desktop takes paths relative to app-desktop/src. Only narrow leaf
+# changes with known coverage. The native contract is selected independently.
+DESKTOP_GROUPS = {
+    "host/notifications.rs": ("notifications::",),
+    "host/diagnostics_report.rs": ("copy_diagnostics_",),
+    "folder_probe.rs": ("project_preferences_", "reopening_finds_a_deleted_project",
+                        "home_lists_saved_project_folders", "a_folder_check_",
+                        "relocating_a_project_", "removing_a_project_"),
+    "notification_tests.rs": ("notifications::",),
+    "recommendation_tests.rs": ("recommendations::",),
+    "quota_tests.rs": ("quotas::",),
+    "cli_checks_tests.rs": ("cli_checks::",),
+    "account_tests.rs": ("accounts::", "quotas::"),  # quotas imports accounts::remove
+    "bremen01_tests.rs": ("bremen01::",),
+}
+
+
+def desktop_cases(cases, paths):
+    if not paths or any(path not in DESKTOP_GROUPS for path in paths):
+        return cases
+    groups = {"app-desktop/app_desktop host::tests::" + prefix
+              for path in paths for prefix in DESKTOP_GROUPS[path]}
+    # A renamed or deleted test must not silently leave an empty filter.
+    if any(not any(case[0].startswith(group) for case in cases) for group in groups):
+        return cases
+    return [case for case in cases if not case[0].startswith("app-desktop/app_desktop ")
+            or case[0].startswith(tuple(groups))]
+
+
+# Only this offline ignored case may join the ordinary pool. Keep the exact
+# name check so a moved test or missing binary fails the check.
+CONTRACT = ("app-desktop", "app_desktop", ["host::tests::bremen01::native_contract_matches_the_page"])
+
+
 def main():
-    ignored, exact, jobs, specs = parse(sys.argv[1:])
-    cases = select(binaries(specs), ignored, exact, specs)
+    args = sys.argv[1:]
+    contract = args[:1] in (["--with-contract"], ["--contract-only"])
+    only = args[:1] == ["--contract-only"]
+    if contract:
+        args = args[1:]
+    paths = []
+    if "--desktop" in args:
+        index = args.index("--desktop")
+        paths = args[index + 1:]
+        args = args[:index] + ["app-desktop"]
+    ignored, exact, jobs, specs = parse(args)
+    if contract and (ignored or exact or not os.environ.get("APP_NATIVE_CONTRACT_CHECK")):
+        sys.exit("Use scripts/check-contract.sh for the offline contract")
+    targets = specs + [CONTRACT] if contract and (only or specs) else specs
+    found = binaries(targets)
+    cases = [] if only else desktop_cases(select(found, ignored, exact, specs), paths)
     if not cases and (os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest" or sys.argv[1:] == ["app-core"]):
         sys.exit("No tests found for the requested CI group")
+    if contract:
+        cases.extend(select(found, True, True, [CONTRACT]))
     times = {}
     try:
         with open(TIMES) as file:
@@ -162,12 +212,12 @@ def main():
     running, lock, stopping = {}, threading.Lock(), threading.Event()
 
     def run(case):
-        key, directory, executable, name = case
+        key, directory, executable, name, run_ignored = case
         if stopping.is_set():
             return key, 0.0, None
         started = time.monotonic()
         process = subprocess.Popen(
-            [executable, "--exact", name, "--test-threads=1"] + (["--ignored"] if ignored else []),
+            [executable, "--exact", name, "--test-threads=1"] + (["--ignored"] if run_ignored else []),
             cwd=directory, env={**os.environ, "CARGO_MANIFEST_DIR": directory},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )

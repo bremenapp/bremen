@@ -24,15 +24,19 @@ pub(crate) fn rpc_wait() -> Duration {
 /// that starts late on a loaded Mac still finishes in time; only a test whose
 /// CLI never finishes shortens it with `shorten_deadlines`.
 pub(crate) fn deadline(production: Duration) -> Duration {
+    deadline_or(production, production / 5)
+}
+
+pub(crate) fn deadline_or(production: Duration, _stalled_fixture: Duration) -> Duration {
     #[cfg(any(test, feature = "short-waits"))]
     if SHORT_DEADLINES.load(std::sync::atomic::Ordering::Relaxed) {
-        return production / 5;
+        return _stalled_fixture;
     }
     production
 }
 
 /// For a test whose CLI never answers, starts its turn or ends it after Stop:
-/// every later deadline in this process is a fifth. `scripts/run-tests.py`
+/// later deadlines use the stalled fixture budget. `scripts/run-tests.py`
 /// runs each test in its own process; under plain `cargo test` the binary's
 /// other tests get the short deadlines too.
 #[cfg(any(test, feature = "short-waits"))]

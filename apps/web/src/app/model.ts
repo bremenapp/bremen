@@ -1447,7 +1447,12 @@ export class AppModel {
     if (!this.viewingArchive) return;
     const read = ++this.trashRead;
     call(requests.trash(before)).then((trash) => {
-      if (read === this.trashRead && this.viewingArchive) this.set({ trash });
+      if (read !== this.trashRead || !this.viewingArchive) return;
+      const previous = this.s.trash;
+      if (before === undefined) this.set({ trash });
+      else if (previous?.next_before === before) {
+        this.set({ trash: { ...trash, tasks: [...previous.tasks, ...trash.tasks] } });
+      }
     }, (error) => {
       if (read === this.trashRead && this.viewingArchive) this.failed(error);
     });

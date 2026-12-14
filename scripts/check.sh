@@ -8,8 +8,8 @@ set -eu
 # Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
 # build of the core and host, without test-support) and the tests of the
-# changed modules plus changed integration test files; desktop host edits also
-# run the host tests and the Native contract check; Tauri shell edits run the
+# changed modules plus changed integration test files; desktop edits run the Native
+# contract and the affected test groups (all for shared or unknown files); Tauri shell edits run the
 # Rust lints; web page edits type-check and test the page, and edits to its
 # Native contract also run the contract check. --all runs every check and also
 # builds the debug app bundle.
@@ -118,8 +118,17 @@ if [ -z "$all" ]; then
   untracked=$(git ls-files --others --exclude-standard)
   changed=$(printf '%s\n' "$tracked" "$untracked" | sort -u)
 fi
-rust= contract= web= core_lib= core_tests= desktop=
+# The Ubuntu job checked the same tree with the pinned toolchain.
+quick=
+if [ "${GITHUB_ACTIONS-}" = true ] && [ "${QUICK_CHECKS-}" = success ]; then quick=1; fi
+rust= app_lint= contract= web= core_lib= core_tests= desktop= desktop_paths=
 for path in $changed; do
+  # Only skip the second Clippy pass when neither library can change.
+  case $path in
+    crates/app-core/tests/* | crates/app-desktop/src/*_tests.rs | crates/app-desktop/src/tests.rs | \
+    apps/web/* | apps/shell/src/* | tools/rust-style/src/* | *.md | docs/*) ;;
+    *) app_lint=1 ;;
+  esac
   case $path in
     *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
     product.json) rust=1 core_lib=all desktop=1 contract=1 ;;
@@ -146,6 +155,9 @@ for path in $changed; do
         */*) core_tests="$core_tests $(grep -lw "${file%%/*}" crates/app-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
         *) core_tests="$core_tests ${file%.rs}" ;;
       esac ;;
+    crates/app-desktop/src/*)
+      rust=1 contract=1
+      desktop_paths="$desktop_paths ${path#crates/app-desktop/src/}" ;;
     crates/app-desktop/*) rust=1 desktop=1 contract=1 ;;
     scripts/check-contract.sh) contract=1 ;;
     apps/shell/* | scripts/build-macos.sh) rust=1 ;;
@@ -154,13 +166,14 @@ for path in $changed; do
       web=1 contract=1 ;;
     apps/web/* | scripts/build-web.sh) web=1 ;;
     tools/rust-style/*) rust=1 ;;
-    scripts/check.sh | scripts/run-tests.py | .github/workflows/core.yml) rust=1 contract=1 ;;
+    scripts/check.sh | scripts/run-tests.py | scripts/test-checks.py | .github/workflows/core.yml) rust=1 contract=1 ;;
     *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
   esac
 done
 
-if [ -n "$all" ]; then rust=1 web=1 contract=1; fi
+if [ -n "$all" ]; then rust=1 app_lint=1 web=1 contract=1; fi
 step docs ./scripts/check-docs.sh
+step check-selection python3 scripts/test-checks.py
 step task-records python3 scripts/analyze-task.py --self-test
 if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'No code changed from the base commit. Run with --all for every check.'
@@ -180,22 +193,24 @@ trap 'wait || :' EXIT
 if [ -n "$web" ]; then start_step web ./scripts/build-web.sh --check; fi
 if [ -n "$all" ] && [ -z "$rest" ]; then start_step cli-prepare ./scripts/check-cli.sh --prepare; fi
 if [ -n "$rust" ]; then
-  step fmt cargo fmt --all --check
-  step rust-style cargo run -p rust-style --locked --quiet
+  if [ -z "$quick" ]; then
+    step fmt cargo fmt --all --check
+    step rust-style cargo run -p rust-style --locked --quiet
+  fi
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
   # Test builds turn on app-core's test-support; lint the app build without it.
-  step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
+  if [ -n "$app_lint" ]; then
+    step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
+  fi
 fi
 if [ -n "$all" ]; then
   export BREMEN_WORKSPACE_TESTS=all
   if [ -n "$rest" ]; then BREMEN_WORKSPACE_TESTS=rest; fi
-  step test-build cargo test --workspace --all-targets ${rest:+--exclude app-core} --locked --no-run
 fi
 for pid in $workers; do wait "$pid"; done
 trap - EXIT
 if [ -n "$all" ]; then
-  step contract ./scripts/check-contract.sh
-  step rust-tests ./scripts/run-tests.py
+  step rust-tests ./scripts/check-contract.sh --with-contract
   if [ -z "$rest" ]; then step cli-compatibility ./scripts/check-cli.sh --tests; fi
   # Bundling rewrites the web assets Cargo watches. Build it after the last test binary.
   step app ./scripts/build-macos.sh --debug
@@ -205,7 +220,7 @@ fi
 
 # Select test targets and prefixes for the changed files.
 specs=
-[ -z "$rust" ] || specs=rust-style
+if [ -n "$rust" ] && [ -z "$quick" ]; then specs=rust-style; fi
 if [ "$core_lib" = all ]; then
   specs="$specs app-core/app_core"
 elif [ -n "$core_lib" ]; then
@@ -216,7 +231,16 @@ for name in $(printf '%s\n' $core_tests | sort -u); do
   [ -f "crates/app-core/tests/$name.rs" ] || continue
   specs="$specs app-core/$name"
 done
-[ -z "$desktop" ] || specs="$specs app-desktop"
-[ -z "$specs" ] || step rust-tests ./scripts/run-tests.py $specs
-[ -z "$contract" ] || step contract ./scripts/check-contract.sh
+if [ -n "$desktop" ]; then
+  specs="$specs app-desktop"
+elif [ -n "$desktop_paths" ]; then
+  specs="$specs --desktop $desktop_paths"
+fi
+if [ -n "$specs" ] && [ -n "$contract" ]; then
+  step rust-tests ./scripts/check-contract.sh --with-contract $specs
+elif [ -n "$specs" ]; then
+  step rust-tests ./scripts/run-tests.py $specs
+elif [ -n "$contract" ]; then
+  step contract ./scripts/check-contract.sh
+fi
 record_pass

@@ -87,8 +87,7 @@ impl AppHost {
         next.projects.retain(|p| p != project);
         next.projects.insert(0, project.to_path_buf());
         next.projects.truncate(RECENT_PROJECTS);
-        self.save_settings(&next)?;
-        self.replace_settings(next)
+        self.save_and_apply_settings(next)
     }
 
     pub(super) fn activate_created(

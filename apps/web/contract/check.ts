@@ -34,6 +34,7 @@ const decline = choices.find((c) => (c.response as Loose | undefined)?.decision 
 check(decline, "a decline choice");
 
 const home = validate(HomeReply, fixtures.home);
+validate(requests.trash().reply, fixtures.trash);
 check(home.task_execution.inherit_cli_extensions, "extensions inherited by default");
 const isolatedHome = validate(HomeReply, fixtures.isolated_home);
 check(!isolatedHome.task_execution.inherit_cli_extensions, "extensions isolated after the switch");

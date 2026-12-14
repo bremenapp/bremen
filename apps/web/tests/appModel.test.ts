@@ -406,8 +406,8 @@ test("old Archive and Trash replies cannot overwrite a later visit", async () =>
   model.refreshTrash(5);
   model.releaseArchive();
   model.refreshTrash();
-  await host.reply("trash", { tasks: [] }, (r) => r.before == null);
-  await host.reply("trash", { tasks: [{ task: { id: 1, request: "old" }, project: "/old", no_folder: false, deleted_ms: 0, expires_ms: 1, purging: false }] });
+  await host.reply("trash", { next_before: null, tasks: [] }, (r) => r.before == null);
+  await host.reply("trash", { next_before: null, tasks: [{ task: { id: 1, request: "old" }, project: "/old", no_folder: false, deleted_ms: 0, expires_ms: 1, purging: false }] });
   await host.reply("archive", { tasks: [task(1)], archived_ms: {} });
   assert.equal(model.store.state.archive, null);
   assert.equal(model.store.state.trash?.tasks.length, 0);

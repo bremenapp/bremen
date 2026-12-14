@@ -23,8 +23,7 @@ impl AppHost {
             }
         }
         if changed {
-            self.save_settings(&next)?;
-            self.replace_settings(next)?;
+            self.save_and_apply_settings(next)?;
         }
         Ok(())
     }

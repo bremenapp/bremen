@@ -1484,6 +1484,31 @@ fn archive_and_trash_rows_name_the_folder_like_home() -> Result<()> {
 }
 
 #[test]
+fn trash_only_offers_another_page_when_it_has_more_tasks() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let mut ids = Vec::new();
+    for _ in 0..50 {
+        let task = host.store.create_task("old", &p.workspace)?;
+        ids.push(task.id);
+        host.store.trash_task(task.id)?;
+    }
+    let full = host.dispatch(Request::Trash { before: None })?;
+    assert_eq!(full["tasks"].as_array().unwrap().len(), 50);
+    assert_eq!(full["next_before"], Value::Null);
+    let newest = host.store.create_task("new", &p.workspace)?;
+    host.store.trash_task(newest.id)?;
+    let first = host.dispatch(Request::Trash { before: None })?;
+    assert_eq!(first["next_before"], ids[1]);
+    let last = host.dispatch(Request::Trash {
+        before: Some(ids[1]),
+    })?;
+    assert_eq!(last["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(last["tasks"][0]["task"]["id"], ids[0]);
+    assert_eq!(last["next_before"], Value::Null);
+    Ok(())
+}
+
+#[test]
 fn deleting_from_trash_is_permanent() -> Result<()> {
     let (p, mut host) = fixture()?;
     assert!(host

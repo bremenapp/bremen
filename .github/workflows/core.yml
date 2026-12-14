@@ -40,11 +40,13 @@ jobs:
 
   core:
     needs: quick
+    # The same revision already passed the platform-independent source checks.
+    env:
+      QUICK_CHECKS: ${{ needs.quick.result }}
+      MACOSX_DEPLOYMENT_TARGET: '26.0'
     runs-on: macos-26
     # A run without the Rust cache builds everything first, about 25 minutes.
     timeout-minutes: 40
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '26.0'
     steps:
       - uses: actions/checkout@v7.0.1
         with:

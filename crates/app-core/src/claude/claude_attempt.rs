@@ -38,7 +38,10 @@ const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
 // without starting it. The CLI reports init only after the user's
 // UserPromptSubmit hooks finish, so the limit outlasts their documented 60s
 // default timeout.
-pub(super) const FIRST_TURN_START: Duration = Duration::from_secs(90);
+pub(super) fn first_turn_wait() -> Duration {
+    // The stalled fixture has already completed its handshake and runs no hooks.
+    crate::provider_io::deadline_or(Duration::from_secs(90), Duration::from_secs(4))
+}
 
 /// The initial control handshake identifies the account without a model turn.
 pub(crate) fn read_usage(
@@ -1208,8 +1211,7 @@ impl ClaudeAttempt {
         }
         result?;
         if self.state.turns_started == 1 {
-            self.first_turn_start =
-                Some(Instant::now() + crate::provider_io::deadline(FIRST_TURN_START));
+            self.first_turn_start = Some(Instant::now() + first_turn_wait());
         }
         Ok(id)
     }
@@ -1282,7 +1284,7 @@ impl ClaudeAttempt {
                 // same input again.
                 let error = crate::provider_io::session_start(self.wire.no_answer(
                     "first turn start",
-                    crate::provider_io::deadline(FIRST_TURN_START),
+                    first_turn_wait(),
                     "Claude did not start the turn",
                 ));
                 self.state.protocol_failed = true;

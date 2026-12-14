@@ -645,6 +645,8 @@ export type HomeReply = Infer<typeof HomeReply>;
 export const AccountRemovalReply = obj({ removed: bool, uses: arr(AccountUse), home: HomeReply });
 
 export const TrashReply = obj({
+  // As on Home, only a non-null cursor means there are older tasks.
+  next_before: nullable(int),
   tasks: arr(obj({
     task: obj({ id: int, request: str }),
     // Same saved lead title used in the sidebar; the request is the fallback.
