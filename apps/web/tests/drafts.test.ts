@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { opened, pane, quiet, setup, taskView } from "./support/app";
+import { marksFor, setViewed } from "../src/app/viewed";
 import { TaskDrafts } from "../src/app/drafts";
 import { addPlanComment, reviews } from "../src/app/review";
 
-test("draft recovery isolates stores and keeps a pending receipt until delivery", () => {
+test("draft recovery isolates stores and keeps a pending receipt until delivery", async () => {
   const data = new Map<string, string>();
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
@@ -17,28 +19,46 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     const before = new TaskDrafts();
     before.open("a");
     before.rewindExplained(1, 42);
+    setViewed(2, { path: [], display_path: "a", status: "modified", patch_omitted: true, versions: "1:2" }, true);
     before.remember(1, "one");
     before.attach(1, { name: "a", path: "/a", id: "1" });
     const receipt = before.messageReceipt(1, "one", 7);
     addPlanComment({ task: 2, text: "why", item: { kind: "decision", text: "go", role: null, id: null, state: null } });
     const after = new TaskDrafts();
     assert.deepEqual(after.open("b"), []);
+    assert.deepEqual(marksFor(2), {});
     assert.equal(reviews.state.plan.length, 0);
     assert.deepEqual(after.open("a"), [1]);
+    assert.ok(marksFor(2).a);
     assert.equal(after.attachments(1)[0]?.path, "/a");
     assert.equal(reviews.state.plan[0]?.text, "why");
     assert.deepEqual(after.messageReceipt(1, "one", 8), receipt);
     after.remember(1, "two");
-    after.messageDelivered(1);
-    after.clearSent(1, "one", true);
+    const sent = after.attachments(1);
+    after.attach(1, { name: "b", path: "/b", id: "2" });
+    after.clearSent(1, "one", sent);
     after.forget(2);
+    assert.deepEqual(marksFor(2), {});
     after.open("a");
     assert.equal(after.explainedRewind(1), 42);
     assert.equal(after.text(1), "two");
-    assert.deepEqual(after.attachments(1), []);
+    assert.deepEqual(after.attachments(1).map(a => a.id), ["2"]);
     assert.equal(reviews.state.plan.length, 0);
     assert.deepEqual(after.open("a", true), []);
     assert.equal(data.size, 0);
+
+    before.open("/data");
+    before.remember(1, "still writing");
+    const host = quiet(setup());
+    const model = await opened(host);
+    assert.deepEqual(model.store.state.drafted, [1]);
+    model.openTask(1);
+    await host.reply("open_task", taskView("one"));
+    assert.equal(pane(model).store.state.draft, "still writing");
+    pane(model).sendMessage();
+    await host.reply("action", { control: taskView("one").control });
+    assert.deepEqual(model.store.state.drafted, []);
+    assert.deepEqual(after.open("/data"), []);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");

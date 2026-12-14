@@ -257,7 +257,7 @@ fn open_text(problems: &[BlockingProblem]) -> Option<String> {
 }
 
 /// Only an applied restore changes the review verdict. Keep the displaced
-/// verdict on the row until undo or a new Review replaces it via save().
+/// verdict on the row until undo or a new Review replaces it via `save()`.
 pub(crate) fn restore_problems(
     db: &Connection,
     task: i64,

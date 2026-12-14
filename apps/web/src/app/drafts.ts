@@ -2,72 +2,42 @@
 // the host confirms delivery, and each sheet draft while its request stands.
 import type { ControlSnapshot } from "../native/types";
 import type { TaskAttachment } from "./model";
+import { forgetReviews, restoreReviews } from "./review";
 import { SheetDraft, sheetKeys } from "./sheet";
-
-import { reviews, removeComments, type ReviewComment, type PlanComment } from "./review";
+import { openTaskStorage, readTaskState, writeTaskState } from "./taskStorage";
+import { forgetViewed, resetViewed } from "./viewed";
 
 interface Draft {
   text: string;
   attachments: TaskAttachment[];
   explained?: number;
   receipt?: { text: string; reply: number | null; to: number | null; id: string };
-  comments?: ReviewComment[];
-  plan?: PlanComment[];
 }
-
-let stopSavingReviews: (() => void) | undefined;
 
 export class TaskDrafts {
   private entries = new Map<number, Draft>();
-  private prefix = "";
 
-  open(directory: string, reset = false): number[] {
-    stopSavingReviews?.();
-    this.prefix = "draft:" + JSON.stringify(directory) + ":";
+  open(directory: string, reset = false, onError?: () => void): number[] {
+    const ids = openTaskStorage(directory, reset, onError);
     this.entries.clear();
-    try {
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const key = localStorage.key(i);
-        if (!key?.startsWith(this.prefix)) continue;
-        if (reset) {
-          localStorage.removeItem(key);
-          continue;
-        }
-        const id = Number(key.slice(this.prefix.length));
-        try {
-          const entry = JSON.parse(localStorage.getItem(key)!) as Draft;
-          if (Number.isSafeInteger(id) && typeof entry.text === "string" && Array.isArray(entry.attachments)) this.entries.set(id, entry);
-        } catch {
-          // One damaged entry must not hide the others.
-        }
-      }
-    } catch {
-      // Storage unavailable. Drafts still survive pane changes.
+    this.sheetDrafts.clear();
+    for (const id of ids) {
+      const saved = readTaskState<Draft>(`draft:${id}`);
+      if (typeof saved?.text === "string" && Array.isArray(saved.attachments)) this.entries.set(id, saved);
     }
-    const entries = [...this.entries.values()];
-    reviews.set({ comments: entries.flatMap(e => e.comments ?? []), plan: entries.flatMap(e => e.plan ?? []) });
-    stopSavingReviews = reviews.subscribe(() => {
-      const { comments, plan } = reviews.state;
-      const ids = new Set([...comments, ...plan].map(c => c.task));
-      for (const [id, e] of this.entries) if (e.comments?.length || e.plan?.length) ids.add(id);
-      for (const id of ids) this.save(id, { comments: comments.filter(c => c.task === id), plan: plan.filter(c => c.task === id) });
-    });
-    return [...this.entries.keys()].filter(id => this.text(id).trim());
+    restoreReviews();
+    resetViewed();
+    return ids.filter(id => this.text(id).trim());
   }
 
   private save(id: number, change: Partial<Draft>): void {
     const entry = { text: "", attachments: [], ...this.entries.get(id), ...change };
-    const keep = entry.explained || entry.text || entry.attachments.length || entry.receipt || entry.comments?.length || entry.plan?.length;
+    const keep = entry.explained || entry.text || entry.attachments.length || entry.receipt;
     if (keep) this.entries.set(id, entry);
     else this.entries.delete(id);
-    if (!this.prefix) return;
-    try {
-      if (keep) localStorage.setItem(this.prefix + id, JSON.stringify(entry));
-      else localStorage.removeItem(this.prefix + id);
-    } catch {
-      // Quota exhausted. Keep working in memory.
-    }
+    writeTaskState(`draft:${id}`, keep ? entry : null);
   }
+
   // What the user chose and wrote on each task's sheet, while its request stands.
   private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
   explainedRewind(id: number): number | null {
@@ -86,8 +56,12 @@ export class TaskDrafts {
     this.save(id, { text: draft });
   }
   // A sent message leaves the draft, and its attachments with it.
-  clearSent(id: number, sent: string, attachments: boolean): void {
-    this.save(id, { text: this.text(id) === sent ? "" : this.text(id), ...(attachments ? { attachments: [] } : {}) });
+  clearSent(id: number, sent: string, attachments: readonly TaskAttachment[]): void {
+    this.save(id, {
+      receipt: undefined,
+      text: this.text(id) === sent ? "" : this.text(id),
+      attachments: this.attachments(id).filter(item => !attachments.some(sentItem => sentItem.id === item.id)),
+    });
   }
   attach(owner: number, item: TaskAttachment): TaskAttachment[] {
     const list = [...this.attachments(owner), item];
@@ -101,7 +75,7 @@ export class TaskDrafts {
   }
   // A failed response may follow a committed answer. Keep its original
   // question and identity even after a refresh shows the next workflow state.
-  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null): { text: string; reply: number | null; to: number | null; id: string } {
+  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null): NonNullable<Draft["receipt"]> {
     const saved = this.entries.get(id)?.receipt;
     if (saved?.text !== text || saved.to !== to) {
       this.save(id, { receipt: { text, reply, to, id: crypto.randomUUID().toUpperCase() } });
@@ -130,10 +104,10 @@ export class TaskDrafts {
   }
 
   forget(id: number): void {
-    const { comments, plan } = reviews.state;
-    removeComments([...comments, ...plan].filter(c => c.task === id).map(c => c.id));
+    forgetReviews(id);
+    forgetViewed(id);
     this.entries.delete(id);
     this.sheetDrafts.delete(id);
-    this.save(id, { receipt: undefined });
+    writeTaskState(`draft:${id}`, null);
   }
 }

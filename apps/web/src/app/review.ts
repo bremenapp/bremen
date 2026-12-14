@@ -7,6 +7,7 @@
 import type { RoleIdentity, TaskPlanData } from "../native/types";
 import type { DiffLine } from "./diff";
 import { Store } from "./store";
+import { readTaskState, writeTaskState } from "./taskStorage";
 
 // What the diff compares: the task's changes, or one role call's.
 export type ReviewBasis =
@@ -68,6 +69,22 @@ export function looseLabel(item: PlanTarget, loaded: boolean): string {
 
 // TaskDrafts restores unsent comments when the app opens.
 export const reviews = new Store<{ comments: readonly ReviewComment[]; plan: readonly PlanComment[] }>({ comments: [], plan: [] });
+
+let stopSaving: (() => void) | undefined;
+export function restoreReviews(): void {
+  stopSaving?.();
+  const saved = readTaskState<typeof reviews.state>("reviews");
+  reviews.set(saved && Array.isArray(saved.comments) && Array.isArray(saved.plan) ? saved : { comments: [], plan: [] });
+  stopSaving = reviews.subscribe(() => {
+    const { comments, plan } = reviews.state;
+    writeTaskState("reviews", comments.length || plan.length ? reviews.state : null);
+  });
+}
+
+export function forgetReviews(task: number): void {
+  const { comments, plan } = reviews.state;
+  removeComments([...comments, ...plan].filter(c => c.task === task).map(c => c.id));
+}
 
 export function addComment(comment: Omit<ReviewComment, "id">): void {
   reviews.set((s) => ({ comments: [...s.comments, { ...comment, id: crypto.randomUUID() }] }));

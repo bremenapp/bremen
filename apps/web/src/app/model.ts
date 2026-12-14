@@ -510,7 +510,10 @@ export class AppModel {
     try {
       const home = await call(requests.open(boot.dataDirectory));
       this.finishedRequest();
-      this.set({ opened: true, startupFailure: null, drafted: this.drafts.open(boot.dataDirectory, resetDrafts) });
+      const drafted = this.drafts.open(boot.dataDirectory, resetDrafts, () => {
+        this.set({ error: "Local storage unavailable. Drafts and review marks may be lost when you close this window.", errorOpensSettings: false });
+      });
+      this.set({ opened: true, startupFailure: null, drafted });
       this.updateHome(home);
       if (home.clients.length === 0) this.set({ firstRun: "subscriptions", screen: "settings", settingsSection: "subscriptions", floatNew: false });
       this.refreshUsage(this.usage.scheduled(this.s), true);
@@ -1033,7 +1036,7 @@ export class AppModel {
     this.drafts.remember(id, draft);
     this.markDrafted(id);
   }
-  clearDraft(id: number, sent: string, attachments: boolean): void {
+  clearDraft(id: number, sent: string, attachments: readonly TaskAttachment[]): void {
     this.drafts.clearSent(id, sent, attachments);
     this.markDrafted(id);
   }
