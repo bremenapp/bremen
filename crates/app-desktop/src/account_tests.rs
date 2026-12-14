@@ -772,7 +772,25 @@ fn add_account_signs_a_new_profile_in_and_make_default_moves_only_the_default() 
     })?;
     assert!(!warning["missing_models"].as_array().unwrap().is_empty());
     assert_eq!(host.store.default_accounts()?["openai"], first_account);
+    let change = |confirmed_missing| Request::SetDefaultAccount {
+        provider: "openai".into(),
+        account: "second@example.test".into(),
+        confirmed_missing,
+    };
+    assert_eq!(host.dispatch(change(Some(vec!["stale".into()])))?, warning);
+    assert_eq!(host.store.default_accounts()?["openai"], first_account);
+    let confirmed = serde_json::from_value(warning["missing_models"].clone())?;
+    host.dispatch(change(Some(confirmed)))?;
+    assert_eq!(
+        host.store.default_accounts()?["openai"],
+        "second@example.test"
+    );
     host.settings.runtime.catalog = catalog;
+    host.dispatch(Request::SetDefaultAccount {
+        provider: "openai".into(),
+        account: first_account.clone(),
+        confirmed_missing: None,
+    })?;
 
     // Make default changes the default, and only to a connected account.
     assert!(host

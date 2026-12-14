@@ -216,15 +216,21 @@ impl TaskRuntime {
         Ok(ids)
     }
 
-    /// Check saved choices and running tasks against the proposed default.
-    pub fn missing_default_models(
+    /// Switch only if saved choices and running teams have no new missing models.
+    pub fn change_default_account(
         &self,
         provider: &str,
         account: &str,
         catalog: &[crate::ModelCapabilities],
-    ) -> Result<Vec<String>> {
-        self.store
-            .missing_default_models(provider, account, catalog, &self.account_tasks()?)
+        confirmed_missing: Option<&[String]>,
+    ) -> Result<Option<Vec<String>>> {
+        self.store.change_default_account(
+            provider,
+            account,
+            catalog,
+            &self.account_tasks()?,
+            confirmed_missing,
+        )
     }
 
     /// Running workers and durable, unconfirmed owners both keep their accounts.

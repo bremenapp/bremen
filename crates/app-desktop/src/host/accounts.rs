@@ -237,15 +237,14 @@ impl AppHost {
             }),
             "The registered account was not found."
         );
-        let missing = self.runtime.missing_default_models(
+        if let Some(missing) = self.runtime.change_default_account(
             provider,
             account,
             &self.settings.runtime.catalog,
-        )?;
-        if !missing.is_empty() && confirmed_missing != Some(missing.as_slice()) {
+            confirmed_missing,
+        )? {
             return Ok(json!({"missing_models": missing}));
         }
-        self.store.set_default_account(provider, account)?;
         self.home(None)
     }
 
