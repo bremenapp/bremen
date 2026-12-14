@@ -6,6 +6,8 @@ set -eu
 # CI checks a PR against CHECK_BASE (the exact base commit). On main and
 # PRs changing shared app-core test fixtures,
 # --ci-rest runs everything except the app-core tests and CLI fixtures in the other job.
+# Mixed PRs split the selected tests across two runners. The core runner
+# lints the whole workspace; the desktop runner also checks web and contract.
 # Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
 # build of the core and host, without test-support) and the tests of the
@@ -181,7 +183,15 @@ for path in $changed; do
   esac
 done
 
-if [ -n "$all" ]; then rust=1 app_lint=1 web=1 contract=1; fi
+if [ -n "$all" ]; then
+  rust=1 app_lint=1 web=1 contract=1
+elif [ -n "$quick" ] && [ -n "${CHECK_PART-}" ]; then
+  case $CHECK_PART in
+    core) desktop= desktop_paths= web= contract= ;;
+    desktop) rust= core_lib= core_tests= ;;
+    *) exit 1 ;;
+  esac
+fi
 step docs ./scripts/check-docs.sh
 step check-selection python3 scripts/test-checks.py
 step task-records python3 scripts/analyze-task.py --self-test

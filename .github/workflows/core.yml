@@ -33,16 +33,21 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2
-      - name: Split full checks for main and shared test fixtures
+      - name: Choose full, mixed or single-runner checks
         id: scope
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          split=true
+          split=full
           if [ -n "$CHECK_BASE" ]; then
             # Include deletions and moves out of the shared directory.
             fixtures=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD -- crates/app-core/tests/support/)
-            if [ -z "$fixtures" ]; then split=false; fi
+            if [ -z "$fixtures" ]; then
+              split=single
+              core=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD -- crates/app-core/src/)
+              desktop=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD -- crates/app-desktop/src/)
+              if [ -n "$core" ] && [ -n "$desktop" ]; then split=mixed; fi
+            fi
           fi
           echo "split=$split" >> "$GITHUB_OUTPUT"
       - name: Install pinned Rust toolchain
@@ -76,23 +81,26 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check the changes in the proposed merge
-        if: needs.quick.outputs.split != 'true'
+        if: needs.quick.outputs.split != 'full'
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha }}
+          CHECK_PART: ${{ needs.quick.outputs.split == 'mixed' && 'core' || '' }}
         run: ./scripts/check.sh
       - name: Check the app and all remaining tests
-        if: needs.quick.outputs.split == 'true'
+        if: needs.quick.outputs.split == 'full'
         run: ./scripts/check.sh --ci-rest
 
   core-lib:
     needs: quick
-    if: needs.quick.outputs.split == 'true'
+    if: needs.quick.outputs.split == 'full' || needs.quick.outputs.split == 'mixed'
     runs-on: macos-26
     timeout-minutes: 40
     env:
       MACOSX_DEPLOYMENT_TARGET: '26.0'
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Cache Rust dependencies
@@ -100,7 +108,15 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check the desktop, web and Native contract
+        if: needs.quick.outputs.split == 'mixed'
+        env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha }}
+          CHECK_PART: desktop
+          QUICK_CHECKS: ${{ needs.quick.result }}
+        run: ./scripts/check.sh
       - name: Run app-core tests and prepare offline CLIs
+        if: needs.quick.outputs.split == 'full'
         run: |
           ./scripts/check-cli.sh --prepare &
           prepare=$!
@@ -110,4 +126,5 @@ jobs:
           wait "$prepare"
           exit "$status"
       - name: Check offline CLI compatibility
+        if: needs.quick.outputs.split == 'full'
         run: ./scripts/check-cli.sh --tests
