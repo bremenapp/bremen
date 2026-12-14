@@ -18,6 +18,8 @@ test("idle panes stop the server timer and unchanged replies keep the list", asy
   await draw(<ServerStrip task={task} />);
   assert.equal(timers.mock.callCount(), 0);
   await update(() => toggleTerminal(task.panel));
+  // A slow inspection must not queue another request at every tick.
+  t.mock.timers.tick(30_000);
   assert.equal(host.sentCount("task_servers"), 1);
   await host.reply("task_servers", { servers: [] });
   assert.equal(task.store.state.servers, initial);

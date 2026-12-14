@@ -14,6 +14,7 @@ import { basename } from "../app/format";
 import {
   insertMention, mentionAt, mentionRanges, rankEntries, type Mention, type MentionRange, type WorkspaceEntry,
 } from "../app/mention";
+import { useStore } from "../app/store";
 import type { AppModel } from "../app/model";
 import { Glyph, Icon } from "./common";
 import { pillEditing } from "./pillEditing";
@@ -44,6 +45,12 @@ export interface Mentions {
   readonly list: preact.JSX.Element | null;
 }
 
+// Keep the path map out of the input listeners' closures. A hidden window
+// releases the large list but keeps the few paths the user picked.
+function useKnownPaths(entries: readonly WorkspaceEntry[], picked: readonly WorkspaceEntry[]) {
+  return useMemo(() => new Map([...entries, ...picked].map((e) => [e.path, e.folder])), [entries, picked]);
+}
+
 // `below` opens the list under the box, for a box near the top of the window.
 export function useMentions(model: AppModel, folder: string | null, field: RefObject<HTMLTextAreaElement>,
   apply: (text: string) => void, below = false): Mentions {
@@ -53,17 +60,18 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
   const asked = useRef(0);
   // The folder's entries, for drawing pills. The model hands back the same
   // cached list while it is fresh, so an unchanged list draws nothing new.
+  const visible = useStore(model.store, (s) => s.visible);
   const [entries, setEntries] = useState<readonly WorkspaceEntry[]>([]);
   const [picked, setPicked] = useState<readonly WorkspaceEntry[]>([]);
-  const known = useMemo(() => new Map([...entries, ...picked].map((e) => [e.path, e.folder])), [entries, picked]);
+  const known = useKnownPaths(entries, picked);
+  useEffect(() => setPicked([]), [folder]);
   useEffect(() => {
     setEntries([]);
-    setPicked([]);
     setShown(null);
     let current = true;
-    if (folder) void model.mentionFiles(folder).then((reply) => { if (current) setEntries(reply.entries); });
+    if (visible && folder) void model.mentionFiles(folder).then((reply) => { if (current) setEntries(reply.entries); });
     return () => { current = false; asked.current++; };
-  }, [folder]);
+  }, [folder, visible]);
   // The pill listeners outlive a render, so they read the entries through a ref.
   const knownNow = useRef(known);
   knownNow.current = known;
@@ -86,7 +94,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       if (latest.current) setShown(null);
       return;
     }
-    const mention = folder ? mentionAt(element.value, element.selectionStart) : null;
+    const mention = visible && folder ? mentionAt(element.value, element.selectionStart) : null;
     if (!mention) {
       if (latest.current) setShown(null);
       return;
@@ -121,7 +129,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     const element = field.current;
     const now = latest.current;
     if (!element || !now) return;
-    if (!known.has(entry.path)) setPicked((old) => [...old, entry]);
+    if (!knownNow.current.has(entry.path)) setPicked((old) => [...old, entry]);
     const next = insertMention(element.value, now.mention, element.selectionStart, entry);
     // Typed in as an edit, so Undo takes the path out again.
     element.setSelectionRange(now.mention.start, next.replaced);
@@ -175,7 +183,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       })}
     </div>
   ) : null;
-  const pills = (text: string) => <MentionPills field={field} text={text} ranges={mentionRanges(text, known)} />;
+  const pills = (text: string) => <MentionPills field={field} text={text} ranges={mentionRanges(text, knownNow.current)} />;
   const keyup = (event: KeyboardEvent) => {
     const lines = event.key === "ArrowUp" || event.key === "ArrowDown";
     if (CARET_KEYS.has(event.key) || (lines && !latest.current)) update();

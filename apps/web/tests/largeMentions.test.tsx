@@ -1,4 +1,4 @@
-import { draw, text, type as enterText } from "./support/dom";
+import { draw, text, update, type as enterText } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { useRef } from "preact/hooks";
@@ -27,4 +27,11 @@ test("a truncated @ list searches beyond the first page and ignores a late resul
   await waitFor(() => text(screen).includes("zoom.rs"));
   await host.reply("workspace_files", { entries: [], truncated: false });
   assert.match(text(screen), /zoom.rs/);
+  await update(() => model.visibility(false, false));
+  assert.equal(screen.querySelector(".mention-list"), null);
+  await enterText(field, "@hidden");
+  assert.equal(host.count("workspace_files"), 0);
+  await update(() => model.visibility(true, true));
+  await waitFor(() => host.count("workspace_files") === 1);
+  await host.reply("workspace_files", { entries: [], truncated: false });
 });

@@ -14,7 +14,7 @@ import type {
   ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
-  NotificationPreferences,
+  NotificationPreferences, WorkspaceFilesReply,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts, type Alert } from "./alerts";
 import { providers, UsageReads } from "./usage";
@@ -23,7 +23,6 @@ import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "
 import { CreationPoll, creationActive } from "./creation";
 import { TaskDrafts } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
-import type { WorkspaceFilesReply } from "../native/types";
 import { sameJSON, Store } from "./store";
 import type { SettingsSection } from "./settingsSections";
 import { TaskView } from "./taskView";

@@ -182,22 +182,18 @@ function useCallLinks(task: TaskView): Store<{ links: CallLinks | null }> {
 // Links are set again only when that list changes, not on every refresh.
 function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null): Store<{ links: PathLinks | null }> {
   const links = useMemo(() => new Store<{ links: PathLinks | null }>({ links: null }), []);
+  const visible = useStore(task.app.store, (s) => s.visible);
   const root = useStore(task.store, (s) => task.openWorkspacePath(s));
   const changed = useStore(task.store, (s) => (s.changes?.files ?? []).map((f) => f.display_path).join("\n"));
-  const [files, setFiles] = useState<ReadonlySet<string>>(new Set());
   const open = useRef(show);
   open.current = show;
-  const on = show !== null;
+  const on = show !== null && visible;
+  const files = useLinkedFiles(task, on ? root : null);
   useEffect(() => {
-    if (!root || !on) return;
-    let current = true;
-    void task.app.mentionFiles(root).then(({ entries }) => {
-      if (current) setFiles(new Set(entries.filter((e) => !e.folder).map((e) => e.path)));
-    });
-    return () => { current = false; };
-  }, [root, on]);
-  useEffect(() => {
-    if (!on) return;
+    if (!on) {
+      links.set({ links: null });
+      return;
+    }
     const changes = new Set(changed === "" ? [] : changed.split("\n"));
     links.set({
       links: {
@@ -207,4 +203,19 @@ function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null):
     });
   }, [root, changed, files, on]);
   return links;
+}
+
+// Release the old folder's index when the pane hides or changes checkout.
+function useLinkedFiles(task: TaskView, root: string | null): ReadonlySet<string> {
+  const [files, setFiles] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    setFiles(new Set());
+    if (!root) return;
+    let current = true;
+    void task.app.mentionFiles(root).then(({ entries }) => {
+      if (current) setFiles(new Set(entries.filter((e) => !e.folder).map((e) => e.path)));
+    });
+    return () => { current = false; };
+  }, [task, root]);
+  return files;
 }
