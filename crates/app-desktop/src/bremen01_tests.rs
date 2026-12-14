@@ -633,7 +633,7 @@ fn native_contract_matches_the_page() -> Result<()> {
     );
     assert!(matches!(&requests[24], Request::RemoveProject { .. }));
     assert!(
-        matches!(&requests[16], Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
+        matches!(&requests[16], Request::WorkspaceFiles { path, .. } if path.as_os_str() == "/tmp/offline-contract")
     );
     assert!(
         matches!(&requests[14], Request::NewTask { project: None, who: Who::Role { id }, .. } if *id == role.reference.id)

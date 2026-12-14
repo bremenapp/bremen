@@ -6,8 +6,8 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Product decision: at most 20,000 files, about 1 MB of paths, so a large
-/// repository still lists in one reply. Beyond it the list says it is cut.
+/// Product decision: return at most 20,000 matching files per reply.
+/// A narrower query searches the entire repository again.
 pub const WORKSPACE_FILES_LIMIT: usize = 20_000;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -28,6 +28,10 @@ impl WorkspaceFiles {
     /// Tracked and untracked files that still exist, without what Git ignores,
     /// and the folders that hold them.
     pub fn read(workspace: &Path) -> Result<Self> {
+        Self::search(workspace, "")
+    }
+
+    pub fn search(workspace: &Path, query: &str) -> Result<Self> {
         let output = git_ignoring(
             workspace,
             &[
@@ -39,17 +43,31 @@ impl WorkspaceFiles {
             ],
         )?;
         ensure!(output.status.success(), "cannot list the workspace's files");
+        Ok(Self::matching(
+            workspace,
+            &output.stdout,
+            query,
+            WORKSPACE_FILES_LIMIT,
+        ))
+    }
+
+    fn matching(workspace: &Path, paths: &[u8], query: &str, limit: usize) -> Self {
+        let query = query.to_lowercase();
         let mut files = BTreeSet::new();
         let mut truncated = false;
-        for raw in output.stdout.split(|byte| *byte == 0) {
+        for raw in paths.split(|byte| *byte == 0) {
             let Ok(path) = std::str::from_utf8(raw) else {
                 continue;
             };
+            // Filter before checking the filesystem and before applying the cap.
+            if !query.is_empty() && !path.to_lowercase().contains(&query) {
+                continue;
+            }
             // Removed from the folder but still in the index.
             if path.is_empty() || !workspace.join(path).exists() {
                 continue;
             }
-            if files.len() == WORKSPACE_FILES_LIMIT {
+            if files.len() == limit {
                 truncated = true;
                 break;
             }
@@ -76,7 +94,7 @@ impl WorkspaceFiles {
             }))
             .collect();
         entries.sort_by_cached_key(|entry| key(&entry.path));
-        Ok(Self { entries, truncated })
+        Self { entries, truncated }
     }
 }
 
@@ -116,6 +134,19 @@ mod tests {
         run(root, &["add", "src/lib.rs", "gone.txt"]);
         std::fs::remove_file(root.join("gone.txt")).expect("remove");
 
+        let paths = b"README.md\0src/lib.rs\0src/app/main.rs\0";
+        assert!(WorkspaceFiles::matching(root, paths, "", 1).truncated);
+        let found = WorkspaceFiles::matching(root, paths, "APP/MAIN", 1);
+        assert!(!found.truncated);
+        assert_eq!(found.entries.last().unwrap().path, "src/app/main.rs");
+        assert!(WorkspaceFiles::search(root, "target")
+            .unwrap()
+            .entries
+            .is_empty());
+        assert!(WorkspaceFiles::search(root, "gone")
+            .unwrap()
+            .entries
+            .is_empty());
         let listed = WorkspaceFiles::read(root).expect("listed");
         let paths: Vec<(&str, bool)> = listed
             .entries

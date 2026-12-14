@@ -23,7 +23,7 @@ import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "
 import { CreationPoll, creationActive } from "./creation";
 import { TaskDrafts } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
-import type { WorkspaceEntry } from "./mention";
+import type { WorkspaceFilesReply } from "../native/types";
 import { sameJSON, Store } from "./store";
 import type { SettingsSection } from "./settingsSections";
 import { TaskView } from "./taskView";
@@ -1522,13 +1522,14 @@ export class AppModel {
   // A work folder's files for @ mentions, read again once a list opens after
   // a short while so new files show up. Failures leave the list empty. Lists
   // past that while leave as a new one is read, so only recent folders' stay.
-  private folderFiles = new Map<string, { at: number; list: Promise<readonly WorkspaceEntry[]> }>();
-  mentionFiles(folder: string): Promise<readonly WorkspaceEntry[]> {
+  private folderFiles = new Map<string, { at: number; list: Promise<WorkspaceFilesReply> }>();
+  mentionFiles(folder: string, query = ""): Promise<WorkspaceFilesReply> {
+    if (query) return call(requests.workspaceFiles(folder, query));
     const now = Date.now();
     const cached = this.folderFiles.get(folder);
     if (cached && now - cached.at < MENTION_FILES_FRESH) return cached.list;
     dropStale(this.folderFiles, now - MENTION_FILES_FRESH);
-    const list = call(requests.workspaceFiles(folder)).then((reply) => reply.entries, () => []);
+    const list = call(requests.workspaceFiles(folder)).catch(() => ({ entries: [], truncated: false }));
     this.folderFiles.set(folder, { at: now, list });
     return list;
   }

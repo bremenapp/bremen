@@ -191,7 +191,7 @@ function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null):
   useEffect(() => {
     if (!root || !on) return;
     let current = true;
-    void task.app.mentionFiles(root).then((entries) => {
+    void task.app.mentionFiles(root).then(({ entries }) => {
       if (current) setFiles(new Set(entries.filter((e) => !e.folder).map((e) => e.path)));
     });
     return () => { current = false; };
