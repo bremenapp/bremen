@@ -109,3 +109,8 @@ test("a change after the last run no longer reports passing tests", async () => 
   ], review: null });
   assert.equal(text(screen.querySelector(".result-check")), "—Changes since last run · cargo test");
 });
+
+test("a failed PR creation stands on its own without a push failure", async () => {
+  const { screen } = await card({ tests: [], review: null, pr_create_failed: true }, "");
+  assert.equal(text(screen.querySelector(".result-check.failed")), "Couldn’t create the pull request");
+});

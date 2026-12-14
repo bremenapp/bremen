@@ -51,7 +51,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const changed = files ?? [];
   const outcome = push?.outcome;
   const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
-  if (prs.length === 0 && changed.length === 0 && !failedPush) return null;
+  const failedCreate = checks?.pr_create_failed && prs.length === 0;
+  if (prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate) return null;
   // Product decision (E26): one role working alone in a worktree opens its own
   // PR. Until one is open or merged, the branch heads the card, as in E28, and
   // Open PR ends it; the PR line then takes the branch's place.
@@ -87,6 +88,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <PushLine outcome={failedPush.outcome} text={failedPush.text} />
         </div>
       ) : null}
+      {failedCreate ? <div class="row result-check failed"><ProblemMark /><span>Couldn’t create the pull request</span></div> : null}
       <CheckRows task={task} changed={changed.length > 0} />
       {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile}
         checked={checks !== null} /> : null}

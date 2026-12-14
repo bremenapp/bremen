@@ -569,12 +569,11 @@ fn check_push_results_are_recorded(provider: &str) -> Result<()> {
     assert!(!output.status.success());
     assert_eq!(behind.outcome, PushOutcome::Behind, "{behind:?}");
     assert!(behind.text.unwrap().contains("[rejected]"));
-    // A porcelain push reports to the role on standard output and leaves no
-    // result, so the saved one stays.
-    let porcelain = f.run(provider, &["push", "--porcelain", "origin", &to_branch])?;
+    let (record, porcelain) = push(&["push", "--porcelain", "origin", &to_branch])?;
     assert!(!porcelain.status.success());
     assert!(String::from_utf8(porcelain.stdout)?.contains("[rejected]"));
-    assert!(fs::symlink_metadata(gitdir.join(RECORD)).is_err());
+    assert_eq!(record.outcome, PushOutcome::Behind);
+    assert_eq!(record.branch.as_deref(), Some(branch.as_str()));
 
     let hook = f.workspace.join("remote.git/hooks/pre-receive");
     fs::write(&hook, "#!/bin/sh\necho protected branch >&2\nexit 1\n")?;

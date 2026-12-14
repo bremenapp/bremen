@@ -18,6 +18,8 @@ use serde::Serialize;
 pub struct ResultChecks {
     /// Distinguish missing command evidence from unrecognized commands.
     pub has_finished_commands: bool,
+    /// The last standalone gh pr create failed. A chain has no per-step exit.
+    pub pr_create_failed: bool,
     /// One per test runner, in the order each first ran.
     pub tests: Vec<TestRun>,
     pub review: Option<ReviewCheck>,
@@ -86,6 +88,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut tests: Vec<TestRun> = Vec::new();
         let mut has_finished_commands = false;
+        let mut pr_create_failed = false;
         for raw in rows {
             let run: AgentToolRun = store::decode(raw)?;
             if matches!(run.tool, AgentTool::FileChange { .. })
@@ -115,10 +118,18 @@ impl Store {
             let finished =
                 run.status == AgentToolStatus::Completed && exit_code.is_none_or(|code| code == 0);
             let text = output.as_deref().unwrap_or("");
-            for label in crate::orchestration::command_steps(&command)
-                .iter()
-                .filter_map(|step| test_label(step))
-            {
+            let steps = crate::orchestration::command_steps(&command);
+            if let [step] = steps.as_slice() {
+                let mut words = step.split_whitespace();
+                if words.next().and_then(|w| w.rsplit('/').next()) == Some("gh")
+                    && words.next() == Some("pr")
+                    && words.next() == Some("create")
+                    && !words.any(|w| matches!(w, "-h" | "--help"))
+                {
+                    pr_create_failed = !finished;
+                }
+            }
+            for label in steps.iter().filter_map(|step| test_label(step)) {
                 let value = TestRun {
                     outdated: restore
                         .is_some_and(|time| run.started_ms.is_none_or(|start| start <= time)),
@@ -166,6 +177,7 @@ impl Store {
             tests,
             review,
             has_finished_commands,
+            pr_create_failed,
         })
     }
 }
