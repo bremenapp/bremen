@@ -39,7 +39,7 @@ impl AppHost {
                 .iter()
                 .any(|c| c.provider == provider);
             if let Some(executable) = self.cli_copies.executable(provider) {
-                if !connected && !self.sign_in.busy() {
+                if !connected && !self.sign_in.busy_for(provider) {
                     self.cli_logins.read(provider, &executable);
                 }
             }
@@ -61,9 +61,9 @@ impl AppHost {
     /// No task, connection check, sign-in or usage read is running this CLI.
     fn cli_idle(&self, provider: Provider) -> Result<bool> {
         Ok(!self.store.cli_running(provider.identity().0)?
-            && !self.connection.busy()
-            && !self.sign_in.busy()
-            && !self.cli_checks.busy()
+            && !self.connection.busy_for(provider)
+            && !self.sign_in.busy_for(provider)
+            && !self.cli_checks.busy_for(provider)
             && self
                 .usage_refresh
                 .running()
@@ -122,7 +122,10 @@ impl AppHost {
                 .collect(),
             client,
             database: self.directory.join("tasks.sqlite"),
-            workspace: self.directory.join("discovery"),
+            workspace: self
+                .directory
+                .join("discovery")
+                .join(crate::cli_release::key(provider)),
             policy: self.runtime.metadata_policy(),
         })
     }

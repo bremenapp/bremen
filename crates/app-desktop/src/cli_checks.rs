@@ -79,6 +79,7 @@ impl Observation {
 pub(super) struct Checks {
     pub rows: Vec<Observation>,
     started: bool,
+    checking: std::collections::BTreeSet<Provider>,
     result: Option<mpsc::Receiver<Vec<Observation>>>,
     worker: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
@@ -92,6 +93,9 @@ impl Checks {
     /// Allow another check, after a CLI copy changed.
     pub fn reset_started(&mut self) {
         self.started = false;
+    }
+    pub fn busy_for(&self, provider: Provider) -> bool {
+        self.busy() && self.checking.contains(&provider)
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
@@ -137,6 +141,7 @@ impl Checks {
             return;
         }
         self.started = true;
+        self.checking = clients.iter().map(|client| client.provider).collect();
         self.cancelled = Arc::new(AtomicBool::new(false));
         let cancelled = self.cancelled.clone();
         let checked_at = now();

@@ -8,15 +8,15 @@
 //! that CLI (always, or only on Update when automatic updates are off). A
 //! release that fails the check stays unused, and `state.json` remembers it so a
 //! restart does not download it again. A failed download keeps the current
-//! copy and tries again later, waiting longer each time. Only one download or
-//! check runs at a time. Keep the prior copy until the next launch so a
+//! copy and tries again later, waiting longer each time. Each provider runs at most one download or
+//! check at a time. Keep the prior copy until the next launch so a
 //! missing replacement can fall back without downloading anything.
 use crate::cli_release::{self, Release, Sources};
 use anyhow::{Context, Result};
 use app_core::providers::{Client, CompatibilityError, Provider};
 use app_core::{ModelCapabilities, Store};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,7 +149,6 @@ enum Outcome {
 }
 
 struct Job {
-    provider: Provider,
     cancel: Arc<AtomicBool>,
     worker: JoinHandle<()>,
     result: mpsc::Receiver<Result<Outcome>>,
@@ -166,8 +165,7 @@ pub(crate) struct CliCopies {
     root: PathBuf,
     sources: Sources,
     entries: Arc<Mutex<BTreeMap<Provider, Entry>>>,
-    queue: VecDeque<Want>,
-    job: Option<Job>,
+    jobs: BTreeMap<Provider, Job>,
 }
 
 impl CliCopies {
@@ -221,8 +219,7 @@ impl CliCopies {
             root,
             sources,
             entries: Arc::new(Mutex::new(entries)),
-            queue: VecDeque::new(),
-            job: None,
+            jobs: BTreeMap::new(),
         }
     }
 
@@ -259,8 +256,7 @@ impl CliCopies {
     }
 
     pub fn busy(&self, provider: Provider) -> bool {
-        self.job.as_ref().is_some_and(|j| j.provider == provider)
-            || self.queue.iter().any(|w| w.provider() == provider)
+        self.jobs.contains_key(&provider)
     }
 
     /// Only a saved subscription or an explicit Connect needs a copy.
@@ -291,31 +287,17 @@ impl CliCopies {
             return;
         }
         if !installed {
-            self.queue.push_back(Want::First(provider));
+            self.start(Want::First(provider));
         } else if let Some(verifier) = verifier {
-            self.queue
-                .push_back(Want::Newer(provider, Box::new(verifier)));
+            self.start(Want::Newer(provider, Box::new(verifier)));
         }
-        self.start_next();
     }
 
     /// Stop the provider's download and delete what it received. Bremen does
     /// not try again until Try again.
     pub fn cancel(&mut self, provider: Provider) {
-        let queued = self.queue.len();
-        self.queue.retain(|w| w.provider() != provider);
-        if let Some(job) = self.job.as_ref().filter(|j| j.provider == provider) {
+        if let Some(job) = self.jobs.get(&provider) {
             job.cancel.store(true, Ordering::Release);
-        } else if self.queue.len() != queued {
-            // A queued download never started; it still waits for Try again.
-            if let Some(entry) = self.lock().get_mut(&provider) {
-                entry.status.failure = Some(Failure {
-                    version: None,
-                    message: "Cancelled".into(),
-                    retry_at_ms: None,
-                });
-            }
-            crate::bridge::changed();
         }
     }
 
@@ -344,21 +326,23 @@ impl CliCopies {
     /// copy just became runnable.
     pub fn poll(&mut self) -> Vec<Provider> {
         let mut first = Vec::new();
-        let finished = match &self.job {
-            Some(job) => match job.result.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => None,
+        for provider in Provider::ALL {
+            let Some(job) = self.jobs.get(&provider) else {
+                continue;
+            };
+            let result = match job.result.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => continue,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(anyhow::anyhow!("The CLI download stopped")))
+                    Err(anyhow::anyhow!("The CLI download stopped"))
                 }
-            },
-            None => None,
-        };
-        if let Some(result) = finished {
-            let job = self.job.take().expect("A finished job exists");
+            };
+            let job = self
+                .jobs
+                .remove(&provider)
+                .expect("The finished job is still registered");
             let _ = job.worker.join();
             let cancelled = job.cancel.load(Ordering::Acquire);
-            let provider = job.provider;
             let mut changed_current = None;
             let mut changed_unverified = None;
             {
@@ -444,7 +428,6 @@ impl CliCopies {
             }
             crate::bridge::changed();
         }
-        self.start_next();
         first
     }
 
@@ -545,13 +528,7 @@ impl CliCopies {
         app_core::durable_file::replace(&path, &serde_json::to_vec_pretty(&saved)?)
     }
 
-    fn start_next(&mut self) {
-        if self.job.is_some() {
-            return;
-        }
-        let Some(want) = self.queue.pop_front() else {
-            return;
-        };
+    fn start(&mut self, want: Want) {
         let provider = want.provider();
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, result) = mpsc::channel();
@@ -572,18 +549,21 @@ impl CliCopies {
             let _ = sender.send(outcome);
             crate::bridge::changed();
         });
-        self.job = Some(Job {
+        self.jobs.insert(
             provider,
-            cancel,
-            worker,
-            result,
-        });
+            Job {
+                cancel,
+                worker,
+                result,
+            },
+        );
     }
 
     pub fn stop(&mut self) {
-        self.queue.clear();
-        if let Some(job) = self.job.take() {
+        for job in self.jobs.values() {
             job.cancel.store(true, Ordering::Release);
+        }
+        for job in std::mem::take(&mut self.jobs).into_values() {
             let _ = job.worker.join();
         }
     }
@@ -853,7 +833,7 @@ mod tests {
     fn wait(copies: &mut CliCopies) {
         for _ in 0..300 {
             copies.poll();
-            if copies.job.is_none() && copies.queue.is_empty() {
+            if copies.jobs.is_empty() {
                 return;
             }
             thread::sleep(Duration::from_millis(50));
@@ -1214,13 +1194,43 @@ mod tests {
     fn finish(copies: &mut CliCopies, outcome: Outcome) {
         let (sender, result) = mpsc::channel();
         sender.send(Ok(outcome)).unwrap();
-        copies.job = Some(Job {
-            provider: Provider::Claude,
-            cancel: Arc::new(AtomicBool::new(false)),
-            worker: thread::spawn(|| {}),
-            result,
-        });
+        copies.jobs.insert(
+            Provider::Claude,
+            Job {
+                cancel: Arc::new(AtomicBool::new(false)),
+                worker: thread::spawn(|| {}),
+                result,
+            },
+        );
         copies.poll();
+    }
+
+    #[test]
+    fn a_stalled_download_does_not_block_another_providers_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut copies = CliCopies::open(dir.path(), Sources::official());
+        let (_sender, result) = mpsc::channel();
+        copies.jobs.insert(
+            Provider::Codex,
+            Job {
+                cancel: Arc::new(AtomicBool::new(false)),
+                worker: thread::spawn(|| {}),
+                result,
+            },
+        );
+        finish(
+            &mut copies,
+            Outcome::Ready {
+                version: "3.0.0".into(),
+                new_models: vec![],
+            },
+        );
+        assert_eq!(
+            copies.status(Provider::Claude).ready.as_deref(),
+            Some("3.0.0")
+        );
+        assert!(copies.busy(Provider::Codex));
+        assert!(!copies.busy(Provider::Claude));
     }
 
     #[test]

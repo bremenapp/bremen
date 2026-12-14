@@ -53,6 +53,11 @@ pub(super) struct SignIn {
 }
 
 impl SignIn {
+    pub fn busy_for(&self, provider: Provider) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|run| run.provider == provider)
+    }
     pub fn busy(&self) -> bool {
         self.running.is_some()
     }
