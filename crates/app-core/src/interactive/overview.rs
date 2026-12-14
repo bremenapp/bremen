@@ -214,11 +214,7 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     } else if saved.limit {
         (K::ResponseNeeded, Some(R::Limit), None)
     } else if saved.queued {
-        (
-            K::ResponseNeeded,
-            Some(R::Queued),
-            Some("Queued messages are ready. Choose Run.".into()),
-        )
+        (K::ResponseNeeded, Some(R::Queued), None)
     } else if saved.paused
         && !saved.active
         && matches!(saved.state, TaskState::Ready | TaskState::Waiting)

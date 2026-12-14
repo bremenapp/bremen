@@ -1,5 +1,5 @@
 import { capitalized, day } from "./format";
-import type { CliCopy, CliLogin, CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
+import type { ControlSnapshot, CliCopy, CliLogin, CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
 
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
@@ -122,6 +122,17 @@ export function archiveNote(task: TaskRow, folder: string, archivedMs: number | 
   return [folder, status, when].filter((part) => part !== null).join(" · ");
 }
 
+// Resume resets an interruption. Run only starts ready work. A stale Home
+// row must never decide which action to send for an open task.
+export function startAction(control: ControlSnapshot | null) {
+  if (!control || control.running) return null;
+  if (control.can_resume) return { kind: "resume", title: "Resume", line: "Stopped" } as const;
+  if (control.can_run) return { kind: "run", title: "Run", line: control.pending_messages ? queuedLine : "Ready to run" } as const;
+  return null;
+}
+
+export const queuedLine = "Queued messages are waiting";
+
 // A task status in a few words: the sidebar mark's tip and the menu bar's detail.
 export function statusLabel(status: TaskStatus | null | undefined): string {
   switch (status?.kind) {
@@ -136,7 +147,7 @@ export function statusLabel(status: TaskStatus | null | undefined): string {
         case "closed": return "Bremen closed";
         case "signed_out": return "Signed out";
         case "workspace_changed": return "Files changed";
-        case "queued": return "Ready to run";
+        case "queued": return queuedLine;
         case "stop_confirmation": case "recovery": return "Stop check";
         default: return "Needs response";
       }

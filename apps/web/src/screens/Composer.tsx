@@ -6,7 +6,7 @@ import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, dayTime, duration, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { effortForModel, level, limitWindow } from "../app/effort";
-import { recall, STATUS_LABEL } from "../app/text";
+import { recall, startAction, STATUS_LABEL } from "../app/text";
 import { creationActive } from "../app/creation";
 import { signInFor, type QueuedMessage } from "../app/model";
 import { providers } from "../app/usage";
@@ -489,14 +489,16 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const provider = limit?.model.provider ?? view.chatModel()?.provider ?? null;
   const providerName = provider ? providers.name(provider) : "Lead";
   const span = limit ? limitWindow(s.home?.usage ?? [], limit) : null;
+  const start = startAction(control);
   const go = () => {
-    view.action({ kind: control?.can_resume ? "resume" : "run" });
+    if (!start) return;
+    view.action({ kind: start.kind });
     // The row goes once the run starts, so the keyboard moves to the message box.
     const pane = model.store.state.panes.findIndex((shown) => shown.id === id);
     if (pane >= 0) focusMessageBox(pane);
   };
-  const resume = (title: "Resume" | "Try again") => (
-    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct} why={view.whyNot()} onClick={go} />
+  const resume = (title: "Run" | "Resume" | "Try again") => (
+    <IconAction icon={title === "Try again" ? "refresh" : "play"} title={title} disabled={!canAct || !start} why={view.whyNot()} onClick={go} />
   );
   if (s.creation && creationActive(s.creation) && s.retryingTask === id) {
     return (
@@ -546,12 +548,12 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
     return (
       <StopCard failure head={<><RoleTile symbol="compass" size={14} bare /><span class="card-who"><b>{stopped.title}</b></span></>}
         block={stopped.text || undefined}>
-        <Button tactile="solid" class="card-primary" disabled={!canAct} why={view.whyNot()} onClick={() => go()}>Retry</Button>
+        <Button tactile="solid" class="card-primary" disabled={!canAct || !start} why={view.whyNot()} onClick={() => go()}>Retry</Button>
       </StopCard>
     );
   }
-  if (control?.can_resume || control?.can_run) {
-    return <StopRow line={<><Icon name="pause" size={9} /><b>Stopped</b></>} action={resume("Resume")} />;
+  if (start) {
+    return <StopRow line={<>{start.kind === "resume" && <Icon name="pause" size={9} />}<b>{start.line}</b></>} action={resume(start.title)} />;
   }
   return null;
 }

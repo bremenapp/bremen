@@ -135,7 +135,7 @@ export class TaskAlerts {
         case "closed": return "Stopped when Bremen quit";
         case "signed_out": return "Sign in again to continue";
         case "workspace_changed": return "Files changed outside this task";
-        case "queued": return "Queued messages are waiting";
+        case "queued": return statusLabel(status);
         default: return "Confirm the previous run stopped";
       }
     }
