@@ -99,3 +99,34 @@ test("a third subscription installs, cancels and reconnects by its host key", as
   assert.equal(host.request("begin_connection").provider, "fixture_google");
   assert.equal(host.sentCount("begin_connection"), 1);
 });
+
+test("an interrupted installation resumes once and a temporary failure preserves Connect", async () => {
+  const data = new Map<string, string>();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    get length() { return data.size; }, key: (i: number) => [...data.keys()][i],
+    getItem: (k: string) => data.get(k), setItem: (k: string, v: string) => data.set(k, v),
+    removeItem: (k: string) => data.delete(k),
+  } });
+  try {
+    const missing = { ...codex, cli: { ...codex.cli, version: null, ready: null } };
+    const initial = home({ connections: [missing] });
+    const first = quiet(setup());
+    const before = await opened(first, initial);
+    before.connect(codex.provider);
+    assert.equal(first.sentCount("retry_cli_download"), 1);
+    const host = quiet(setup());
+    const after = await opened(host, initial);
+    assert.equal(host.sentCount("retry_cli_download"), 1);
+    const failure = { version: null, message: "offline", retry_at_ms: Date.now() + 60000 };
+    await host.reply("retry_cli_download", home({ connections: [{ ...missing, cli: { ...missing.cli, failure } }] }));
+    assert.equal(host.sentCount("begin_connection"), 0);
+    host.auto.home = () => home({ connections: [codex] });
+    after.refreshHome();
+    await waitFor(() => host.sentCount("begin_connection") === 1, "connection after automatic retry");
+    assert.equal([...data.keys()].some(key => key.endsWith(":connecting")), false);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
