@@ -198,8 +198,7 @@ fi
 for pid in $workers; do wait "$pid"; done
 trap - EXIT
 if [ -n "$all" ]; then
-  step contract ./scripts/check-contract.sh
-  step rust-tests ./scripts/run-tests.py
+  step rust-tests ./scripts/check-contract.sh --with-contract
   if [ -z "$rest" ]; then step cli-compatibility ./scripts/check-cli.sh --tests; fi
   # Bundling rewrites the web assets Cargo watches. Build it after the last test binary.
   step app ./scripts/build-macos.sh --debug
@@ -225,6 +224,11 @@ if [ -n "$desktop" ]; then
 elif [ -n "$desktop_paths" ]; then
   specs="$specs --desktop $desktop_paths"
 fi
-[ -z "$specs" ] || step rust-tests ./scripts/run-tests.py $specs
-[ -z "$contract" ] || step contract ./scripts/check-contract.sh
+if [ -n "$specs" ] && [ -n "$contract" ]; then
+  step rust-tests ./scripts/check-contract.sh --with-contract $specs
+elif [ -n "$specs" ]; then
+  step rust-tests ./scripts/run-tests.py $specs
+elif [ -n "$contract" ]; then
+  step contract ./scripts/check-contract.sh
+fi
 record_pass

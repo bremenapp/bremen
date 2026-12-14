@@ -2,6 +2,7 @@
 import runpy
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
 
@@ -18,6 +19,25 @@ class DesktopSelection(unittest.TestCase):
             self.assertEqual(select(cases, ["notification_tests.rs", shared]), cases)
         self.assertEqual(select(cases, ["folder_probe.rs"]), cases)
         self.assertEqual(select(cases, []), cases)
+
+
+class ContractSelection(unittest.TestCase):
+    def test_only_the_offline_contract_joins_the_pool(self):
+        package, target, names = runner["CONTRACT"]
+        found = [(package, target, ".", "binary")]
+        def listing(command, **kwargs):
+            tests = [names[0], "subscription"]
+            if "--ignored" not in command:
+                tests.append("ordinary")
+            return runner["subprocess"].CompletedProcess(command, 0, "".join(f"{t}: test\n" for t in tests))
+
+        select = runner["select"]
+        with patch("subprocess.run", listing):
+            cases = select(found, False, False, [])
+            cases.extend(select(found, True, True, [runner["CONTRACT"]]))
+            self.assertEqual([case[-2:] for case in cases], [("ordinary", False), (names[0], True)])
+            with self.assertRaises(SystemExit):
+                select([], True, True, [runner["CONTRACT"]])
 
 
 if __name__ == "__main__":
