@@ -5,7 +5,6 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ContractError, validate } from "./schema";
 import type { NativeRequest } from "./requests";
-import type { BrowserState } from "../app/browser";
 import { StartupFailure, type CoreChange } from "./types";
 
 declare const __VALIDATE__: boolean;
@@ -194,6 +193,28 @@ export const native = {
 };
 
 export type Sound = "turn" | "done";
+
+interface BrowserActing {
+  readonly role: string;
+  readonly task: number;
+  readonly doing: string;
+}
+export interface BrowserState {
+  readonly label: string;
+  readonly project: string;
+  readonly url: string;
+  readonly title: string;
+  // The role acting now, from any task of the project.
+  readonly acting: BrowserActing | null;
+  // A passing line, such as a finished download.
+  readonly notice: string;
+  // The user stopped roles in the browser.
+  readonly paused: boolean;
+  // The user is pointing at something to note.
+  readonly picking: boolean;
+  // In a window of its own instead of a task's column.
+  readonly detached: boolean;
+}
 
 // What the shell tells the page.
 export interface ShellEvents {

@@ -4,33 +4,12 @@
 // view lies over the page there. While one of the page's own layers (a tip,
 // a menu, a popover, a sheet) overlaps that box, the box shows a picture of
 // the browser and the web view hides, so the layer stays on top.
+import type { BrowserState, ShellEvents } from "../native/host";
 import { Store } from "./store";
-
-export interface BrowserActing {
-  readonly role: string;
-  readonly task: number;
-  readonly doing: string;
-}
-export interface BrowserState {
-  readonly label: string;
-  readonly project: string;
-  readonly url: string;
-  readonly title: string;
-  // The role acting now, from any task of the project.
-  readonly acting: BrowserActing | null;
-  // A passing line, such as a finished download.
-  readonly notice: string;
-  // The user stopped roles in the browser.
-  readonly paused: boolean;
-  // The user is pointing at something to note.
-  readonly picking: boolean;
-  // In a window of its own instead of a task's column.
-  readonly detached: boolean;
-}
 
 export const browsers = new Store<{ readonly byLabel: Readonly<Record<string, BrowserState>> }>({ byLabel: {} });
 
-export function browserEvent(event: BrowserState | { label: string; closed: true }): void {
+export function browserEvent(event: ShellEvents["browser"]): void {
   const byLabel = { ...browsers.state.byLabel };
   if ("closed" in event) delete byLabel[event.label];
   else byLabel[event.label] = event;
