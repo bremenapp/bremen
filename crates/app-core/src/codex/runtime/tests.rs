@@ -81,14 +81,27 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
         // A fresh executable can take more than five seconds to start on
         // macOS. The first mode pays that with the production deadline; later
         // modes reuse the scanned file.
-        let timeout = if mode == "normal" {
-            Duration::from_secs(20)
-        } else {
-            Duration::from_secs(4)
-        };
+        let stalled = matches!(mode, "hang" | "partial");
+        let timeout = Duration::from_secs(match mode {
+            "normal" => 20,
+            _ if stalled => 2,
+            _ => 4,
+        });
         let started = Instant::now();
         let result = super::handshake(&host, root.path(), timeout);
         assert_eq!(result.is_ok(), mode == "normal", "{mode}: {result:?}");
+        if let Err(error) = &result {
+            let timed_out = error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut);
+            assert_eq!(timed_out, stalled, "{mode}: {error:#}");
+            if mode == "oversized" {
+                assert!(
+                    error.to_string().contains("exceeds the size limit"),
+                    "{error:#}"
+                );
+            }
+        }
         assert!(started.elapsed() < timeout + Duration::from_secs(3));
         let pid: i32 = fs::read_to_string(root.path().join("host-pid"))
             .unwrap_or_else(|e| panic!("{mode}: {e}; handshake: {result:?}"))

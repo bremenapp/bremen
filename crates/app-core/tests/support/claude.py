@@ -1,7 +1,7 @@
-#!/usr/bin/python3
-import json,sys,time,sqlite3,hashlib,os
+#!/usr/bin/python3 -S
+# Keep version and help probes lightweight. Load session dependencies only when needed.
+import sys,time,os
 from pathlib import Path
-from datetime import datetime,timezone
 root=Path(__file__).parent
 # Bremen runs its copy from the user's real HOME, where Claude Code's updater
 # would replace the user's own install. Every spawn must turn it off.
@@ -39,6 +39,8 @@ if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
  account = (root/'login-account').read_text() if (root/'login-account').exists() else 'test@example.invalid'
  (profile/'fixture-account').write_text(account)
  sys.exit(0)
+import json
+from datetime import datetime,timezone
 def account_identity():
  source = profile/'fixture-account' if profile else root/'fixture-account'
  return source.read_text() if source.exists() else 'test@example.invalid'
@@ -212,6 +214,7 @@ def child_done(allowed,read=True):
  send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'running' if mode()=='native-child-late' else ('completed' if allowed else 'stopped'),'tool_use_id':pid,'summary':'done','output_file':''})
  complete(not allowed)
 def tool():
+ import hashlib
  path=Path('result.txt');args={'path':'result.txt','content':(path.read_text() if path.exists() else '')+'|claude' if mode()=='handoff' else str(turn),'expected_sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
  if mode()=='workflow':args=workflow()['write']
  if mode()=='native-preapproved-mcp':
@@ -460,6 +463,7 @@ for line in sys.stdin:
    child_done(False,read=False)
  elif name=='interrupt':
   if active:
+   import sqlite3
    db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(state/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
   reply(i,{'still_queued':[]} if mode()=='missing-cancel-receipt' else {'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode() in ['queued-cancel','turn-start-cancelled'] else []})
   if mode()=='queued-cancel':active=False

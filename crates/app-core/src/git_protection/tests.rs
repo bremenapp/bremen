@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 use std::process::Output;
 
 fn git(workspace: &Path, args: &[&str]) -> Result<String> {
@@ -37,15 +38,14 @@ impl Fixture {
         fs::create_dir(&source)?;
         fs::create_dir(&home)?;
         git(&source, &["init", "-b", "main"])?;
-        git(&source, &["config", "user.name", "Fixture"])?;
-        git(&source, &["config", "user.email", "fixture@example.test"])?;
-        git(
-            &source,
-            &[
-                "config",
-                "extensions.worktreeConfig",
-                if extension { "true" } else { "false" },
-            ],
+        // Set the fixture defaults in one write. Let Git quote the hooks path below.
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .open(source.join(".git/config"))?,
+            "[user]\n\tname = Fixture\n\temail = fixture@example.test\n\
+             [extensions]\n\tworktreeConfig = {extension}\n\
+             [commit]\n\tgpgSign = false"
         )?;
         git(
             &source,
@@ -55,7 +55,6 @@ impl Fixture {
                 source.join(".git/hooks").to_str().unwrap(),
             ],
         )?;
-        git(&source, &["config", "commit.gpgSign", "false"])?;
         fs::write(source.join("file"), "initial")?;
         git(&source, &["add", "."])?;
         git(&source, &["commit", "-m", "initial"])?;
