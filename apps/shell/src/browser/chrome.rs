@@ -40,8 +40,6 @@ struct Views {
     project: PathBuf,
     /// The web view, kept once Tauri hands it over.
     view: Option<Retained<WKWebView>>,
-    /// The development server of the task that last used the browser.
-    home: String,
     /// The task that last used the browser: the user's notes go to its Lead.
     task: Option<i64>,
     url: String,
@@ -336,7 +334,6 @@ pub fn attach(webview: &Webview, project: &Path) {
                 Views {
                     project,
                     view: None,
-                    home: String::new(),
                     task: None,
                     url: String::new(),
                     title: String::new(),
@@ -446,7 +443,11 @@ pub fn install(window: &Window, label: &str) {
         VIEWS.with_borrow_mut(|views| {
             if let Some(views) = views.get_mut(&label) {
                 address.setStringValue(&NSString::from_str(&views.url));
-                address.setPlaceholderString(Some(&NSString::from_str(&views.home)));
+                if let Some(task) = views.task {
+                    address.setPlaceholderString(Some(&NSString::from_str(
+                        &app_desktop::task_port::home(task),
+                    )));
+                }
                 pick.setState(isize::from(views.picking));
                 ns.setTitle(&NSString::from_str(&views.title));
                 views.controls = Some(Controls {
@@ -477,19 +478,18 @@ pub fn uninstall(label: &str) {
 }
 
 /// The task that last used the browser: an empty address opens its server.
-pub fn home(label: &str, home: String, task: i64) {
+pub fn home(label: &str, task: i64) {
     let label = label.to_owned();
     on_main(move || {
         VIEWS.with_borrow_mut(|views| {
             if let Some(views) = views.get_mut(&label) {
                 views.task = Some(task);
-                if views.home != home {
-                    if let Some(controls) = &views.controls {
-                        controls
-                            .address
-                            .setPlaceholderString(Some(&NSString::from_str(&home)));
-                    }
-                    views.home = home;
+                if let Some(controls) = &views.controls {
+                    controls
+                        .address
+                        .setPlaceholderString(Some(&NSString::from_str(
+                            &app_desktop::task_port::home(task),
+                        )));
                 }
             }
         });

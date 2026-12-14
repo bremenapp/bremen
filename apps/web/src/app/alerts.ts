@@ -19,6 +19,7 @@ export interface Alert {
   readonly body: string;
   readonly sound: Sound | null;
   readonly shown?: true;
+  readonly recapStatus?: TaskStatus;
 }
 type Delivery = NotificationPreferences["completed"];
 
@@ -39,7 +40,10 @@ export class TaskAlerts {
     const limited = new Map<string, TaskNotificationState[]>();
     for (const row of rows) {
       const cause = TaskAlerts.cause(row);
-      if (cause !== null) limited.set(cause, [...(limited.get(cause) ?? []), row]);
+      if (cause === null) continue;
+      const group = limited.get(cause);
+      if (group) group.push(row);
+      else limited.set(cause, [row]);
     }
     const alerted = new Set<string>();
     for (const row of rows) {
@@ -58,16 +62,18 @@ export class TaskAlerts {
       }
       const body = TaskAlerts.body(status);
       if (body === null) continue;
-      if (active && showing.includes(row.id)) {
-        if (status.kind !== "response_needed") alerts.push({ task: row.id, title: rowTitle(row), body, sound: null, shown: true });
-        continue;
-      }
+      const shown = active && showing.includes(row.id);
+      if (shown && status.kind === "response_needed") continue;
       const delivery = TaskAlerts.delivery(status, preferences);
       // Advance the baseline while muted and when enabling a category. A change
       // may have happened while muted before the previous Home refresh reached us.
-      if (delivery === "off") continue;
-      if (this.previousPreferences && TaskAlerts.delivery(status, this.previousPreferences) === "off") continue;
-      alerts.push({ task: row.id, title: rowTitle(row), body, sound: TaskAlerts.sound(status, delivery) });
+      if (!shown && delivery === "off") continue;
+      if (!shown && this.previousPreferences && TaskAlerts.delivery(status, this.previousPreferences) === "off") continue;
+      alerts.push({
+        task: row.id, title: rowTitle(row), body,
+        ...(shown ? { shown: true, sound: null } as const : { sound: TaskAlerts.sound(status, delivery) }),
+        ...(TaskAlerts.readsRecords(status) ? { recapStatus: status } : {}),
+      });
     }
     // Only trash/removal drops a task; restoring it establishes a fresh baseline.
     this.seen = next;
@@ -81,12 +87,12 @@ export class TaskAlerts {
   private limitAlert(
     tasks: readonly TaskNotificationState[], preferences: NotificationPreferences, showing: readonly number[], active: boolean,
   ): Alert | null {
-    const first = [...tasks].sort((a, b) => a.id - b.id)[0];
+    const first = tasks.reduce((oldest, task) => task.id < oldest.id ? task : oldest);
     if (!first?.status || !first.limit || (active && tasks.some((t) => showing.includes(t.id)))) return null;
     const delivery = TaskAlerts.delivery(first.status, preferences);
     if (delivery === "off") return null;
     if (this.previousPreferences && TaskAlerts.delivery(first.status, this.previousPreferences) === "off") return null;
-    const resets = Math.min(...tasks.map((t) => t.limit?.resets_ms ?? Infinity));
+    const resets = tasks.reduce((time, task) => Math.min(time, task.limit?.resets_ms ?? Infinity), Infinity);
     const waiting = tasks.length === 1 ? "1 task is waiting" : `${tasks.length} tasks are waiting`;
     return {
       task: first.id,

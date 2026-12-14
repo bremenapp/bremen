@@ -1052,18 +1052,16 @@ fn browser_request(
         .git_workspace(task.id)?
         .map_or(task.workspace, |git| git.source);
     let actor = store.attempt_role_name(attempt)?;
-    let home = crate::task_port::home(task.id);
     let mut action = crate::browser::action(arguments)?;
     if let crate::browser::Action::Open { url } = &mut action {
         if url.is_empty() {
-            url.clone_from(&home);
+            *url = crate::task_port::home(task.id);
         }
     }
     Ok(crate::browser::Request {
         project,
         task_id: task.id,
         actor,
-        home,
         action,
     })
 }

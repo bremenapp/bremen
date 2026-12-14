@@ -320,7 +320,7 @@ impl Driver for ShellDriver {
             stopped,
         };
         step.check()?;
-        chrome::home(&tab.label, request.home.clone(), request.task_id);
+        chrome::home(&tab.label, request.task_id);
         chrome::acting(
             &tab.label,
             Some(chrome::Acting {

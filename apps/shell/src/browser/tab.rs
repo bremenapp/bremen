@@ -147,7 +147,7 @@ pub fn show(
         .transpose()?;
     let tab = open(app, project, data)?;
     let webview = app.get_webview(&tab.label).context("The browser closed")?;
-    chrome::home(&tab.label, app_desktop::task_port::home(task), task);
+    chrome::home(&tab.label, task);
     if let Some(url) = url {
         webview.navigate(url)?;
     }

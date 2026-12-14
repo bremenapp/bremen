@@ -16,7 +16,7 @@ import type {
   TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
   NotificationPreferences, WorkspaceFilesReply,
 } from "../native/types";
-import { menuBarTasks, TaskAlerts, type Alert } from "./alerts";
+import { menuBarTasks, TaskAlerts } from "./alerts";
 import { providers, UsageReads } from "./usage";
 import { basename, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
@@ -672,21 +672,16 @@ export class AppModel {
     this.notificationsSeen(home);
     const alerts = this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active);
     if (alerts.length === 0) return;
-    const statuses = new Map(home.notification_tasks.map((row) => [row.id, row.status]));
-    const reads = (alert: Alert) => {
-      const status = statuses.get(alert.task);
-      return status && TaskAlerts.readsRecords(status) ? status : null;
-    };
     const post = (recaps: ReadonlyMap<number, TaskRecap>) => {
       for (const alert of alerts) {
-        const status = reads(alert);
+        const status = alert.recapStatus;
         const recap = recaps.get(alert.task);
         const body = status && recap ? TaskAlerts.recorded(status, recap) ?? alert.body : alert.body;
         if (alert.shown) this.announce(`${alert.title}: ${body}`);
         else void native.notify(alert.task, alert.title, body, alert.sound);
       }
     };
-    const ids = alerts.filter((alert) => reads(alert) !== null).map((alert) => alert.task).slice(0, RECAPS_AT_ONCE);
+    const ids = alerts.filter((alert) => alert.recapStatus).map((alert) => alert.task).slice(0, RECAPS_AT_ONCE);
     if (ids.length === 0) post(new Map());
     else call(requests.taskRecaps(ids)).then((list) => post(new Map(list.map((recap) => [recap.task_id, recap]))), () => post(new Map()));
   }
