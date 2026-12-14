@@ -319,7 +319,7 @@ function QueueTray({ task, queued, outgoing }: {
           <div class="queue-line">
             <span class="queue-mark"><Icon name="queue" size={12} /></span>
             <span class="queue-text">{outgoing.text}</span>
-            {outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} /> : null}
+            {outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} uncertain={outgoing.uncertain} /> : null}
           </div>
         </div>
       ) : null}
@@ -327,13 +327,13 @@ function QueueTray({ task, queued, outgoing }: {
   );
 }
 
-// Under a message that did not reach the core: Not sent, and Retry sends the same text.
+// Retry sends the same id, even if the first reply never arrived.
 // The failure's own words are its tip and its copy button.
-export function OutgoingRetry({ task, error }: { task: TaskView; error: string }) {
+export function OutgoingRetry({ task, error, uncertain }: { task: TaskView; error: string; uncertain: boolean }) {
   const canAct = useCanAct(task);
   return (
     <span class="outgoing-failed">
-      <span data-tip={error}>Not sent</span>
+      <span data-tip={error}>{uncertain ? "Delivery unconfirmed" : "Send failed"}</span>
       <CopyButton text={() => error} tip="Copy error" />
       <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} why={task.whyNot()} onClick={() => task.retryOutgoing()}>Retry</Button>
     </span>

@@ -20,7 +20,7 @@ test("core failures keep their message and flags", async () => {
   await assert.rejects(call(requests.storage()), (error: unknown) => {
     assert.ok(error instanceof NativeFailure);
     assert.equal(error.message, "Gone");
-    assert.deepEqual(error.detail, { staleQuestion: true, staleTerminal: true, folderAccess: "pending", startup: undefined });
+    assert.deepEqual(error.detail, { hostReported: true, staleQuestion: true, staleTerminal: true, folderAccess: "pending", startup: undefined });
     return true;
   });
 });

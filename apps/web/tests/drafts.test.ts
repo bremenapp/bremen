@@ -49,8 +49,8 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     assert.equal(data.size, 0);
 
     before.open("/data");
-    before.remember(1, "still writing");
     const failed = before.messageReceipt(1, "older", 3, null, false);
+    before.remember(1, "still writing");
     const host = quiet(setup());
     const model = await opened(host);
     assert.deepEqual(model.store.state.drafted, [1]);
@@ -66,6 +66,32 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     await host.reply("action", { control: taskView("one").control });
     assert.deepEqual(model.store.state.drafted, []);
     assert.deepEqual(after.open("/data"), []);
+
+    model.setNewRequest("next task");
+    model.setNewChoice({ kind: "team", id: 4 });
+    model.setBase("refs/heads/topic");
+    pane(model).openRole("first-call");
+    pane(model).setRoleDraft("for one");
+    pane(model).openRole("second-call");
+    assert.equal(pane(model).store.state.roleDraft, "");
+    pane(model).setRoleDraft("for two");
+    const nextHost = quiet(setup());
+    const next = await opened(nextHost);
+    assert.equal(next.store.state.newRequest, "next task");
+    assert.equal(next.store.state.base, "refs/heads/topic");
+    assert.deepEqual(next.store.state.newChoice, { kind: "team", id: 4 });
+    next.openTask(1);
+    await nextHost.reply("open_task", taskView("again"));
+    pane(next).openRole("first-call");
+    assert.equal(pane(next).store.state.roleDraft, "for one");
+    pane(next).sendMessage(42);
+    pane(next).openRole("second-call");
+    await nextHost.reply("action", { control: taskView("again").control });
+    assert.equal(pane(next).store.state.roleDraft, "for two");
+    pane(next).openRole("first-call");
+    assert.equal(pane(next).store.state.roleDraft, "");
+    next.setNewRequest("");
+    assert.equal(data.has('task:"/data":new'), false);
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");
