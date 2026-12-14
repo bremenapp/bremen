@@ -118,8 +118,17 @@ if [ -z "$all" ]; then
   untracked=$(git ls-files --others --exclude-standard)
   changed=$(printf '%s\n' "$tracked" "$untracked" | sort -u)
 fi
-rust= contract= web= core_lib= core_tests= desktop= desktop_paths=
+# The Ubuntu job checked the same tree with the pinned toolchain.
+quick=
+if [ "${GITHUB_ACTIONS-}" = true ] && [ "${QUICK_CHECKS-}" = success ]; then quick=1; fi
+rust= app_lint= contract= web= core_lib= core_tests= desktop= desktop_paths=
 for path in $changed; do
+  # Only skip the second Clippy pass when neither library can change.
+  case $path in
+    crates/app-core/tests/* | crates/app-desktop/src/*_tests.rs | crates/app-desktop/src/tests.rs | \
+    apps/web/* | apps/shell/src/* | tools/rust-style/src/* | *.md | docs/*) ;;
+    *) app_lint=1 ;;
+  esac
   case $path in
     *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
     product.json) rust=1 core_lib=all desktop=1 contract=1 ;;
@@ -162,7 +171,7 @@ for path in $changed; do
   esac
 done
 
-if [ -n "$all" ]; then rust=1 web=1 contract=1; fi
+if [ -n "$all" ]; then rust=1 app_lint=1 web=1 contract=1; fi
 step docs ./scripts/check-docs.sh
 step check-selection python3 scripts/test-checks.py
 step task-records python3 scripts/analyze-task.py --self-test
@@ -184,16 +193,19 @@ trap 'wait || :' EXIT
 if [ -n "$web" ]; then start_step web ./scripts/build-web.sh --check; fi
 if [ -n "$all" ] && [ -z "$rest" ]; then start_step cli-prepare ./scripts/check-cli.sh --prepare; fi
 if [ -n "$rust" ]; then
-  step fmt cargo fmt --all --check
-  step rust-style cargo run -p rust-style --locked --quiet
+  if [ -z "$quick" ]; then
+    step fmt cargo fmt --all --check
+    step rust-style cargo run -p rust-style --locked --quiet
+  fi
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
   # Test builds turn on app-core's test-support; lint the app build without it.
-  step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
+  if [ -n "$app_lint" ]; then
+    step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
+  fi
 fi
 if [ -n "$all" ]; then
   export BREMEN_WORKSPACE_TESTS=all
   if [ -n "$rest" ]; then BREMEN_WORKSPACE_TESTS=rest; fi
-  step test-build cargo test --workspace --all-targets ${rest:+--exclude app-core} --locked --no-run
 fi
 for pid in $workers; do wait "$pid"; done
 trap - EXIT
@@ -208,7 +220,7 @@ fi
 
 # Select test targets and prefixes for the changed files.
 specs=
-[ -z "$rust" ] || specs=rust-style
+if [ -n "$rust" ] && [ -z "$quick" ]; then specs=rust-style; fi
 if [ "$core_lib" = all ]; then
   specs="$specs app-core/app_core"
 elif [ -n "$core_lib" ]; then
