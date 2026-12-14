@@ -9,7 +9,8 @@
 //! release that fails the check stays unused, and `state.json` remembers it so a
 //! restart does not download it again. A failed download keeps the current
 //! copy and tries again later, waiting longer each time. Only one download or
-//! check runs at a time.
+//! check runs at a time. Keep the prior copy until the next launch so a
+//! missing replacement can fall back without downloading anything.
 use crate::cli_release::{self, Release, Sources};
 use anyhow::{Context, Result};
 use app_core::providers::{Client, CompatibilityError, Provider};
@@ -84,6 +85,7 @@ pub(crate) struct CopyStatus {
 
 #[derive(Default)]
 struct Entry {
+    previous: Option<String>,
     status: CopyStatus,
     failures: u32,
     next_check_ms: u64,
@@ -92,6 +94,8 @@ struct Entry {
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     current: BTreeMap<String, String>,
+    #[serde(default)]
+    previous: BTreeMap<String, String>,
     /// The newest release that failed the check, kept so a restart does not
     /// download it again.
     #[serde(default)]
@@ -185,10 +189,16 @@ impl CliCopies {
                     let _ = fs::remove_file(leftover.path());
                 }
             }
+            let key = cli_release::key(provider);
             let version = saved
                 .current
-                .get(cli_release::key(provider))
-                .filter(|v| cli_release::executable(provider, &folder.join(v)).is_file())
+                .get(key)
+                .into_iter()
+                .chain(saved.previous.get(key))
+                .find(|v| {
+                    cli_release::newer(v, "0")
+                        && cli_release::executable(provider, &folder.join(v)).is_file()
+                })
                 .cloned();
             let unverified = saved
                 .unverified
@@ -263,13 +273,13 @@ impl CliCopies {
                     .failure
                     .as_ref()
                     .is_some_and(|f| f.retry_at_ms.is_none_or(|at| at > now));
-                // A copy older than this Bremen's tested version (after a
-                // Bremen update) is replaced like a missing one.
+                // A newer tested baseline is still an update. Do not download
+                // it repeatedly while waiting for the user's Update action.
                 (
                     entry.status.version.as_deref().is_some_and(|version| {
                         !cli_release::newer(tested_version(provider), version)
                     }),
-                    !waiting && entry.next_check_ms <= now,
+                    !waiting && entry.next_check_ms <= now && entry.status.ready.is_none(),
                 )
             };
             if !due {
@@ -416,7 +426,7 @@ impl CliCopies {
                 }
             }
             if let Some(version) = changed_current {
-                if let Err(error) = self.save(provider, &version) {
+                if let Err(error) = self.save(provider, &version, None) {
                     app_core::diagnostic!("cli copy", "could not save the copy version: {error:#}");
                 }
             }
@@ -465,30 +475,38 @@ impl CliCopies {
             status.requested = false;
             return None;
         }
-        if let Err(error) = self.save(provider, &to) {
+        if let Err(error) = self.save(provider, &to, from.as_deref()) {
             app_core::diagnostic!("cli copy", "could not save the copy version: {error:#}");
             return None;
         }
         {
             let mut entries = self.lock();
-            let status = &mut entries.get_mut(&provider)?.status;
+            let entry = entries.get_mut(&provider)?;
+            entry.previous = from.clone();
+            let status = &mut entry.status;
             status.version = Some(to.clone());
             status.ready = None;
             status.requested = false;
             status.new_models.clear();
         }
-        self.prune(provider, &to);
         crate::bridge::changed();
         Some(Switched { provider, from, to })
     }
 
-    /// Delete version folders nothing runs: all but the current and ready ones.
+    /// Keep the current and staged copies and one fallback until relaunch.
     /// The host calls this only while no task runs the CLI.
     pub fn prune_unused(&self, provider: Provider) {
-        let (current, ready) = {
+        if self.busy(provider) {
+            return;
+        }
+        let (current, ready, previous) = {
             let entries = self.lock();
-            let status = &entries[&provider].status;
-            (status.version.clone(), status.ready.clone())
+            let entry = &entries[&provider];
+            (
+                entry.status.version.clone(),
+                entry.status.ready.clone(),
+                entry.previous.clone(),
+            )
         };
         let Some(current) = current else { return };
         for entry in fs::read_dir(self.folder(provider))
@@ -498,32 +516,23 @@ impl CliCopies {
         {
             let name = entry.file_name();
             let keep = name == current.as_str()
+                || previous.as_deref().is_some_and(|v| name == v)
                 || ready.as_deref().is_some_and(|r| name == r)
                 || name.to_string_lossy().starts_with('.');
-            if !keep && entry.path().is_dir() && !self.busy(provider) {
+            if !keep && entry.path().is_dir() {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
     }
 
-    /// Delete every version folder of `provider` except `keep`.
-    fn prune(&self, provider: Provider, keep: &str) {
-        for entry in fs::read_dir(self.folder(provider))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if entry.file_name() != keep && entry.path().is_dir() {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-    }
-
-    fn save(&self, provider: Provider, version: &str) -> Result<()> {
+    fn save(&self, provider: Provider, version: &str, previous: Option<&str>) -> Result<()> {
         self.change_saved(|saved| {
-            saved
-                .current
-                .insert(cli_release::key(provider).into(), version.into());
+            let key = cli_release::key(provider);
+            saved.current.insert(key.into(), version.into());
+            saved.previous.remove(key);
+            if let Some(previous) = previous {
+                saved.previous.insert(key.into(), previous.into());
+            }
         })
     }
 
@@ -614,6 +623,14 @@ fn run(
             if !cli_release::newer(&latest.version, current) || known {
                 return Ok(Outcome::UpToDate);
             }
+            // The offline permissions fixture found no request_permissions
+            // tool in this release's code mode. Discovery alone misses that.
+            if provider == Provider::Codex && latest.version == "0.177.1" {
+                return Ok(Outcome::Unverified {
+                    version: latest.version,
+                    new_models: Vec::new(),
+                });
+            }
             latest
         }
     };
@@ -653,6 +670,10 @@ fn run(
         release.version
     );
     match want {
+        Want::First(_) if current.is_some() => Ok(Outcome::Ready {
+            version: release.version,
+            new_models: Vec::new(),
+        }),
         Want::First(_) => Ok(Outcome::Installed {
             version: release.version,
         }),
@@ -925,6 +946,42 @@ mod tests {
     }
 
     #[test]
+    fn a_new_bremen_baseline_waits_for_manual_update_and_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let sources = releases(
+            &root.join("releases"),
+            &root.join("home"),
+            tested_version(Provider::Claude),
+            tested_version(Provider::Codex),
+        );
+        let provider = Provider::Claude;
+        let mut copies = CliCopies::open(&data, sources.clone());
+        copies.lock().get_mut(&provider).unwrap().status.version = Some("2.1.0".into());
+        copies.schedule(|_| None);
+        wait(&mut copies);
+        assert_eq!(
+            copies.status(provider).ready.as_deref(),
+            Some(tested_version(provider))
+        );
+        assert!(copies.switch_if_ready(provider, false, true).is_none());
+        copies.request(provider);
+        assert!(copies.switch_if_ready(provider, false, false).is_none());
+        assert_eq!(copies.status(provider).version.as_deref(), Some("2.1.0"));
+        assert!(copies.switch_if_ready(provider, false, true).is_some());
+        let old = data.join("clis/claude/2.1.0");
+        fs::create_dir_all(&old).unwrap();
+        let reopened = CliCopies::open(&data, sources);
+        reopened.prune_unused(provider);
+        assert!(!old.exists());
+        assert_eq!(
+            reopened.status(provider).version.as_deref(),
+            Some(tested_version(provider))
+        );
+    }
+
+    #[test]
     fn a_failed_download_keeps_no_copy_and_tries_again_later() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -1043,7 +1100,47 @@ mod tests {
             copies.status(Provider::Claude).version.as_deref(),
             Some("2.1.340")
         );
-        assert!(!folder.join("2.1.335").exists(), "the old copy is deleted");
+        copies.prune_unused(Provider::Claude);
+        assert!(folder.join("2.1.335").exists());
+        fs::write(folder.join("2.1.335/claude"), b"previous").unwrap();
+        fs::remove_file(folder.join("2.1.340/claude")).unwrap();
+        let reopened = CliCopies::open(&data, sources);
+        assert_eq!(
+            reopened.status(Provider::Claude).version.as_deref(),
+            Some("2.1.335")
+        );
+    }
+
+    #[test]
+    fn codex_without_code_mode_approvals_is_never_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sources = releases(
+            &root.join("releases"),
+            &root.join("home"),
+            "2.1.345",
+            "0.177.1",
+        );
+        let copies = CliCopies::open(&root.join("data"), sources.clone());
+        let verifier = Verifier {
+            client: Client::new(Provider::Codex, root.join("unused")),
+            database: root.join("tasks.sqlite"),
+            workspace: root.join("discovery"),
+            catalog: Vec::new(),
+            policy: None,
+        };
+        let folder = root.join("data/clis/codex");
+        let outcome = run(
+            Want::Newer(Provider::Codex, Box::new(verifier)),
+            Some("0.174.0".into()),
+            &folder,
+            &sources,
+            &copies.entries,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Unverified { version, .. } if version == "0.177.1"));
+        assert!(!folder.join("0.177.1").exists());
     }
 
     #[test]

@@ -206,7 +206,7 @@ def run(actions, answers, code=False):
                     if item.get('type') in ['function_call_output', 'custom_tool_call_output']:
                         outputs[item['call_id']] = item['output']
             assert set(outputs) == {f'c{i}' for i in range(len(actions))}, outputs
-            assert len(approvals) == len(answers)
+            assert len(approvals) == len(answers), f"Expected {len(answers)} approval requests, received {len(approvals)} (code mode: {code})"
             return approvals, outputs
         finally:
             if child.poll() is None:

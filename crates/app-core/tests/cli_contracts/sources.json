@@ -21,11 +21,11 @@
     ]
   },
   "claude": {
-    "captured_version": "2.1.337",
+    "captured_version": "2.1.345",
     "tested_versions": [
-      "2.1.337"
+      "2.1.345"
     ],
-    "binary_sha256": "75b51a9f6ec341865954479a8ea2096e4831222816712b51bb32ace1ee45657f",
+    "binary_sha256": "5aa4a299fe6fc9d03003c1e98684b2f27ccb9ebf0f29fd0467e98eacd5ab737c",
     "commands": [
       "--version",
       "auth login --help"
