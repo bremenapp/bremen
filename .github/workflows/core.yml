@@ -89,7 +89,8 @@ jobs:
           ./scripts/check-cli.sh --prepare &
           prepare=$!
           status=0
-          ./scripts/run-tests.py app-core || status=$?
+          # Keep other tests moving while fixture CLIs wait for I/O.
+          ./scripts/run-tests.py --jobs 4 app-core || status=$?
           wait "$prepare"
           exit "$status"
       - name: Check offline CLI compatibility

@@ -207,7 +207,7 @@ def main():
         if missing:
             print("No runnable core tests for " + ", ".join(missing))
             return os.EX_CONFIG  # check.sh reruns the full suite.
-    if not cases and (os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest" or sys.argv[1:] == ["app-core"]):
+    if not cases and (os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest" or specs == [("app-core", "", [])]):
         sys.exit("No tests found for the requested CI group")
     if contract:
         cases.extend(select(found, True, True, [CONTRACT]))
