@@ -1422,39 +1422,36 @@ export class AppModel {
 
   // ---- Detail, plan, trash ------------------------------------------------------
 
-  private archiveRead = 0;
-  private trashRead = 0;
+  private archiveReads = { archive: 0, trash: 0 };
   private get viewingArchive(): boolean {
     return this.s.screen === "settings" && this.s.settingsSection === "archive" && !this.s.closing;
   }
   // Only this settings section uses these lists. Invalidate pending reads
   // on exit so a previous visit cannot overwrite a newer one.
   releaseArchive(): void {
-    this.archiveRead++;
-    this.trashRead++;
+    this.archiveReads.archive++;
+    this.archiveReads.trash++;
     this.set({ archive: null, trash: null });
   }
-  refreshArchive(): void {
+  private readArchiveList<T>(list: "archive" | "trash", request: NativeRequest<T>, apply: (reply: T) => void): void {
     if (!this.viewingArchive) return;
-    const read = ++this.archiveRead;
-    call(requests.archive()).then((archive) => {
-      if (read === this.archiveRead && this.viewingArchive) this.set({ archive });
-    }, (error) => {
-      if (read === this.archiveRead && this.viewingArchive) this.failed(error);
-    });
+    const read = ++this.archiveReads[list];
+    const current = () => read === this.archiveReads[list] && this.viewingArchive;
+    call(request).then(
+      (reply) => { if (current()) apply(reply); },
+      (error) => { if (current()) this.failed(error); },
+    );
+  }
+  refreshArchive(): void {
+    this.readArchiveList("archive", requests.archive(), (archive) => this.set({ archive }));
   }
   refreshTrash(before?: number): void {
-    if (!this.viewingArchive) return;
-    const read = ++this.trashRead;
-    call(requests.trash(before)).then((trash) => {
-      if (read !== this.trashRead || !this.viewingArchive) return;
+    this.readArchiveList("trash", requests.trash(before), (trash) => {
       const previous = this.s.trash;
       if (before === undefined) this.set({ trash });
       else if (previous?.next_before === before) {
         this.set({ trash: { ...trash, tasks: [...previous.tasks, ...trash.tasks] } });
       }
-    }, (error) => {
-      if (read === this.trashRead && this.viewingArchive) this.failed(error);
     });
   }
   renameTask(id: number, title: string): void {
@@ -1508,7 +1505,7 @@ export class AppModel {
   // No ID empties Trash.
   deleteTrashed(id?: number): void {
     this.submit(requests.deleteTrashed(id), {}, (trash) => {
-      this.trashRead++;
+      this.archiveReads.trash++;
       if (this.viewingArchive) this.set({ trash });
     });
   }
