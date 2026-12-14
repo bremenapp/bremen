@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Usage: scripts/run-tests.py [--ignored] [--exact] [--jobs N] [SPEC...]
 #
-# Main CI splits by measured runtime. One job runs app-core/app_core alone,
-# the other uses --except-core-lib to run every remaining target. Both keep
-# one process per test. Local --all runs both groups in one pool.
+# Main CI runs app-core and its offline CLI fixtures together. The other
+# job excludes app-core test targets at build time. Local --all runs both
+# groups in one pool.
 #
 # Scoped checks build only the packages and targets requested. Full checks
 # reuse the workspace build for the contract and CLI fixtures, so Cargo does
@@ -60,7 +60,10 @@ def parse(argv):
 
 def build_targets(packages, specs):
     if not specs or os.environ.get("BREMEN_WORKSPACE_TESTS"):
-        return ["--workspace", "--all-targets"]
+        args = ["--workspace", "--all-targets"]
+        if os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest":
+            args.extend(["--exclude", "app-core"])
+        return args
     args = []
     targets = set()
     for name in sorted({s[0] for s in specs}):
@@ -141,15 +144,9 @@ def select(found, ignored, exact, specs):
 
 
 def main():
-    rest = sys.argv[1:] == ["--except-core-lib"]
-    ignored, exact, jobs, specs = parse([] if rest else sys.argv[1:])
-    core = ("app-core", "app_core")
-    core_only = sys.argv[1:] == ["/".join(core)]
-    found = binaries(specs)
-    if rest:
-        found = [target for target in found if target[:2] != core]
-    cases = select(found, ignored, exact, specs)
-    if (rest or core_only) and not cases:
+    ignored, exact, jobs, specs = parse(sys.argv[1:])
+    cases = select(binaries(specs), ignored, exact, specs)
+    if not cases and (os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest" or sys.argv[1:] == ["app-core"]):
         sys.exit("No tests found for the requested CI group")
     times = {}
     try:

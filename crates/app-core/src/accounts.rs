@@ -191,9 +191,11 @@ pub(crate) fn task_labels(db: &Connection, task_id: i64) -> Result<Vec<AccountLa
 }
 
 impl Store {
+    // Both sync operations read before writing. Reserve the writer first so
+    // another commit cannot invalidate the snapshot before the first write.
     /// Settings are authoritative; synchronize current labels without touching history.
     pub fn set_account_labels(&self, labels: &[AccountLabel]) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let saved = tx
             .prepare("SELECT provider,account,product,label FROM account_labels")?
             .query_map([], |r| {
@@ -236,7 +238,7 @@ impl Store {
     /// then on, in new revisions; a subscription that keeps its default
     /// changes nothing.
     pub fn sync_default_accounts(&self, connected: &[(String, Vec<String>)]) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         for (provider, account) in defaults(&tx)? {
             if !connected
                 .iter()

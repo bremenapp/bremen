@@ -14,6 +14,7 @@ import { basename } from "../app/format";
 import {
   insertMention, mentionAt, mentionRanges, rankEntries, type Mention, type MentionRange, type WorkspaceEntry,
 } from "../app/mention";
+import { useStore } from "../app/store";
 import type { AppModel } from "../app/model";
 import { Glyph, Icon } from "./common";
 import { pillEditing } from "./pillEditing";
@@ -26,6 +27,8 @@ interface Shown {
   readonly mention: Mention;
   readonly rows: readonly WorkspaceEntry[];
   readonly active: number;
+  readonly hint?: string;
+  readonly searching?: boolean;
 }
 
 export interface Mentions {
@@ -42,6 +45,12 @@ export interface Mentions {
   readonly list: preact.JSX.Element | null;
 }
 
+// Keep the path map out of the input listeners' closures. A hidden window
+// releases the large list but keeps the few paths the user picked.
+function useKnownPaths(entries: readonly WorkspaceEntry[], picked: readonly WorkspaceEntry[]) {
+  return useMemo(() => new Map([...entries, ...picked].map((e) => [e.path, e.folder])), [entries, picked]);
+}
+
 // `below` opens the list under the box, for a box near the top of the window.
 export function useMentions(model: AppModel, folder: string | null, field: RefObject<HTMLTextAreaElement>,
   apply: (text: string) => void, below = false): Mentions {
@@ -51,12 +60,18 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
   const asked = useRef(0);
   // The folder's entries, for drawing pills. The model hands back the same
   // cached list while it is fresh, so an unchanged list draws nothing new.
+  const visible = useStore(model.store, (s) => s.visible);
   const [entries, setEntries] = useState<readonly WorkspaceEntry[]>([]);
-  const known = useMemo(() => new Map(entries.map((e) => [e.path, e.folder])), [entries]);
+  const [picked, setPicked] = useState<readonly WorkspaceEntry[]>([]);
+  const known = useKnownPaths(entries, picked);
+  useEffect(() => setPicked([]), [folder]);
   useEffect(() => {
     setEntries([]);
-    if (folder) void model.mentionFiles(folder).then(setEntries);
-  }, [folder]);
+    setShown(null);
+    let current = true;
+    if (visible && folder) void model.mentionFiles(folder).then((reply) => { if (current) setEntries(reply.entries); });
+    return () => { current = false; asked.current++; };
+  }, [folder, visible]);
   // The pill listeners outlive a render, so they read the entries through a ref.
   const knownNow = useRef(known);
   knownNow.current = known;
@@ -73,21 +88,37 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
   useEffect(() => () => editing.current?.detach(), []);
 
   const update = () => {
+    const ask = ++asked.current;
     const element = field.current;
     if (!element || element.selectionStart !== element.selectionEnd) {
       if (latest.current) setShown(null);
       return;
     }
-    const mention = folder ? mentionAt(element.value, element.selectionStart) : null;
+    const mention = visible && folder ? mentionAt(element.value, element.selectionStart) : null;
     if (!mention) {
       if (latest.current) setShown(null);
       return;
     }
-    const ask = ++asked.current;
-    void model.mentionFiles(folder!).then((entries) => {
-      setEntries(entries);
+    const path = folder!;
+    void model.mentionFiles(path).then(async (initial) => {
       if (ask !== asked.current) return;
-      setShown({ mention, rows: rankEntries(entries, mention.query), active: 0 });
+      setEntries(initial.entries);
+      let result = initial;
+      if (initial.truncated && mention.query) {
+        // Product decision: wait for a pause before asking Git to search a large folder.
+        setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (ask !== asked.current) return;
+        try {
+          result = await model.mentionFiles(path, mention.query);
+        } catch {
+          if (ask === asked.current) setShown({ mention, rows: [], active: 0, hint: "Couldn’t search this folder" });
+          return;
+        }
+        if (ask !== asked.current) return;
+      }
+      setShown({ mention, rows: rankEntries(result.entries, mention.query), active: 0,
+        hint: result.truncated ? "Showing some matches. Type more to narrow the list." : undefined });
     });
   };
   const close = () => {
@@ -98,6 +129,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     const element = field.current;
     const now = latest.current;
     if (!element || !now) return;
+    if (!knownNow.current.has(entry.path)) setPicked((old) => [...old, entry]);
     const next = insertMention(element.value, now.mention, element.selectionStart, entry);
     // Typed in as an edit, so Undo takes the path out again.
     element.setSelectionRange(now.mention.start, next.replaced);
@@ -113,6 +145,10 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     if (event.key === "Escape") {
       close();
     } else if (now.rows.length === 0) {
+      if (now.searching && event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        return true;
+      }
       return false;
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const step = event.key === "ArrowDown" ? 1 : -1;
@@ -128,7 +164,8 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
 
   const list = shown ? (
     <div class={`chooser mention-list${below ? " below" : ""}`} role="listbox" aria-label="Files">
-      {shown.rows.length === 0 ? <div class="chooser-empty">No matching files</div> : shown.rows.map((entry, index) => {
+      {shown.hint ? <div class="chooser-empty">{shown.hint}</div> : null}
+      {!shown.hint && shown.rows.length === 0 ? <div class="chooser-empty">No matching files</div> : shown.rows.map((entry, index) => {
         const parent = entry.path.slice(0, entry.path.length - basename(entry.path).length).replace(/\/$/, "");
         return (
           <button type="button" key={entry.path} role="option" aria-selected={index === shown.active}
@@ -146,7 +183,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       })}
     </div>
   ) : null;
-  const pills = (text: string) => <MentionPills field={field} text={text} ranges={mentionRanges(text, known)} />;
+  const pills = (text: string) => <MentionPills field={field} text={text} ranges={mentionRanges(text, knownNow.current)} />;
   const keyup = (event: KeyboardEvent) => {
     const lines = event.key === "ArrowUp" || event.key === "ArrowDown";
     if (CARET_KEYS.has(event.key) || (lines && !latest.current)) update();

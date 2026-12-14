@@ -54,7 +54,7 @@ test("a folder's files for @ are read once, then again after a while", async () 
     return { ok: true, data: { entries: [{ path: "src", folder: true }], truncated: false } };
   };
   const model = new AppModel();
-  assert.deepEqual(await model.mentionFiles("/projects/demo"), [{ path: "src", folder: true }]);
+  assert.deepEqual((await model.mentionFiles("/projects/demo")).entries, [{ path: "src", folder: true }]);
   await model.mentionFiles("/projects/demo");
   assert.equal(reads, 1);
   model.visibility(true, true);

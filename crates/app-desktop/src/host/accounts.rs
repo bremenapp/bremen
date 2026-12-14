@@ -94,6 +94,15 @@ fn managed_profile(directory: &Path, profile: Option<&Path>) -> Result<()> {
 }
 
 impl AppHost {
+    // A preference like task extensions can change while a worker creates
+    // a task. Leave the task database alone unless the account inputs changed.
+    pub(super) fn sync_changed_accounts(&self, next: &Settings) -> Result<()> {
+        if labels(next) != labels(&self.settings) || connected(next) != connected(&self.settings) {
+            self.sync_account_labels(next)?;
+        }
+        Ok(())
+    }
+
     /// Labels and default accounts follow the connected clients.
     pub(super) fn sync_account_labels(&self, settings: &Settings) -> Result<()> {
         self.store.set_account_labels(&labels(settings))?;

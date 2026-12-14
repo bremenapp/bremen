@@ -394,6 +394,25 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   assert.equal(model.focused(), null);
   assert.equal(host.count("action"), 0);
   assert.equal(host.count("open_task"), 0);
+  assert.equal(host.sentCount("archive"), 0);
+  assert.equal(host.sentCount("trash"), 0);
+});
+
+test("old Archive and Trash replies cannot overwrite a later visit", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openSettings("archive");
+  model.refreshArchive();
+  model.refreshTrash(5);
+  model.releaseArchive();
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [] }, (r) => r.before == null);
+  await host.reply("trash", { tasks: [{ task: { id: 1, request: "old" }, project: "/old", no_folder: false, deleted_ms: 0, expires_ms: 1, purging: false }] });
+  await host.reply("archive", { tasks: [task(1)], archived_ms: {} });
+  assert.equal(model.store.state.archive, null);
+  assert.equal(model.store.state.trash?.tasks.length, 0);
+  model.releaseArchive();
+  assert.equal(model.store.state.trash, null);
 });
 
 test("archiving the open task leaves its pane, keeps its draft and never tries to reopen it", async () => {

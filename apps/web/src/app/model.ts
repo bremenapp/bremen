@@ -14,7 +14,7 @@ import type {
   ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
-  NotificationPreferences,
+  NotificationPreferences, WorkspaceFilesReply,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts, type Alert } from "./alerts";
 import { providers, UsageReads } from "./usage";
@@ -23,7 +23,6 @@ import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "
 import { CreationPoll, creationActive } from "./creation";
 import { TaskDrafts } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
-import type { WorkspaceEntry } from "./mention";
 import { sameJSON, Store } from "./store";
 import type { SettingsSection } from "./settingsSections";
 import { TaskView } from "./taskView";
@@ -1423,9 +1422,35 @@ export class AppModel {
 
   // ---- Detail, plan, trash ------------------------------------------------------
 
+  private archiveRead = 0;
+  private trashRead = 0;
+  private get viewingArchive(): boolean {
+    return this.s.screen === "settings" && this.s.settingsSection === "archive" && !this.s.closing;
+  }
+  // Only this settings section uses these lists. Invalidate pending reads
+  // on exit so a previous visit cannot overwrite a newer one.
+  releaseArchive(): void {
+    this.archiveRead++;
+    this.trashRead++;
+    this.set({ archive: null, trash: null });
+  }
+  refreshArchive(): void {
+    if (!this.viewingArchive) return;
+    const read = ++this.archiveRead;
+    call(requests.archive()).then((archive) => {
+      if (read === this.archiveRead && this.viewingArchive) this.set({ archive });
+    }, (error) => {
+      if (read === this.archiveRead && this.viewingArchive) this.failed(error);
+    });
+  }
   refreshTrash(before?: number): void {
-    if (!this.s.opened || this.s.closing) return;
-    call(requests.trash(before)).then((value) => this.set({ trash: value }), (error) => this.failed(error));
+    if (!this.viewingArchive) return;
+    const read = ++this.trashRead;
+    call(requests.trash(before)).then((trash) => {
+      if (read === this.trashRead && this.viewingArchive) this.set({ trash });
+    }, (error) => {
+      if (read === this.trashRead && this.viewingArchive) this.failed(error);
+    });
   }
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
@@ -1447,7 +1472,7 @@ export class AppModel {
       if (!moved.length) return;
       this.reloadPages = true;
       this.refreshHome();
-      if (this.s.screen === "settings" && this.s.settingsSection === "archive") this.refreshArchive();
+      this.refreshArchive();
       if (archived && first) {
         const name = moved.length === 1 ? rowTitle(first) : `${moved.length} tasks`;
         this.setNote({ kind: "archived", ids: moved, name });
@@ -1460,9 +1485,6 @@ export class AppModel {
   private leaveTask(id: number): void {
     this.shownTerminals.delete(id);
     this.dropPane(id);
-  }
-  refreshArchive(): void {
-    call(requests.archive()).then((value) => this.set({ archive: value }), () => {});
   }
   trashTask(id: number): void {
     const row = this.taskRow(id);
@@ -1480,7 +1502,10 @@ export class AppModel {
   }
   // No ID empties Trash.
   deleteTrashed(id?: number): void {
-    this.submit(requests.deleteTrashed(id), {}, (value) => this.set({ trash: value }));
+    this.submit(requests.deleteTrashed(id), {}, (trash) => {
+      this.trashRead++;
+      if (this.viewingArchive) this.set({ trash });
+    });
   }
   restoreTask(id: number): void {
     this.submit(requests.restoreTask(id), {}, (home) => {
@@ -1496,13 +1521,14 @@ export class AppModel {
   // A work folder's files for @ mentions, read again once a list opens after
   // a short while so new files show up. Failures leave the list empty. Lists
   // past that while leave as a new one is read, so only recent folders' stay.
-  private folderFiles = new Map<string, { at: number; list: Promise<readonly WorkspaceEntry[]> }>();
-  mentionFiles(folder: string): Promise<readonly WorkspaceEntry[]> {
+  private folderFiles = new Map<string, { at: number; list: Promise<WorkspaceFilesReply> }>();
+  mentionFiles(folder: string, query = ""): Promise<WorkspaceFilesReply> {
+    if (query) return call(requests.workspaceFiles(folder, query));
     const now = Date.now();
     const cached = this.folderFiles.get(folder);
     if (cached && now - cached.at < MENTION_FILES_FRESH) return cached.list;
     dropStale(this.folderFiles, now - MENTION_FILES_FRESH);
-    const list = call(requests.workspaceFiles(folder)).then((reply) => reply.entries, () => []);
+    const list = call(requests.workspaceFiles(folder)).catch(() => ({ entries: [], truncated: false }));
     this.folderFiles.set(folder, { at: now, list });
     return list;
   }

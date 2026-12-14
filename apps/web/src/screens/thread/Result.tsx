@@ -105,7 +105,8 @@ function ResultFooter({ task, merged, local, pr, opens }: {
 }) {
   const at = local?.merged_ms ?? pr?.merged_ms ?? null;
   const base = local?.base ?? pr?.base ?? null;
-  const now = useNow(60_000, at !== null);
+  const visible = useStore(task.app.store, (s) => s.visible);
+  const now = useNow(60_000, visible && at !== null);
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const crew = useStore(task.store, (s) => s.taskCrew);
   const busy = useStore(task.app.store, (s) => s.busy);

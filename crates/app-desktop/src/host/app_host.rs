@@ -438,7 +438,7 @@ impl AppHost {
                 saved.runtime = runtime.clone();
                 Self::write_settings(&self.directory, &saved)
             })?;
-        self.sync_account_labels(settings)
+        self.sync_changed_accounts(settings)
     }
 
     pub(super) fn write_settings(directory: &Path, settings: &Settings) -> Result<()> {
@@ -1565,10 +1565,10 @@ impl AppHost {
                 self.store.set_up_git(&project)?;
                 self.project_info(&project)
             }
-            Request::WorkspaceFiles { path } => {
+            Request::WorkspaceFiles { path, query } => {
                 ensure!(path.is_absolute(), "workspace path must be absolute");
-                Ok(serde_json::to_value(app_core::WorkspaceFiles::read(
-                    &path,
+                Ok(serde_json::to_value(app_core::WorkspaceFiles::search(
+                    &path, &query,
                 )?)?)
             }
             Request::Crews {} => self.crews(),

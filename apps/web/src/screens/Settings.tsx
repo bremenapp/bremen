@@ -461,7 +461,8 @@ function ArchiveSection({ model }: { model: AppModel }) {
   useEffect(() => {
     model.refreshArchive();
     model.refreshTrash();
-  }, []);
+    return () => model.releaseArchive();
+  }, [model]);
   const needle = query.trim().toLocaleLowerCase();
   const matches: Matches = (row) => needle === "" || (row.title ?? row.request).toLocaleLowerCase().includes(needle)
     || folderName(model, row).toLocaleLowerCase().includes(needle);

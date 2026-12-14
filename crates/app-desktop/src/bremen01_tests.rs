@@ -633,7 +633,7 @@ fn native_contract_matches_the_page() -> Result<()> {
     );
     assert!(matches!(&requests[24], Request::RemoveProject { .. }));
     assert!(
-        matches!(&requests[16], Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
+        matches!(&requests[16], Request::WorkspaceFiles { path, .. } if path.as_os_str() == "/tmp/offline-contract")
     );
     assert!(
         matches!(&requests[14], Request::NewTask { project: None, who: Who::Role { id }, .. } if *id == role.reference.id)
@@ -1445,6 +1445,17 @@ fn cancelling_worktree_retry_keeps_existing_history_and_never_runs_it() -> Resul
         [task.id],
         |r| r.get::<_, bool>(0)
     )?);
+    Ok(())
+}
+
+#[test]
+fn extension_settings_do_not_need_the_task_writer() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let writer = rusqlite::Connection::open(&p.db)?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    host.dispatch(Request::SetTaskExtensions { enabled: false })?;
+    assert!(!host.settings.task_execution.inherit_cli_extensions);
+    writer.execute_batch("ROLLBACK")?;
     Ok(())
 }
 

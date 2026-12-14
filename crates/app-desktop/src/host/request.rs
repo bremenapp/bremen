@@ -312,6 +312,8 @@ pub(crate) enum Request {
     /// Paths a message may name with `@`; the model decides whether to read them.
     WorkspaceFiles {
         path: PathBuf,
+        #[serde(default)]
+        query: String,
     },
     Crews {},
     /// What saved roles and teams have done, counted from saved calls.
