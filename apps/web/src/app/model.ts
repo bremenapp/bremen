@@ -270,9 +270,9 @@ export class AppModel {
   // Set once the user picks a folder or No folder, or who runs the task. Until
   // then Home's last choice is used, and each choice is kept apart from the other.
   private projectChosen = false;
+  private projectRead: { path: string } | null = null;
   // The error a failed folder read left, so a Home that finds the folder
   // gone can take it back: the folder chip says so instead.
-  private projectRead: { path: string } | null = null;
   private projectReadFailed: { path: string; error: string | null } | null = null;
   private whoChosen = false;
   // Who the user picked in each folder this session, before any task starts there.

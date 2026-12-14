@@ -28,7 +28,7 @@ pub struct ResultChecks {
 /// The run representing a test runner on the result card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TestRun {
-    /// Read this command on demand through TimelineReference::Tool.
+    /// Read this command on demand through `TimelineReference::Tool`.
     pub tool_id: i64,
     /// The runner as a short command, such as `cargo test` or `pytest`.
     pub label: String,
