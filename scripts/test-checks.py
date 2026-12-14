@@ -8,6 +8,14 @@ runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
 
 
 class CoreSelection(unittest.TestCase):
+    def test_empty_core_job_fails_with_or_without_worker_limit(self):
+        main = runner["main"]
+        for options in ([], ["--jobs", "4"]):
+            with self.subTest(options=options), patch("sys.argv", ["run-tests.py", *options, "app-core"]), \
+                    patch.dict(main.__globals__, binaries=lambda specs: []):
+                with self.assertRaisesRegex(SystemExit, "No tests found"):
+                    main()
+
     def test_each_changed_module_needs_a_runnable_test_in_the_core_library(self):
         cases = [("app-core/app_core abc::tests::one", ".", "", "abc::tests::one"),
                  ("app-desktop/app_desktop store::test", ".", "", "store::test")]
