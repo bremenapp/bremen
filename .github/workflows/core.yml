@@ -33,22 +33,16 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2
-      - name: Choose full, mixed or single-runner checks
+      - name: Choose checks for the changed paths
         id: scope
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          split=full
+          changed=
           if [ -n "$CHECK_BASE" ]; then
-            # Include deletions and moves out of the shared directory.
-            fixtures=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD -- crates/app-core/tests/support/)
-            if [ -z "$fixtures" ]; then
-              split=single
-              core=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD -- crates/app-core/src/)
-              desktop=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD -- crates/app-desktop/src/)
-              if [ -n "$core" ] && [ -n "$desktop" ]; then split=mixed; fi
-            fi
+            changed=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD)
           fi
+          . ./scripts/check-scope.sh
           echo "split=$split" >> "$GITHUB_OUTPUT"
       - name: Install pinned Rust toolchain
         run: rustup show
@@ -74,8 +68,10 @@ jobs:
           # The PR merge commit and both parents include the exact base tree.
           fetch-depth: 2
       - name: Install pinned Rust toolchain
+        if: needs.quick.outputs.split != 'no-cargo'
         run: rustup show
       - name: Cache Rust dependencies
+        if: needs.quick.outputs.split != 'no-cargo'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false

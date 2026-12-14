@@ -1,10 +1,39 @@
 # Run with python3 scripts/test-checks.py. No Cargo build or fixtures needed.
 import runpy
+import subprocess
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
+
+
+class CheckScope(unittest.TestCase):
+    def scope(self, *paths):
+        command = """
+            changed=$1
+            . ./scripts/check-scope.sh
+            echo "$split ${app_lint:+clippy-app} ${contract:+contract} ${web:+web}"
+        """
+        result = subprocess.run(
+            ["sh", "-eu", "-c", command, "scope", "\n".join(paths)],
+            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=True,
+        )
+        return result.stdout.split()
+
+    def test_only_skip_cargo_when_the_contract_is_not_needed(self):
+        self.assertEqual(self.scope("apps/web/src/app/model.ts"), ["no-cargo", "web"])
+        for path in ("apps/web/src/native/host.ts", "apps/web/contract/check.ts", "apps/web/package-lock.json"):
+            self.assertEqual(self.scope(path), ["single", "contract", "web"])
+        self.assertEqual(self.scope("scripts/check.sh"), ["single", "contract"])
+        self.assertEqual(self.scope("scripts/check.sh", "crates/app-core/src/store.rs"), ["single", "clippy-app", "contract"])
+
+    def test_full_checks_take_priority_over_a_mixed_change(self):
+        mixed = ["crates/app-core/src/store.rs", "crates/app-desktop/src/tests.rs"]
+        self.assertEqual(self.scope(*mixed), ["mixed", "clippy-app", "contract"])
+        self.assertEqual(self.scope(), ["full"])
+        for path in ("crates/app-core/tests/support/mod.rs", "tools/test-cli/package-lock.json", "unknown file"):
+            self.assertEqual(self.scope(*mixed, path)[0], "full")
 
 
 class CoreSelection(unittest.TestCase):
