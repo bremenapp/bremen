@@ -438,7 +438,7 @@ impl AppHost {
                 saved.runtime = runtime.clone();
                 Self::write_settings(&self.directory, &saved)
             })?;
-        self.sync_account_labels(settings)
+        self.sync_changed_accounts(settings)
     }
 
     pub(super) fn write_settings(directory: &Path, settings: &Settings) -> Result<()> {

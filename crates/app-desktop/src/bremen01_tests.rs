@@ -1449,6 +1449,17 @@ fn cancelling_worktree_retry_keeps_existing_history_and_never_runs_it() -> Resul
 }
 
 #[test]
+fn extension_settings_do_not_need_the_task_writer() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let writer = rusqlite::Connection::open(&p.db)?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    host.dispatch(Request::SetTaskExtensions { enabled: false })?;
+    assert!(!host.settings.task_execution.inherit_cli_extensions);
+    writer.execute_batch("ROLLBACK")?;
+    Ok(())
+}
+
+#[test]
 fn extension_setting_defaults_persists_and_is_pinned_at_creation() -> Result<()> {
     let (p, mut host) = fixture()?;
     let mut old_settings = serde_json::to_value(&host.settings)?;
