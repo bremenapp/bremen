@@ -184,7 +184,7 @@ function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null):
   const links = useMemo(() => new Store<{ links: PathLinks | null }>({ links: null }), []);
   const visible = useStore(task.app.store, (s) => s.visible);
   const root = useStore(task.store, (s) => task.openWorkspacePath(s));
-  const changed = useStore(task.store, (s) => (s.changes?.files ?? []).map((f) => f.display_path).join("\n"));
+  const changed = useStore(task.store, (s) => s.changes?.files);
   const open = useRef(show);
   open.current = show;
   const on = show !== null && visible;
@@ -194,7 +194,7 @@ function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null):
       links.set({ links: null });
       return;
     }
-    const changes = new Set(changed === "" ? [] : changed.split("\n"));
+    const changes = new Set(changed?.map((file) => file.display_path));
     links.set({
       links: {
         match: pathMatcher(root, (path) => changes.has(path) || files.has(path)),
@@ -214,7 +214,7 @@ function useLinkedFiles(task: TaskView, root: string | null): ReadonlySet<string
     let current = true;
     void task.app.mentionFiles(root).then(({ entries }) => {
       if (current) setFiles(new Set(entries.filter((e) => !e.folder).map((e) => e.path)));
-    });
+    }, () => {});
     return () => { current = false; };
   }, [task, root]);
   return files;

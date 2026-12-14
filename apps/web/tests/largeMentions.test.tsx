@@ -6,7 +6,7 @@ import { opened, setup } from "./support/app";
 import { waitFor } from "./support/shell";
 import { useMentions } from "../src/ui/Mentions";
 
-test("a truncated @ list searches beyond the first page and ignores a late result", async () => {
+async function openMentions() {
   const host = setup();
   const model = await opened(host);
   function Box() {
@@ -16,6 +16,22 @@ test("a truncated @ list searches beyond the first page and ignores a late resul
   }
   const screen = await draw(<Box />);
   const field = screen.querySelector("textarea");
+  return { host, model, screen, field };
+}
+
+test("a failed @ lookup reports the error and the next edit retries immediately", async () => {
+  const { host, screen, field } = await openMentions();
+  await enterText(field, "@");
+  await host.fail("workspace_files", "Folder unavailable");
+  await waitFor(() => text(screen).includes("Couldn’t search this folder"));
+  await enterText(field, "@s");
+  await host.reply("workspace_files", { entries: [{ path: "src", folder: true }], truncated: false });
+  await waitFor(() => text(screen).includes("src"));
+  assert.doesNotMatch(text(screen), /Couldn’t search/);
+});
+
+test("a truncated @ list searches beyond the first page and ignores a late result", async () => {
+  const { host, model, screen, field } = await openMentions();
   await host.reply("workspace_files", { entries: [{ path: "first", folder: false }], truncated: true });
   await enterText(field, "@");
   await waitFor(() => text(screen).includes("first"));
