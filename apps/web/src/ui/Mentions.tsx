@@ -69,7 +69,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     setEntries([]);
     setShown(null);
     let current = true;
-    if (visible && folder) void model.mentionFiles(folder).then((reply) => { if (current) setEntries(reply.entries); });
+    if (visible && folder) void model.mentionFiles(folder).then((reply) => { if (current) setEntries(reply.entries); }, () => {});
     return () => { current = false; asked.current++; };
   }, [folder, visible]);
   // The pill listeners outlive a render, so they read the entries through a ref.
@@ -109,16 +109,13 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
         setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
         await new Promise((resolve) => setTimeout(resolve, 150));
         if (ask !== asked.current) return;
-        try {
-          result = await model.mentionFiles(path, mention.query);
-        } catch {
-          if (ask === asked.current) setShown({ mention, rows: [], active: 0, hint: "Couldn’t search this folder" });
-          return;
-        }
+        result = await model.mentionFiles(path, mention.query);
         if (ask !== asked.current) return;
       }
       setShown({ mention, rows: rankEntries(result.entries, mention.query), active: 0,
         hint: result.truncated ? "Showing some matches. Type more to narrow the list." : undefined });
+    }).catch(() => {
+      if (ask === asked.current) setShown({ mention, rows: [], active: 0, hint: "Couldn’t search this folder" });
     });
   };
   const close = () => {

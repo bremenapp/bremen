@@ -214,7 +214,7 @@ function useLinkedFiles(task: TaskView, root: string | null): ReadonlySet<string
     let current = true;
     void task.app.mentionFiles(root).then(({ entries }) => {
       if (current) setFiles(new Set(entries.filter((e) => !e.folder).map((e) => e.path)));
-    });
+    }, () => {});
     return () => { current = false; };
   }, [task, root]);
   return files;

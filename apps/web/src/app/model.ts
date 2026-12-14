@@ -1533,7 +1533,10 @@ export class AppModel {
     const cached = this.folderFiles.get(folder);
     if (cached && now - cached.at < MENTION_FILES_FRESH) return cached.list;
     dropStale(this.folderFiles, now - MENTION_FILES_FRESH);
-    const list = call(requests.workspaceFiles(folder)).catch(() => ({ entries: [], truncated: false }));
+    const list = call(requests.workspaceFiles(folder));
+    void list.catch(() => {
+      if (this.folderFiles.get(folder)?.list === list) this.folderFiles.delete(folder);
+    });
     this.folderFiles.set(folder, { at: now, list });
     return list;
   }
