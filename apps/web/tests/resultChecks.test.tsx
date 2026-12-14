@@ -75,7 +75,7 @@ test("a failed runner comes first and open review blocks say so", async () => {
 
 test("changed files with no test run say Tests not run, and no review adds no row", async () => {
   const { screen } = await card({ tests: [], review: null });
-  assert.deepEqual([...all(screen, ".result-check")].map((r) => text(r)), ["—Tests not run"]);
+  assert.deepEqual([...all(screen, ".result-check")].map((r) => text(r)), ["—Tests not run · No test command recognized"]);
 });
 
 test("a task that changed nothing and ran nothing shows no check rows", async () => {
@@ -93,4 +93,12 @@ test("a role working alone shows the rows without opening a call, since its turn
   assert.deepEqual(rows.map((r) => [text(r.querySelector(".result-check-text")), r.tagName]), [["Tests pass · node --test 1", "DIV"]]);
   // A call the thread has not loaded signs with the role alone when the task has no team.
   assert.equal(text(rows[0]?.querySelector(".result-check-signer")), "Quick");
+});
+
+test("the card distinguishes draft PRs and missing command records", async () => {
+  const { screen } = await card({ tests: [], review: null, has_finished_commands: false }, "a", {
+    pull_requests: [{ number: 12, state: "draft", url: "https://github.com/a/b/pull/12" }],
+  });
+  assert.equal(text(screen.querySelector(".result-check")), "—Tests not run · No finished commands recorded");
+  assert.equal(text(screen.querySelector(".result-pr")), "Draft#12");
 });

@@ -408,7 +408,7 @@ export type TaskStatus = Infer<typeof TaskStatus>;
 export const TaskPullRequest = obj({
   number: int,
   url: str,
-  state: optional(lit("open", "merged", "closed")),
+  state: optional(lit("open", "draft", "merged", "closed")),
   base: optional(str),
   merged_ms: optional(int),
   title: optional(str),
@@ -796,6 +796,8 @@ export type BlockingProblem = Infer<typeof BlockingProblem>;
 export const CallRun = obj({ model: str, effort: nullable(Effort) });
 export type CallRun = Infer<typeof CallRun>;
 export const ResultChecks = obj({
+  // True if the task recorded any finished command, including failed commands.
+  has_finished_commands: optional(bool),
   tests: arr(obj({
     label: str,
     passed: bool,

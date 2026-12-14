@@ -70,7 +70,7 @@ pub struct TaskStatus {
 pub struct TaskPullRequest {
     pub number: u64,
     pub url: String,
-    /// open, merged or closed at the last observation, not necessarily now.
+    /// open, draft, merged or closed at the last observation, not necessarily now.
     pub state: String,
     /// The branch the PR goes into.
     pub base: String,
@@ -484,7 +484,11 @@ impl TaskRuntime {
                     Ok(TaskPullRequest {
                         number: o.pr.number,
                         url: o.pr.url,
-                        state: o.pr.state,
+                        state: if o.pr.state == "open" && o.pr.is_draft == Some(true) {
+                            "draft".into()
+                        } else {
+                            o.pr.state
+                        },
                         base: o.pr.base,
                         title: o.pr.title,
                         additions: o.pr.additions,

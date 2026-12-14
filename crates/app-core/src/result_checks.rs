@@ -15,6 +15,8 @@ use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ResultChecks {
+    /// Distinguish missing command evidence from unrecognized commands.
+    pub has_finished_commands: bool,
     /// One per test runner, in the order each first ran.
     pub tests: Vec<TestRun>,
     pub review: Option<ReviewCheck>,
@@ -74,6 +76,7 @@ impl Store {
             .query_map([task_id], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut tests: Vec<TestRun> = Vec::new();
+        let mut has_finished_commands = false;
         for raw in rows {
             let run: AgentToolRun = store::decode(raw)?;
             let AgentTool::Command {
@@ -91,6 +94,7 @@ impl Store {
             ) {
                 continue;
             }
+            has_finished_commands = true;
             let finished =
                 run.status == AgentToolStatus::Completed && exit_code.is_none_or(|code| code == 0);
             let text = output.as_deref().unwrap_or("");
@@ -139,7 +143,11 @@ impl Store {
             }
             None => None,
         };
-        Ok(ResultChecks { tests, review })
+        Ok(ResultChecks {
+            tests,
+            review,
+            has_finished_commands,
+        })
     }
 }
 

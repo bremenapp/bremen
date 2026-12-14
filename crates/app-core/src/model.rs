@@ -683,6 +683,9 @@ impl ProcessRecord {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PublishedPullRequest {
+    /// GitHub distinguishes drafts within the open state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_draft: Option<bool>,
     pub number: u64,
     pub url: String,
     pub state: String,

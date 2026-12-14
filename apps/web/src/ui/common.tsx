@@ -94,7 +94,8 @@ export const lineWidth = (size: number, grid = 16) => (1.2 * grid) / size;
 // Product decision: open is ink, merged GitHub's purple and closed red; in the
 // sidebar a merged one is fog, done and out of the way (T1). Green is kept for
 // a verified check.
-const PR_PATHS: Record<"open" | "merged" | "closed", string> = {
+const PR_PATHS: Record<"open" | "draft" | "merged" | "closed", string> = {
+  draft: "M2.8 3.8v3.4M8.2 6.6v-.3M8.2 4.5v-.3M7.4 2.7l-.2-.1M5.6 2.3h-.3",
   merged: "M2.8 3.8v3.4M2.8 3.8Q2.8 6.2 6.7 6.2",
   closed: "M2.8 3.8v3.4M6.8 1.4l2.8 2.8M9.6 1.4 6.8 4.2",
   open: "M2.8 3.8v3.4M8.2 7.2V4.4Q8.2 2.3 6.2 2.3H5.2M6.4 1.1 5.2 2.3",

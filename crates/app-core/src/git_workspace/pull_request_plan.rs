@@ -208,7 +208,7 @@ pub(super) fn uncommitted(directory: &Path, tools: &PullRequestTools) -> Result<
 /// Fields `gh pr view` and `gh pr list` give, the ones Bremen observes from
 /// a role's own `gh` output.
 const PR_FIELDS: &str =
-    "url,number,state,headRefOid,baseRefName,title,additions,deletions,mergedAt";
+    "url,number,state,headRefOid,baseRefName,title,additions,deletions,mergedAt,isDraft";
 
 impl Store {
     /// What Open PR would push for this task now. Only a task whose one role

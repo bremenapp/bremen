@@ -1174,6 +1174,11 @@ fn github_merge_time_is_kept_when_a_later_output_omits_it() -> Result<()> {
         crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent)
     };
     let merged_ms = |f: &Fixture| f.flow.pull_requests[0].pr.merged_ms;
+    view(&mut f, "draft", json!({"state":"OPEN","isDraft":true}))?;
+    view(&mut f, "partial", json!({"state":"OPEN"}))?;
+    assert_eq!(f.flow.pull_requests[0].pr.is_draft, Some(true));
+    view(&mut f, "ready", json!({"state":"OPEN","isDraft":false}))?;
+    assert_eq!(f.flow.pull_requests[0].pr.is_draft, Some(false));
     // gh prints null for a PR that is not merged.
     view(&mut f, "open", json!({"state":"OPEN","mergedAt":null}))?;
     assert_eq!(merged_ms(&f), None);
@@ -3065,6 +3070,7 @@ fn task_recaps_name_the_role_working_alone_and_the_latest_pr() -> Result<()> {
             attempt_id: 0,
             observed_ms: 0,
             pr: crate::PublishedPullRequest {
+                is_draft: None,
                 number,
                 url: format!("https://example.com/pull/{number}"),
                 state: "open".into(),

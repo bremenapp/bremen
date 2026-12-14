@@ -160,6 +160,9 @@ pub(crate) fn merge(list: &mut Vec<PullRequestObservation>, mut value: PullReque
             if value.pr.state == "merged" && value.pr.merged_ms.is_none() {
                 value.pr.merged_ms = old.pr.merged_ms;
             }
+            if value.pr.state == "open" && old.pr.state == "open" && value.pr.is_draft.is_none() {
+                value.pr.is_draft = old.pr.is_draft;
+            }
             *old = value;
         }
         None => list.push(value),
@@ -183,6 +186,7 @@ pub(crate) fn observation(
         url: String,
         number: u64,
         state: String,
+        is_draft: Option<bool>,
         head_ref_oid: String,
         base_ref_name: String,
         #[serde(default)]
@@ -235,6 +239,7 @@ pub(crate) fn observation(
         attempt_id,
         observed_ms: store::now()?,
         pr: PublishedPullRequest {
+            is_draft: observed.is_draft,
             number: observed.number,
             url: observed.url,
             state,
