@@ -537,6 +537,11 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
         action={<span class="stop-countdown"><Glyph kind="clock" size={12} /><Countdown until={waitingUntil} /></span>} />
     );
   }
+  if (control?.retry_direct != null && start?.kind === "run" && !view.asksInSheet()) {
+    const target = callByAttempt(view, control.retry_direct);
+    return <StopRow line={<b>{target ? `Message to ${target.role} didn’t start` : "Direct message didn’t start"}</b>}
+      action={resume("Try again")} />;
+  }
   if (control?.running || waits) return null;
   if (control?.quit_stop) return <QuitCard task={view} stop={control.quit_stop} />;
   if (control?.lead_stop_reason === "signed_out") {

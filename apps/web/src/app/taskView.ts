@@ -343,6 +343,10 @@ export class TaskView {
       this.executionRefresh.needed = true;
     }
     if (!sameJSON(previous, value)) this.set({ control: value });
+    if (value.undelivered_request != null && (previous?.session !== value.session ||
+        previous.undelivered_request !== value.undelivered_request)) {
+      this.set({ error: "The CLI closed before it received your answer. Bremen won’t resend it.", errorOpensSettings: false });
+    }
     this.app.drafts.dropStaleSheet(this.id, value);
   }
   private applyReport(value: TaskUsageReport | null, revision: number | null | undefined): void {

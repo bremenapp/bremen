@@ -431,6 +431,7 @@ impl Input {
             Item::Branch {
                 branch: Branch {
                     replies: vec![],
+                    signed_out: signed_out(rows),
                     attempt_id: chapter.attempt_id,
                     title: chapter
                         .instructions
@@ -472,6 +473,7 @@ impl Input {
         }
     }
     pub fn merge(&self, branch: &mut Branch, rows: &[&Row]) {
+        branch.signed_out |= signed_out(rows);
         let before = std::mem::take(&mut branch.blocks);
         let cancelled = branch.end_reason == Some(AttemptEndReason::Cancelled);
         branch.blocks = attribute(
@@ -549,6 +551,16 @@ fn matches_question(row: &Row, question: Option<&str>) -> bool {
             && [8192, BLOCK_BYTES].iter().any(|limit| {
                 question.len() > *limit && row.text == crate::timeline::clip(question, *limit).0
             }))
+}
+fn signed_out(rows: &[&Row]) -> bool {
+    rows.iter().any(|row| {
+        matches!(
+            row.payload,
+            Some(TimelinePayload::Problem {
+                cause: ProblemCause::SignedOut
+            })
+        )
+    })
 }
 fn last_output(rows: &[&Row]) -> Option<i64> {
     rows.iter().filter_map(|r| r.output_ms).max()

@@ -27,3 +27,14 @@ for (const [title, line, control] of [
     assert.equal(field(host.request("action"), "action", "action"), title.toLowerCase());
   });
 }
+
+test("a direct retry runs the saved turn instead of submitting the message again", async () => {
+  const { host, screen } = await row({ retry_direct: 42, can_run: true, question: "What next?" });
+  await click(screen.querySelector('button[aria-label="Try again"]')!);
+  assert.equal(field(host.request("action"), "action", "action"), "run");
+});
+
+test("a Lead question without a failed direct turn still waits", async () => {
+  const { screen } = await row({ question: "What next?", can_run: true });
+  assert.equal(screen.querySelector("button"), null);
+});

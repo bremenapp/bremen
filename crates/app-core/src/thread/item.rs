@@ -270,6 +270,8 @@ pub enum LeadKind {
 pub struct Branch {
     #[serde(default)]
     pub replies: Vec<RoleReply>,
+    #[serde(default)]
+    pub signed_out: bool,
     #[serde(rename = "attemptID")]
     pub attempt_id: i64,
     pub title: String,
