@@ -42,3 +42,25 @@ test("a first version has no notes, and a plan saved before versions shows neith
   const legacy = await panel({});
   assert.equal(legacy.querySelector(".plan-saved"), null);
 });
+
+test("Plan reads only while visible, retries a failed read and discards a stale answer", async () => {
+  const host = quiet(setup());
+  delete host.auto.task_plan;
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view());
+  const task = pane(model);
+  assert.equal(host.sentCount("task_plan"), 0);
+  const stop = task.watchPlan();
+  await waitFor(() => host.count("task_plan") === 1, "first read");
+  stop();
+  const close = task.watchPlan();
+  await host.reply("task_plan", { goal: "obsolete", items, decisions: [] });
+  assert.equal(task.store.state.taskPlan, null);
+  await waitFor(() => host.count("task_plan") === 1, "second read");
+  await host.fail("task_plan", "Temporary read failure");
+  await waitFor(() => host.count("task_plan") === 1, "retry");
+  await host.reply("task_plan", { goal: "latest", items, decisions: [] });
+  assert.equal(pane(model).store.state.taskPlan?.goal, "latest");
+  close();
+});

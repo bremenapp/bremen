@@ -95,6 +95,8 @@ export class TaskView {
   private taskRefresh = new RefreshRead();
   private changesRefresh = new RefreshRead();
   private executionRefresh = new RefreshRead();
+  private planRefresh = new RefreshRead();
+  private planVisible = false;
   private refreshTimer = new RefreshTimer();
   // Bumped when the view is reopened, detached or closed: replies to older
   // requests no longer apply.
@@ -106,6 +108,7 @@ export class TaskView {
   private reshown = false;
   // The team copy the execution snapshot was read for; a team change reads it again.
   private executionLoaded: string | null = null;
+  private executionVersion = 0;
   private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
   private rewindFailureCheckpoint: number | null = null;
   private chatSettingsLoading = false;
@@ -290,7 +293,7 @@ export class TaskView {
     this.poll();
   }
   private resetReads(): void {
-    for (const read of [this.taskRefresh, this.changesRefresh, this.executionRefresh]) read.resetRetry();
+    for (const read of [this.taskRefresh, this.changesRefresh, this.executionRefresh, this.planRefresh]) read.resetRetry();
   }
   // The pane closed or shows another task. Its draft stays with the task.
   close(): void {
@@ -306,7 +309,10 @@ export class TaskView {
   scheduleRefresh(): void {
     if (!this.live || this.s.busy) return;
     const reads = [this.taskRefresh];
-    if (this.s.connected && this.s.control) reads.push(this.changesRefresh, this.executionRefresh);
+    if (this.s.connected && this.s.control) {
+      reads.push(this.changesRefresh, this.executionRefresh);
+      if (this.planVisible) reads.push(this.planRefresh);
+    }
     // At most one outstanding read of each kind. Failed reads back off independently.
     this.refreshTimer.schedule(RefreshTimer.due(reads), () => {
       if (!this.live || this.s.busy) return;
@@ -315,6 +321,7 @@ export class TaskView {
       if (this.s.connected && control) {
         if (this.changesRefresh.ready) this.loadChanges(control.session);
         if (this.executionRefresh.ready) this.loadExecution(control.session);
+        if (this.planVisible && this.planRefresh.ready) this.loadPlan();
       }
       this.scheduleRefresh();
     });
@@ -337,7 +344,10 @@ export class TaskView {
       this.changesRefresh.needed = true;
       this.changesRefresh.resetRetry();
     }
-    if (previous?.workflow_revision !== value.workflow_revision) this.refreshPlan();
+    if (previous?.workflow_revision !== value.workflow_revision && this.planVisible) {
+      this.planRefresh.needed = true;
+      this.scheduleRefresh();
+    }
     // A new team copy (approved, handed over, or changed elsewhere) means the who chip reads it again.
     if (previous && (previous.crew.id !== value.crew.id || previous.crew.revision !== value.crew.revision)) {
       this.executionRefresh.needed = true;
@@ -439,11 +449,14 @@ export class TaskView {
     read.needed = true;
     return false;
   }
-  private loadExecution(session: string): void {
+  private executionKey(): string {
     // A team switch or a model changed for this task changes the roles'
     // models without a new pinned crew.
     const control = this.s.control;
-    const key = `${control?.crew.id}:${control?.crew.revision}:${control?.team?.id}:${control?.team?.revision}:${control?.model_change}`;
+    return `${this.executionVersion}:${control?.crew.id}:${control?.crew.revision}:${control?.team?.id}:${control?.team?.revision}:${control?.model_change}`;
+  }
+  private loadExecution(session: string): void {
+    const key = this.executionKey();
     if (this.executionLoaded === key) {
       this.executionRefresh.needed = false;
       return;
@@ -459,6 +472,10 @@ export class TaskView {
       (snapshot) => {
         if (!this.acceptRead(this.executionRefresh, epoch)) return;
         this.executionRefresh.finish(true);
+        if (key !== this.executionKey()) {
+          this.executionRefresh.needed = true;
+          return;
+        }
         this.executionLoaded = key;
         const config = snapshot.config;
         const lead = config.roles.find((role) => role.id === config.orchestrator);
@@ -1126,10 +1143,11 @@ export class TaskView {
     ).finally(() => { this.chatSettingsLoading = false; });
   }
   // Home lists a new task only after it opens; its role's model is read once it does.
-  // The task's team was saved: read it again for "Saved as".
-  teamSaved(): void {
+  // Saving a team and changing default accounts can change the resolved
+  // members without changing the task's pinned revision.
+  refreshTeam(): void {
     const session = this.s.control?.session;
-    this.executionLoaded = null;
+    this.executionVersion++;
     if (session) this.loadExecution(session);
   }
   homeChanged(): void {
@@ -1213,8 +1231,27 @@ export class TaskView {
     this.submit(requests.reference(this.id, control.session, reference), {},
       (text) => this.app.showDetail({ title: "Saved run evidence", text }));
   }
-  refreshPlan(): void {
-    call(requests.taskPlan(this.id)).then((plan) => { if (!this.closed) this.set({ taskPlan: plan }); }, () => {});
+  // Only the mounted Plan panel consumes this data. Coalesce revision
+  // changes while reading and discard the answer if a newer one is due.
+  watchPlan(): () => void {
+    this.planVisible = true;
+    this.planRefresh.needed = true;
+    this.planRefresh.resetRetry();
+    this.scheduleRefresh();
+    return () => { this.planVisible = false; };
+  }
+  private loadPlan(): void {
+    const epoch = this.generation;
+    const read = this.planRefresh;
+    read.begin();
+    call(requests.taskPlan(this.id)).then(
+      (plan) => {
+        if (!this.acceptRead(read, epoch)) return;
+        read.finish(true);
+        if (this.planVisible && !read.needed && !sameJSON(plan, this.s.taskPlan)) this.set({ taskPlan: plan });
+      },
+      () => { if (this.acceptRead(read, epoch)) read.finish(false); },
+    ).finally(() => this.scheduleRefresh());
   }
 
   // ---- Attachments ---------------------------------------------------------------

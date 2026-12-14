@@ -272,6 +272,7 @@ export class AppModel {
   private projectChosen = false;
   // The error a failed folder read left, so a Home that finds the folder
   // gone can take it back: the folder chip says so instead.
+  private projectRead: { path: string } | null = null;
   private projectReadFailed: { path: string; error: string | null } | null = null;
   private whoChosen = false;
   // Who the user picked in each folder this session, before any task starts there.
@@ -665,23 +666,29 @@ export class AppModel {
     if (this.s.trash?.tasks.some((row) => trashRemoving(row))) this.refreshTrash();
   }
   private updateHome(home: HomeReply): void {
+    const wasMissing = this.folderMissing(this.s.project);
+    const defaultsChanged = !sameJSON(this.s.home?.default_accounts, home.default_accounts);
     providers.connections = home.connections ?? [];
     this.set({ home, storage: home.storage });
     this.continueConnections(home);
     const who = home.new_task_defaults?.who;
     if (!this.whoChosen && who) this.set({ newChoice: who });
-    if (!this.projectChosen) {
-      // Read the folder again only when it changes. Every Home refresh would
-      // otherwise take the Git lock while a role's snapshot may hold it.
-      const project = home.new_task_defaults?.project ?? this.s.project;
-      if (project !== this.s.project || (project !== "" && this.s.projectInfo === null)) this.selectProject(project, false);
+    // Invalidate the old Git information when a folder disappears, even if
+    // the user explicitly selected it. A returning folder needs a fresh read.
+    const project = this.projectChosen ? this.s.project : home.new_task_defaults?.project ?? this.s.project;
+    if (project !== this.s.project || wasMissing !== this.folderMissing(project)
+        || (!this.projectChosen && project && !this.s.projectInfo && !this.folderMissing(project))) {
+      this.selectProject(project, false);
     }
     const failed = this.projectReadFailed;
     if (failed && failed.path === this.s.project && this.folderMissing(failed.path) && this.s.error === failed.error) {
       this.projectReadFailed = null;
       this.dismissError();
     }
-    for (const pane of this.s.panes) pane.homeChanged();
+    for (const pane of this.s.panes) {
+      if (defaultsChanged) pane.refreshTeam();
+      pane.homeChanged();
+    }
     // The Dock badge and the menu bar item count tasks waiting for the user;
     // running work keeps the Mac awake and shows in the menu bar item.
     void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home, Date.now()), this.menuBarUsage(home));
@@ -868,24 +875,36 @@ export class AppModel {
     // neither keeps the current choice.
     const remembered = this.s.project === path ? null
       : this.pickedWho.get(path) ?? (path === "" ? null : this.s.home?.project_preferences[path]?.who ?? null);
+    if (this.projectRead?.path === path && !this.folderMissing(path)) return;
+    this.projectRead = null;
     this.set({ project: path, projectInfo: null, ...(this.s.project !== path ? { base: "" } : {}), ...(remembered ? { newChoice: remembered } : {}) });
     // A folder that is gone has nothing to read; the folder chip says so.
     if (!this.s.opened || this.s.closing || path === "" || this.folderMissing(path)) return;
+    // A → B → A must not let the first A overwrite the new choice.
+    const read = { path };
+    this.projectRead = read;
+    const current = () => this.projectRead === read && !this.s.closing && !this.folderMissing(path);
     call(requests.projectInfo(path)).then(
       (info) => {
-        if (this.s.project !== path) return;
+        if (!current()) return;
+        this.projectRead = null;
+        this.projectReadFailed = null;
         if (this.s.errorOpensSettings) this.set({ error: null, errorOpensSettings: false });
         this.set({ projectInfo: info });
         if (info.git && !info.git.branches.some((b) => b.reference === this.s.base)) this.set({ base: "" });
       },
       (error) => {
-        if (this.s.project !== path) return;
+        if (!current()) return;
         this.failed(error);
         this.projectReadFailed = { path, error: this.s.error };
         // Ask again once the user has answered macOS.
         if (error instanceof NativeFailure && error.detail.folderAccess === "pending") {
-          setTimeout(() => { if (this.s.project === path && !this.s.projectInfo) this.selectProject(path); }, 2000);
-        }
+          setTimeout(() => {
+            if (!current()) return;
+            this.projectRead = null;
+            this.selectProject(path, false);
+          }, 2000);
+        } else this.projectRead = null;
       },
     );
   }
@@ -1441,7 +1460,7 @@ export class AppModel {
       this.updateHome(home);
       this.loadCrews();
       // Its panes read the task's team again, to say "Saved as".
-      for (const pane of this.s.panes) if (pane.id === task) pane.teamSaved();
+      for (const pane of this.s.panes) if (pane.id === task) pane.refreshTeam();
     });
   }
   // Saves a copy of a team under another name.
