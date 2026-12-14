@@ -508,7 +508,7 @@ export class AppModel {
 
   // ---- Opening, visibility and the refresh schedule --------------------------
 
-  async open(): Promise<void> {
+  async open(resetDrafts = false): Promise<void> {
     if (this.s.busy || this.s.opened || this.s.closing) return;
     // Busy from the start, so a second open while the shell answers sends nothing.
     this.set({ error: null, busy: true });
@@ -520,7 +520,7 @@ export class AppModel {
     try {
       const home = await call(requests.open(boot.dataDirectory));
       this.finishedRequest();
-      this.set({ opened: true, startupFailure: null });
+      this.set({ opened: true, startupFailure: null, drafted: this.drafts.open(boot.dataDirectory, resetDrafts) });
       this.updateHome(home);
       if (home.clients.length === 0) this.set({ firstRun: "subscriptions", screen: "settings", settingsSection: "subscriptions", floatNew: false });
       this.refreshUsage(this.usage.scheduled(this.s), true);
@@ -543,7 +543,7 @@ export class AppModel {
       if (!boot) throw new Error("The app host isn't available");
       const { moved_to } = await call(requests.startEmpty(boot.dataDirectory));
       this.set({ busy: false });
-      await this.open();
+      await this.open(true);
       return moved_to;
     } catch (error) {
       this.set({ busy: false, startupFailure: { text: message(error), detail: null } });

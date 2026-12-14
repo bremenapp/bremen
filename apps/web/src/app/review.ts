@@ -66,7 +66,7 @@ export function looseLabel(item: PlanTarget, loaded: boolean): string {
   return loaded ? `${planItemLabel(item)}, no longer in the plan` : planItemLabel(item);
 }
 
-// Unsent comments, kept while the page lives, by task.
+// TaskDrafts restores unsent comments when the app opens.
 export const reviews = new Store<{ comments: readonly ReviewComment[]; plan: readonly PlanComment[] }>({ comments: [], plan: [] });
 
 export function addComment(comment: Omit<ReviewComment, "id">): void {
