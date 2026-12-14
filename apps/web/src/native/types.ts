@@ -801,6 +801,8 @@ export const ResultChecks = obj({
   tests: arr(obj({
     label: str,
     passed: bool,
+    // An observed file edit or restore followed this runner's last test.
+    outdated: optional(bool),
     count: nullable(int),
     attempt_id: int,
     role: nullable(RoleIdentity),

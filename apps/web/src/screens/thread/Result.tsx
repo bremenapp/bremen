@@ -244,7 +244,9 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
     const model = run ? [modelTitle(run.model), effort ? effortTitle(effort) : null].filter(Boolean).join(" · ") : null;
     return { symbol: role.symbol, name: role.name, model };
   };
-  const { tests, review } = checks;
+  const { review } = checks;
+  const tests = checks.tests.filter(t => !t.outdated);
+  const outdated = checks.tests.filter(t => t.outdated);
   const failed = tests.filter((t) => !t.passed);
   const runs = [...failed, ...tests.filter((t) => t.passed)]
     .map((t) => (t.count !== null ? `${t.label} ${t.count}` : t.label)).join(", ");
@@ -255,8 +257,13 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
       {latest ? (
         <CheckRow open={open(latest.attempt_id)} signer={signer(latest.role, latest.run)}
           state={failed.length > 0 ? "failed" : "passed"} text={`${failed.length > 0 ? "Tests fail" : "Tests pass"} · ${runs}`} />
-      ) : changed ? (
+      ) : changed && !outdated.length ? (
         <div class="row result-check"><span class="result-check-mark fog">—</span><span>Tests not run · {checks.has_finished_commands === false ? "No finished commands recorded" : "No test command recognized"}</span></div>
+      ) : null}
+      {outdated.length ? (
+        <div class="row result-check"><span class="result-check-mark fog">—</span>
+          <span>Changes since last run · {outdated.map(t => t.label).join(", ")}</span>
+        </div>
       ) : null}
       {review ? (
         <CheckRow open={open(review.attempt_id)} signer={signer(review.role, review.run)}

@@ -102,3 +102,10 @@ test("the card distinguishes draft PRs and missing command records", async () =>
   assert.equal(text(screen.querySelector(".result-check")), "—Tests not run · No finished commands recorded");
   assert.equal(text(screen.querySelector(".result-pr")), "Draft#12");
 });
+
+test("a change after the last run no longer reports passing tests", async () => {
+  const { screen } = await card({ tests: [
+    { label: "cargo test", passed: true, outdated: true, count: 14, attempt_id: 7, role: code },
+  ], review: null });
+  assert.equal(text(screen.querySelector(".result-check")), "—Changes since last run · cargo test");
+});
