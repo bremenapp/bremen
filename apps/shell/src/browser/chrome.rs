@@ -213,10 +213,9 @@ pub fn go(label: &str, go: Go) {
         Go::Address(typed) => {
             let label = label.to_owned();
             on_main(move || {
-                let home = VIEWS.with_borrow(|views| views.get(&label).map(|v| v.home.clone()));
-                let Some(home) = home else { return };
                 let typed = if typed.trim().is_empty() {
-                    home
+                    let Some(id) = task(&label) else { return };
+                    app_desktop::task_port::home(id)
                 } else {
                     address(&typed)
                 };
