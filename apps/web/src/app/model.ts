@@ -10,7 +10,7 @@ import type { JSONValue } from "../native/schema";
 import type {
   TaskRecap,
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, CoreChange, CreatedTaskReply,
-  CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, FolderHead, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
+  MissingModelChoice, CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, FolderHead, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
@@ -1222,12 +1222,11 @@ export class AppModel {
   addAccount(provider: string): void {
     this.submit(requests.addAccount(provider), {}, (home) => this.updateHome(home));
   }
-  setDefaultAccount(usageProvider: string, account: string, confirm: (title: string, message: string, action: string, perform: () => void) => void): void {
-    const change = (confirmed?: readonly string[]) => this.submit(requests.setDefaultAccount(usageProvider, account, confirmed), {}, (reply) => {
-      if ("missing_models" in reply) {
-        confirm("Change the default account?", `This account doesn’t list these models: ${reply.missing_models.join(", ")}. Roles that follow the default may fail on their next call.`,
-          "Change anyway", () => change(reply.missing_models));
-      } else this.updateHome(reply);
+  setDefaultAccount(usageProvider: string, account: string,
+    review: (missing: readonly MissingModelChoice[], accept: (choices: readonly MissingModelChoice[]) => void) => void): void {
+    const change = (confirmed?: readonly MissingModelChoice[]) => this.submit(requests.setDefaultAccount(usageProvider, account, confirmed), {}, (reply) => {
+      if ("missing_models" in reply) review(reply.missing_models, change);
+      else this.updateHome(reply);
     });
     change();
   }

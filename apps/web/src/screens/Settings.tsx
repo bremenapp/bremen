@@ -16,6 +16,7 @@ import type { CLIConnectionProgress, ClientConfiguration, NotificationPreference
 import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
+import { reviewDefault } from "./DefaultAccount";
 import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
 import { MarkLine } from "../ui/MarkLine";
 import { showMenu } from "../ui/menu";
@@ -363,7 +364,7 @@ function AccountLine({ model, info, client, many, running }: {
             {isDefault ? <span class="account-default">Default</span>
               : client.account != null ? (
                 <Button class="settings-button" disabled={s.busy}
-                  onClick={() => model.setDefaultAccount(info.usage_provider, client.account!, confirm)}>Make default</Button>
+                  onClick={() => model.setDefaultAccount(info.usage_provider, client.account!, reviewDefault)}>Make default</Button>
               ) : null}
             <Button tactile="ghost" class="icon-action" tip="More" aria-label={`${title} actions`} disabled={s.busy}
               onClick={(event) => showMenu(event, [{ title: "Check again", run: check }, "separator", { title: "Disconnect…", run: disconnect }])}>

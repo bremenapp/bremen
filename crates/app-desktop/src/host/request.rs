@@ -284,7 +284,7 @@ pub(crate) enum Request {
         /// The usage provider, as Home reports it (openai, anthropic).
         provider: String,
         account: String,
-        confirmed_missing: Option<Vec<String>>,
+        confirmed_missing: Option<Vec<app_core::MissingModelChoice>>,
     },
     RemoveAccount {
         provider: Provider,

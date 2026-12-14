@@ -41,3 +41,7 @@
 .dialog-button.primary { background: var(--brand); color: var(--on-brand); }
 .dialog-button.secondary { background: var(--sheet); color: var(--ink); border-color: var(--rule); }
 .dialog-button.destructive { background: var(--red); color: var(--on-red); }
+
+.default-choices { width: 100%; max-height: 45vh; overflow: auto; overflow-wrap: anywhere; }
+.default-choices > div { padding: 8px 0; border-top: 1px solid var(--rule); }
+.default-choices select { display: block; max-width: 100%; margin: 6px 0; }

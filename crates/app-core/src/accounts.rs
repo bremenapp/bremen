@@ -4,7 +4,8 @@
 //! account only when the user fixed it there; otherwise its account is empty and
 //! follows the default. Reading a saved role or team fills the default in, so
 //! every call and its history run on a named account; saving one empties an
-//! account equal to the default again. Changing the default changes only that.
+//! account equal to the default again. A replacement selected when switching
+//! accounts applies only while that account remains the default.
 use crate::store::Store;
 use crate::{CrewConfig, ModelId, Preference, RoleRef};
 use anyhow::{ensure, Context, Result};
@@ -33,7 +34,11 @@ pub enum AccountUse {
 /// Each subscription's default account, by provider.
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS default_accounts(provider TEXT PRIMARY KEY NOT NULL, account TEXT NOT NULL CHECK(account<>''))",
+        "CREATE TABLE IF NOT EXISTS default_accounts(provider TEXT PRIMARY KEY NOT NULL, account TEXT NOT NULL CHECK(account<>''));
+        CREATE TABLE IF NOT EXISTS default_model_choices(
+            provider TEXT NOT NULL REFERENCES default_accounts(provider) ON DELETE CASCADE,
+            product TEXT NOT NULL, model TEXT NOT NULL, replacement TEXT NOT NULL,
+            PRIMARY KEY(provider,product,model))",
     )?;
     Ok(())
 }
@@ -42,6 +47,10 @@ pub(crate) type Defaults = std::collections::BTreeMap<String, String>;
 
 pub(crate) fn set_default_in(db: &Connection, provider: &str, account: &str) -> Result<()> {
     ensure!(!account.is_empty(), "The account identity is empty");
+    db.execute(
+        "DELETE FROM default_model_choices WHERE provider=?1",
+        [provider],
+    )?;
     db.execute(
         "INSERT INTO default_accounts VALUES(?1,?2) ON CONFLICT(provider) DO UPDATE SET account=excluded.account",
         params![provider, account],
@@ -56,14 +65,43 @@ pub(crate) fn defaults(db: &Connection) -> Result<Defaults> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// A model that follows its subscription's default runs on that account; it
-/// keeps the empty account when the subscription has none.
-pub(crate) fn follow(model: &mut ModelId, defaults: &Defaults) {
-    if model.account.is_empty() {
-        if let Some(account) = defaults.get(&model.provider) {
-            model.account.clone_from(account);
+/// Resolve a saved role or team once, including any replacements the user chose.
+pub(crate) fn resolver(db: &Connection) -> Result<impl FnMut(&mut ModelId)> {
+    let accounts = defaults(db)?;
+    let choices = db
+        .prepare_cached("SELECT provider,product,model,replacement FROM default_model_choices")?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(move |model: &mut ModelId| {
+        if !model.account.is_empty() {
+            return;
         }
-    }
+        if let Some(account) = accounts.get(&model.provider) {
+            model.account.clone_from(account);
+            if let Some((_, _, _, replacement)) = choices.iter().find(|(p, product, m, _)| {
+                p == &model.provider && product == &model.product && m == &model.model
+            }) {
+                model.model.clone_from(replacement);
+            }
+        }
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingModelChoice {
+    pub product: String,
+    pub model: String,
+    pub affected: Vec<String>,
+    pub alternatives: Vec<String>,
+    #[serde(default)]
+    pub replacement: Option<String>,
 }
 
 /// A saved model on its subscription's default account follows the default.
@@ -107,7 +145,10 @@ impl CrewConfig {
     /// Effective choices, including legacy functions and task-local switches.
     pub fn selected_models(&self) -> Result<Vec<ModelId>> {
         let mut models = Vec::new();
-        for model in self.model_choices()? {
+        for (_, preferences) in self.model_choices()? {
+            let Preference::Fixed(model) = preferences.model else {
+                continue;
+            };
             if !models.contains(&model) {
                 models.push(model);
             }
@@ -117,7 +158,7 @@ impl CrewConfig {
 
     // Preserve each choice when comparing defaults. A pinned role and a
     // following role can resolve to the same model on only one side.
-    fn model_choices(&self) -> Result<Vec<ModelId>> {
+    fn model_choices(&self) -> Result<Vec<(&str, crate::ExecutionPreferences)>> {
         let mut models = Vec::new();
         for role in &self.roles {
             let mut functions = vec![None];
@@ -133,11 +174,10 @@ impl CrewConfig {
             );
 
             for function in functions {
-                if let Preference::Fixed(model) =
-                    self.execution_preferences(&role.id, function)?.model
-                {
-                    models.push(model);
-                }
+                models.push((
+                    role.name.as_str(),
+                    self.execution_preferences(&role.id, function)?,
+                ));
             }
         }
         Ok(models)
@@ -154,6 +194,7 @@ fn hand_off_default(
     next_default: Option<&str>,
 ) -> Result<()> {
     if let Some(next) = next_default.filter(|next| *next != account) {
+        db.execute("DELETE FROM default_model_choices WHERE provider=?1 AND EXISTS(SELECT 1 FROM default_accounts WHERE provider=?1 AND account=?2)",params![provider,account])?;
         db.execute(
             "UPDATE default_accounts SET account=?3 WHERE provider=?1 AND account=?2",
             params![provider, account, next],
@@ -235,45 +276,116 @@ impl Store {
         defaults(&self.db)
     }
 
-    /// Resolve the same choices under both defaults in one transaction.
-    /// Return missing model names without committing until the user confirms.
+    /// Resolve followers with a transaction-local account to distinguish them
+    /// from pinned choices in one pass. Team validation requires a nonempty ID.
+    /// A preview rolls back, including the prior model replacements.
     pub(crate) fn change_default_account(
         &self,
         provider: &str,
         account: &str,
         catalog: &[crate::ModelCapabilities],
-        tasks: &[i64],
-        confirmed_missing: Option<&[String]>,
-    ) -> Result<Option<Vec<String>>> {
-        let choices = || -> Result<Vec<ModelId>> {
-            let mut models: Vec<_> = self
-                .roles()?
-                .into_iter()
-                .filter_map(|r| r.definition.model)
-                .collect();
-            for team in self.saved_crews()? {
-                models.extend(team.config.model_choices()?);
-            }
-            for &id in tasks {
-                if self.task(id)?.crew.is_some() {
-                    models.extend(self.task_crew_revision(id)?.config.model_choices()?);
-                }
-            }
-            Ok(models)
-        };
+        confirmed_missing: Option<&[MissingModelChoice]>,
+    ) -> Result<Option<Vec<MissingModelChoice>>> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        let current = choices()?;
-        set_default_in(&tx, provider, account)?;
-        let mut missing = Vec::new();
-        for (before, after) in current.into_iter().zip(choices()?) {
-            if before != after && !catalog.iter().any(|item| item.model == after) {
-                missing.push(after.model);
+        if defaults(&tx)?.get(provider).is_some_and(|a| a == account) {
+            return Ok(None);
+        }
+        let preview: String = tx.query_row("SELECT hex(randomblob(16))", [], |row| row.get(0))?;
+        set_default_in(&tx, provider, &preview)?;
+        let mut missing = std::collections::BTreeMap::new();
+        let mut check = |label: String, preferences: crate::ExecutionPreferences| {
+            let Preference::Fixed(model) = &preferences.model else {
+                return;
+            };
+            if model.provider != provider || model.account != preview {
+                return;
+            }
+            let offered = || {
+                catalog.iter().filter(|c| {
+                    matches(&c.model, provider, account) && c.model.product == model.product
+                })
+            };
+            if offered().any(|c| c.model.model == model.model) {
+                return;
+            }
+            let choice = missing
+                .entry((model.product.clone(), model.model.clone()))
+                .or_insert_with(|| MissingModelChoice {
+                    product: model.product.clone(),
+                    model: model.model.clone(),
+                    affected: Vec::new(),
+                    alternatives: offered().map(|c| c.model.model.clone()).collect(),
+                    replacement: None,
+                });
+            choice.affected.push(label);
+            choice.alternatives.retain(|name| {
+                offered().any(|c| {
+                    c.model.model == *name
+                        && crate::roles::model_execution(&c.model, &preferences, catalog).is_ok()
+                })
+            });
+        };
+        for role in self.roles()? {
+            let r = role.definition;
+            if let Some(model) = r.model {
+                check(
+                    format!("Role · {}", r.name),
+                    crate::ExecutionPreferences {
+                        model: Preference::Fixed(model),
+                        effort: r.effort.map(Preference::Fixed).unwrap_or_default(),
+                        speed: r.speed,
+                    },
+                );
             }
         }
-        missing.sort();
-        missing.dedup();
-        if !missing.is_empty() && confirmed_missing != Some(missing.as_slice()) {
-            return Ok(Some(missing));
+        for team in self.saved_crews()? {
+            for (name, prefs) in team.config.model_choices()? {
+                check(format!("Team · {} · {name}", team.config.name), prefs);
+            }
+        }
+        {
+            let mut tasks = tx.prepare("SELECT task_id FROM task_teams WHERE task_id NOT IN (SELECT task_id FROM task_trash) ORDER BY task_id")?;
+            for id in tasks.query_map([], |row| row.get::<_, i64>(0))? {
+                let id = id?;
+                for (name, prefs) in self.task_crew_revision(id)?.config.model_choices()? {
+                    check(format!("Task #{id} · {name}"), prefs);
+                }
+            }
+        }
+        let mut missing: Vec<_> = missing.into_values().collect();
+        for choice in &mut missing {
+            choice.affected.sort();
+            choice.affected.dedup();
+            choice.alternatives.sort();
+            choice.alternatives.dedup();
+        }
+        if !missing.is_empty() {
+            let Some(confirmed) = confirmed_missing else {
+                return Ok(Some(missing));
+            };
+            if confirmed.len() != missing.len()
+                || confirmed.iter().zip(&missing).any(|(answer, expected)| {
+                    let mut answer = answer.clone();
+                    let replacement = answer.replacement.take();
+                    answer != *expected
+                        || replacement.is_some_and(|v| !expected.alternatives.contains(&v))
+                })
+            {
+                return Ok(Some(missing));
+            }
+        }
+        set_default_in(&tx, provider, account)?;
+        for choice in confirmed_missing
+            .unwrap_or_default()
+            .iter()
+            .take(missing.len())
+        {
+            if let Some(replacement) = &choice.replacement {
+                tx.execute(
+                    "INSERT INTO default_model_choices VALUES(?1,?2,?3,?4)",
+                    params![provider, choice.product, choice.model, replacement],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(None)
@@ -540,6 +652,39 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(accounts(&store), ["personal"]);
+        let mut offered = catalog(&["company"]);
+        offered[0].model.model = "other".into();
+        let change = |confirmed: Option<&[super::MissingModelChoice]>| {
+            store
+                .change_default_account("openai", "company", &offered, confirmed)
+                .unwrap()
+        };
+        let mut preview = change(None).unwrap();
+        assert!(preview[0]
+            .affected
+            .iter()
+            .any(|s| s.starts_with(&format!("Task #{task} ·"))));
+        assert_eq!(preview[0].alternatives, ["other"]);
+        assert_eq!(accounts(&store), ["personal"]);
+        preview[0].replacement = Some("not offered".into());
+        assert!(change(Some(&preview)).is_some());
+        preview[0].replacement = Some("other".into());
+        assert!(change(Some(&preview)).is_none());
+        let models = || {
+            store
+                .task_crew_revision(task)
+                .unwrap()
+                .config
+                .selected_models()
+                .unwrap()
+        };
+        assert!(models()
+            .iter()
+            .any(|m| m.model == "other" && m.account == "company"));
+        store
+            .change_default_account("openai", "personal", &catalog(&["personal"]), None)
+            .unwrap();
+        assert!(models().contains(&model("personal")));
         // Make default and Command-K change the account the task's next call
         // is built on; a call already running keeps its own assignment.
         store.set_default_account("openai", "company").unwrap();

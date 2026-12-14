@@ -513,7 +513,7 @@ pub(crate) fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
 fn decode_role(db: &Connection, data: &str) -> Result<RoleRevision> {
     let mut role: RoleRevision = store::decode(data.to_owned())?;
     if let Some(model) = role.definition.model.as_mut() {
-        crate::accounts::follow(model, &crate::accounts::defaults(db)?);
+        crate::accounts::resolver(db)?(model);
     }
     Ok(role)
 }

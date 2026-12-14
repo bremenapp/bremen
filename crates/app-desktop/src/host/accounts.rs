@@ -229,7 +229,7 @@ impl AppHost {
         &mut self,
         provider: &str,
         account: &str,
-        confirmed_missing: Option<&[String]>,
+        confirmed_missing: Option<&[app_core::MissingModelChoice]>,
     ) -> Result<Value> {
         ensure!(
             self.settings.runtime.clients.iter().any(|c| {

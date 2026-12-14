@@ -1047,3 +1047,10 @@ export interface CoreChange {
   // when rows of teams or accounts changed.
   readonly tasks: readonly number[] | null;
 }
+
+// Missing on the proposed default. Return the affected list and choices
+// unchanged so the host can detect stale confirmations before switching.
+export const MissingModelChoice = obj({
+  product: str, model: str, affected: arr(str), alternatives: arr(str), replacement: nullable(str),
+});
+export type MissingModelChoice = Infer<typeof MissingModelChoice>;
