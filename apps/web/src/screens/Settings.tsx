@@ -363,7 +363,7 @@ function AccountLine({ model, info, client, many, running }: {
             {isDefault ? <span class="account-default">Default</span>
               : client.account != null ? (
                 <Button class="settings-button" disabled={s.busy}
-                  onClick={() => model.setDefaultAccount(info.usage_provider, client.account!)}>Make default</Button>
+                  onClick={() => model.setDefaultAccount(info.usage_provider, client.account!, confirm)}>Make default</Button>
               ) : null}
             <Button tactile="ghost" class="icon-action" tip="More" aria-label={`${title} actions`} disabled={s.busy}
               onClick={(event) => showMenu(event, [{ title: "Check again", run: check }, "separator", { title: "Disconnect…", run: disconnect }])}>

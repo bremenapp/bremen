@@ -225,6 +225,46 @@ impl Store {
         defaults(&self.db)
     }
 
+    /// Resolve saved choices and active teams under both defaults. The preview
+    /// transaction rolls back, and models pinned to one account do not move.
+    pub(crate) fn missing_default_models(
+        &self,
+        provider: &str,
+        account: &str,
+        catalog: &[crate::ModelCapabilities],
+        tasks: &[i64],
+    ) -> Result<Vec<String>> {
+        let choices = || -> Result<Vec<Vec<ModelId>>> {
+            let mut groups = Vec::new();
+            for role in self.roles()? {
+                groups.push(role.definition.model.into_iter().collect());
+            }
+            for team in self.saved_crews()? {
+                groups.push(team.config.selected_models()?);
+            }
+            for &id in tasks {
+                if self.task(id)?.crew.is_some() {
+                    groups.push(self.task_crew_revision(id)?.config.selected_models()?);
+                }
+            }
+            Ok(groups)
+        };
+        let tx = self.db.unchecked_transaction()?;
+        let current = choices()?;
+        set_default_in(&tx, provider, account)?;
+        let mut missing = Vec::new();
+        for (before, after) in current.iter().zip(choices()?) {
+            for model in after {
+                if !before.contains(&model) && !catalog.iter().any(|item| item.model == model) {
+                    missing.push(model.model);
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        Ok(missing)
+    }
+
     /// Make `account` its subscription's default. Saved models that follow the
     /// default run on it from the next call; models fixed to an account stay.
     pub fn set_default_account(&self, provider: &str, account: &str) -> Result<()> {

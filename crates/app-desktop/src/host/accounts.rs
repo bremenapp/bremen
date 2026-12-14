@@ -225,13 +225,26 @@ impl AppHost {
     }
 
     /// Make a connected account its subscription's default.
-    pub(super) fn set_default_account(&mut self, provider: &str, account: &str) -> Result<Value> {
+    pub(super) fn set_default_account(
+        &mut self,
+        provider: &str,
+        account: &str,
+        confirmed_missing: Option<&[String]>,
+    ) -> Result<Value> {
         ensure!(
             self.settings.runtime.clients.iter().any(|c| {
                 c.provider.identity().0 == provider && c.account.as_deref() == Some(account)
             }),
             "The registered account was not found."
         );
+        let missing = self.runtime.missing_default_models(
+            provider,
+            account,
+            &self.settings.runtime.catalog,
+        )?;
+        if !missing.is_empty() && confirmed_missing != Some(missing.as_slice()) {
+            return Ok(json!({"missing_models": missing}));
+        }
         self.store.set_default_account(provider, account)?;
         self.home(None)
     }

@@ -1506,9 +1506,11 @@ impl AppHost {
             Request::CleanUpTaskCopies { tasks } => self.clean_up_task_copies(&tasks),
             Request::Diagnostics {} => Ok(json!({"text": self.diagnostics_report()?})),
             Request::AddAccount { provider } => self.add_account(provider),
-            Request::SetDefaultAccount { provider, account } => {
-                self.set_default_account(&provider, &account)
-            }
+            Request::SetDefaultAccount {
+                provider,
+                account,
+                confirmed_missing,
+            } => self.set_default_account(&provider, &account, confirmed_missing.as_deref()),
             Request::RemoveAccount {
                 provider,
                 account,

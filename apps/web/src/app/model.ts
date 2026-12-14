@@ -1165,8 +1165,14 @@ export class AppModel {
   addAccount(provider: string): void {
     this.submit(requests.addAccount(provider), {}, (home) => this.updateHome(home));
   }
-  setDefaultAccount(usageProvider: string, account: string): void {
-    this.submit(requests.setDefaultAccount(usageProvider, account), {}, (home) => this.updateHome(home));
+  setDefaultAccount(usageProvider: string, account: string, confirm: (title: string, message: string, action: string, perform: () => void) => void): void {
+    const change = (confirmed?: readonly string[]) => this.submit(requests.setDefaultAccount(usageProvider, account, confirmed), {}, (reply) => {
+      if ("missing_models" in reply) {
+        confirm("Change the default account?", `This account doesn’t list these models: ${reply.missing_models.join(", ")}. Roles that follow the default may fail on their next call.`,
+          "Change anyway", () => change(reply.missing_models));
+      } else this.updateHome(reply);
+    });
+    change();
   }
   cancelSignIn(provider: string): void {
     this.submit(requests.cancelSignIn(provider), {}, (home) => this.updateHome(home));
