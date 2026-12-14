@@ -1,32 +1,38 @@
 #!/usr/bin/python3 -S
 # Keep version and help probes lightweight. Load session dependencies only when needed.
-import sys,time,os
-from pathlib import Path
-root=Path(__file__).parent
+import os, sys, time
+base = os.path.dirname(os.path.abspath(__file__))
 # Bremen runs its copy from the user's real HOME, where Claude Code's updater
 # would replace the user's own install. Every spawn must turn it off.
 if os.environ.get('DISABLE_AUTOUPDATER') != '1':
  sys.stderr.write('DISABLE_AUTOUPDATER is not set for this Claude Code run\n');sys.exit(97)
 if os.environ.get('BREMEN_PORT'):
- with (root/'ports').open('a') as log: log.write(os.environ['BREMEN_PORT']+'\n')
-if (root/"trace-metadata").exists():
- with (root/"processes").open("a") as log: log.write("process\n")
-state=root
-profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
-fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
+    with open(os.path.join(base, 'ports'), 'a') as log: log.write(os.environ['BREMEN_PORT']+'\n')
+if os.path.exists(os.path.join(base, 'trace-metadata')):
+    with open(os.path.join(base, 'processes'), 'a') as log: log.write('process\n')
+mode_file = os.path.join(base, 'mode')
+try:
+    with open(mode_file) as source: fixture_mode = source.read()
+except FileNotFoundError:
+    fixture_mode = ''
 # Provider::fixture_script substitutes the newest tested release.
 fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '@TESTED_VERSION@'
+if '--version' in sys.argv:
+ with open(os.path.join(base, 'version-reads'), 'a') as log: log.write('version\n')
+ print(fixture_version+' (Claude Code)');sys.exit(0)
+if '--help' in sys.argv:
+ print('auth login --claudeai');sys.exit(0)
+
+from pathlib import Path
+root = Path(base)
+state=root
+profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
 if sys.argv[1:] == ['update']:
  os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 if sys.argv[1:] == ['plugin','list','--json']:
  assert profile is not None
  (root/'plugin-list-cwd').write_text(os.getcwd())
  print((root/'plugin-inventory.json').read_text() if (root/'plugin-inventory.json').exists() else '[{"id":"fixture@marketplace","enabled":true}]');sys.exit(0)
-if '--version' in sys.argv:
- with (root/'version-reads').open('a') as log: log.write('version\n')
- print(fixture_version+' (Claude Code)');sys.exit(0)
-if '--help' in sys.argv:
- print('auth login --claudeai');sys.exit(0)
 if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
  assert profile is not None
  (root/'login-profile').write_text(str(profile))
