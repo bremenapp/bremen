@@ -117,11 +117,14 @@ pub struct TaskOverview {
 pub struct TaskNotificationState {
     pub id: i64,
     pub request: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Running, actionable and terminal states, for alerts and the menu bar
-    /// item; other states are null baselines.
+    /// item; other states are omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TaskStatus>,
     /// What stopped it, while it waits on a usage limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<crate::LimitCause>,
 }
 

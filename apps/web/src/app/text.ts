@@ -123,7 +123,7 @@ export function archiveNote(task: TaskRow, folder: string, archivedMs: number | 
 }
 
 // A task status in a few words: the sidebar mark's tip and the menu bar's detail.
-export function statusLabel(status: TaskStatus | null): string {
+export function statusLabel(status: TaskStatus | null | undefined): string {
   switch (status?.kind) {
     case "running": return "Running";
     case "stopping": return "Stopping";

@@ -137,6 +137,7 @@ test("the menu bar lists tasks the badge counts and running tasks by name", () =
       { ...row(4, { kind: "running" }), title: "Build it" },
       row(5, { kind: "stopping" }),
       row(6, null),
+      { id: 7, request: "No status yet" },
     ],
   }) as unknown as HomeReply;
   assert.deepEqual(menuBarTasks(value, 0), {

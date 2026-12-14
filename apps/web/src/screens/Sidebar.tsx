@@ -98,7 +98,7 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
 // page: loaded ones in the sidebar's order, folded groups included, then the
 // rest. `keep` stays in the order whatever it shows, so stepping starts after it.
 function needingYou(model: AppModel, state = model.store.state, keep: number | null = null): { id: number }[] {
-  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => needsAnswer(task.status)).map((task) => task.id));
+  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => needsAnswer(task.status ?? null)).map((task) => task.id));
   const order: { id: number }[] = [];
   for (const group of sidebarGroups(model.taskRows(state))) {
     for (const { id } of group.members) {

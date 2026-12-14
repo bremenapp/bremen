@@ -288,7 +288,7 @@ export class AppModel {
     const folders = await call(requests.taskFolders(before));
     return (state.home?.notification_tasks ?? []).flatMap((row) => {
       const folder = folders[row.id];
-      return folder !== undefined && !loaded.has(row.id) ? [{ ...row, project: folder }] : [];
+      return folder !== undefined && !loaded.has(row.id) ? [{ ...row, title: row.title ?? null, status: row.status ?? null, project: folder }] : [];
     });
   }
   // A shortcut, notification or search can name a task beyond the sidebar.
@@ -671,6 +671,7 @@ export class AppModel {
   private notify(home: HomeReply): void {
     this.notificationsSeen(home);
     const alerts = this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active);
+    if (alerts.length === 0) return;
     const statuses = new Map(home.notification_tasks.map((row) => [row.id, row.status]));
     const reads = (alert: Alert) => {
       const status = statuses.get(alert.task);

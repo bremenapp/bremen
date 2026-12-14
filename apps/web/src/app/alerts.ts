@@ -43,7 +43,7 @@ export class TaskAlerts {
     }
     const alerted = new Set<string>();
     for (const row of rows) {
-      const key = TaskAlerts.key(row.status);
+      const key = TaskAlerts.key(row.status ?? null);
       next.set(row.id, key);
       const before = this.seen.get(row.id);
       const status = row.status;
@@ -175,7 +175,7 @@ export class TaskAlerts {
 // Home has it.
 export function menuBarTasks(home: HomeReply, now: number): MenuBarTasks {
   const rows = (...kinds: TaskStatus["kind"][]) => home.notification_tasks
-    .filter((row) => row.status !== null && kinds.includes(row.status.kind));
+    .filter((row) => row.status != null && kinds.includes(row.status.kind));
   const waiting = rows("response_needed", "stopped").map((row): MenuBarTask => ({
     id: row.id, title: rowTitle(row), detail: statusLabel(row.status),
     mark: row.status?.kind === "response_needed" ? "turn" : row.status?.reason === "error" ? "error" : "pause",

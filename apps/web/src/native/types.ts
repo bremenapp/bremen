@@ -476,13 +476,14 @@ export const LimitCause = obj({
   resets_ms: int,
 });
 export type LimitCause = Infer<typeof LimitCause>;
+// Home sends one row per task. Omitted fields have the same meaning as null.
 export const TaskNotificationState = obj({
   id: int,
   request: str,
-  title: nullable(str),
-  status: nullable(TaskStatus),
+  title: optional(str),
+  status: optional(TaskStatus),
   // Set while the task waits on a usage limit.
-  limit: nullable(LimitCause),
+  limit: optional(LimitCause),
 });
 export type TaskNotificationState = Infer<typeof TaskNotificationState>;
 
