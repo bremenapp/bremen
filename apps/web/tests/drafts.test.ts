@@ -1,3 +1,4 @@
+import { field } from "./support/shell";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup, taskView } from "./support/app";
@@ -49,11 +50,17 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
 
     before.open("/data");
     before.remember(1, "still writing");
+    const failed = before.messageReceipt(1, "older", 3, null, false);
     const host = quiet(setup());
     const model = await opened(host);
     assert.deepEqual(model.store.state.drafted, [1]);
     model.openTask(1);
     await host.reply("open_task", taskView("one"));
+    assert.equal(pane(model).store.state.draft, "still writing");
+    assert.equal(pane(model).store.state.outgoing?.text, "older");
+    pane(model).retryOutgoing();
+    assert.equal(field(host.request("action"), "action", "message_id"), failed.id);
+    await host.reply("action", { control: taskView("one").control });
     assert.equal(pane(model).store.state.draft, "still writing");
     pane(model).sendMessage();
     await host.reply("action", { control: taskView("one").control });

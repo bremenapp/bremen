@@ -1036,8 +1036,8 @@ export class AppModel {
     this.drafts.remember(id, draft);
     this.markDrafted(id);
   }
-  clearDraft(id: number, sent: string, attachments: readonly TaskAttachment[]): void {
-    this.drafts.clearSent(id, sent, attachments);
+  clearDraft(id: number, sent: string, attachments: readonly TaskAttachment[], delivery: string): void {
+    this.drafts.clearSent(id, sent, attachments, delivery);
     this.markDrafted(id);
   }
   private markDrafted(id: number): void {
