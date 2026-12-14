@@ -9,8 +9,10 @@ mode = (root / 'host-mode').read_text() if (root / 'host-mode').exists() else ''
 if mode == 'exit': sys.exit(1)
 if mode == 'hang': time.sleep(60)
 out, inp = sys.stdout.buffer, sys.stdin.buffer
+def header(length, kind, flags, stream):
+    return struct.pack('>IBBI', length, kind, flags, stream)[1:]
 def frame(kind, flags, stream, payload=b''):
-    return struct.pack('>I', len(payload))[1:] + bytes([kind, flags]) + struct.pack('>I', stream) + payload
+    return header(len(payload), kind, flags, stream) + payload
 # The host speaks first, as the real one does.
 out.write(frame(4, 0, 0)); out.flush()
 assert inp.read(24) == b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'
@@ -28,7 +30,7 @@ event = b'\x0a' + bytes([len(opened)]) + opened
 message = b'\0' + struct.pack('>I', len(event)) + event
 # 0x88 is the indexed `:status 200`; the client does not decode headers.
 if mode == 'wrong-version': out.write(frame(1, 0x5, 1, b'\x88'))
-elif mode == 'oversized': out.write(frame(1, 0x4, 1, b'\x88') + struct.pack('>I', 1024*1024)[1:] + b'\0\0\0\0\1')
+elif mode == 'oversized': out.write(frame(1, 0x4, 1, b'\x88') + header(1024*1024, 0, 0, 1))
 elif mode == 'partial': out.write(frame(1, 0x4, 1, b'\x88') + frame(0, 0, 1, message)[:-2])
 else: out.write(frame(1, 0x4, 1, b'\x88') + frame(0, 0, 1, message))
 out.flush()
