@@ -41,7 +41,8 @@
 ### 화면
 
 - 화면은 `apps/web/src/native/requests.ts`의 요청 함수로만 코어에 요청하고, 직접 다시 읽지 않는다. 코어의 변경 알림이 다시 읽을 범위를 정한다.
-- 창 상태는 `AppModel`, 작업 창 하나의 상태는 `TaskView`가 관리한다. 작업별 초안은 창을 전환해도 유지되도록 `AppModel`의 `TaskDrafts`에 둔다.
+- 창 상태는 `AppModel`, 작업 창 하나의 상태는 `TaskView`가 관리한다. 작업별 작성 내용은 `AppModel`의 `TaskDrafts`가 관리한다.
+- 작성 내용, 모아 둔 코멘트, 되돌리기 이유 전송 표시와 Viewed는 `taskStorage`를 통해 앱 데이터 폴더별로 웹 저장소에 둔다. 전송한 메시지와 Review의 해결 판단은 코어가 저장한다.
 - 색·글자·간격은 `apps/web/src/ui/theme.css`의 토큰으로만 쓴다.
 
 ### 저장 이력

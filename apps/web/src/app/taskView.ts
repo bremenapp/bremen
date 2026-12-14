@@ -490,7 +490,7 @@ export class TaskView {
     this.applyThread(value.thread, fresh);
     this.loadExecution(value.control.session);
     // Unchanged snapshots keep the shown ones, so an idle poll wakes no screen.
-    // A saved problem changes only by being fixed, so its ID and fix tell.
+    // Fixing, rewinding and undoing a fix change the fixing review id.
     const restore = value.workspace_restore ?? null;
     const key = (list: readonly BlockingProblem[]) => list.map((p) => `${p.id}:${p.fixed_in ?? ""}`).join();
     this.set({
@@ -805,14 +805,14 @@ export class TaskView {
   sendMessage(to?: number, now = false): void {
     if (to !== undefined) {
       const text = this.s.roleDraft;
-      return this.send(text, undefined, () => { if (this.s.roleDraft === text) this.set({ roleDraft: "" }); }, to);
+      return this.send(text, { to, sent: () => { if (this.s.roleDraft === text) this.set({ roleDraft: "" }); } });
     }
     const { draft, attachments } = this.s;
     const queue = !now;
     if (attachments.length === 0) return this.sendShown(draft, true, queue);
     const epoch = this.generation;
     call(requests.attachmentInput(this.id, attachments.map((a) => a.id))).then(
-      (input) => { if (this.generation === epoch) this.send(draft + input.text, draft, undefined, to, false, queue); },
+      (input) => { if (this.generation === epoch) this.send(draft + input.text, { composedDraft: draft, queue, attachments }); },
       (error) => { if (this.generation === epoch) this.failed(error); },
     );
   }
@@ -823,7 +823,7 @@ export class TaskView {
     if (!this.canAct() || !this.s.control || text.trim() === "") return;
     const outgoing = { text, error: null, queue };
     this.set(fromBox ? { outgoing, draft: "" } : { outgoing });
-    this.send(text, text, undefined, undefined, true, queue);
+    this.send(text, { composedDraft: text, shown: true, queue });
   }
   retryOutgoing(): void {
     const outgoing = this.s.outgoing;
@@ -843,14 +843,22 @@ export class TaskView {
     return this.canAct(state) && state.control !== null && !this.asksInSheet(state);
   }
   sendReview(text: string, sent: () => void): void {
-    if (this.canSendReview()) this.send(text, undefined, sent, undefined, false, true);
+    if (this.canSendReview()) this.send(text, { sent, queue: true });
   }
   // Hands a direct conversation to the Lead as one fixed message; the core
   // adds the conversation itself to the Lead's input.
   sendToLead(role: string, sent?: () => void): void {
-    this.send(`Continue with what I discussed with ${role}.`, undefined, sent);
+    this.send(`Continue with what I discussed with ${role}.`, { sent });
   }
-  private send(text: string, composedDraft?: string, sent?: () => void, to?: number, shown = false, queue = false): void {
+  private send(text: string, options: {
+    composedDraft?: string;
+    attachments?: readonly TaskAttachment[];
+    sent?: () => void;
+    to?: number;
+    shown?: boolean;
+    queue?: boolean;
+  } = {}): void {
+    const { composedDraft, attachments = [], sent, to, shown, queue } = options;
     const control = this.s.control;
     if (!this.canAct() || !control || text.trim() === "") return;
     // A message to a role never answers the Lead's question.
@@ -864,15 +872,15 @@ export class TaskView {
     }))).then(
       (value) => {
         this.finished();
-        this.app.drafts.messageDelivered(this.id);
-        sent?.();
-        // A message to a role came from the role tab's box, not the Lead's.
-        const draftText = composedDraft ?? text;
-        if (to === undefined) this.app.clearDraft(this.id, draftText, composedDraft !== undefined);
-        if (to === undefined && !this.closed && this.s.draft === draftText) {
-          this.set({ draft: "" });
-          if (composedDraft !== undefined) this.set({ attachments: [] });
+        if (composedDraft === undefined) this.app.drafts.messageDelivered(this.id);
+        else {
+          this.app.clearDraft(this.id, composedDraft, attachments);
+          if (!this.closed) this.set({
+            draft: this.s.draft === composedDraft ? "" : this.s.draft,
+            attachments: this.app.drafts.attachments(this.id),
+          });
         }
+        sent?.();
         if (this.generation === epoch && this.live) {
           this.applyControl(value.control);
           // A window away from the end would leave the message out of it. A
@@ -933,7 +941,7 @@ export class TaskView {
   // Ask <role>: a fixed message to the role with why the push stopped and
   // Git's lines; its next turn ends with Open PR on the result card again.
   askAboutPush(text: string): void {
-    this.send(text, undefined, () => this.set({ pullRequest: null }));
+    this.send(text, { sent: () => this.set({ pullRequest: null }) });
   }
 
   // ---- Merge into main ---------------------------------------------------------
@@ -984,7 +992,7 @@ export class TaskView {
   // Ask Lead (or the role): a fixed message with why the merge stopped; the
   // card comes back when its turn ends.
   askAboutMerge(text: string): void {
-    this.send(text, undefined, () => this.set({ merge: null }));
+    this.send(text, { sent: () => this.set({ merge: null }) });
   }
 
   // ---- Workspace restore ------------------------------------------------------
@@ -1018,7 +1026,7 @@ export class TaskView {
   rewindToExplain(state = this.s): WorkspaceRestoreStatus | null {
     const status = this.workspaceRestoreNotice(state);
     return status !== null && !restoreFailed(status) && status.checkpoint.workspace_snapshot?.phase === "restore"
-      && status.checkpoint.id !== this.app.explainedRewind(this.id) ? status : null;
+      && status.checkpoint.id !== this.app.drafts.explainedRewind(this.id) ? status : null;
   }
   canExplainRewind(state = this.s): boolean {
     return this.rewindToExplain(state) !== null && this.canSendReview(state);
@@ -1027,7 +1035,7 @@ export class TaskView {
     const status = this.rewindToExplain();
     if (!status || !this.canExplainRewind()) return;
     this.sendReview(rewindReasonMessage(status, reason, this.app.isAlone(this.id)), () => {
-      this.app.rewindExplained(this.id, status.checkpoint.id);
+      this.app.drafts.rewindExplained(this.id, status.checkpoint.id);
       sent();
     });
   }

@@ -256,6 +256,36 @@ fn open_text(problems: &[BlockingProblem]) -> Option<String> {
     })
 }
 
+/// Only an applied restore changes the review verdict. Keep the displaced
+/// verdict on the row until undo or a new Review replaces it via `save()`.
+pub(crate) fn restore_problems(
+    db: &Connection,
+    task: i64,
+    attempt: i64,
+    checkpoint: i64,
+    undo: Option<i64>,
+) -> Result<()> {
+    if let Some(previous) = undo {
+        db.execute(
+            "UPDATE blocking_problems SET data=json_remove(json_set(data,
+                '$.fixed_in',json_extract(data,'$.rewound.fixed_in'),
+                '$.fix',json_extract(data,'$.rewound.fix')), '$.rewound')
+             WHERE task_id=?1 AND json_extract(data,'$.rewound.checkpoint')=?2",
+            params![task, previous],
+        )?;
+    } else {
+        db.execute(&format!(
+            "UPDATE blocking_problems AS p SET data=json_set(data,
+                '$.rewound',json_object('checkpoint',?3,'fixed_in',json_extract(data,'$.fixed_in'),'fix',json_extract(data,'$.fix')),
+                '$.fixed_in',NULL,'$.fix',NULL)
+             WHERE task_id=?1 AND json_extract(data,'$.fixed_in')>?2 AND EXISTS (
+                SELECT 1 FROM attempts WHERE task_id=?1 AND id>=?2
+                AND id>json_extract(p.data,'$.opened_by') AND id<json_extract(p.data,'$.fixed_in')
+                AND {})", store::WRITING_CALL), params![task, attempt, checkpoint])?;
+    }
+    Ok(())
+}
+
 fn save(db: &Connection, problem: &BlockingProblem) -> Result<()> {
     db.execute(
         "UPDATE blocking_problems SET data=?2 WHERE id=?1",

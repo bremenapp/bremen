@@ -58,7 +58,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   // Without a remote the branch merges locally instead (E28), and the head
   // says so; after the merge it says where the branch went.
   const opens = row.alone !== null && branch !== null && !noRemote && local === null
-    && !prs.some((pr) => pr.state === "open" || pr.state === "merged");
+    && !prs.some((pr) => pr.state === "open" || pr.state === "draft" || pr.state === "merged");
   const headed = branch !== null && (opens || noRemote || local !== null);
   return (
     <div class="result-card">
@@ -75,6 +75,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
         <button key={pr.url} type="button" class="tactile row result-pr" onClick={() => void native.openURL(pr.url)}
           aria-description="Opens on GitHub">
           <PullRequestGlyph state={pr.state ?? null} size={13} />
+          {pr.state === "draft" ? <span>Draft</span> : null}
           <span class="pr-number">#{pr.number}</span>
           {pr.title ? <span class="pr-title">{pr.title}</span> : null}
           <span class="spacer" />
@@ -255,7 +256,7 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
         <CheckRow open={open(latest.attempt_id)} signer={signer(latest.role, latest.run)}
           state={failed.length > 0 ? "failed" : "passed"} text={`${failed.length > 0 ? "Tests fail" : "Tests pass"} · ${runs}`} />
       ) : changed ? (
-        <div class="row result-check"><span class="result-check-mark fog">—</span><span>Tests not run</span></div>
+        <div class="row result-check"><span class="result-check-mark fog">—</span><span>Tests not run · {checks.has_finished_commands === false ? "No finished commands recorded" : "No test command recognized"}</span></div>
       ) : null}
       {review ? (
         <CheckRow open={open(review.attempt_id)} signer={signer(review.role, review.run)}

@@ -618,7 +618,7 @@ function TaskRowView({ task, selected, shown, shortcut, unread, drafted, disable
 // A row's one mark, most urgent first: the task's status (arc, triangle, dot
 // or pause), then a message the user left unsent, then its last pull request.
 // The tip names it, since the mark alone carries no words.
-const PR_TIPS: Record<string, string> = { open: "PR open", merged: "PR merged", closed: "PR closed" };
+const PR_TIPS: Record<string, string> = { draft: "Draft PR", open: "PR open", merged: "PR merged", closed: "PR closed" };
 function rowMark(task: TaskRow, drafted: boolean): { icon: preact.JSX.Element; tip: string } | null {
   const status = task.status;
   if (runs(status) || status?.kind === "stopped" || waits(status)) {

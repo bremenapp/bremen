@@ -274,10 +274,6 @@ export class AppModel {
   readonly usage = new UsageReads();
   private alerts = new TaskAlerts((provider) => providers.name(provider));
   attachmentDraftID = crypto.randomUUID();
-  // The rewind whose reason the user sent, by task and restore checkpoint, so
-  // opening the task again does not offer a second reason.
-  private explainedRewinds = new Map<number, number>();
-
   // ---- Derived values ------------------------------------------------------
 
   // The palette already has every title in Home, but only loaded rows have folders.
@@ -328,12 +324,6 @@ export class AppModel {
   taskRow(id: number | null, state = this.s): TaskRow | undefined {
     if (id === null) return undefined;
     return state.home?.tasks.find((row) => row.id === id) ?? state.older.rows.find((row) => row.id === id);
-  }
-  explainedRewind(task: number): number | null {
-    return this.explainedRewinds.get(task) ?? null;
-  }
-  rewindExplained(task: number, checkpoint: number): void {
-    this.explainedRewinds.set(task, checkpoint);
   }
   // The role when one role works alone on the task; null when a team works.
   aloneRole(id: number | null, state = this.s): RoleIdentity | null {
@@ -508,7 +498,7 @@ export class AppModel {
 
   // ---- Opening, visibility and the refresh schedule --------------------------
 
-  async open(): Promise<void> {
+  async open(resetDrafts = false): Promise<void> {
     if (this.s.busy || this.s.opened || this.s.closing) return;
     // Busy from the start, so a second open while the shell answers sends nothing.
     this.set({ error: null, busy: true });
@@ -520,7 +510,10 @@ export class AppModel {
     try {
       const home = await call(requests.open(boot.dataDirectory));
       this.finishedRequest();
-      this.set({ opened: true, startupFailure: null });
+      const drafted = this.drafts.open(boot.dataDirectory, resetDrafts, () => {
+        this.set({ error: "Local storage unavailable. Drafts and review marks may be lost when you close this window.", errorOpensSettings: false });
+      });
+      this.set({ opened: true, startupFailure: null, drafted });
       this.updateHome(home);
       if (home.clients.length === 0) this.set({ firstRun: "subscriptions", screen: "settings", settingsSection: "subscriptions", floatNew: false });
       this.refreshUsage(this.usage.scheduled(this.s), true);
@@ -543,7 +536,7 @@ export class AppModel {
       if (!boot) throw new Error("The app host isn't available");
       const { moved_to } = await call(requests.startEmpty(boot.dataDirectory));
       this.set({ busy: false });
-      await this.open();
+      await this.open(true);
       return moved_to;
     } catch (error) {
       this.set({ busy: false, startupFailure: { text: message(error), detail: null } });
@@ -1043,7 +1036,7 @@ export class AppModel {
     this.drafts.remember(id, draft);
     this.markDrafted(id);
   }
-  clearDraft(id: number, sent: string, attachments: boolean): void {
+  clearDraft(id: number, sent: string, attachments: readonly TaskAttachment[]): void {
     this.drafts.clearSent(id, sent, attachments);
     this.markDrafted(id);
   }
@@ -1496,7 +1489,6 @@ export class AppModel {
       this.leaveTask(id);
       this.drafts.forget(id);
       this.markDrafted(id);
-      this.explainedRewinds.delete(id);
       this.updateHome(home);
       this.reloadOlderTasks();
       this.refreshTrash();

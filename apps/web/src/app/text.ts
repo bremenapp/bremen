@@ -116,7 +116,7 @@ export function creationNews(before: TaskCreation | null, after: TaskCreation):
 // recorded the time shows the day it was last active instead.
 export function archiveNote(task: TaskRow, folder: string, archivedMs: number | undefined): string {
   const pr = task.pull_requests.at(-1);
-  const status = pr?.state === "merged" ? "Merged" : task.status ? statusLabel(task.status) : null;
+  const status = pr?.state === "merged" ? "Merged" : pr?.state === "draft" ? "Draft PR" : task.status ? statusLabel(task.status) : null;
   const when = archivedMs !== undefined ? `Archived ${day(archivedMs)}`
     : task.last_activity_ms === null ? null : day(task.last_activity_ms);
   return [folder, status, when].filter((part) => part !== null).join(" · ");

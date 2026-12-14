@@ -36,6 +36,7 @@ fn diff_files(bytes: &[u8]) -> Result<Vec<FileChange>> {
                 deletions: None,
                 patch: None,
                 patch_omitted: true,
+                versions: Some(metadata[..4].join(":")),
             });
         } else {
             let mut parts = field.splitn(3, |b| *b == b'\t');
@@ -165,5 +166,10 @@ pub(super) fn diff_trees(
         &patch.bytes,
         patch.total > patch.bytes.len() as u64,
     );
+    for file in &mut files {
+        if !file.patch_omitted {
+            file.versions = None;
+        }
+    }
     Ok((files, patch))
 }

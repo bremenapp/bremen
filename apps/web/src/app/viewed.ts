@@ -4,20 +4,20 @@
 // by task, and nothing else reads them.
 import type { FileChange } from "../native/types";
 import { Store } from "./store";
+import { readTaskState, writeTaskState } from "./taskStorage";
 
 export type Marks = Readonly<Record<string, string>>;
 // Marks changed in this session, by task; others are read from storage.
 export const viewed = new Store<{ marks: Readonly<Record<number, Marks>> }>({ marks: {} });
 
-// What a mark compares. A file without a patch (binary or too large) has only
-// its status and line counts, so a change that keeps those keeps the mark.
+// Omitted patches use both versions from the same workspace comparison.
 const signatures = new WeakMap<FileChange, string>();
 export function fileSignature(file: FileChange): string {
   let signature = signatures.get(file);
   if (signature === undefined) {
     signature = file.patch != null && !file.patch_omitted
       ? `p${hash(file.patch)}`
-      : `s${file.status}:${file.additions ?? "?"}:${file.deletions ?? "?"}`;
+      : `s${file.versions ?? ""}:${file.status}:${file.additions ?? "?"}:${file.deletions ?? "?"}`;
     signatures.set(file, signature);
   }
   return signature;
@@ -49,12 +49,7 @@ const stored = new Map<number, Marks>();
 export function marksFor(task: number, session = viewed.state.marks): Marks {
   const known = session[task] ?? stored.get(task);
   if (known) return known;
-  let marks: Marks = {};
-  try {
-    marks = JSON.parse(localStorage.getItem(key(task)) ?? "{}") as Marks;
-  } catch {
-    // No storage or a damaged entry: start with no marks.
-  }
+  const marks = readTaskState<Marks>(key(task)) ?? {};
   stored.set(task, marks);
   return marks;
 }
@@ -70,9 +65,19 @@ export function setViewed(task: number, file: FileChange, on: boolean): void {
   if (on) marks[file.display_path] = fileSignature(file);
   else delete marks[file.display_path];
   viewed.set((s) => ({ marks: { ...s.marks, [task]: marks } }));
-  try {
-    localStorage.setItem(key(task), JSON.stringify(marks));
-  } catch {
-    // The mark still holds for this session.
-  }
+  writeTaskState(key(task), Object.keys(marks).length ? marks : null);
+}
+
+
+export function resetViewed(): void {
+  stored.clear();
+  viewed.set({ marks: {} });
+}
+
+export function forgetViewed(task: number): void {
+  stored.delete(task);
+  const marks = { ...viewed.state.marks };
+  delete marks[task];
+  viewed.set({ marks });
+  writeTaskState(key(task), null);
 }
