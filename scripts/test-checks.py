@@ -8,6 +8,19 @@ from unittest.mock import patch
 runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
 
 
+class JobTimes(unittest.TestCase):
+    def test_partial_reruns_do_not_count_an_earlier_attempt(self):
+        timings = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))["timings"]
+        job = dict(status="completed", created_at="2026-01-01T10:00:00Z", started_at="2026-01-01T10:10:03Z",
+                   completed_at="2026-01-01T10:11:03Z", conclusion="success")
+        self.assertEqual(timings(job), ("603s", "60s"))
+        pending = dict(job, conclusion=None, completed_at=None)
+        self.assertEqual(timings(dict(pending, status="queued", started_at=job["created_at"])), ("-", "-"))
+        self.assertEqual(timings(dict(pending, status="in_progress")), ("603s", "-"))
+        self.assertEqual(timings(dict(job, conclusion="skipped")), ("-", "-"))
+        self.assertEqual(timings(dict(job, created_at="2026-01-01T11:00:00Z")), ("-", "-"))
+
+
 class CheckScope(unittest.TestCase):
     def scope(self, *paths):
         command = """

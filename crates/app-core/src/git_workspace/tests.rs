@@ -175,7 +175,8 @@ impl Project {
             source,
             store,
         };
-        value.git(&["init", "--quiet", "--initial-branch=main"]);
+        // Skip the system template. Tests that exercise hooks install their own.
+        value.git(&["init", "--quiet", "--initial-branch=main", "--template="]);
         fs::write(value.source.join("tracked.txt"), "base\n").unwrap();
         value.git(&["add", "."]);
         value.git(&["commit", "--quiet", "-m", "base"]);
@@ -531,6 +532,7 @@ fn native_checkout_and_diff_handle_attributes_without_running_extensions() {
         ]);
     }
     p.git(&["config", "filter.fixture.required", "true"]);
+    fs::create_dir_all(p.source.join(".git/hooks")).unwrap();
     let hook = p.source.join(".git/hooks/post-checkout");
     fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();

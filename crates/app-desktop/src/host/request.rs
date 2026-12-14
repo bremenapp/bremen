@@ -107,6 +107,9 @@ pub(crate) enum Request {
         task_id: Option<i64>,
         draft_id: Option<String>,
     },
+    DraftAttachmentIds {
+        draft_id: String,
+    },
     DiscardDraftAttachment {
         id: String,
         draft_id: String,
