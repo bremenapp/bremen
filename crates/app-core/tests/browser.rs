@@ -158,10 +158,8 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
             .iter()
             .all(|r| r.project.canonicalize().unwrap() == project));
         assert!(seen.iter().all(|r| r.actor == "Coding"), "{seen:?}");
-        // The window offers the task's own server as its address.
-        assert!(seen
-            .iter()
-            .all(|r| r.home == app_core::task_port::home(p.task.id)));
+        // The window uses this task for its server address and notes.
+        assert!(seen.iter().all(|r| r.task_id == p.task.id));
 
         // Every CLI process of the task, Lead and role, gets the task's port.
         let port = app_core::task_port::port(p.task.id).to_string();

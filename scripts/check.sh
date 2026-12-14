@@ -3,7 +3,8 @@ set -eu
 
 # Usage: scripts/check.sh [--all | --ci-rest]
 #
-# CI checks a PR against CHECK_BASE (the exact base commit). On main,
+# CI checks a PR against CHECK_BASE (the exact base commit). On main and
+# PRs changing shared app-core test fixtures,
 # --ci-rest runs everything except the app-core tests and CLI fixtures in the other job.
 # Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app

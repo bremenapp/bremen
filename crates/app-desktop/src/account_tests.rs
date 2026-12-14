@@ -168,6 +168,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     // With the other account as the default, the roles set to this one below
     // are fixed to it and lose their model when it goes.
     host.dispatch(Request::SetDefaultAccount {
+        confirmed_missing: None,
         provider: "openai".into(),
         account: second_model.account.clone(),
     })?;
@@ -759,14 +760,48 @@ fn add_account_signs_a_new_profile_in_and_make_default_moves_only_the_default() 
     // A new account does not take the default.
     assert_eq!(home["default_accounts"]["openai"], first_account.as_str());
 
+    let catalog = host.settings.runtime.catalog.clone();
+    host.settings
+        .runtime
+        .catalog
+        .retain(|c| c.model.account == first_account);
+    let warning = host.dispatch(Request::SetDefaultAccount {
+        provider: "openai".into(),
+        account: "second@example.test".into(),
+        confirmed_missing: None,
+    })?;
+    assert!(!warning["missing_models"].as_array().unwrap().is_empty());
+    assert_eq!(host.store.default_accounts()?["openai"], first_account);
+    let change = |confirmed_missing| Request::SetDefaultAccount {
+        provider: "openai".into(),
+        account: "second@example.test".into(),
+        confirmed_missing,
+    };
+    assert_eq!(host.dispatch(change(Some(vec!["stale".into()])))?, warning);
+    assert_eq!(host.store.default_accounts()?["openai"], first_account);
+    let confirmed = serde_json::from_value(warning["missing_models"].clone())?;
+    host.dispatch(change(Some(confirmed)))?;
+    assert_eq!(
+        host.store.default_accounts()?["openai"],
+        "second@example.test"
+    );
+    host.settings.runtime.catalog = catalog;
+    host.dispatch(Request::SetDefaultAccount {
+        provider: "openai".into(),
+        account: first_account.clone(),
+        confirmed_missing: None,
+    })?;
+
     // Make default changes the default, and only to a connected account.
     assert!(host
         .dispatch(Request::SetDefaultAccount {
+            confirmed_missing: None,
             provider: "openai".into(),
             account: "missing@example.test".into(),
         })
         .is_err());
     let home = host.dispatch(Request::SetDefaultAccount {
+        confirmed_missing: None,
         provider: "openai".into(),
         account: "second@example.test".into(),
     })?;

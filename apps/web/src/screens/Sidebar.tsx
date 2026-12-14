@@ -13,6 +13,7 @@ import { requests } from "../native/requests";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
+import { confirm } from "../ui/Modal";
 import { openChooser, openNext, type Choice } from "../ui/Chooser";
 import { RoleTile } from "../ui/RoleTile";
 import { followRowDrag, type Side } from "./rowDrag";
@@ -97,7 +98,7 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
 // page: loaded ones in the sidebar's order, folded groups included, then the
 // rest. `keep` stays in the order whatever it shows, so stepping starts after it.
 function needingYou(model: AppModel, state = model.store.state, keep: number | null = null): { id: number }[] {
-  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => needsAnswer(task.status)).map((task) => task.id));
+  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => needsAnswer(task.status ?? null)).map((task) => task.id));
   const order: { id: number }[] = [];
   for (const group of sidebarGroups(model.taskRows(state))) {
     for (const { id } of group.members) {
@@ -239,7 +240,7 @@ function defaultAccountAction(model: AppModel): Choice | null {
       choices: clients.map((client) => ({
         id: `account ${info.provider} ${client.account}`, title: client.label ?? client.account_email ?? client.account!,
         selected: client.account === current,
-        pick: () => { if (client.account !== current) model.setDefaultAccount(info.usage_provider, client.account!); },
+        pick: () => { if (client.account !== current) model.setDefaultAccount(info.usage_provider, client.account!, confirm); },
       })),
     }];
   });

@@ -198,8 +198,7 @@ impl TaskRuntime {
             .count()
     }
 
-    /// Running workers and durable, unconfirmed owners both keep their accounts.
-    pub fn ensure_account_idle(&self, provider: &str, account: &str) -> Result<()> {
+    fn account_tasks(&self) -> Result<Vec<i64>> {
         let mut ids: Vec<i64> = self
             .store
             .db
@@ -214,8 +213,30 @@ impl TaskRuntime {
         );
         ids.sort_unstable();
         ids.dedup();
+        Ok(ids)
+    }
+
+    /// Switch only if saved choices and running teams have no new missing models.
+    pub fn change_default_account(
+        &self,
+        provider: &str,
+        account: &str,
+        catalog: &[crate::ModelCapabilities],
+        confirmed_missing: Option<&[String]>,
+    ) -> Result<Option<Vec<String>>> {
+        self.store.change_default_account(
+            provider,
+            account,
+            catalog,
+            &self.account_tasks()?,
+            confirmed_missing,
+        )
+    }
+
+    /// Running workers and durable, unconfirmed owners both keep their accounts.
+    pub fn ensure_account_idle(&self, provider: &str, account: &str) -> Result<()> {
         let belongs = |model: &ModelId| model.provider == provider && model.account == account;
-        for id in ids {
+        for id in self.account_tasks()? {
             let uses_team = self.store.task(id)?.crew.is_some()
                 && self
                     .store

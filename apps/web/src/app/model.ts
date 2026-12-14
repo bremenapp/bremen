@@ -16,7 +16,7 @@ import type {
   TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
   NotificationPreferences, WorkspaceFilesReply,
 } from "../native/types";
-import { menuBarTasks, TaskAlerts, type Alert } from "./alerts";
+import { menuBarTasks, TaskAlerts } from "./alerts";
 import { providers, UsageReads } from "./usage";
 import { basename, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
@@ -288,7 +288,7 @@ export class AppModel {
     const folders = await call(requests.taskFolders(before));
     return (state.home?.notification_tasks ?? []).flatMap((row) => {
       const folder = folders[row.id];
-      return folder !== undefined && !loaded.has(row.id) ? [{ ...row, project: folder }] : [];
+      return folder !== undefined && !loaded.has(row.id) ? [{ ...row, title: row.title ?? null, status: row.status ?? null, project: folder }] : [];
     });
   }
   // A shortcut, notification or search can name a task beyond the sidebar.
@@ -671,21 +671,17 @@ export class AppModel {
   private notify(home: HomeReply): void {
     this.notificationsSeen(home);
     const alerts = this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active);
-    const statuses = new Map(home.notification_tasks.map((row) => [row.id, row.status]));
-    const reads = (alert: Alert) => {
-      const status = statuses.get(alert.task);
-      return status && TaskAlerts.readsRecords(status) ? status : null;
-    };
+    if (alerts.length === 0) return;
     const post = (recaps: ReadonlyMap<number, TaskRecap>) => {
       for (const alert of alerts) {
-        const status = reads(alert);
+        const status = alert.recapStatus;
         const recap = recaps.get(alert.task);
         const body = status && recap ? TaskAlerts.recorded(status, recap) ?? alert.body : alert.body;
         if (alert.shown) this.announce(`${alert.title}: ${body}`);
         else void native.notify(alert.task, alert.title, body, alert.sound);
       }
     };
-    const ids = alerts.filter((alert) => reads(alert) !== null).map((alert) => alert.task).slice(0, RECAPS_AT_ONCE);
+    const ids = alerts.filter((alert) => alert.recapStatus).map((alert) => alert.task).slice(0, RECAPS_AT_ONCE);
     if (ids.length === 0) post(new Map());
     else call(requests.taskRecaps(ids)).then((list) => post(new Map(list.map((recap) => [recap.task_id, recap]))), () => post(new Map()));
   }
@@ -1165,8 +1161,14 @@ export class AppModel {
   addAccount(provider: string): void {
     this.submit(requests.addAccount(provider), {}, (home) => this.updateHome(home));
   }
-  setDefaultAccount(usageProvider: string, account: string): void {
-    this.submit(requests.setDefaultAccount(usageProvider, account), {}, (home) => this.updateHome(home));
+  setDefaultAccount(usageProvider: string, account: string, confirm: (title: string, message: string, action: string, perform: () => void) => void): void {
+    const change = (confirmed?: readonly string[]) => this.submit(requests.setDefaultAccount(usageProvider, account, confirmed), {}, (reply) => {
+      if ("missing_models" in reply) {
+        confirm("Change the default account?", `This account doesn’t list these models: ${reply.missing_models.join(", ")}. Roles that follow the default may fail on their next call.`,
+          "Change anyway", () => change(reply.missing_models));
+      } else this.updateHome(reply);
+    });
+    change();
   }
   cancelSignIn(provider: string): void {
     this.submit(requests.cancelSignIn(provider), {}, (home) => this.updateHome(home));

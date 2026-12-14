@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Usage: scripts/run-tests.py [--with-contract | --contract-only] [--ignored] [--exact] [--jobs N] [SPEC...] [--desktop PATH...]
 #
-# Main CI runs app-core and its offline CLI fixtures together. The other
+# Split CI runs app-core and its offline CLI fixtures together. The other
 # job excludes app-core test targets at build time. Local --all runs both
 # groups in one pool.
 #

@@ -7,6 +7,7 @@ import { opened, quiet, setup } from "./support/app";
 import { home } from "./support/shell";
 import { SettingsScreen } from "../src/screens/Settings";
 import { goToTask } from "../src/screens/Sidebar";
+import { ModalHost } from "../src/ui/Modal";
 import { ChooserHost } from "../src/ui/Chooser";
 
 const codex = {
@@ -65,4 +66,20 @@ test("⌘K's Switch default account lists the accounts with the default selected
   assert.equal(rows[0]!.getAttribute("aria-selected"), "true");
   await click(rows[1]!);
   assert.deepEqual(host.request("set_default_account"), { op: "set_default_account", provider: "openai", account: "work" });
+});
+
+test("a missing model needs confirmation before switching the default", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, data());
+  model.openSettings("subscriptions");
+  const screen = await draw(<><SettingsScreen model={model} /><ModalHost /></>);
+  const button = (label: string) => all(screen, "button").find((b) => text(b) === label)!;
+  await click(button("Make default"));
+  await host.reply("set_default_account", { missing_models: ["model-a"] });
+  await update(() => {});
+  assert.match(text(screen.querySelector(".dialog")), /model-a/);
+  assert.equal(model.store.state.home?.default_accounts?.openai, "personal");
+  await click(button("Change anyway"));
+  assert.deepEqual(host.request("set_default_account").confirmed_missing, ["model-a"]);
+  await host.reply("set_default_account", data({ default_accounts: { openai: "work" } }));
 });

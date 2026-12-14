@@ -26,7 +26,7 @@ test("a task shown to an active app is heard, not notified, and a muted category
   assert.deepEqual(alerts.update([row(1, { kind: "response_needed", reason: "question" })], prefs, [1], true), []);
   alerts.update([row(1, { kind: "running" })], prefs, [1], true);
   assert.deepEqual(alerts.update([row(1, { kind: "done" })], { ...prefs, completed: "off" }, [1], true),
-    [{ task: 1, title: "Ship 1", body: "Done", sound: null, shown: true }]);
+    [{ task: 1, title: "Ship 1", body: "Done", sound: null, shown: true, recapStatus: { kind: "done" } }]);
   const muted = { ...prefs, failed: "off" as const };
   alerts.update([row(2, { kind: "running" })], muted, [], true);
   assert.deepEqual(alerts.update([row(2, { kind: "stopped", reason: "error" })], muted, [], true), []);
@@ -71,12 +71,12 @@ test("the oldest task still alerts once beside 54 newer rows, and only once", ()
   const newer = Array.from({ length: 54 }, (_, i) => named(i + 2, running));
   assert.deepEqual(alerts.update([named(1, running), ...newer], prefs, [], false), []);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false),
-    [{ task: 1, title: "Task 1", body: "Lead asks: Keep the label?", sound: "turn" }]);
+    [{ task: 1, title: "Task 1", body: "Lead asks: Keep the label?", sound: "turn", recapStatus: question }]);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false), []);
   // The task shown to an active app is heard; another finished task notifies.
   assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [1], true), [
-    { task: 1, title: "Task 1", body: "Done", sound: null, shown: true },
-    { task: 2, title: "Task 2", body: "Done", sound: null },
+    { task: 1, title: "Task 1", body: "Done", sound: null, shown: true, recapStatus: done },
+    { task: 2, title: "Task 2", body: "Done", sound: null, recapStatus: done },
   ]);
   assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [], false), []);
 });
@@ -137,6 +137,7 @@ test("the menu bar lists tasks the badge counts and running tasks by name", () =
       { ...row(4, { kind: "running" }), title: "Build it" },
       row(5, { kind: "stopping" }),
       row(6, null),
+      { id: 7, request: "No status yet" },
     ],
   }) as unknown as HomeReply;
   assert.deepEqual(menuBarTasks(value, 0), {

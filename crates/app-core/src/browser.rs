@@ -64,8 +64,6 @@ pub struct Request {
     pub task_id: i64,
     /// The role's name, shown in the window while it acts.
     pub actor: String,
-    /// The task's development server, which the window offers as its address.
-    pub home: String,
     pub action: Action,
 }
 

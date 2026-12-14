@@ -107,6 +107,18 @@ impl CrewConfig {
     /// Effective choices, including legacy functions and task-local switches.
     pub fn selected_models(&self) -> Result<Vec<ModelId>> {
         let mut models = Vec::new();
+        for model in self.model_choices()? {
+            if !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        Ok(models)
+    }
+
+    // Preserve each choice when comparing defaults. A pinned role and a
+    // following role can resolve to the same model on only one side.
+    fn model_choices(&self) -> Result<Vec<ModelId>> {
+        let mut models = Vec::new();
         for role in &self.roles {
             let mut functions = vec![None];
             functions.extend(
@@ -124,9 +136,7 @@ impl CrewConfig {
                 if let Preference::Fixed(model) =
                     self.execution_preferences(&role.id, function)?.model
                 {
-                    if !models.contains(&model) {
-                        models.push(model);
-                    }
+                    models.push(model);
                 }
             }
         }
@@ -225,9 +235,54 @@ impl Store {
         defaults(&self.db)
     }
 
+    /// Resolve the same choices under both defaults in one transaction.
+    /// Return missing model names without committing until the user confirms.
+    pub(crate) fn change_default_account(
+        &self,
+        provider: &str,
+        account: &str,
+        catalog: &[crate::ModelCapabilities],
+        tasks: &[i64],
+        confirmed_missing: Option<&[String]>,
+    ) -> Result<Option<Vec<String>>> {
+        let choices = || -> Result<Vec<ModelId>> {
+            let mut models: Vec<_> = self
+                .roles()?
+                .into_iter()
+                .filter_map(|r| r.definition.model)
+                .collect();
+            for team in self.saved_crews()? {
+                models.extend(team.config.model_choices()?);
+            }
+            for &id in tasks {
+                if self.task(id)?.crew.is_some() {
+                    models.extend(self.task_crew_revision(id)?.config.model_choices()?);
+                }
+            }
+            Ok(models)
+        };
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let current = choices()?;
+        set_default_in(&tx, provider, account)?;
+        let mut missing = Vec::new();
+        for (before, after) in current.into_iter().zip(choices()?) {
+            if before != after && !catalog.iter().any(|item| item.model == after) {
+                missing.push(after.model);
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        if !missing.is_empty() && confirmed_missing != Some(missing.as_slice()) {
+            return Ok(Some(missing));
+        }
+        tx.commit()?;
+        Ok(None)
+    }
+
     /// Make `account` its subscription's default. Saved models that follow the
     /// default run on it from the next call; models fixed to an account stay.
-    pub fn set_default_account(&self, provider: &str, account: &str) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn set_default_account(&self, provider: &str, account: &str) -> Result<()> {
         set_default_in(&self.db, provider, account)
     }
 

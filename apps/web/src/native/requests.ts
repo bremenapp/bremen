@@ -1,7 +1,7 @@
 // Host requests. Each operation fixes its reply schema, so a caller cannot pair
 // a request with an unrelated reply or build action permissions from arbitrary
 // keys. Fields left undefined are omitted from the JSON, as the host expects.
-import { arr, bool, int, json, nullable, obj, record, str, type JSONValue, type Schema } from "./schema";
+import { arr, bool, int, json, nullable, obj, oneOf, record, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
@@ -203,7 +203,9 @@ export const requests = {
   addAccount: (provider: string) => request("add_account", HomeReply, { provider }),
   // Makes a connected account its subscription's default; provider is the
   // usage provider (openai, anthropic).
-  setDefaultAccount: (provider: string, account: string) => request("set_default_account", HomeReply, { provider, account }),
+  // Return unavailable model names before switching. Confirm only that exact list.
+  setDefaultAccount: (provider: string, account: string, confirmed_missing?: readonly string[]) =>
+    request("set_default_account", oneOf(HomeReply, obj({ missing_models: arr(str) })), { provider, account, confirmed_missing }),
   // Stops the provider's sign-in, or forgets its failure.
   cancelSignIn: (provider: string) => request("cancel_sign_in", HomeReply, { provider }),
   // Omitting confirmedUses only previews. After confirmation, echo uses

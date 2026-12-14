@@ -22,7 +22,9 @@ fn notification_snapshot_includes_old_hidden_and_chat_tasks_without_attaching() 
         .as_array()
         .unwrap()
         .iter()
-        .all(|t| t["status"].is_null()));
+        .all(|t| t.get("status").is_none()
+            && t.get("limit").is_none()
+            && t.get("title").is_none()));
     assert!(!first["tasks"]
         .as_array()
         .unwrap()

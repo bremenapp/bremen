@@ -826,6 +826,7 @@ impl TaskController {
         {
             let _ = worker.join();
         }
+        let ports = crate::task_port::reserve(self.task_id)?;
         state.running = true;
         state.cancelling = false;
         state.status = None;
@@ -842,6 +843,7 @@ impl TaskController {
         let worker = thread::Builder::new()
             .name("app-task".into())
             .spawn(move || {
+                let _ports = ports;
                 let mut retry_delay = super::connection_retry::FIRST_RETRY_DELAY;
                 let mut resumes = 0;
                 loop {
