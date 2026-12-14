@@ -810,14 +810,22 @@ export class TaskView {
         if (this.panel.state.role === entry && this.s.roleDraft === text) this.set({ roleDraft: "" });
       } });
     }
-    if (this.app.store.state.importing.includes(this.id)) return;
+    if (!this.canAct() || this.app.store.state.importing.includes(this.id)) return;
     const { draft, attachments } = this.s;
     const queue = !now;
     if (attachments.length === 0) return this.send(draft, { shown: true, queue });
     const epoch = this.generation;
+    // Reserve this send before asking the host for the attachment paths.
+    this.set({ busy: true });
     call(requests.attachmentInput(this.id, attachments.map((a) => a.id))).then(
-      (input) => { if (this.generation === epoch) this.send(draft + input.text, { composedDraft: draft, queue, attachments }); },
-      (error) => { if (this.generation === epoch) this.failed(error); },
+      (input) => {
+        this.finished();
+        if (this.generation === epoch) this.send(draft + input.text, { composedDraft: draft, queue, attachments });
+      },
+      (error) => {
+        this.finished();
+        if (this.generation === epoch) this.failed(error);
+      },
     );
   }
   retryOutgoing(): void {
