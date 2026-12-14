@@ -27,7 +27,7 @@ async function card(checks: Record<string, unknown> | null, file = "README.md", 
   const opened_: number[] = [];
   pane(model).openCall = (attempt: number) => { opened_.push(attempt); };
   const screen = await draw(<Result task={pane(model)} openFile={() => {}} />);
-  return { screen, opened: opened_ };
+  return { screen, opened: opened_, host };
 }
 
 test("passing tests and a passed review each take a row that opens the role's call", async () => {
@@ -39,13 +39,14 @@ test("passing tests and a passed review each take a row that opens the role's ca
     review: { attempt_id: 11, role: review, open: 0, fixed: 2 },
   });
   const rows = [...all(screen, ".result-check")];
-  assert.deepEqual(rows.map((r) => text(r.querySelector(".result-check-text"))), ["Tests pass · cargo test 14, npm test 212", "Review passed · 2 blocks fixed"]);
+  assert.deepEqual(rows.map((r) => text(r.querySelector(".result-check-text"))), ["Tests pass · cargo test 14", "Tests pass · npm test 212", "Review passed · 2 blocks fixed"]);
   // Each row is signed with its role and the model and effort its call ran on (G1).
-  assert.equal(text(rows[0]?.querySelector(".result-check-signer")), "CodeGPT-6.1 Sol · high");
+  assert.equal(text(rows[1]?.querySelector(".result-check-signer")), "CodeGPT-6.1 Sol · high");
   assert.ok(rows.every((r) => r.classList.contains("passed")));
   await click(rows[0]);
   await click(rows[1]);
-  assert.deepEqual(opened, [9, 11]);
+  await click(rows[2]);
+  assert.deepEqual(opened, [7, 9, 11]);
 });
 
 test("a row signs with the run the core recorded for its call, never the team setting", async () => {
@@ -69,13 +70,13 @@ test("a failed runner comes first and open review blocks say so", async () => {
     review: { attempt_id: 11, role: review, open: 1, fixed: 0 },
   });
   const rows = [...all(screen, ".result-check")];
-  assert.deepEqual(rows.map((r) => text(r.querySelector(".result-check-text"))), ["Tests fail · go test, cargo test 14", "Review: 1 block open"]);
-  assert.ok(rows.every((r) => r.classList.contains("failed")));
+  assert.deepEqual(rows.map((r) => text(r.querySelector(".result-check-text"))), ["Tests fail · go test", "Tests pass · cargo test 14", "Review: 1 block open"]);
+  assert.deepEqual(rows.map(r => r.classList.contains("failed")), [true, false, true]);
 });
 
-test("changed files with no test run say Tests not run, and no review adds no row", async () => {
+test("changed files with no recognized tests say so, and no review adds no row", async () => {
   const { screen } = await card({ tests: [], review: null });
-  assert.deepEqual([...all(screen, ".result-check")].map((r) => text(r)), ["—Tests not run · No test command recognized"]);
+  assert.deepEqual([...all(screen, ".result-check")].map((r) => text(r)), ["—No test command recognized"]);
 });
 
 test("a task that changed nothing and ran nothing shows no check rows", async () => {
@@ -99,7 +100,7 @@ test("the card distinguishes draft PRs and missing command records", async () =>
   const { screen } = await card({ tests: [], review: null, has_finished_commands: false }, "a", {
     pull_requests: [{ number: 12, state: "draft", url: "https://github.com/a/b/pull/12" }],
   });
-  assert.equal(text(screen.querySelector(".result-check")), "—Tests not run · No finished commands recorded");
+  assert.equal(text(screen.querySelector(".result-check")), "—No finished commands recorded");
   assert.equal(text(screen.querySelector(".result-pr")), "Draft#12");
 });
 
@@ -107,10 +108,21 @@ test("a change after the last run no longer reports passing tests", async () => 
   const { screen } = await card({ tests: [
     { label: "cargo test", passed: true, outdated: true, count: 14, attempt_id: 7, role: code },
   ], review: null });
-  assert.equal(text(screen.querySelector(".result-check")), "—Changes since last run · cargo test");
+  assert.equal(text(screen.querySelector(".result-check-text")), "Changes since last run · cargo test");
 });
 
 test("a failed PR creation stands on its own without a push failure", async () => {
   const { screen } = await card({ tests: [], review: null, pr_create_failed: true }, "");
   assert.equal(text(screen.querySelector(".result-check.failed")), "Couldn’t create the pull request");
+});
+
+test("a verification-only task opens only the selected command on demand", async () => {
+  const { host, screen } = await card({ tests: [
+    { label: "npm test", passed: true, count: 12, attempt_id: 7, tool_id: 101, role: code },
+    { label: "cargo test", passed: false, count: 3, attempt_id: 9, tool_id: 102, role: code },
+  ], review: null }, "");
+  assert.equal(host.count("reference"), 0);
+  await click(screen.querySelector('button[aria-label="Show command and output for cargo test"]')!);
+  assert.deepEqual(host.request("reference").reference, { kind: "tool", id: 102 });
+  await host.reply("reference", "cargo test");
 });

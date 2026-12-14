@@ -339,7 +339,8 @@ impl TimelineReader {
                         output,
                         output_truncated,
                     } => format!(
-                        "{command}\n{directory}\nexit: {exit_code:?}\n{}{}",
+                        "{command}\n{directory}\nExit code: {}\n{}{}",
+                        exit_code.map_or_else(|| "not reported".to_owned(), |code| code.to_string()),
                         output.unwrap_or_default(),
                         if output_truncated {
                             "\n[Output truncated]"

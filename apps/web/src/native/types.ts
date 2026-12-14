@@ -805,6 +805,8 @@ export const ResultChecks = obj({
   // Latest standalone gh pr create command, independent of the push.
   pr_create_failed: optional(bool),
   tests: arr(obj({
+    // Open this exact command and its recorded output via reference.
+    tool_id: optional(int),
     label: str,
     passed: bool,
     // An observed file edit or restore followed this runner's last test.

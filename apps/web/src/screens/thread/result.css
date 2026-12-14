@@ -74,3 +74,7 @@
 .result-check-signer { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--fog); white-space: nowrap; }
 /* The role reads before its model (E13). */
 .result-check-role { color: var(--quiet); }
+
+.result-run { display: flex; align-items: center; }
+.result-run > .result-check { flex: 1; min-width: 0; }
+.result-output { flex: none; margin-right: 8px; font-size: 12px; }
