@@ -105,8 +105,9 @@ test("a viewed mark holds until the file's diff changes", () => {
   const marks = { "a.rs": fileSignature(file) };
   assert.equal(isViewed(marks, file), true);
   assert.equal(isViewed(marks, { ...file, patch: "@@ -1 +1 @@\n-a\n+c\n" }), false);
-  const binary = { ...file, patch: null, patch_omitted: true, additions: null, deletions: null };
+  const binary = { ...file, versions: "a:b", patch: null, patch_omitted: true, additions: null, deletions: null };
   assert.equal(isViewed({ "a.rs": fileSignature(binary) }, binary), true);
+  assert.equal(isViewed({ "a.rs": fileSignature(binary) }, { ...binary, versions: "a:c" }), false);
 });
 
 test("marking a file viewed leads to the next file not viewed, going round, and to none when all are", () => {

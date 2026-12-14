@@ -9,15 +9,14 @@ export type Marks = Readonly<Record<string, string>>;
 // Marks changed in this session, by task; others are read from storage.
 export const viewed = new Store<{ marks: Readonly<Record<number, Marks>> }>({ marks: {} });
 
-// What a mark compares. A file without a patch (binary or too large) has only
-// its status and line counts, so a change that keeps those keeps the mark.
+// Omitted patches use both versions from the same workspace comparison.
 const signatures = new WeakMap<FileChange, string>();
 export function fileSignature(file: FileChange): string {
   let signature = signatures.get(file);
   if (signature === undefined) {
     signature = file.patch != null && !file.patch_omitted
       ? `p${hash(file.patch)}`
-      : `s${file.status}:${file.additions ?? "?"}:${file.deletions ?? "?"}`;
+      : `s${file.versions ?? ""}:${file.status}:${file.additions ?? "?"}:${file.deletions ?? "?"}`;
     signatures.set(file, signature);
   }
   return signature;

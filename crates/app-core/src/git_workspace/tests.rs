@@ -2176,6 +2176,11 @@ fn screen_common_diff_preserves_raw_paths_counts_types_modes_and_old_location_ga
     assert_eq!(file(b"mode").status, FileChangeStatus::ModeChanged);
     assert_eq!(file(b"type").status, FileChangeStatus::TypeChanged);
     assert!(file(b"binary").additions.is_none() && file(b"binary").patch.is_none());
+    let versions = file(b"binary").versions.as_ref().unwrap();
+    fs::write(task.workspace.join("binary"), b"\0another version").unwrap();
+    let changed = p.store.workspace_changes(task.id).unwrap();
+    let binary = changed.files.iter().find(|f| f.path == b"binary").unwrap();
+    assert_ne!(binary.versions.as_ref().unwrap(), versions);
     assert_eq!(p.git(&["status", "--porcelain"]), b"");
     // Removing only a display field reproduces a pre-change saved workspace.
     p.store
@@ -2204,6 +2209,7 @@ fn screen_truncated_patch_never_attaches_partial_or_binary_contents_to_another_f
             deletions: Some(1),
             patch: None,
             patch_omitted: true,
+            versions: None,
         };
         3
     ];

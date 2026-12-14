@@ -135,6 +135,8 @@ export const FileChange = obj({
   deletions: optional(int),
   patch: optional(str),
   patch_omitted: bool,
+  // Before and after content identities and modes when the patch is omitted.
+  versions: optional(str),
 });
 export type FileChange = Infer<typeof FileChange>;
 

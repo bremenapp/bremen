@@ -245,6 +245,9 @@ pub struct FileChange {
     /// Bounded display-only unified diff. Never use it to apply a change.
     pub patch: Option<String>,
     pub patch_omitted: bool,
+    /// Both file versions and modes for a change with no display patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versions: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceChanges {
@@ -379,6 +382,7 @@ impl Store {
                             deletions: None,
                             patch: None,
                             patch_omitted: true,
+                            versions: None,
                         };
                         if text && std::time::Instant::now() < deadline {
                             let diff = similar::TextDiff::configure()
@@ -412,6 +416,16 @@ impl Store {
                                     patch_budget = 0;
                                 }
                             }
+                        }
+                        if file.patch_omitted {
+                            let version = |entry: &crate::current_folder::WorkspaceFile| {
+                                format!("{:?}:{}:{}", entry.kind, entry.mode, entry.hash)
+                            };
+                            file.versions = Some(format!(
+                                "{}:{}",
+                                change.before.as_ref().map(version).unwrap_or_default(),
+                                change.after.as_ref().map(version).unwrap_or_default()
+                            ));
                         }
                         file
                     })
