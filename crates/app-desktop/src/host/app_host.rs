@@ -424,6 +424,11 @@ impl AppHost {
         Ok(host)
     }
 
+    pub(super) fn save_and_apply_settings(&mut self, next: Settings) -> Result<()> {
+        self.save_settings(&next)?;
+        self.replace_settings(next)
+    }
+
     /// Retain evidence published by a worker while the host prepared this settings edit.
     pub(super) fn replace_settings(&mut self, mut next: Settings) -> Result<()> {
         self.runtime.refresh_configuration(&mut next.runtime)?;
@@ -463,11 +468,14 @@ impl AppHost {
         .any(|name| path.starts_with(self.directory.join(name)))
     }
 
-    // One page of tasks, newest first; the cursor points past its last row.
-    fn page(&self, mut page: Vec<TaskListItem>) -> (Vec<TaskListItem>, Option<i64>) {
-        let has_more = page.len() > TASK_PAGE_SIZE;
-        page.truncate(TASK_PAGE_SIZE);
-        let next_before = page.last().filter(|_| has_more).map(|task| task.id);
+    fn trash_page(&self, before: Option<i64>) -> Result<Value> {
+        let rows = self.store.trashed_tasks(before, TASK_PAGE_SIZE + 1)?;
+        let (tasks, next_before) = task_page(rows, |row| row.task.id);
+        Ok(json!({ "tasks": tasks, "next_before": next_before }))
+    }
+
+    fn page(&self, rows: Vec<TaskListItem>) -> (Vec<TaskListItem>, Option<i64>) {
+        let (page, next_before) = task_page(rows, |task| task.id);
         // A PR merged on GitHub whose output carried no time gets one lookup.
         self.merge_times.request(
             &self.directory.join("tasks.sqlite"),
@@ -624,8 +632,7 @@ impl AppHost {
         } else {
             next.project_preferences.remove(project);
         }
-        self.save_settings(&next)?;
-        self.replace_settings(next)?;
+        self.save_and_apply_settings(next)?;
         Ok(())
     }
 
@@ -667,8 +674,7 @@ impl AppHost {
         if next.new_task_defaults.project.as_deref() == Some(project) {
             next.new_task_defaults.project = Some(to);
         }
-        self.save_settings(&next)?;
-        self.replace_settings(next)
+        self.save_and_apply_settings(next)
     }
 
     // Preferences stay: they name the project's tasks, which remain.
@@ -683,8 +689,7 @@ impl AppHost {
         {
             return Ok(());
         }
-        self.save_settings(&next)?;
-        self.replace_settings(next)
+        self.save_and_apply_settings(next)
     }
 
     pub(super) fn catalog_value(&self) -> Result<Value> {
@@ -1030,8 +1035,7 @@ impl AppHost {
             Request::SetTaskExtensions { enabled } => {
                 let mut next = self.settings.clone();
                 next.task_execution.inherit_cli_extensions = enabled;
-                self.save_settings(&next)?;
-                self.replace_settings(next)?;
+                self.save_and_apply_settings(next)?;
                 self.home(None)
             }
             Request::SetCliAutoUpdate { enabled } => {
@@ -1054,8 +1058,7 @@ impl AppHost {
             Request::SetNotifications { notifications } => {
                 let mut next = self.settings.clone();
                 next.notifications = notifications;
-                self.save_settings(&next)?;
-                self.replace_settings(next)?;
+                self.save_and_apply_settings(next)?;
                 self.home(None)
             }
             Request::RelocateProject { project, to } => {
@@ -1067,9 +1070,7 @@ impl AppHost {
                 self.home(None)
             }
             Request::Storage {} => self.storage_value(),
-            Request::Trash { before } => {
-                Ok(json!({"tasks": self.store.trashed_tasks(before, 50)?}))
-            }
+            Request::Trash { before } => self.trash_page(before),
             Request::ChatSettings { task_id } => {
                 Ok(serde_json::to_value(self.store.chat_settings(task_id)?)?)
             }
@@ -1234,8 +1235,7 @@ impl AppHost {
                         .or_default()
                         .who = Some(who);
                 }
-                self.save_settings(&next)?;
-                self.replace_settings(next)?;
+                self.save_and_apply_settings(next)?;
                 let response = self.create_task(project, base, request, selection)?;
                 if let Some(creation) = &mut self.creation {
                     creation.attachments = attachments;
@@ -1429,7 +1429,7 @@ impl AppHost {
                 if let Some(maintenance) = &self.maintenance {
                     maintenance.wake();
                 }
-                Ok(json!({"tasks": self.store.trashed_tasks(None, 50)?}))
+                self.trash_page(None)
             }
             Request::ThreadEarlier {
                 task_id,
@@ -1832,9 +1832,19 @@ impl AppHost {
     }
 }
 
+// Product decision: Home and Trash show 50 rows. Only an extra row
+// proves there is another page. Its cursor excludes the last visible ID.
+const TASK_PAGE_SIZE: usize = 50;
+
+fn task_page<T>(mut rows: Vec<T>, id: impl FnOnce(&T) -> i64) -> (Vec<T>, Option<i64>) {
+    let more = rows.len() > TASK_PAGE_SIZE;
+    rows.truncate(TASK_PAGE_SIZE);
+    let next = rows.last().filter(|_| more).map(id);
+    (rows, next)
+}
+
 /// Product decision: a finished or archived task untouched for 7 days is idle,
 /// and Clean up may remove its copy.
-const TASK_PAGE_SIZE: usize = 50;
 const IDLE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 fn idle_before() -> Result<i64> {

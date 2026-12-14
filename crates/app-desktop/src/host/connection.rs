@@ -523,8 +523,7 @@ impl AppHost {
             "desktop-{}",
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
-        self.save_settings(&next)?;
-        self.replace_settings(next)?;
+        self.save_and_apply_settings(next)?;
         self.home(None)
     }
 }

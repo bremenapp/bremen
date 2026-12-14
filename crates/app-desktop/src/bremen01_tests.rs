@@ -573,6 +573,7 @@ fn native_contract_matches_the_page() -> Result<()> {
         &path,
         serde_json::to_vec(&json!({
             "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
+            "trash":host.dispatch(Request::Trash { before: None })?,
             "isolated_home":isolated_home,
             "changes":changes, "call_snapshots":call_snapshots, "call_diff":call_diff, "workspace_restore":workspace_restore,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,

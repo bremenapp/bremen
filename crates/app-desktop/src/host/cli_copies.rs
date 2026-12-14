@@ -95,8 +95,7 @@ impl AppHost {
         {
             client.executable = executable.clone();
         }
-        self.save_settings(&next)?;
-        self.replace_settings(next)?;
+        self.save_and_apply_settings(next)?;
         self.cli_checks.reset_started();
         self.check_cli_versions();
         Ok(())
@@ -130,8 +129,7 @@ impl AppHost {
     pub(super) fn set_cli_auto_update(&mut self, enabled: bool) -> Result<()> {
         let mut next = self.settings.clone();
         next.cli_auto_update = enabled;
-        self.save_settings(&next)?;
-        self.replace_settings(next)
+        self.save_and_apply_settings(next)
     }
 
     pub(super) fn retry_cli_copy(&mut self, provider: Provider) {

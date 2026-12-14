@@ -457,7 +457,8 @@ function ArchiveSection({ model }: { model: AppModel }) {
   const [list, setList] = useState<"archive" | "trash">("archive");
   const [query, setQuery] = useState("");
   const archived = useStore(model.store, (s) => s.archive?.tasks.length ?? 0);
-  const trashed = useStore(model.store, (s) => s.trash?.tasks.length ?? 0);
+  const trash = useStore(model.store, (s) => s.trash);
+  const trashed = trash?.tasks.length ?? 0;
   useEffect(() => {
     model.refreshArchive();
     model.refreshTrash();
@@ -470,7 +471,7 @@ function ArchiveSection({ model }: { model: AppModel }) {
     <>
       <div class="settings-lists">
         <Segments value={list} choose={setList}
-          options={[["archive", `Archived ${archived}`], ["trash", `Trash ${trashed === 50 ? "50+" : trashed}`]]} />
+          options={[["archive", `Archived ${archived}`], ["trash", `Trash ${trashed}${trash?.next_before != null ? "+" : ""}`]]} />
         <span class="spacer" />
         <label class="settings-search">
           <Icon name="magnifier" size={11} />
@@ -479,7 +480,7 @@ function ArchiveSection({ model }: { model: AppModel }) {
         </label>
       </div>
       {list === "archive" ? <Archive model={model} matches={matches} /> : null}
-      <Trash model={model} matches={matches} />
+      <Trash model={model} matches={matches} trash={trash} />
     </>
   );
 }
@@ -517,8 +518,8 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
 
 // Trash rows carry the title or request, the folder, when the task was moved,
 // when it expires and whether cleanup is running.
-function Trash({ model, matches }: { model: AppModel; matches: Matches }) {
-  const trash = useStore(model.store, (s) => s.trash);
+function Trash({ model, matches, trash }: { model: AppModel; matches: Matches; trash: TrashReply | null }) {
+  const next = trash?.next_before;
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
   const rows = trash?.tasks ?? [];
@@ -532,16 +533,7 @@ function Trash({ model, matches }: { model: AppModel; matches: Matches }) {
   } else if (shown.length === 0) {
     body = <div class="settings-box"><div class="settings-line archive-empty">No task in Trash matches</div></div>;
   } else {
-    const last = rows[rows.length - 1]!;
-    body = (
-      <>
-        <div class="settings-box">{shown.map((row) => <TrashRow key={row.task.id} model={model} row={row} now={now} />)}</div>
-        {/* The host returns the newest 50; an older page follows the last row. */}
-        {rows.length === 50 ? (
-          <Button tactile="ghost" class="settings-more" onClick={() => model.refreshTrash(last.task.id)}>Show older tasks</Button>
-        ) : null}
-      </>
-    );
+    body = <div class="settings-box">{shown.map((row) => <TrashRow key={row.task.id} model={model} row={row} now={now} />)}</div>;
   }
   return (
     <>
@@ -554,6 +546,9 @@ function Trash({ model, matches }: { model: AppModel; matches: Matches }) {
         ) : null}
       </div>
       {body}
+      {next != null ? (
+        <Button tactile="ghost" class="settings-more" onClick={() => model.refreshTrash(next)}>Show older tasks</Button>
+      ) : null}
       {storageError ? <div class="settings-storage-error"><MarkLine title="Couldn't clear all of Trash" text={storageError}>
         <CopyButton text={() => storageError} tip="Copy error" reveal />
       </MarkLine></div> : null}
