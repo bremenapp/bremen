@@ -1,6 +1,6 @@
 //! The result card's test and review rows, from what happened rather than from
 //! what a model said. Tests are the commands roles ran with a known test
-//! runner as one of their steps: the latest run of each runner, passing when
+//! runner as one of their steps: the latest run per directory and command, passing when
 //! its command finished without an error exit (Claude's command tool reports
 //! no exit code, and a failed command comes back failed) and the runner's own
 //! summary, when kept, counts no failure, which a pipe like `| tail` would
@@ -20,12 +20,12 @@ pub struct ResultChecks {
     pub has_finished_commands: bool,
     /// The last standalone gh pr create failed. A chain has no per-step exit.
     pub pr_create_failed: bool,
-    /// One per test runner, in the order each first ran.
+    /// One per runner, preferring current failures to narrower successes.
     pub tests: Vec<TestRun>,
     pub review: Option<ReviewCheck>,
 }
 
-/// The latest run of one test runner.
+/// The run representing a test runner on the result card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TestRun {
     /// The runner as a short command, such as `cargo test` or `pytest`.
@@ -86,7 +86,10 @@ impl Store {
         let rows = query
             .query_map([task_id], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut tests: Vec<TestRun> = Vec::new();
+        // A filtered rerun cannot clear a failure of another command. Keep
+        // command text and directories internal, never in the card payload.
+        let mut scopes = std::collections::HashMap::new();
+        let mut runs: Vec<(i64, TestRun)> = Vec::new();
         let mut has_finished_commands = false;
         let mut pr_create_failed = false;
         for raw in rows {
@@ -94,12 +97,13 @@ impl Store {
             if matches!(run.tool, AgentTool::FileChange { .. })
                 && run.status == AgentToolStatus::Completed
             {
-                for test in &mut tests {
+                for (_, test) in &mut runs {
                     test.outdated = true;
                 }
                 continue;
             }
             let AgentTool::Command {
+                directory,
                 command,
                 exit_code,
                 output,
@@ -143,12 +147,30 @@ impl Store {
                         effort: None,
                     },
                 };
-                match tests.iter_mut().find(|t| t.label == value.label) {
-                    Some(old) => *old = value,
-                    None => tests.push(value),
+                let key = (directory.clone(), command.clone(), value.label.clone());
+                let index = *scopes.entry(key).or_insert(runs.len());
+                if index == runs.len() {
+                    runs.push((run.id, value));
+                } else {
+                    runs[index] = (run.id, value);
                 }
             }
         }
+        // Keep the runner order stable. Prefer a current result, then
+        // a failure, then the latest observation of equal standing.
+        let mut shown: Vec<(i64, TestRun)> = Vec::new();
+        for (id, test) in runs {
+            match shown.iter_mut().find(|(_, old)| old.label == test.label) {
+                None => shown.push((id, test)),
+                Some((old_id, old)) => {
+                    if (!test.outdated, !test.passed, id) > (!old.outdated, !old.passed, *old_id) {
+                        *old = test;
+                        *old_id = id;
+                    }
+                }
+            }
+        }
+        let mut tests: Vec<_> = shown.into_iter().map(|(_, test)| test).collect();
         for test in &mut tests {
             test.role = self.attempt_role_identity(test.attempt_id)?;
             test.run = self.call_run(test.attempt_id)?;
@@ -197,6 +219,14 @@ fn test_label(step: &str) -> Option<String> {
     }
     let program = words.next()?;
     let name = program.rsplit('/').next().unwrap_or(program);
+    if name == "cargo"
+        && words
+            .clone()
+            .take_while(|w| *w != "--")
+            .any(|w| w == "--no-run")
+    {
+        return None;
+    }
     let rest: Vec<&str> = words.filter(|w| !w.starts_with('-')).collect();
     let first = rest.first().copied().unwrap_or("");
     let label = match name {
@@ -306,6 +336,7 @@ mod tests {
     fn known_runners_are_named_and_other_steps_are_not() {
         let cases = [
             ("cargo test -p app-core", Some("cargo test")),
+            ("cargo test --workspace --no-run", None),
             ("RUST_LOG=1 cargo test", Some("cargo test")),
             ("npm test", Some("npm test")),
             ("pnpm run test:unit", Some("pnpm test:unit")),

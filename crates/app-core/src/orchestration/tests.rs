@@ -2925,7 +2925,7 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         Some(0),
         "Tests:  212 passed, 212 total",
     )?;
-    // A later run of the same runner decides it, here inside a shell chain.
+    // A passing subset cannot replace the failed workspace run.
     f.command(
         work.id,
         "c",
@@ -2933,6 +2933,17 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         "/bin/zsh -lc 'cargo build && cargo test -p core'",
         Some(0),
         "test result: ok. 4 passed; 0 failed\ntest result: ok. 10 passed; 0 failed",
+    )?;
+    let partial = f.store.result_checks(f.flow.task_id)?;
+    assert!(!partial.tests[0].passed);
+    assert_eq!(partial.tests[0].count, Some(3));
+    f.command(
+        work.id,
+        "all-again",
+        done.clone(),
+        "cargo test",
+        Some(0),
+        "test result: ok. 14 passed; 0 failed",
     )?;
     f.command(work.id, "d", done.clone(), "git status", Some(0), "")?;
     f.command(
