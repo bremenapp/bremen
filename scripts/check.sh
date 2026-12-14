@@ -36,6 +36,7 @@ set -eu
 # toolchain. A scoped pass also requires the same base tree and cannot satisfy
 # --all. CHECK_AGAIN=1 forces a run. CI always runs its own checks.
 #
+# scripts/ci-times.py reads the wait and run times of each GitHub job.
 # Each step prints one line; a failed step prints its log tail locally and its
 # full log in GitHub Actions. Full logs are in target/check/, one file per
 # step. Tests that use a real subscription are ignored by default; their
@@ -118,6 +119,10 @@ step() {
   start=$(date +%s)
   if "$@" > "$log" 2>&1; then
     printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
+    if [ "${GITHUB_ACTIONS-}" = true ] && [ "$name" = rust-tests ]; then
+      # The step also includes compilation and contract preparation.
+      tail -n 1 "$log"
+    fi
   else
     if [ "$?" -eq 78 ] && [ "$name" = rust-tests ] && [ -z "$all" ]; then
       # run-tests.py reports EX_CONFIG when a module has no runnable group.
@@ -150,9 +155,12 @@ elif [ -n "$quick" ] && [ -n "${CHECK_PART-}" ]; then
     *) exit 1 ;;
   esac
 fi
-step docs ./scripts/check-docs.sh
-step check-selection python3 scripts/test-checks.py
-step task-records python3 scripts/analyze-task.py --self-test
+# The core half of a mixed PR checks these same files.
+if [ -z "$quick" ] || [ "${CHECK_PART-}" != desktop ] || [ -n "$all" ]; then
+  step docs ./scripts/check-docs.sh
+  step check-selection python3 scripts/test-checks.py
+  step task-records python3 scripts/analyze-task.py --self-test
+fi
 if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'No code changed from the base commit. Run with --all for every check.'
   record_pass

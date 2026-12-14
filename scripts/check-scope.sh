@@ -12,7 +12,7 @@ while IFS= read -r path; do
     *) app_lint=1 ;;
   esac
   case $path in
-    *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
+    *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh | scripts/ci-times.py) ;;
     product.json) rust=1 core_lib=all desktop=1 contract=1 ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
