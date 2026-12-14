@@ -149,6 +149,7 @@ export const requests = {
   setNotifications: (notifications: NotificationPreferences) => request("set_notifications", HomeReply, { notifications }),
   setCliAutoUpdate: (enabled: boolean) => request("set_cli_auto_update", HomeReply, { enabled }),
   cancelCliDownload: (provider: string) => request("cancel_cli_download", HomeReply, { provider }),
+  removeCliCopy: (provider: string) => request("remove_cli_copy", HomeReply, { provider }),
   retryCliDownload: (provider: string) => request("retry_cli_download", HomeReply, { provider }),
   updateCli: (provider: string) => request("update_cli", HomeReply, { provider }),
   // Points a saved project at the folder it moved to, which must exist. Its

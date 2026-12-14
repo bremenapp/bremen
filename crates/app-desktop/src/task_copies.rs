@@ -1,7 +1,8 @@
-//! The size of the task copies folder and of the copies Clean up may remove,
+//! The sizes of managed CLIs, the task copies folder and of the copies Clean up may remove,
 //! measured on a thread of its own so a large folder never holds the host.
 //! A copy counts only while Git finds no uncommitted change in it; removal
 //! itself checks again (`Store::retire_git_workspace`).
+use app_core::providers::Provider;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,13 @@ pub(super) struct Snapshot {
     pub total_bytes: Option<u64>,
     pub idle: Vec<i64>,
     pub idle_bytes: u64,
+    pub cli_bytes: Vec<CliSize>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(super) struct CliSize {
+    provider: Provider,
+    bytes: u64,
 }
 
 #[derive(Default)]
@@ -50,6 +58,29 @@ impl TaskCopies {
             .name("app-task-copies".into())
             .spawn(move || {
                 let total = size(&root);
+                let clis = root.with_file_name("clis");
+                let cli_bytes = Provider::ALL
+                    .into_iter()
+                    .filter_map(|provider| {
+                        let folder = clis.join(crate::cli_release::key(provider));
+                        if clis.is_symlink() || folder.is_symlink() {
+                            return None;
+                        }
+                        let bytes = fs::read_dir(folder)
+                            .ok()?
+                            .flatten()
+                            .filter(|e| {
+                                e.file_type().is_ok_and(|t| t.is_dir())
+                                    && crate::cli_release::newer(
+                                        &e.file_name().to_string_lossy(),
+                                        "0",
+                                    )
+                            })
+                            .map(|e| size(&e.path()))
+                            .sum::<u64>();
+                        (bytes > 0).then_some(CliSize { provider, bytes })
+                    })
+                    .collect();
                 let mut idle = Vec::new();
                 let mut idle_bytes = 0;
                 for (id, copy) in candidates {
@@ -63,6 +94,7 @@ impl TaskCopies {
                     total_bytes: Some(total),
                     idle,
                     idle_bytes,
+                    cli_bytes,
                 };
                 changed();
             });

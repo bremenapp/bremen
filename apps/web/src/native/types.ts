@@ -360,10 +360,10 @@ export type ControlSnapshot = Infer<typeof ControlSnapshot>;
 // measurement of the task copies folder (total_bytes, null until one ends)
 // and of the copies Clean up removes: finished or archived tasks untouched
 // for 7 days, with nothing running, nothing waiting on the user and no
-// uncommitted change (idle, idle_bytes).
+// uncommitted change (idle, idle_bytes). cli_bytes counts managed copies by provider.
 export const StorageStatus = obj({
   error: nullable(str),
-  task_copies: optional(obj({ measuring: bool, total_bytes: nullable(int), idle: arr(int), idle_bytes: int })),
+  task_copies: optional(obj({ measuring: bool, total_bytes: nullable(int), idle: arr(int), idle_bytes: int, cli_bytes: optional(arr(obj({ provider: str, bytes: int }))) })),
 });
 export type StorageStatus = Infer<typeof StorageStatus>;
 

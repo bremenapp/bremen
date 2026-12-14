@@ -85,6 +85,8 @@ pub(crate) struct CopyStatus {
 struct Entry {
     previous: Option<String>,
     rollback: bool,
+    repair_attempted: bool,
+    recheck: bool,
     maintenance: bool,
     status: CopyStatus,
     failures: u32,
@@ -162,6 +164,10 @@ impl CliCopies {
         let mut entries = BTreeMap::new();
         for provider in Provider::ALL {
             let folder = root.join(cli_release::key(provider));
+            if root.is_symlink() || folder.is_symlink() {
+                entries.insert(provider, Entry::default());
+                continue;
+            }
             // A download or unpack the last run left unfinished is not a copy.
             for leftover in fs::read_dir(&folder).into_iter().flatten().flatten() {
                 let name = leftover.file_name();
@@ -363,6 +369,7 @@ impl CliCopies {
                         entry.status.failure = None;
                         match outcome {
                             Outcome::Installed { version } => {
+                                entry.recheck = true;
                                 entry.status.version = Some(version.clone());
                                 changed_current = Some(version);
                             }
@@ -435,8 +442,45 @@ impl CliCopies {
             return;
         }
         if let Some(entry) = self.lock().get_mut(&provider) {
-            entry.rollback = entry.previous.is_some();
+            entry.rollback = !entry.repair_attempted;
         }
+    }
+
+    // With no fallback, check the file itself before fetching another copy.
+    // Limit repair to once per launch even if the account still fails.
+    pub fn repair_if_needed(&mut self, provider: Provider) {
+        {
+            let mut entries = self.lock();
+            let entry = entries
+                .get_mut(&provider)
+                .expect("Every provider has an entry");
+            if !entry.rollback || entry.previous.is_some() || entry.repair_attempted {
+                return;
+            }
+            entry.rollback = false;
+            if entry
+                .status
+                .version
+                .as_deref()
+                .is_none_or(|v| cli_release::newer(v, tested_version(provider)))
+            {
+                return;
+            }
+            entry.status.unverified = None;
+            entry.repair_attempted = true;
+            entry.status.version = None;
+        }
+        self.retry(provider, None);
+    }
+
+    pub fn take_recheck(&self, provider: Provider) -> bool {
+        let mut entries = self.lock();
+        std::mem::take(
+            &mut entries
+                .get_mut(&provider)
+                .expect("Every provider has an entry")
+                .recheck,
+        )
     }
 
     /// A rejected update goes back to the previous copy as soon as it is idle.
@@ -469,7 +513,6 @@ impl CliCopies {
             let entry = entries.get_mut(&provider)?;
             if rollback {
                 entry.previous = None;
-                entry.rollback = false;
                 return None;
             }
             let status = &mut entry.status;
@@ -503,6 +546,33 @@ impl CliCopies {
         Some(Switched { provider, from, to })
     }
 
+    pub fn remove(&mut self, provider: Provider) -> Result<()> {
+        anyhow::ensure!(!self.busy(provider), "Wait for the download to finish.");
+        let folder = self.folder(provider);
+        anyhow::ensure!(
+            !self.root.is_symlink() && !folder.is_symlink(),
+            "The CLI folder is a link."
+        );
+        let key = cli_release::key(provider);
+        self.change_saved(|saved| {
+            saved.current.remove(key);
+            saved.previous.remove(key);
+            saved.unverified.remove(key);
+        })?;
+        self.lock().insert(provider, Entry::default());
+        if folder.try_exists()? {
+            for item in fs::read_dir(folder)? {
+                let item = item?;
+                if item.file_type()?.is_dir()
+                    && cli_release::newer(&item.file_name().to_string_lossy(), "0")
+                {
+                    fs::remove_dir_all(item.path())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Keep only the current and staged copies and one fallback.
     /// The host calls this only while no task runs the CLI.
     pub fn prune_unused(&self, provider: Provider) {
@@ -522,6 +592,9 @@ impl CliCopies {
             )
         };
         let Some(current) = current else { return };
+        if self.root.is_symlink() || self.folder(provider).is_symlink() {
+            return;
+        }
         for entry in fs::read_dir(self.folder(provider))
             .into_iter()
             .flatten()
@@ -532,7 +605,10 @@ impl CliCopies {
                 || previous.as_deref().is_some_and(|v| name == v)
                 || ready.as_deref().is_some_and(|r| name == r)
                 || name.to_string_lossy().starts_with('.');
-            if !keep && entry.path().is_dir() {
+            if !keep
+                && cli_release::newer(&name.to_string_lossy(), "0")
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+            {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
@@ -641,7 +717,15 @@ fn run(
     let release = Release::of(provider, tested_version(provider), sources, cancel)?;
     let destination = folder.join(&release.version);
     let executable = cli_release::executable(provider, &destination);
-    if !executable.is_file() {
+    anyhow::ensure!(
+        !folder.is_symlink()
+            && !folder.parent().is_some_and(Path::is_symlink)
+            && !destination.is_symlink(),
+        "The CLI folder is a link."
+    );
+    let cached = executable.is_file()
+        && installed_version(provider, &executable).is_ok_and(|v| v == release.version);
+    if !cached {
         fs::create_dir_all(folder)?;
         let total = release.size(sources, cancel);
         let progress = |received| {
@@ -661,19 +745,30 @@ fn run(
         let mut progress = progress;
         progress(0);
         let file = folder.join(format!(".download-{}", release.version));
+        let staging = folder.join(".staging-repair");
+        let _ = fs::remove_dir_all(&staging);
         let result = release
             .download(&file, sources, cancel, &mut progress)
-            .and_then(|()| release.install(&file, &destination, cancel));
+            .and_then(|()| release.install(&file, &staging, cancel))
+            .and_then(|binary| {
+                let reported = installed_version(provider, &binary)?;
+                anyhow::ensure!(
+                    reported == release.version,
+                    "The downloaded {} says it is {reported}, not {}",
+                    provider.properties().cli_name,
+                    release.version
+                );
+                anyhow::ensure!(!cancel.load(Ordering::Acquire), "Download cancelled");
+                if destination.is_dir() {
+                    fs::remove_dir_all(&destination)?;
+                }
+                fs::rename(&staging, &destination)?;
+                Ok(())
+            });
         let _ = fs::remove_file(&file);
+        let _ = fs::remove_dir_all(&staging);
         result?;
     }
-    let reported = installed_version(provider, &executable)?;
-    anyhow::ensure!(
-        reported == release.version,
-        "The downloaded {} says it is {reported}, not {}",
-        provider.properties().cli_name,
-        release.version
-    );
     match (updating, verifier) {
         (true, None) => Ok(Outcome::Ready {
             version: release.version,
@@ -923,6 +1018,25 @@ mod tests {
         copies.prune_unused(Provider::Claude);
         assert!(!copies.needs_maintenance(Provider::Claude, true));
         assert!(!copies.needs_maintenance(Provider::Codex, true));
+        let provider = Provider::Claude;
+        let exe = copies.executable(provider).unwrap();
+        fs::write(&exe, "broken").unwrap();
+        copies.reject_current(provider, &exe);
+        copies.repair_if_needed(provider);
+        wait(&mut copies);
+        assert_eq!(
+            installed_version(provider, &exe).unwrap(),
+            tested_version(provider)
+        );
+        copies.reject_current(provider, &exe);
+        copies.repair_if_needed(provider);
+        assert!(!copies.busy(provider));
+        let other = copies.folder(provider).join("notes");
+        fs::create_dir(&other).unwrap();
+        copies.remove(provider).unwrap();
+        assert!(other.exists());
+        assert!(!exe.exists());
+        assert!(copies.executable(provider).is_none());
     }
 
     #[test]

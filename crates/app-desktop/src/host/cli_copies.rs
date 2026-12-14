@@ -35,7 +35,11 @@ impl AppHost {
                 );
             }
             if idle {
-                self.point_clients_at_copy(provider)?;
+                if self.cli_copies_scheduled {
+                    self.cli_copies.repair_if_needed(provider);
+                }
+                let recheck = self.cli_copies.take_recheck(provider);
+                self.point_clients_at_copy(provider, recheck)?;
                 self.cli_copies.prune_unused(provider);
             }
             // E84: a CLI not connected yet says whether its copy finds a sign-in.
@@ -67,8 +71,9 @@ impl AppHost {
     }
 
     /// No task, connection check, sign-in or usage read is running this CLI.
-    fn cli_idle(&self, provider: Provider) -> Result<bool> {
+    pub(super) fn cli_idle(&self, provider: Provider) -> Result<bool> {
         Ok(!self.store.cli_running(provider.identity().0)?
+            && !self.cli_logins.busy_for(provider)
             && !self.connection.busy_for(provider)
             && !self.sign_in.busy_for(provider)
             && !self.cli_checks.busy_for(provider)
@@ -81,7 +86,7 @@ impl AppHost {
 
     /// Saved accounts run the current copy; a check of the new file follows
     /// because its path no longer matches the saved connection evidence.
-    fn point_clients_at_copy(&mut self, provider: Provider) -> Result<()> {
+    fn point_clients_at_copy(&mut self, provider: Provider, recheck: bool) -> Result<()> {
         let Some(executable) = self.cli_copies.executable(provider) else {
             return Ok(());
         };
@@ -93,6 +98,17 @@ impl AppHost {
             .filter(|c| c.provider == provider)
             .all(|c| c.executable == executable)
         {
+            if recheck
+                && self
+                    .settings
+                    .runtime
+                    .clients
+                    .iter()
+                    .any(|c| c.provider == provider)
+            {
+                self.cli_checks.reset_started();
+                self.check_cli_versions();
+            }
             return Ok(());
         }
         let mut next = self.settings.clone();

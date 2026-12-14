@@ -1122,6 +1122,12 @@ export class AppModel {
     this.finishConnecting(provider);
     this.submit(requests.cancelCliDownload(provider), {}, (home) => this.updateHome(home));
   }
+  removeCliCopy(provider: string): void {
+    this.submit(requests.removeCliCopy(provider), {}, (home) => {
+      this.finishConnecting(provider);
+      this.updateHome(home);
+    });
+  }
   retryCliDownload(provider: string): void {
     this.submit(requests.retryCliDownload(provider), {}, (home) => this.updateHome(home));
   }

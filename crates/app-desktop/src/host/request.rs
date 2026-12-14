@@ -44,6 +44,9 @@ pub(crate) enum Request {
     RetryCliDownload {
         provider: Provider,
     },
+    RemoveCliCopy {
+        provider: Provider,
+    },
     /// Switches to the ready CLI release once no task runs that CLI.
     UpdateCli {
         provider: Provider,

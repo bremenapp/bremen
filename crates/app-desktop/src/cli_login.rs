@@ -99,6 +99,12 @@ impl CliLogins {
     }
 
     /// Read `provider` again at the next `read`, as after a sign-in.
+    pub fn busy_for(&self, provider: Provider) -> bool {
+        self.lock()
+            .get(&provider)
+            .is_some_and(|entry| entry.running)
+    }
+
     pub fn forget(&self, provider: Provider) {
         self.lock().remove(&provider);
     }
