@@ -28,18 +28,18 @@ const copy = (fields: Partial<CliCopy>): CliCopy => ({
   version: "0.173.0", installing: null, ready: null, unverified: null, failure: null, new_models: [], requested: false, ...fields,
 });
 
-test("Subscriptions names the CLI copy Bremen runs and what happens to the next one", () => {
-  assert.equal(cliCopyLine(copy({ version: null, installing: { version: "0.173.0", received: 180_000_000, total: 290_000_000 } }), "Codex", true),
-    "Installing 0.173.0 · 180 of 290 MB");
-  assert.equal(cliCopyLine(copy({}), "Codex", true), "0.173.0 · updates itself");
-  assert.equal(cliCopyLine(copy({ version: null }), "Codex", true), "Waiting to install");
-  assert.equal(cliCopyLine(copy({}), "Codex", false), "0.173.0");
-  assert.equal(cliCopyLine(copy({ ready: "0.174.0" }), "Codex", true), "0.173.0 · 0.174.0 is ready · installs when no Codex role is working");
-  assert.equal(cliCopyLine(copy({ ready: "0.174.0" }), "Codex", false), "0.173.0 · 0.174.0 is ready");
-  assert.equal(cliCopyLine(copy({ unverified: "0.174.0" }), "Codex", true), "0.173.0 · Bremen hasn't verified Codex 0.174.0 yet");
-  assert.equal(cliCopyLine(copy({ failure: { version: "0.174.0", message: "", retry_at_ms: null } }), "Codex", true), "0.173.0 · Download cancelled");
-  assert.match(cliCopyLine(copy({ failure: { version: "0.174.0", message: "", retry_at_ms: Date.now() } }), "Codex", true),
-    /^0\.173\.0 · Couldn't download 0\.174\.0 · tries again at \d{1,2}:\d{2}/);
+test("Subscriptions shows actions and progress without version numbers", () => {
+  assert.equal(cliCopyLine(copy({ version: null, installing: { version: "0.173.0", received: 180_000_000, total: 290_000_000 } }), true),
+    "Preparing connection · 180 of 290 MB");
+  assert.equal(cliCopyLine(copy({}), true), "");
+  assert.equal(cliCopyLine(copy({ version: null }), true), "");
+  assert.equal(cliCopyLine(copy({}), false), "");
+  assert.equal(cliCopyLine(copy({ ready: "0.174.0" }), true), "Updating after current tasks finish");
+  assert.equal(cliCopyLine(copy({ ready: "0.174.0" }), false), "Update available");
+  assert.equal(cliCopyLine(copy({ unverified: "0.174.0" }), true), "");
+  assert.equal(cliCopyLine(copy({ failure: { version: "0.174.0", message: "", retry_at_ms: null } }), true), "Download cancelled");
+  assert.match(cliCopyLine(copy({ failure: { version: "0.174.0", message: "", retry_at_ms: Date.now() } }), true),
+    /^Download failed · retrying at \d{1,2}:\d{2}/);
 });
 
 test("a model only a newer CLI offers says what it waits for", () => {

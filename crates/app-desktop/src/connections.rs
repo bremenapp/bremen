@@ -136,6 +136,13 @@ impl Connection {
             snapshot.label = client.label.clone();
         }
     }
+    pub fn busy_for(&self, provider: Provider) -> bool {
+        (self.worker.is_some() && self.current == Some(provider))
+            || self
+                .queued
+                .iter()
+                .any(|item| item.pending.provider == provider)
+    }
     pub fn busy(&self) -> bool {
         !self.queued.is_empty() || self.worker.is_some()
     }

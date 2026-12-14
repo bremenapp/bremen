@@ -4956,28 +4956,29 @@ fn home_connections_supply_the_ordered_provider_presentation_contract() -> Resul
     let mut host = AppHost::open(p.root.path())?;
     let home = host.dispatch(Request::Home { before: None })?;
     let rows = home["connections"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(
-        rows.iter()
-            .map(|r| r["model_menu_order"].clone())
-            .collect::<Vec<_>>(),
-        vec![json!(0), json!(1)]
-    );
-    for (row, (id, usage, name, multiple)) in rows.iter().zip([
-        ("claude", "anthropic", "Claude", true),
-        ("codex", "openai", "Codex", true),
-    ]) {
-        assert_eq!(row["provider"], id);
+    assert_eq!(rows.len(), Provider::ALL.len());
+    let mut usage_ids = std::collections::BTreeSet::new();
+    let mut menu_positions = std::collections::BTreeSet::new();
+    for (row, provider) in rows.iter().zip(Provider::ALL) {
+        let properties = provider.properties();
+        let usage = provider.identity().0;
+        assert!(usage_ids.insert(usage));
+        assert!(menu_positions.insert(properties.model_menu_order));
+        assert_eq!(row["provider"], json!(provider));
         assert_eq!(row["usage_provider"], usage);
-        assert_eq!(row["display_name"], name);
-        assert_eq!(row["brand_key"], usage);
-        assert_eq!(row["multiple_accounts"], multiple);
+        assert_eq!(row["display_name"], properties.display_name);
+        assert_eq!(row["cli_name"], properties.cli_name);
+        assert_eq!(row["brand_key"], properties.brand_key);
+        assert_eq!(row["model_menu_order"], properties.model_menu_order);
+        assert_eq!(row["multiple_accounts"], properties.multiple_accounts);
         assert!(row.get("credits_tooltip").is_none());
         assert!(row["executable"].is_null());
-        assert_eq!(row["inheritance"].as_array().unwrap().len(), 6);
+        assert!(row["cli"]["installing"].is_null());
+        assert_eq!(
+            row["inheritance"],
+            json!(provider.inheritance(host.settings.task_execution.inherit_cli_extensions))
+        );
     }
-    assert!(host.settings.runtime.clients.is_empty());
-
     assert!(host.settings.runtime.clients.is_empty());
     Ok(())
 }

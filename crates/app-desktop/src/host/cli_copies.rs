@@ -16,6 +16,10 @@ impl AppHost {
             {
                 let name = provider.properties().cli_name;
                 let text = match &switched.from {
+                    Some(from) if crate::cli_release::newer(from, &switched.to) => format!(
+                        "Restored {name} {} after {from} failed its check",
+                        switched.to
+                    ),
                     Some(from) => format!("Updated {name} {from} → {}", switched.to),
                     None => format!("Installed {name} {}", switched.to),
                 };
@@ -39,20 +43,21 @@ impl AppHost {
                 .iter()
                 .any(|c| c.provider == provider);
             if let Some(executable) = self.cli_copies.executable(provider) {
-                if !connected && !self.sign_in.busy() {
+                if !connected && !self.sign_in.busy_for(provider) {
                     self.cli_logins.read(provider, &executable);
                 }
             }
-        }
-        if self.cli_copies_scheduled {
-            let verifier = |provider| self.cli_verifier(provider);
-            let verifiers: Vec<_> = Provider::ALL.iter().map(|p| (*p, verifier(*p))).collect();
-            self.cli_copies.schedule(|provider| {
-                verifiers
-                    .iter()
-                    .find(|(p, _)| *p == provider)
-                    .and_then(|(_, v)| v.clone())
-            });
+            if self.cli_copies_scheduled
+                && (connected
+                    || self
+                        .cli_copies
+                        .status(provider)
+                        .failure
+                        .is_some_and(|f| f.retry_at_ms.is_some()))
+            {
+                self.cli_copies
+                    .schedule(provider, self.cli_verifier(provider));
+            }
         }
         Ok(())
     }
@@ -60,9 +65,9 @@ impl AppHost {
     /// No task, connection check, sign-in or usage read is running this CLI.
     fn cli_idle(&self, provider: Provider) -> Result<bool> {
         Ok(!self.store.cli_running(provider.identity().0)?
-            && !self.connection.busy()
-            && !self.sign_in.busy()
-            && !self.cli_checks.busy()
+            && !self.connection.busy_for(provider)
+            && !self.sign_in.busy_for(provider)
+            && !self.cli_checks.busy_for(provider)
             && self
                 .usage_refresh
                 .running()
@@ -121,7 +126,10 @@ impl AppHost {
                 .collect(),
             client,
             database: self.directory.join("tasks.sqlite"),
-            workspace: self.directory.join("discovery"),
+            workspace: self
+                .directory
+                .join("discovery")
+                .join(crate::cli_release::key(provider)),
             policy: self.runtime.metadata_policy(),
         })
     }

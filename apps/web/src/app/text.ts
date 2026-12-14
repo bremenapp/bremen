@@ -153,31 +153,21 @@ function hourMinute(ms: number): string {
   return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 }
 
-// The line under a CLI's name in Subscriptions: the copy tasks run and what
-// happens to it next. Empty before the first download starts.
-export function cliCopyLine(copy: CliCopy | null | undefined, cli: string, automatic: boolean): string {
+// Subscriptions shows progress or an action. Diagnostics has the versions.
+export function cliCopyLine(copy: CliCopy | null | undefined, automatic: boolean): string {
   if (!copy) return "";
-  const megabytes = (bytes: number) => String(Math.round(bytes / 1_000_000));
   if (copy.installing) {
-    const { version, received, total } = copy.installing;
-    return total ? `Installing ${version} · ${megabytes(received)} of ${megabytes(total)} MB` : `Installing ${version}`;
+    const { received, total } = copy.installing;
+    const mb = (bytes: number) => Math.round(bytes / 1_000_000);
+    const label = copy.version ? "Downloading update" : "Preparing connection";
+    return total ? `${label} · ${mb(received)} of ${mb(total)} MB` : label;
   }
-  const parts = copy.version ? [copy.version] : [];
   if (copy.failure) {
-    const { version, retry_at_ms } = copy.failure;
-    parts.push(retry_at_ms == null ? "Download cancelled"
-      : `Couldn't download${version ? ` ${version}` : ""} · tries again at ${hourMinute(retry_at_ms)}`);
-  } else if (copy.ready) {
-    parts.push(automatic || copy.requested ? `${copy.ready} is ready · installs when no ${cli} role is working` : `${copy.ready} is ready`);
-  } else if (copy.unverified) {
-    parts.push(`Bremen hasn't verified ${cli} ${copy.unverified} yet`);
-  } else if (copy.version && automatic) {
-    parts.push("updates itself");
-  } else if (!copy.version) {
-    // Bremen downloads one CLI at a time; the other waits its turn.
-    parts.push("Waiting to install");
+    const retry = copy.failure.retry_at_ms;
+    return retry == null ? "Download cancelled" : `Download failed · retrying at ${hourMinute(retry)}`;
   }
-  return parts.join(" · ");
+  if (copy.ready) return automatic || copy.requested ? "Updating after current tasks finish" : "Update available";
+  return "";
 }
 
 // The copy is installed and nothing is downloading, failing or waiting for it.

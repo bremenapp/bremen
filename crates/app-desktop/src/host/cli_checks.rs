@@ -30,6 +30,13 @@ impl AppHost {
 
     pub(super) fn finish_cli_checks(&mut self) -> Result<()> {
         self.cli_checks.finish();
+        for row in &mut self.cli_checks.rows {
+            if std::mem::take(&mut row.copy_failed) {
+                if let Some(path) = &row.recovery.executable {
+                    self.cli_copies.reject_current(row.recovery.provider, path);
+                }
+            }
+        }
         let mut next = self.settings.clone();
         let mut changed = false;
         for row in &self.cli_checks.rows {

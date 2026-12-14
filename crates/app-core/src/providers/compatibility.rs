@@ -171,7 +171,8 @@ impl CompatibilityError {
     /// matches the list. Some(true) when the CLI is newer than every tested
     /// version, Some(false) when it is older, None when the version does
     /// not explain the failure.
-    fn version_gap(&self) -> Option<bool> {
+    #[must_use]
+    pub fn version_gap(&self) -> Option<bool> {
         (self.cause == FailureCause::Unverified
             && !self.retryable
             && !self.provider.is_tested_version(&self.version))
