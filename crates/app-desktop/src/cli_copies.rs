@@ -87,6 +87,7 @@ pub(crate) struct CopyStatus {
 struct Entry {
     previous: Option<String>,
     rollback: bool,
+    maintenance: bool,
     status: CopyStatus,
     failures: u32,
     next_check_ms: u64,
@@ -217,6 +218,7 @@ impl CliCopies {
                 provider,
                 Entry {
                     previous,
+                    maintenance: version.is_some(),
                     status: CopyStatus {
                         version,
                         unverified: unverified.map(|u| u.version.clone()),
@@ -271,36 +273,37 @@ impl CliCopies {
         self.jobs.contains_key(&provider)
     }
 
-    /// Only a saved subscription or an explicit Connect needs a copy.
-    pub fn schedule(&mut self, provider: Provider, verifier: Option<Verifier>) {
-        let now = now_ms();
+    /// Avoid cloning the account and model catalog until a check is due.
+    pub fn due(&self, provider: Provider) -> bool {
         if self.busy(provider) {
-            return;
+            return false;
         }
-        let (installed, due) = {
-            let entries = self.lock();
-            let entry = &entries[&provider];
-            let waiting = entry
+        let entries = self.lock();
+        let entry = &entries[&provider];
+        let now = now_ms();
+        !entry.rollback
+            && entry.next_check_ms <= now
+            && entry.status.ready.is_none()
+            && entry
                 .status
                 .failure
                 .as_ref()
-                .is_some_and(|f| f.retry_at_ms.is_none_or(|at| at > now));
-            // A newer tested baseline is still an update. Do not download
-            // it repeatedly while waiting for the user's Update action.
-            (
-                entry.status.version.as_deref().is_some_and(|version| {
-                    entry.status.unverified.as_deref() == Some(tested_version(provider))
-                        || !cli_release::newer(tested_version(provider), version)
-                }),
-                !entry.rollback
-                    && !waiting
-                    && entry.next_check_ms <= now
-                    && entry.status.ready.is_none(),
-            )
-        };
-        if !due {
+                .is_none_or(|f| f.retry_at_ms.is_some_and(|at| at <= now))
+    }
+
+    /// Only a saved subscription or an explicit Connect needs a copy.
+    pub fn schedule(&mut self, provider: Provider, verifier: Option<Verifier>) {
+        if !self.due(provider) {
             return;
         }
+        let installed = {
+            let entries = self.lock();
+            let status = &entries[&provider].status;
+            status.version.as_deref().is_some_and(|version| {
+                status.unverified.as_deref() == Some(tested_version(provider))
+                    || !cli_release::newer(tested_version(provider), version)
+            })
+        };
         if !installed {
             self.start(Want::First(provider));
         } else if let Some(verifier) = verifier {
@@ -337,10 +340,20 @@ impl CliCopies {
         }
     }
 
-    /// Collect a finished download or check. Returns the providers whose first
-    /// copy just became runnable.
-    pub fn poll(&mut self) -> Vec<Provider> {
-        let mut first = Vec::new();
+    /// Check live tasks only when a copy actually needs to change or be pruned.
+    pub fn needs_maintenance(&self, provider: Provider, automatic: bool) -> bool {
+        if self.busy(provider) {
+            return false;
+        }
+        let entries = self.lock();
+        let entry = &entries[&provider];
+        entry.maintenance
+            || entry.rollback
+            || (entry.status.ready.is_some() && (automatic || entry.status.requested))
+    }
+
+    /// Collect completed downloads and checks on the host thread.
+    pub fn poll(&mut self) {
         for provider in Provider::ALL {
             let Some(job) = self.jobs.get(&provider) else {
                 continue;
@@ -365,6 +378,7 @@ impl CliCopies {
                 let entry = entries
                     .get_mut(&provider)
                     .expect("Every provider has an entry");
+                entry.maintenance = true;
                 let attempted = entry.status.installing.take().map(|i| i.version);
                 let now = now_ms();
                 match result {
@@ -379,7 +393,6 @@ impl CliCopies {
                                 entry.next_check_ms = now;
                                 entry.status.version = Some(version.clone());
                                 changed_current = Some(version);
-                                first.push(provider);
                             }
                             Outcome::UpToDate => {}
                             Outcome::Ready {
@@ -443,7 +456,6 @@ impl CliCopies {
             }
             crate::bridge::changed();
         }
-        first
     }
 
     /// Ignore late results for an executable the host has already replaced.
@@ -503,6 +515,7 @@ impl CliCopies {
         {
             let mut entries = self.lock();
             let entry = entries.get_mut(&provider)?;
+            entry.maintenance = true;
             entry.previous = previous;
             entry.rollback = false;
             if rollback {
@@ -527,8 +540,11 @@ impl CliCopies {
             return;
         }
         let (current, ready, previous) = {
-            let entries = self.lock();
-            let entry = &entries[&provider];
+            let mut entries = self.lock();
+            let entry = entries
+                .get_mut(&provider)
+                .expect("Every provider has an entry");
+            entry.maintenance = false;
             (
                 entry.status.version.clone(),
                 entry.status.ready.clone(),
@@ -952,6 +968,10 @@ mod tests {
         wait(&mut copies);
         assert!(copies.executable(Provider::Claude).unwrap().is_file());
         assert!(!copies.folder(Provider::Codex).exists());
+        assert!(copies.needs_maintenance(Provider::Claude, true));
+        copies.prune_unused(Provider::Claude);
+        assert!(!copies.needs_maintenance(Provider::Claude, true));
+        assert!(!copies.needs_maintenance(Provider::Codex, true));
     }
 
     #[test]

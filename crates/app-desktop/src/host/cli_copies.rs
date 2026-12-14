@@ -9,7 +9,10 @@ impl AppHost {
     pub(super) fn tend_cli_copies(&mut self) -> Result<()> {
         self.cli_copies.poll();
         for provider in Provider::ALL {
-            let idle = self.cli_idle(provider)?;
+            let idle = self
+                .cli_copies
+                .needs_maintenance(provider, self.settings.cli_auto_update)
+                && self.cli_idle(provider)?;
             if let Some(switched) =
                 self.cli_copies
                     .switch_if_ready(provider, self.settings.cli_auto_update, idle)
@@ -48,6 +51,7 @@ impl AppHost {
                 }
             }
             if self.cli_copies_scheduled
+                && self.cli_copies.due(provider)
                 && (connected
                     || self
                         .cli_copies
