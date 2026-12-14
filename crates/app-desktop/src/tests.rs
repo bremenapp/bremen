@@ -4965,7 +4965,7 @@ fn home_connections_supply_the_ordered_provider_presentation_contract() -> Resul
     );
     for (row, (id, usage, name, multiple)) in rows.iter().zip([
         ("claude", "anthropic", "Claude", true),
-        ("codex", "openai", "Codex", true),
+        ("codex", "openai", "ChatGPT", true),
     ]) {
         assert_eq!(row["provider"], id);
         assert_eq!(row["usage_provider"], usage);

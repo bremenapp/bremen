@@ -76,7 +76,7 @@ export type CLIInheritance = Infer<typeof CLIInheritance>;
 // Home's connections is the ordered provider list used by Home and Settings.
 // provider is the CLI/request/settings key; usage_provider joins model and quota IDs.
 // model_menu_order preserves the model picker order, separately from Settings.
-// display_name is the host-owned English label. brand_key selects a palette;
+// display_name names the subscription (ChatGPT), cli_name its tool (Codex). brand_key selects a palette;
 // unknown brands use a neutral color. multiple_accounts describes the provider;
 // sign-in stays with the official CLI. None of these fields grants execution,
 // credits or quota permission.

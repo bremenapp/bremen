@@ -126,7 +126,7 @@ function General() {
 
 // ---- Subscriptions -------------------------------------------------------------
 
-// Product decision: a box per connected CLI, its accounts one line each with
+// Product decision: a box per subscription, its accounts one line each with
 // the plan under the name and the shortest window's domino, figure and reset
 // at the end. A CLI not connected yet is one line under Add a subscription.
 // The first run (E84, E86) gives each CLI not connected yet its own box,
@@ -138,10 +138,10 @@ function Subscriptions({ model }: { model: AppModel }) {
   const connected = connections.filter((c) => home?.clients.some((client) => client.provider === c.provider));
   const open = connections.filter((c) => !connected.includes(c));
   const providers = new Set(firstRun ? home?.clients.filter(workingAccount).map((c) => c.provider) : []);
-  const ready = [...providers].map((p) => connections.find((c) => c.provider === p)?.cli_name ?? p);
+  const ready = [...providers].map((p) => connections.find((c) => c.provider === p)?.display_name ?? p);
   return (
     <>
-      {firstRun && !ready.length ? <p class="settings-lead">Connect one to start. Bremen uses its own copies of Claude Code and Codex. Your installations stay unchanged.</p> : null}
+      {firstRun && !ready.length ? <p class="settings-lead">Connect one to start. Bremen downloads what you need when you connect. Your existing tools stay unchanged.</p> : null}
       {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
       {firstRun ? null : <AutomaticUpdates model={model} />}
       {open.length > 0 && firstRun ? (
@@ -154,7 +154,7 @@ function Subscriptions({ model }: { model: AppModel }) {
           </div>
         </>
       ) : null}
-      {ready.length ? <ReadyBox model={model} ready={ready} waiting={open.map((c) => c.cli_name ?? c.provider)} /> : null}
+      {ready.length ? <ReadyBox model={model} ready={ready} waiting={open.map((c) => c.display_name)} /> : null}
     </>
   );
 }
@@ -177,8 +177,8 @@ function ReadyBox({ model, ready, waiting }: { model: AppModel; ready: string[];
     <div class="settings-box">
       <div class="settings-line first-ready">
         <div class="settings-line-text">
-          <div class="settings-line-title">{ready.join(" and ")} {ready.length > 1 ? "are" : "is"} ready</div>
-          {waiting.length > 0 ? <div class="settings-line-note">{waiting.join(" and ")} can wait. Add it here any time.</div> : null}
+          <div class="settings-line-title">{new Intl.ListFormat("en").format(ready)} {ready.length > 1 ? "are" : "is"} ready</div>
+          {waiting.length > 0 ? <div class="settings-line-note">{new Intl.ListFormat("en").format(waiting)} can be added here any time.</div> : null}
         </div>
         <Button tactile="solid" class="card-button primary first-ready-go" tip="Choose a folder, ↩" onClick={() => model.chooseFirstFolder()}>
           <span>Choose a folder</span><Icon name="return" size={10} />
@@ -232,7 +232,7 @@ function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectio
   );
 }
 
-// The CLI's name with the copy Bremen runs under it (E04, E05): a download's
+// The subscription name and any action the user can take: a download's
 // progress and Cancel, a failed one's Try again, a ready one's Update when
 // automatic updates are off. `children` follow the copy's own button.
 // `note` replaces the copy's line once the copy is installed and idle.
@@ -240,16 +240,16 @@ function CliCopyHead({ model, info, note, children }: { model: AppModel; info: P
   const s = useStoreKeys(model.store, ["home", "busy"]);
   const copy = info.cli;
   const automatic = s.home?.cli_auto_update ?? true;
-  const line = note ?? cliCopyLine(copy, info.cli_name, automatic);
+  const line = note ?? cliCopyLine(copy, automatic);
   const installing = copy?.installing;
   return (
     <>
       <span class="settings-line-text">
-        <span class="settings-line-title">{info.cli_name}</span>
+        <span class="settings-line-title">{info.display_name}</span>
         {line ? <span class="settings-line-note">{line}</span> : null}
         {installing ? (
           <progress class="settings-progress" max={installing.total ?? 1} value={installing.total ? installing.received : undefined}
-            aria-label={`Installing ${info.cli_name} ${installing.version}`} />
+            aria-label={`Preparing ${info.display_name}`} />
         ) : null}
       </span>
       <span class="spacer" />
@@ -268,7 +268,7 @@ function AutomaticUpdates({ model }: { model: AppModel }) {
   return (
     <div class="settings-box">
       <Row title="Update automatically"
-        note="Between tasks, to new versions that pass Bremen's check. The claude and codex you installed yourself stay as they are.">
+        note="Bremen checks updates and applies them between tasks. Your own installations stay unchanged.">
         <Switch label="Update automatically" on={s.home?.cli_auto_update ?? true} disabled={s.busy || s.home === null}
           change={(on) => model.setCliAutoUpdate(on)} />
       </Row>
@@ -333,9 +333,9 @@ function AccountLine({ model, info, client, many, running }: {
   // that list. The CLI itself stays signed in.
   const disconnect = () => model.removeAccount(client, null, (uses) => {
     const roles = uses.map((use) => use.name);
-    confirm(`Disconnect ${name}?`, roles.length === 0
-      ? `Bremen forgets this account. You stay signed in to the ${name} CLI.`
-      : `Roles that use it lose their model: ${roles.join(", ")}. You stay signed in to the ${name} CLI.`,
+    confirm(`Disconnect ${info.display_name}?`, roles.length === 0
+      ? `Bremen forgets this account. You stay signed in to ${name}.`
+      : `Roles that use it lose their model: ${roles.join(", ")}. You stay signed in to ${name}.`,
     "Disconnect", () => model.removeAccount(client, uses));
   });
   const title = (many ? client.label : null) ?? client.account_email ?? client.label ?? name;

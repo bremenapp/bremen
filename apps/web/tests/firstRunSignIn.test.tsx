@@ -8,7 +8,7 @@ import { home, waitFor } from "./support/shell";
 import { SettingsScreen } from "../src/screens/Settings";
 
 const codex = {
-  provider: "openai", usage_provider: "openai", display_name: "Codex", cli_name: "Codex", login_command: "codex login",
+  provider: "openai", usage_provider: "openai", display_name: "ChatGPT", cli_name: "Codex", login_command: "codex login",
   cli: { version: "0.9.0", installing: null, ready: "0.9.0", unverified: null, failure: null, new_models: [], requested: false },
   brand_key: "openai", model_menu_order: 1, multiple_accounts: true, executable: null, inheritance: [],
 };
@@ -40,6 +40,8 @@ test("⌘N returns to Subscriptions until the first account works", async () => 
   assert.equal(model.canStartNewTask(), false);
   const screen = await draw(<SettingsScreen model={model} />);
   assert.match(text(screen), /Connect one to start/);
+  assert.match(text(screen), /ChatGPT/);
+  assert.doesNotMatch(text(screen), /Codex|0\.9\.0/);
   host.auto.home = () => home({ connections: [codex], clients: [{ provider: "openai", executable: "codex", account: "account" }] });
   model.refreshHome();
   await waitFor(() => !!screen.querySelector(".first-ready-go"), "first account ready");

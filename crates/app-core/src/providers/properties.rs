@@ -77,7 +77,7 @@ impl Provider {
     pub fn properties(self) -> &'static ProviderProperties {
         match self {
             Self::Codex => &ProviderProperties {
-                display_name: "Codex",
+                display_name: "ChatGPT",
                 cli_name: "Codex",
                 brand_key: "openai",
                 model_menu_order: 1,
@@ -131,7 +131,7 @@ mod tests {
             (
                 Provider::Codex,
                 "codex",
-                "Codex",
+                "ChatGPT",
                 "Codex",
                 "openai",
                 true,

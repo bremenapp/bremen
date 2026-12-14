@@ -434,9 +434,9 @@
 - Bremen은 제공사별로 새 버전을 독립적으로 내려받아 모델 호출 없이 기능을 검사한다. 검사를 통과하면 그 CLI를 쓰는 역할이 일하지 않는 사이에 사본을 바꾸고, 보관하거나 휴지통에 넣지 않은 작업 중 그 CLI로 이미 호출한 작업의 타임라인에 바뀐 버전을 한 줄로 남긴다.
 - 사본을 교체하면 직전 사본 하나를 보관한다. 새 실행 파일이 없거나 버전 확인에 실패하거나 새 버전의 호환성 문제를 확인하면 해당 제공사의 작업이 끝난 뒤 직전 사본으로 돌아간다.
 - 새 버전을 내려받지 못하면 지금 사본을 그대로 쓰고 점점 길게 기다리며 다시 시도한다. 로그인도 앱 안에서 사본으로 한다.
-- 저장된 계정 없이 열면 첫 실행으로 Settings의 Subscriptions를 연다. 머리글 Connect one to start와 Bremen이 각 CLI의 사본을 쓰고 사용자가 설치한 것은 그대로 둔다는 문장 아래 연결하지 않은 CLI마다 상자 하나에 Connect를 둔다.
+- 저장된 계정 없이 열면 첫 실행으로 Settings의 Subscriptions를 연다. Connect one to start 아래에 연결할 때 필요한 도구만 내려받고 기존 설치는 그대로 둔다고 안내하며 구독마다 Connect를 둔다.
 - 첫 실행에서 계정 하나가 동작하기 전까지 사이드바의 New task는 흐리고 ⌘K에서는 숨긴다. 이때 ⌘N은 Subscriptions를 연다.
-- 그 상자의 줄은 사본의 로그인 상태 명령으로 읽은 Signed in on this Mac · 계정 · 플랜이나 Not signed in · you sign in once in your browser이고, 모델은 호출하지 않는다. 로그인한 CLI의 Connect는 채워 그린다.
+- 이미 사본이 있는 구독의 줄은 로그인 상태 명령으로 읽은 Signed in on this Mac · 계정 · 플랜이나 Not signed in · you sign in once in your browser이고, 모델은 호출하지 않는다. 로그인한 CLI의 Connect는 채워 그린다.
 - 이 Mac에서 이미 로그인한 CLI는 Connect 한 번으로 붙고, 로그아웃된 CLI는 Connect가 브라우저 로그인을 시작한다.
 - 계정 하나가 동작하면 연결 안내를 지우고 Subscriptions 아래에 그 CLI가 준비됐다는 상자와 Choose a folder(⏎)를 두고, 연결하지 않은 CLI는 언제든 여기서 더한다고 알린다.
 - Choose a folder는 Bremen이 아는 폴더와 Open another folder…(⌘O)를 보인다. 아는 폴더가 없으면 Open a folder…(⌘O, ⏎)를 보인다.
@@ -445,7 +445,7 @@
 - 누가는 Auto라 첫 작업에서 Lead가 팀을 제안하며, 환영이나 첫 팀 만들기 단계는 없다.
 - New task를 열거나 폴더 단계에서 다른 화면으로 가면 첫 실행은 끝난다.
 - Settings는 왼쪽 목록의 General(모양·메뉴 막대·로그인 시 열기), Subscriptions, Notifications, Archive, Advanced(작업 사본 위치·정리, 진단)다. Subscriptions는 연결한 구독마다 상자 하나에 계정·플랜과 가장 짧은 창의 사용량을 보이고, 계정의 ⋯ 메뉴로 다시 확인하거나 연결을 끊으며, 연결하지 않은 구독은 Add a subscription 아래 한 줄의 Connect로 더한다.
-- Subscriptions의 제공사 상자는 계정 위에 CLI 사본의 버전과 상태를 한 줄로 보인다. 설치 중에는 받은 크기와 진행 막대, 내려받기를 멈추고 받던 파일을 지우는 Cancel 하나만 두고(설치 중에는 Connect를 숨긴다), 내려받지 못하면 다시 시도할 시각과 Try again을 둔다.
+- Subscriptions는 ChatGPT·Claude처럼 구독 이름을 표시하고 평상시 CLI 버전은 진단 정보에만 둔다. 설치 중에는 받은 크기와 진행 막대, 내려받기를 멈추고 받던 파일을 지우는 Cancel 하나만 두고(설치 중에는 Connect를 숨긴다), 내려받지 못하면 다시 시도할 시각과 Try again을 둔다.
 - 첫 실행에서 로그인이 끝나지 않은 줄은 Sign-in didn't finish와 Try again 하나만 두고 Connect는 숨긴다(E86).
 - 새 버전이 준비되면 그 상자는 그 CLI 역할이 일하지 않을 때 설치한다고 알리고, 자동 업데이트가 꺼져 있으면 Bremen을 업데이트해도 사용자가 Update를 눌러야 기존 사본을 바꾼다.
 - 제공사 상자 아래 Update automatically 스위치 하나가 검사를 통과한 새 버전으로 바꿀지 정하며, 기본은 켬이다. 첫 실행 중에는 두지 않는다.
