@@ -90,7 +90,7 @@ fn live_team(lead: Provider, coding: Provider) -> Result<()> {
     git(&p, &["init", "-q"])?;
     git(&p, &["add", "api.py"])?;
     git(&p, &["commit", "-qm", "fixture"])?;
-    let instructions = format!("Use the implementation and verification role tools. Have the implementation role fix api.py so greet strips surrounding whitespace before greeting. The exact required Python source is {GOOD:?}; edit the file with the native Edit or Write tool and do not run other commands in this fixture. The independently authorized fixture command is {}. Have a fresh read-only verification session inspect the implementation and run exactly this command; no other command is authorized. No clarification is needed.", "python3 -B -c \"import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}\"");
+    let instructions = format!("On your first turn call only the implementation role, then end your turn. Do not schedule verification until its completed report arrives. Have the implementation role fix api.py so greet strips surrounding whitespace before greeting. The exact required Python source is {GOOD:?}; edit the file with the native Edit or Write tool and do not run other commands in this fixture. The independently authorized fixture command is {}. Have a fresh read-only verification session inspect the implementation and run exactly this command; no other command is authorized. No clarification is needed.", "python3 -B -c \"import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}\"");
     p.task = p.store.create_git_task(&instructions, &p.workspace)?;
     p.workspace = p.task.workspace.clone();
     let mut clients = Vec::new();
@@ -233,6 +233,23 @@ fn live_team(lead: Provider, coding: Provider) -> Result<()> {
             "missing usage for {role} on {provider:?}"
         );
     }
+    let implemented = report
+        .attempts
+        .iter()
+        .rev()
+        .find(|a| a.attempt.assignment.role == "implementation")
+        .and_then(|a| a.attempt.ended_ms)
+        .context("implementation did not finish")?;
+    ensure!(
+        report
+            .attempts
+            .iter()
+            .any(|a| a.attempt.assignment.role == "verification"
+                && a.attempt.assignment.purpose == Some(flow::Purpose::Review)
+                && a.attempt.started_ms >= implemented
+                && !a.usage.is_empty()),
+        "expected an independent review after implementation"
+    );
     ensure!(
         fs::read_to_string(p.workspace.join("api.py"))?.trim() == GOOD.trim(),
         "unexpected API implementation"
