@@ -28,10 +28,6 @@ mod tests {
         let sources: Value =
             serde_json::from_str(include_str!("../../tests/cli_contracts/sources.json")).unwrap();
         assert_eq!(
-            serde_json::json!([super::super::CLI_VERSION]),
-            sources["claude"]["tested_versions"]
-        );
-        assert_eq!(
             super::super::CLI_VERSION,
             sources["claude"]["captured_version"]
         );

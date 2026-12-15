@@ -980,3 +980,49 @@ fn a_role_that_signs_out_reports_how_to_sign_in_and_a_lead_stops() -> Result<()>
     assert_eq!(project.store.role_sign_out(lead.id)?, None);
     Ok(())
 }
+
+/// Keep protocol and version changes reviewable without treating every
+/// wording change in --help as a change to the login interface.
+#[test]
+#[ignore = "uses the locked offline binaries installed by scripts/check-cli.sh"]
+fn locked_cli_contracts() -> Result<()> {
+    let codex = std::env::var("BREMEN_CAPTURE_CODEX")?;
+    let claude = std::env::var("BREMEN_CAPTURE_CLAUDE")?;
+    let capture = std::process::Command::new("python3")
+        .args([
+            "tests/cli_contracts/capture.py",
+            "--stdout",
+            "--codex",
+            &codex,
+            "--claude",
+            &claude,
+        ])
+        .output()?;
+    anyhow::ensure!(
+        capture.status.success(),
+        "{}",
+        String::from_utf8_lossy(&capture.stderr)
+    );
+    let mut observed: serde_json::Value = serde_json::from_slice(&capture.stdout)?;
+    let mut pinned: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/cli_contracts/output.json"))?;
+    for (name, provider, executable) in [
+        ("codex", super::Provider::Codex, codex),
+        ("claude", super::Provider::Claude, claude),
+    ] {
+        let help = observed[name]["help"].take();
+        pinned[name]["help"].take();
+        let version = observed[name]["version"]
+            .as_str()
+            .context("CLI version missing")?;
+        Client::new(provider, executable.into()).validate_login_support(
+            version,
+            Ok(help.as_str().context("CLI help missing")?.to_owned()),
+        )?;
+    }
+    assert_eq!(
+        observed, pinned,
+        "Review the CLI changes and run ./scripts/check-cli.sh --recapture"
+    );
+    Ok(())
+}

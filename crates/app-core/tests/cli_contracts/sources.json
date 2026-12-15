@@ -1,11 +1,8 @@
 {
   "capture": "output.json; captured by capture.py from the native binaries locked in tools/test-cli, with network denied and disposable configuration directories",
   "codex": {
-    "captured_version": "0.174.0",
-    "tested_versions": [
-      "0.174.0"
-    ],
-    "binary_sha256": "5a636cfee64f3f39399a37ba9808fdeb737c6d90c5534dfa90deab7b8b9126c7",
+    "captured_version": "0.177.1",
+    "binary_sha256": "fc5f968354111f6318ab7efacac8562c464e9bbf0ea5610a10a88b71a56b2989",
     "commands": [
       "--version",
       "--help",
@@ -14,17 +11,14 @@
     "sources": [
       "https://developers.openai.com/codex/cli/reference",
       "https://developers.openai.com/codex/app-server",
-      "https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server-protocol/schema/json/JSONRPCErrorError.json",
-      "https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/src/error_code.rs",
-      "https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/src/request_processors/thread_processor.rs",
-      "https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/app-server/src/request_processors/turn_processor.rs"
+      "https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/app-server-protocol/schema/json/JSONRPCErrorError.json",
+      "https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/app-server/src/error_code.rs",
+      "https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/app-server/src/request_processors/thread_processor.rs",
+      "https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/app-server/src/request_processors/turn_processor.rs"
     ]
   },
   "claude": {
     "captured_version": "2.1.345",
-    "tested_versions": [
-      "2.1.345"
-    ],
     "binary_sha256": "5aa4a299fe6fc9d03003c1e98684b2f27ccb9ebf0f29fd0467e98eacd5ab737c",
     "commands": [
       "--version",
