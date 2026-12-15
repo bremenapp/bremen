@@ -21,7 +21,7 @@ mod workspace_retry;
 pub use creation::*;
 pub use folder_head::{folder_head, FolderHead};
 pub use git_setup::GitSetup;
-pub use local_merge::{LocalMerge, MergeOutcome, MergePlan, MergeStop};
+pub use local_merge::{GitSyncFailure, LocalMerge, MergeOutcome, MergePlan, MergeStop};
 pub use pull_request_plan::{
     PullRequestOpening, PullRequestPlan, PullRequestStop, PullRequestTools,
 };

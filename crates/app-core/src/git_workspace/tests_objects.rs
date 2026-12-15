@@ -190,7 +190,9 @@ fn an_alternates_file_in_the_task_store_refuses_the_import() -> Result<()> {
     )?;
     assert!(p.store.import_task_objects(task.id).is_err());
     let tools = crate::PullRequestTools::user();
-    let problem = p.store.merge_plan(task.id, &tools).unwrap_err().to_string();
+    let error = p.store.merge_plan(task.id, &tools).unwrap_err();
+    assert!(error.is::<crate::GitSyncFailure>());
+    let problem = error.to_string();
     assert!(
         problem.contains(&format!("task {}", task.id)) && problem.contains("other object stores"),
         "{problem}"

@@ -1818,10 +1818,15 @@ impl AppHost {
                 if self.ensure_idle_for_pull_request(task_id).is_err() {
                     return Ok(Value::Null);
                 }
-                Ok(serde_json::to_value(self.store.merge_plan(
-                    task_id,
-                    &app_core::PullRequestTools::user(),
-                )?)?)
+                match self
+                    .store
+                    .merge_plan(task_id, &app_core::PullRequestTools::user())
+                {
+                    Err(error) if error.is::<app_core::GitSyncFailure>() => {
+                        Ok(serde_json::json!({"sync_error": error.to_string()}))
+                    }
+                    plan => Ok(serde_json::to_value(plan?)?),
+                }
             }
             Request::MergeIntoMain {
                 task_id,

@@ -117,11 +117,17 @@ test("a merge refused because main moved reads the plan again, so the card says 
 test("a failed Git read drops the action until sync succeeds", async () => {
   let calls = 0;
   const { card, model } = await screen({}, () => {
-    if (++calls === 1) throw new Error("Import refused");
+    if (++calls === 1) return { sync_error: "Import refused" };
     return plan();
   });
   assert.equal(card.querySelector(".decision-card"), null);
   await click([...all(card, "button")].find(b => text(b) === "Retry Git sync"));
   await waitFor(() => pane(model).store.state.merge !== null);
   assert.equal(pane(model).store.state.gitError, null);
+});
+
+test("a branch read failure does not report a failed import", async () => {
+  const { card } = await screen({}, () => { throw new Error("Missing base"); });
+  assert.match(text(card), /Retry merge check/);
+  assert.doesNotMatch(text(card), /Retry Git sync/);
 });

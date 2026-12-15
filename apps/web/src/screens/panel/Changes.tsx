@@ -50,8 +50,8 @@ export function ChangesList({ view, open, changedBy, select }: {
       <div class="panel-scroll">
         {/* A failed read keeps the last list and says so in one line; the reason is its tip. */}
         {error ? <div class="changes-note" {...tipped(error, true)}><Icon name="triangle" size={11} /> Couldn't refresh</div> : null}
-        {gitError && <div class="changes-note">{gitError}
-          <Button tactile="ghost" onClick={() => view.retryGit()}>Retry Git sync</Button>
+        {gitError && <div class="changes-note">{gitError.text}
+          <Button tactile="ghost" onClick={() => view.retryGit()}>{gitError.sync ? "Retry Git sync" : "Retry merge check"}</Button>
         </div>}
         {mine ? mine.files.map((entry) => (
           <FileRow key={entry.file.display_path} file={entry.file} path open={() => void openRoleFile(view, mine.role, entry, select)} />

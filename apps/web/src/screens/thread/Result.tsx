@@ -59,7 +59,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   // Open PR ends it; the PR line then takes the branch's place.
   // Without a remote the branch merges locally instead (E28), and the head
   // says so; after the merge it says where the branch went.
-  const opens = !gitError && row.alone !== null && branch !== null && !noRemote && local === null
+  const opens = !gitError?.sync && row.alone !== null && branch !== null && !noRemote && local === null
     && !prs.some((pr) => pr.state === "open" || pr.state === "draft" || pr.state === "merged");
   const headed = branch !== null && (opens || noRemote || local !== null);
   return (
@@ -84,8 +84,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <span class="fog"><Icon name="external" size={10} /></span>
         </button>
       ))}
-      {gitError && <div class="result-push" role="alert">{gitError}
-        <Button tactile="ghost" onClick={() => task.retryGit()}>Retry Git sync</Button>
+      {gitError && <div class="result-push" role="alert">{gitError.text}
+        <Button tactile="ghost" onClick={() => task.retryGit()}>{gitError.sync ? "Retry Git sync" : "Retry merge check"}</Button>
       </div>}
       {failedPush ? (
         <div class="result-push">
