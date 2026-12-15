@@ -195,18 +195,16 @@ fn an_alternates_file_in_the_task_store_refuses_the_import() -> Result<()> {
         "UPDATE git_workspaces SET data=json_remove(data,'$.base_branch') WHERE task_id=?1",
         [task.id],
     )?;
-    let error = p.store.merge_plan(task.id, &tools).unwrap_err();
-    assert!(error.is::<crate::GitSyncFailure>());
-    let problem = error.to_string();
-    assert!(
-        problem.contains(&format!("task {}", task.id)) && problem.contains("other object stores"),
-        "{problem}"
-    );
+    assert!(p.store.merge_plan(task.id, &tools)?.is_none());
+    let error = p.store.import_task_objects(task.id).unwrap_err();
+    assert!(error.to_string().contains("other object stores"));
     // A removal that cannot import keeps the checkout and its store.
     assert!(!p.store.retire_git_workspace(task.id)?);
     assert!(task.workspace.exists());
     fs::remove_file(alternates)?;
     assert!(p.store.merge_plan(task.id, &tools)?.is_none());
+    assert!(!shared_has(&p, &tip));
+    p.store.import_task_objects(task.id)?;
     assert!(shared_has(&p, &tip));
     assert!(p.store.retire_git_workspace(task.id)?);
     assert!(shared_has(&p, &tip));

@@ -459,7 +459,9 @@ pub(crate) enum Request {
     },
     /// What Merge into main would bring into the local starting branch; null
     /// while the task works or when nothing is left to merge.
-    MergePlan {
+    GitStatus {
+        /// Import before the initial read and after an import failure only.
+        sync: bool,
         task_id: i64,
         session: String,
     },

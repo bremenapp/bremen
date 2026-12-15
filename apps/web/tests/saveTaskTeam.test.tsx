@@ -33,7 +33,7 @@ async function card(snapshot: Record<string, unknown>) {
   Object.assign(host.auto, {
     home: () => home({ tasks: [task(1, { status: done, title: "Fix the refund rounding" })] }),
     storage: () => storage(), task_execution: () => snapshot, diff: () => changes("README.md"),
-    merge_plan: () => null, pull_request_plan: () => null, poll: () => shown,
+    git_status: () => null, pull_request_plan: () => null, poll: () => shown,
   });
   const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Fix the refund rounding" })] }));
   model.openTask(1);

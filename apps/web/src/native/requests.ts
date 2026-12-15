@@ -275,8 +275,8 @@ export const requests = {
   // Since you left's rows: the roles, checks and failed role of these tasks.
   missingTaskIds: (ids: readonly number[]) => request("missing_task_ids", arr(int), { task_ids: ids }),
   taskRecaps: (taskIDs: readonly number[]) => request("task_recaps", arr(TaskRecap), { task_ids: taskIDs }),
-  mergePlan: (taskID: number, session: string) =>
-    request("merge_plan", nullable(oneOf(MergePlan, obj({ sync_error: str }))), { task_id: taskID, session }),
+  gitStatus: (taskID: number, session: string, sync: boolean) =>
+    request("git_status", nullable(oneOf(MergePlan, obj({ sync_error: str }))), { task_id: taskID, session, sync }),
   mergeIntoMain: (taskID: number, session: string, plan: MergePlan, title: string) =>
     request("merge_into_main", MergeOutcome, { task_id: taskID, session, plan, title }),
   keepBranch: (taskID: number, session: string, head: string) =>

@@ -407,7 +407,7 @@ export class TaskView {
       return;
     }
     this.changesRefresh.begin();
-    if (this.s.control?.running === false) this.loadMergePlan(session);
+    if (this.s.control?.running === false) this.loadGitStatus(session, true);
     const epoch = this.generation;
     call(requests.diff(this.id, session)).then(
       (value) => {
@@ -990,9 +990,9 @@ export class TaskView {
   private mergeRead = 0;
   retryGit(): void {
     const control = this.s.control;
-    if (control && !control.running && this.s.gitError) this.loadMergePlan(control.session);
+    if (control && !control.running && this.s.gitError) this.loadGitStatus(control.session, this.s.gitError.sync);
   }
-  private loadMergePlan(session: string): void {
+  private loadGitStatus(session: string, sync: boolean): void {
     const read = ++this.mergeRead;
     const workspace = this.s.workspace;
     if (workspace?.mode !== "git_worktree" || workspace.retired === true) {
@@ -1001,7 +1001,7 @@ export class TaskView {
     }
     const epoch = this.generation;
     const current = () => this.generation === epoch && this.live && read === this.mergeRead && !this.s.control?.running;
-    call(requests.mergePlan(this.id, session)).then((plan) => {
+    call(requests.gitStatus(this.id, session, sync)).then((plan) => {
       if (!current()) return;
       if (plan && "sync_error" in plan) {
         this.set({ merge: null, gitError: { sync: true, text: plan.sync_error } });
@@ -1024,7 +1024,7 @@ export class TaskView {
     // A refusal (a branch moved since the card showed) reads the plan again,
     // so the card says what Merge would now do.
     this.submit(requests.mergeIntoMain(this.id, control.session, card.plan, title), {
-      onFailure: () => this.loadMergePlan(control.session),
+      onFailure: () => this.loadGitStatus(control.session, true),
     }, (outcome) => {
       this.set({ merge: outcome.stop === null ? null : { plan: card.plan, stop: outcome } });
       if (outcome.stop === null) {
