@@ -8,7 +8,7 @@
 # reuse the workspace build for the contract and CLI fixtures, so Cargo does
 # not rebuild their dependencies with different features. Run each selected
 # test in its own process, all targets in one pool of N processes (default:
-# the CPU count, at least six for app-core and eight for the full pool on CI). Running
+# the CPU count, at least six for ordinary app-core tests on CI). Running
 # target binaries one after another, as `cargo test` does, left cores idle
 # while the largest binary finished its slowest tests.
 #
@@ -61,7 +61,7 @@ def parse(argv):
         # Use the same pool on PRs and main. Keep real CLI checks separate.
         if (os.environ.get("GITHUB_ACTIONS") == "true" and not ignored
                 and (not specs or any(package == "app-core" for package, _, _ in specs))):
-            jobs = max(6 if specs else 8, jobs)
+            jobs = max(6, jobs)
     return ignored, exact, jobs, specs
 
 
@@ -297,16 +297,13 @@ def main():
         lines = output.rstrip("\n").split("\n")
         print(f"---- {key}")
         print("\n".join(lines[-TAIL:]))
-    # GitHub runs two test pools together on a fresh runner. Only local
-    # checkouts keep timings for future runs.
-    if os.environ.get("GITHUB_ACTIONS") != "true":
-        for key, took, _ in results:
-            times[key] = took
-        os.makedirs(os.path.dirname(TIMES), exist_ok=True)
-        with open(TIMES + ".new", "w") as file:
-            for key, seconds in sorted(times.items()):
-                file.write(f"{seconds:.2f}\t{key}\n")
-        os.replace(TIMES + ".new", TIMES)
+    for key, took, _ in results:
+        times[key] = took
+    os.makedirs(os.path.dirname(TIMES), exist_ok=True)
+    with open(TIMES + ".new", "w") as file:
+        for key, seconds in sorted(times.items()):
+            file.write(f"{seconds:.2f}\t{key}\n")
+    os.replace(TIMES + ".new", TIMES)
     slowest = sorted(results, key=lambda r: -r[1])[:3]
     print(f"{len(results) - len(failed)} passed, {len(failed)} failed in "
           f"{time.monotonic() - started:.0f}s with {jobs} at once; slowest: "

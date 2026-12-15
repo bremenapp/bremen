@@ -123,7 +123,7 @@ step() {
   start=$(date +%s)
   if "$@" > "$log" 2>&1; then
     printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
-    if [ "${GITHUB_ACTIONS-}" = true ] && { [ "$name" = rust-tests ] || [ "$name" = cli-compatibility ]; }; then
+    if [ "${GITHUB_ACTIONS-}" = true ] && [ "$name" = rust-tests ]; then
       # The step also includes compilation and contract preparation.
       tail -n 1 "$log"
     fi
@@ -185,27 +185,20 @@ if [ -n "$rust" ]; then
     step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
   fi
 fi
-for pid in $workers; do wait "$pid"; done
-workers=
 if [ -n "$all" ]; then
   export BREMEN_WORKSPACE_TESTS=all
-  # Both test commands build the same Cargo targets. Cargo serializes the
-  # builds, then the longer test pool can run while we check the CLIs and app.
-  # Install and bundle first so neither build changes the assets under Cargo.
-  if [ -n "$quick" ]; then
-    step web-bundle ./scripts/build-web.sh --debug
-    start_step rust-tests ./scripts/check-contract.sh --with-contract
-  else
-    step rust-tests ./scripts/check-contract.sh --with-contract
-  fi
+fi
+for pid in $workers; do wait "$pid"; done
+trap - EXIT
+if [ -n "$all" ]; then
+  step rust-tests ./scripts/check-contract.sh --with-contract
   step cli-compatibility ./scripts/check-cli.sh --tests
+  # Bundling rewrites the web assets Cargo watches. Build it after the last test binary.
   step app ./scripts/build-macos.sh --debug
-  for pid in $workers; do wait "$pid"; done
   record_pass
   exit 0
 fi
 
-trap - EXIT
 # Select test targets and prefixes for the changed files.
 export BREMEN_CHECK_SCOPE=1
 specs=
