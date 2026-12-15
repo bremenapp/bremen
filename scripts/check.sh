@@ -1,14 +1,11 @@
 #!/bin/sh
 set -eu
 
-# Usage: scripts/check.sh [--all | --ci-rest]
+# Usage: scripts/check.sh [--all | --portable]
 #
 # CI checks a PR against CHECK_BASE (the exact base commit). On main and
-# PRs changing shared app-core test fixtures,
-# --ci-rest runs everything except the app-core tests and CLI fixtures in the other job.
-# Mixed PRs split the selected tests across two runners. The core runner
-# lints the whole workspace; the desktop runner checks the Native contract.
-# Ubuntu runs the web tests alongside macOS when both are needed.
+# PRs changing shared fixtures it runs --all. Ubuntu checks the web page
+# and runs --portable for docs, test selection and task records.
 # Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
 # build of the core and host, without test-support) and the tests of the
@@ -45,12 +42,18 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-all= base= rest=
+portable_checks() {
+  ./scripts/check-docs.sh &&
+    python3 scripts/test-checks.py &&
+    python3 scripts/analyze-task.py --self-test
+}
+
+all= base=
 case "${1-}" in
   '') base=${CHECK_BASE:-$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)} ;;
   --all) all=1 ;;
-  --ci-rest) all=1 rest=1 ;;
-  *) printf '%s\n' 'Usage: scripts/check.sh [--all | --ci-rest]' >&2; exit 1 ;;
+  --portable) portable_checks; exit 0 ;;
+  *) printf '%s\n' 'Usage: scripts/check.sh [--all | --portable]' >&2; exit 1 ;;
 esac
 
 changed=
@@ -64,7 +67,7 @@ quick=
 if [ "${GITHUB_ACTIONS-}" = true ] && [ "${QUICK_CHECKS-}" = success ]; then quick=1; fi
 . ./scripts/check-scope.sh
 # Only PRs with no native work can use Linux after the Ubuntu source checks.
-if [ "$(uname -s)" != Darwin ] && { [ -z "$quick" ] || [ "$split" != no-cargo ]; }; then
+if [ "$(uname -s)" != Darwin ] && { [ -z "$quick" ] || [ "$suite" != portable ]; }; then
   printf '%s\n' 'Run the checks on macOS to include process supervision and provider adapters.' >&2
   exit 1
 fi
@@ -86,7 +89,7 @@ key= scope=all
 if [ -n "$base" ]; then
   scope=$(git rev-parse --verify "$base^{tree}")
 fi
-if [ "${GITHUB_ACTIONS-}" != true ] && [ -z "$rest" ]; then
+if [ "${GITHUB_ACTIONS-}" != true ]; then
   key=$(pass_key)
   if [ -n "$key" ] && [ -z "${CHECK_AGAIN-}" ] &&
       grep -qxF -e "$key all" -e "$key $scope" "$passes" 2> /dev/null; then
@@ -149,19 +152,8 @@ fi
 
 if [ -n "$all" ]; then
   rust=1 app_lint=1 web=1 contract=1
-elif [ -n "$quick" ] && [ -n "${CHECK_PART-}" ]; then
-  case $CHECK_PART in
-    core) desktop= desktop_paths= web= contract= ;;
-    desktop) rust= core_lib= core_tests= ;;
-    *) exit 1 ;;
-  esac
 fi
-# The core half of a mixed PR checks these same files.
-if [ -z "$quick" ] || [ "${CHECK_PART-}" != desktop ] || [ -n "$all" ]; then
-  step docs ./scripts/check-docs.sh
-  step check-selection python3 scripts/test-checks.py
-  step task-records python3 scripts/analyze-task.py --self-test
-fi
+if [ -z "$quick" ]; then step portable portable_checks; fi
 if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'No code changed from the base commit. Run with --all for every check.'
   record_pass
@@ -181,7 +173,7 @@ trap 'wait || :' EXIT
 if [ -n "$web" ] && { [ -z "$quick" ] || [ "${WEB_CHECKS-}" != linux ]; }; then
   start_step web ./scripts/build-web.sh --check
 fi
-if [ -n "$all" ] && [ -z "$rest" ]; then start_step cli-prepare ./scripts/check-cli.sh --prepare; fi
+if [ -n "$all" ]; then start_step cli-prepare ./scripts/check-cli.sh --prepare; fi
 if [ -n "$rust" ]; then
   if [ -z "$quick" ]; then
     step fmt cargo fmt --all --check
@@ -195,13 +187,12 @@ if [ -n "$rust" ]; then
 fi
 if [ -n "$all" ]; then
   export BREMEN_WORKSPACE_TESTS=all
-  if [ -n "$rest" ]; then BREMEN_WORKSPACE_TESTS=rest; fi
 fi
 for pid in $workers; do wait "$pid"; done
 trap - EXIT
 if [ -n "$all" ]; then
   step rust-tests ./scripts/check-contract.sh --with-contract
-  if [ -z "$rest" ]; then step cli-compatibility ./scripts/check-cli.sh --tests; fi
+  step cli-compatibility ./scripts/check-cli.sh --tests
   # Bundling rewrites the web assets Cargo watches. Build it after the last test binary.
   step app ./scripts/build-macos.sh --debug
   record_pass

@@ -55,6 +55,7 @@ class CheckScope(unittest.TestCase):
     def test_core_pool_matches_main_on_scoped_ci_runs(self):
         parse = runner["parse"]
         with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="true"):
+            self.assertEqual(parse([])[2], 6)
             self.assertEqual(parse(["app-core"])[2], 6)
             self.assertEqual(parse(["app-core/orchestration"])[2], 6)
             self.assertEqual(parse(["--jobs", "2", "app-core"])[2], 2)
@@ -67,7 +68,7 @@ class CheckScope(unittest.TestCase):
         command = """
             changed=$1
             . ./scripts/check-scope.sh
-            echo "$split ${app_lint:+clippy-app} ${contract:+contract} ${web:+web}"
+            echo "$suite ${app_lint:+clippy-app} ${contract:+contract} ${web:+web}"
         """
         result = subprocess.run(
             ["sh", "-eu", "-c", command, "scope", "\n".join(paths)],
@@ -76,15 +77,16 @@ class CheckScope(unittest.TestCase):
         return result.stdout.split()
 
     def test_only_skip_cargo_when_the_contract_is_not_needed(self):
-        self.assertEqual(self.scope("apps/web/src/app/model.ts"), ["no-cargo", "web"])
+        self.assertEqual(self.scope("apps/web/src/app/model.ts"), ["portable", "web"])
+        self.assertEqual(self.scope("scripts/analyze-task.py"), ["portable"])
         for path in ("apps/web/src/native/host.ts", "apps/web/contract/check.ts", "apps/web/package-lock.json"):
-            self.assertEqual(self.scope(path), ["single", "contract", "web"])
-        self.assertEqual(self.scope("scripts/check.sh"), ["single", "contract"])
-        self.assertEqual(self.scope("scripts/check.sh", "crates/app-core/src/store.rs"), ["single", "clippy-app", "contract"])
+            self.assertEqual(self.scope(path), ["native", "contract", "web"])
+        self.assertEqual(self.scope("scripts/check.sh"), ["native", "contract"])
+        self.assertEqual(self.scope("scripts/check.sh", "crates/app-core/src/store.rs"), ["native", "clippy-app", "contract"])
 
     def test_full_checks_take_priority_over_a_mixed_change(self):
         mixed = ["crates/app-core/src/store.rs", "crates/app-desktop/src/tests.rs"]
-        self.assertEqual(self.scope(*mixed), ["mixed", "clippy-app", "contract"])
+        self.assertEqual(self.scope(*mixed), ["native", "clippy-app", "contract"])
         self.assertEqual(self.scope(), ["full"])
         for path in ("crates/app-core/tests/support/mod.rs", "tools/test-cli/package-lock.json", "unknown file"):
             self.assertEqual(self.scope(*mixed, path)[0], "full")
@@ -97,6 +99,15 @@ class CoreSelection(unittest.TestCase):
             with self.subTest(options=options), patch("sys.argv", ["run-tests.py", *options, "app-core"]), \
                     patch.dict(main.__globals__, binaries=lambda specs: []):
                 with self.assertRaisesRegex(SystemExit, "No tests found"):
+                    main()
+
+    def test_full_run_requires_both_native_packages_before_adding_the_contract(self):
+        main = runner["main"]
+        for present, missing in (("app-core", "app-desktop"), ("app-desktop", "app-core")):
+            with self.subTest(missing=missing), patch("sys.argv", ["run-tests.py"]), \
+                    patch.dict(main.__globals__, binaries=lambda specs: [],
+                               select=lambda *args: [(present + "/lib test",)]):
+                with self.assertRaisesRegex(SystemExit, f"No tests found for {missing}"):
                     main()
 
     def test_each_changed_module_needs_a_runnable_test_in_the_core_library(self):

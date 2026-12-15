@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # Usage: scripts/run-tests.py [--with-contract | --contract-only] [--ignored] [--exact] [--jobs N] [SPEC...] [--desktop PATH...]
 #
-# Split CI runs app-core and its offline CLI fixtures together. The other
-# job excludes app-core test targets at build time. Local --all runs both
-# groups in one pool. Only full checks run the offline multi-launch journey.
+# Full CI and local --all run every ordinary test in one pool, including
+# the offline multi-launch journey. Real CLI fixtures run separately.
 #
 # Scoped checks build only the packages and targets requested. Full checks
 # reuse the workspace build for the contract and CLI fixtures, so Cargo does
@@ -61,17 +60,14 @@ def parse(argv):
         # Mock CLI processes spend much of each test waiting for I/O.
         # Use the same pool on PRs and main. Keep real CLI checks separate.
         if (os.environ.get("GITHUB_ACTIONS") == "true" and not ignored
-                and any(package == "app-core" for package, _, _ in specs)):
+                and (not specs or any(package == "app-core" for package, _, _ in specs))):
             jobs = max(6, jobs)
     return ignored, exact, jobs, specs
 
 
 def build_targets(packages, specs):
     if not specs or os.environ.get("BREMEN_WORKSPACE_TESTS"):
-        args = ["--workspace", "--all-targets"]
-        if os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest":
-            args.extend(["--exclude", "app-core"])
-        return args
+        return ["--workspace", "--all-targets"]
     args = []
     targets = set()
     for name in sorted({s[0] for s in specs}):
@@ -233,7 +229,11 @@ def main():
         if missing:
             print("No runnable core tests for " + ", ".join(missing))
             return os.EX_CONFIG  # check.sh reruns the full suite.
-    if not cases and (os.environ.get("BREMEN_WORKSPACE_TESTS") == "rest" or specs == [("app-core", "", [])]):
+    if not specs and not only and not ignored:
+        for package in ("app-core", "app-desktop"):
+            if not any(case[0].startswith(package + "/") for case in cases):
+                sys.exit(f"No tests found for {package}")
+    if not cases and specs == [("app-core", "", [])]:
         sys.exit("No tests found for the requested CI group")
     if contract:
         cases.extend(select(found, True, True, [CONTRACT]))

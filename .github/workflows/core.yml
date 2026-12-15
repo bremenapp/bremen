@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      split: ${{ steps.scope.outputs.split }}
+      suite: ${{ steps.scope.outputs.suite }}
       web: ${{ steps.scope.outputs.web }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -44,11 +44,13 @@ jobs:
             changed=$(git diff --name-only --no-renames "$CHECK_BASE" HEAD)
           fi
           . ./scripts/check-scope.sh
-          echo "split=$split" >> "$GITHUB_OUTPUT"
+          echo "suite=$suite" >> "$GITHUB_OUTPUT"
           # Web-only PRs already run on Ubuntu in core.
-          if [ "$split" = full ] || { [ "$split" != no-cargo ] && [ -n "$web" ]; }; then
+          if [ "$suite" = full ] || { [ "$suite" != portable ] && [ -n "$web" ]; }; then
             echo "web=linux" >> "$GITHUB_OUTPUT"
           fi
+      - name: Check docs, test selection and task records
+        run: ./scripts/check.sh --portable
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Check formatting
@@ -74,7 +76,7 @@ jobs:
       QUICK_CHECKS: ${{ needs.quick.result }}
       MACOSX_DEPLOYMENT_TARGET: '26.0'
       WEB_CHECKS: ${{ needs.quick.outputs.web }}
-    runs-on: ${{ needs.quick.outputs.split == 'no-cargo' && 'ubuntu-24.04' || 'macos-26' }}
+    runs-on: ${{ needs.quick.outputs.suite == 'portable' && 'ubuntu-24.04' || 'macos-26' }}
     # A run without the Rust cache builds everything first, about 25 minutes.
     timeout-minutes: 40
     steps:
@@ -83,65 +85,19 @@ jobs:
           # The PR merge commit and both parents include the exact base tree.
           fetch-depth: 2
       - name: Install pinned Rust toolchain
-        if: needs.quick.outputs.split != 'no-cargo'
+        if: needs.quick.outputs.suite != 'portable'
         run: rustup show
       - name: Cache Rust dependencies
-        if: needs.quick.outputs.split != 'no-cargo'
+        if: needs.quick.outputs.suite != 'portable'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check the changes in the proposed merge
-        if: needs.quick.outputs.split != 'full'
+        if: needs.quick.outputs.suite != 'full'
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha }}
-          CHECK_PART: ${{ needs.quick.outputs.split == 'mixed' && 'core' || '' }}
         run: ./scripts/check.sh
-      - name: Check the app and all remaining tests
-        if: needs.quick.outputs.split == 'full'
-        run: ./scripts/check.sh --ci-rest
-
-  core-lib:
-    needs: quick
-    if: needs.quick.outputs.split == 'full' || needs.quick.outputs.split == 'mixed'
-    runs-on: macos-26
-    timeout-minutes: 40
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '26.0'
-      WEB_CHECKS: ${{ needs.quick.outputs.web }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 2
-      - name: Install pinned Rust toolchain
-        run: rustup show
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check the desktop and Native contract
-        if: needs.quick.outputs.split == 'mixed'
-        env:
-          CHECK_BASE: ${{ github.event.pull_request.base.sha }}
-          CHECK_PART: desktop
-          QUICK_CHECKS: ${{ needs.quick.result }}
-        run: ./scripts/check.sh
-      - name: Run app-core tests and prepare offline CLIs
-        if: needs.quick.outputs.split == 'full'
-        run: |
-          # A separate process group lets us stop Cargo too if CLI setup fails.
-          set -m
-          ./scripts/run-tests.py app-core &
-          tests=$!
-          if ./scripts/check-cli.sh --prepare; then
-            wait "$tests"
-          else
-            status=$?
-            kill -TERM -- "-$tests" 2>/dev/null || :
-            wait "$tests" || :
-            exit "$status"
-          fi
-      - name: Check offline CLI compatibility
-        if: needs.quick.outputs.split == 'full'
-        run: ./scripts/check-cli.sh --tests
+      - name: Check the app, all tests and offline CLIs
+        if: needs.quick.outputs.suite == 'full'
+        run: ./scripts/check.sh --all
