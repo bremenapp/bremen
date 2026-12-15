@@ -38,10 +38,16 @@ def timings(job):
     return waited, duration(job["started_at"], job["completed_at"])
 
 
+def unsuccessful(jobs):
+    return [job for job in jobs if job["conclusion"] not in ("success", "skipped")]
+
+
 def retryable(jobs, annotations):
-    failed = [job for job in jobs if job["conclusion"] not in ("success", "skipped")]
+    failed = unsuccessful(jobs)
+    # The run fails even when GitHub marks its unassigned job cancelled.
+    # A cancellation alone never qualifies without the runner annotation.
     return bool(failed) and all(
-        job["conclusion"] == "failure" and job.get("runner_id") == 0
+        job["conclusion"] in ("failure", "cancelled") and job.get("runner_id") == 0
         and job.get("steps") == [] and "macos-26" in job["labels"]
         and any(note["message"] == "The job was not acquired by Runner of type hosted even after multiple attempts"
                 for note in annotations(job["id"]))
@@ -76,7 +82,10 @@ def main():
             latest = json.loads(subprocess.check_output(["gh", "api", f"repos/{{owner}}/{{repo}}/branches/{branch}"]))
             if (current["run_attempt"] == 1 and current["conclusion"] == "failure"
                     and latest["commit"]["sha"] == current["head_sha"]):
-                subprocess.run(["gh", "api", "-X", "POST", run + "/rerun-failed-jobs"], check=True)
+                failed = unsuccessful(data["jobs"])
+                endpoint = (f"repos/{{owner}}/{{repo}}/actions/jobs/{failed[0]['id']}/rerun"
+                            if len(failed) == 1 else run + "/rerun-failed-jobs")
+                subprocess.run(["gh", "api", "-X", "POST", endpoint], check=True)
     print("Job\tWait\tRun\tResult")
     for job in data["jobs"]:
         waited, ran = timings(job)
