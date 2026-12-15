@@ -291,9 +291,11 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     // Starting roles and finishing must not pull the Lead two ways: while
     // they work, the turn ends without a finish to explain.
     assert!(rules.contains("end your turn without team_finish"));
+    assert!(rules.contains("Never ask a role to wait for another"));
     assert!(rules
         .contains("Delegate implementation, builds and tests to roles called with purpose=work"));
     assert!(rules.contains("Bremen records after its report"));
+    assert!(rules.contains("A finished turn does not prove"));
     assert!(rules.contains("(#call-<attempt_id>)"));
     assignment.role = crew
         .config
