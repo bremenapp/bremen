@@ -2904,6 +2904,31 @@ fn a_saved_teams_own_instructions_now_follow_the_roles() -> Result<()> {
 }
 
 #[test]
+fn ambiguous_commands_do_not_claim_a_test_ran() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let work = f.child(parent.id)?;
+    for (id, command, code) in [
+        ("a", "npm test && cargo test", 1),
+        ("b", "true || pytest", 0),
+        ("c", "go test | tail", 0),
+    ] {
+        f.command(
+            work.id,
+            id,
+            AgentToolStatus::Completed,
+            command,
+            Some(code),
+            "",
+        )?;
+    }
+    let checks = f.store.result_checks(f.flow.task_id)?;
+    assert_eq!(checks.tests.len(), 4);
+    assert!(checks.tests.iter().all(|test| test.passed.is_none()));
+    Ok(())
+}
+
+#[test]
 fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
@@ -2935,7 +2960,7 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         "test result: ok. 4 passed; 0 failed\ntest result: ok. 10 passed; 0 failed",
     )?;
     let partial = f.store.result_checks(f.flow.task_id)?;
-    assert!(!partial.tests[0].passed);
+    assert_eq!(partial.tests[0].passed, Some(false));
     assert_eq!(partial.tests[0].count, Some(3));
     let reference = crate::timeline::TimelineReference::Tool(partial.tests[0].tool_id);
     let reader = crate::timeline::TimelineReader::open(&f._root.path().join("tasks.sqlite"))?;
@@ -2983,7 +3008,7 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
     let shown: Vec<_> = checks
         .tests
         .iter()
-        .map(|t| (t.label.as_str(), t.passed, t.count))
+        .map(|t| (t.label.as_str(), t.passed.unwrap(), t.count))
         .collect();
     assert_eq!(
         shown,

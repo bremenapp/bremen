@@ -808,7 +808,8 @@ export const ResultChecks = obj({
     // Open this exact command and its recorded output via reference.
     tool_id: optional(int),
     label: str,
-    passed: bool,
+    passed: nullable(bool), // null when a chain has no per-test outcome
+    started_ms: optional(nullable(int)),
     // An observed file edit or restore followed this runner's last test.
     outdated: optional(bool),
     count: nullable(int),

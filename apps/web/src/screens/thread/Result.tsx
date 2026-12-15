@@ -237,6 +237,7 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   const checks = useStore(task.store, (s) => s.resultChecks);
   const alone = useStore(task.app.store, (s) => task.app.isAlone(task.id, s));
   const canInspect = useCanAct(task);
+  const edited = useStore(task.store, (s) => s.changes?.latest_edit_ms);
   if (!checks) return null;
   const open = (attempt: number) => (alone ? null : () => task.openCall(attempt));
   // The model and effort the call ran on, as the core recorded it. Never the
@@ -248,15 +249,16 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
     return { symbol: role.symbol, name: role.name, model };
   };
   const { review } = checks;
-  const ordered = [...checks.tests].sort((a,b) =>
+  const ordered = checks.tests.map(t => ({ ...t, outdated: t.outdated ||
+    (edited != null && t.started_ms != null && edited > t.started_ms) })).sort((a,b) =>
     Number(!!a.outdated) - Number(!!b.outdated) || Number(a.passed) - Number(b.passed));
 
   const blocks = (n: number) => (n === 1 ? "1 block" : `${n} blocks`);
   return (
     <div class="result-checks">
       {ordered.map((t) => {
-        const state = t.outdated ? "outdated" : t.passed ? "passed" : "failed";
-        const title = t.outdated ? "Changes since last run" : t.passed ? "Tests pass" : "Tests fail";
+        const state = t.outdated || t.passed === null ? "outdated" : t.passed ? "passed" : "failed";
+        const title = t.outdated ? "Changes since last run" : t.passed === null ? "Result unknown" : t.passed ? "Tests pass" : "Tests fail";
         const count = !t.outdated && t.count !== null ? ` ${t.count}` : "";
         const tool = t.tool_id;
         return (
