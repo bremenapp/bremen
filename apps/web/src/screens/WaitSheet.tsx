@@ -8,7 +8,7 @@ import { providers } from "../app/usage";
 import { basename, stamp } from "../app/format";
 import { EASE, stillMotion } from "../app/flight";
 import {
-  activeSheet, type ActiveSheet, answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, numberChoice, parseFields,
+  activeSheet, type ActiveSheet, type QuestionKey, answered, approvalAnswer, approvalChoices, approvalLayout, approvalView, at, declineChoice, flag, formContent, items, numberChoice, parseFields,
   numberedQuestion, proposalRows, questionDraft, questionKey, teamApproval, text, userInputContent, userQuestions,
   type Field, type FieldValue, type TeamRow,
 } from "../app/sheet";
@@ -116,10 +116,10 @@ function SheetContent({ task, asker, request }: { task: TaskView; asker: string;
     task.action({ kind: "respondElicitation", decision, content });
   switch (request.kind) {
     case "form": {
-      const { kind, detail } = request.prompt;
-      return kind === "mcp_elicitation"
+      const { detail } = request.prompt;
+      return request.format === "schema"
         ? <ElicitationCard task={task} detail={detail} respond={respond} enabled={canAct} />
-        : <UserInputCard task={task} claude={kind === "claude_user_input"} detail={detail} respond={respond} enabled={canAct} />;
+        : <UserInputCard task={task} format={request.format} detail={detail} respond={respond} enabled={canAct} />;
     }
     case "cleanup": return <StopChoices task={task} detail={request.prompt.detail} recovery={false} />;
     case "recovery": return <StopChoices task={task} detail={request.detail} recovery />;
@@ -506,22 +506,22 @@ function FormField({ field, value, set }: { field: Field; value: FieldValue | un
 // the keyboard, else the first unanswered one; the number after the options
 // takes the keyboard to that question's own answer field. Reaching an option
 // with Tab or opening the sheet chooses nothing.
-function UserInputCard({ task, claude, detail, respond, enabled }: {
-  task: TaskView; claude: boolean; detail: JSONValue; respond: (decision: "accept" | "decline", content?: JSONValue | null) => void;
+function UserInputCard({ task, format, detail, respond, enabled }: {
+  task: TaskView; format: QuestionKey; detail: JSONValue; respond: (decision: "accept" | "decline", content?: JSONValue | null) => void;
   enabled: boolean;
 }) {
   const [draft, change] = useSheetDraft(task);
   const names = useId();
   const card = useRef<HTMLDivElement>(null);
-  const questions = userQuestions(detail, claude);
-  const key = (question: JSONValue) => questionKey(question, claude);
+  const questions = userQuestions(detail, format);
+  const key = (question: JSONValue) => questionKey(question, format);
   const complete = questions.length > 0 && questions.every((q) => answered(draft.values.get(key(q))));
-  const content = () => userInputContent(questions, claude, draft.values);
+  const content = () => userInputContent(questions, format, draft.values);
   const set = (id: string, value: FieldValue) => change((d) => { d.values.set(id, value); });
   // Each question with its options, read once per drawing.
   const asked = questions.map((question) => {
     const options = items(at(question, "options")).map((option) => ({ label: text(at(option, "label")), note: text(at(option, "description")) }));
-    return { question, id: key(question), options, own: claude || flag(at(question, "isOther")) || options.length === 0 };
+    return { question, id: key(question), options, own: format === "question" || flag(at(question, "isOther")) || options.length === 0 };
   });
   const choose = (id: string, label: string) => set(id, { kind: "choice", value: label });
   const arrows = (event: KeyboardEvent) => {

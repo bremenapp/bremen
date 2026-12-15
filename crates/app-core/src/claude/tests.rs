@@ -2808,3 +2808,29 @@ fn billing_checks_come_before_a_generic_usage_block() {
         "{error}"
     );
 }
+
+#[test]
+fn unavailable_limits_block_the_turn_without_recommending_another_cli() {
+    let mut p = Project::new();
+    let check =
+        crate::providers::compatibility::Check::new(crate::providers::Provider::Claude, "2.1.325");
+    let mut usage = quota_reply(1.0, 2.0);
+    for limits in [Value::Null, json!("invalid")] {
+        usage["rate_limits"] = limits;
+        let error = super::claude_attempt::checked_quota(
+            &check,
+            &mut p.store,
+            &p.discovery.account,
+            &usage,
+        )
+        .expect_err("Absent or malformed limits must block the turn");
+        assert_eq!(
+            error.is::<crate::policy::QuotaRefreshRequired>(),
+            usage["rate_limits"].is_null()
+        );
+        assert_eq!(
+            error.is::<crate::providers::CompatibilityError>(),
+            !usage["rate_limits"].is_null()
+        );
+    }
+}

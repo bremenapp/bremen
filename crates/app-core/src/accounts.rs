@@ -98,6 +98,7 @@ pub(crate) fn resolver(db: &Connection) -> Result<impl FnMut(&mut ModelId)> {
 pub struct MissingModelChoice {
     pub product: String,
     pub model: String,
+    pub model_offered: bool,
     pub affected: Vec<String>,
     pub alternatives: Vec<String>,
     #[serde(default)]
@@ -310,6 +311,7 @@ impl Store {
                 .or_insert_with(|| MissingModelChoice {
                     product: model.product.clone(),
                     model: model.model.clone(),
+                    model_offered: offered().any(|c| c.model.model == model.model),
                     affected: Vec::new(),
                     alternatives: offered().map(|c| c.model.model.clone()).collect(),
                     replacement: None,
@@ -672,6 +674,12 @@ mod tests {
             .affected
             .iter()
             .any(|s| s.starts_with(&format!("Task #{task} ·"))));
+        assert!(preview[0].model_offered);
+        let absent = store
+            .change_default_account("openai", "company", &offered[..1], None)
+            .unwrap()
+            .unwrap();
+        assert!(!absent[0].model_offered);
         assert_eq!(preview[0].alternatives, ["other"]);
         assert_eq!(accounts(&store), ["personal"]);
         preview[0].replacement = Some("not offered".into());

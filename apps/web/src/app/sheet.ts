@@ -89,16 +89,21 @@ export class SheetDraft {
   }
 }
 
-// Prompts answered in a form card: MCP elicitations and Codex and Claude
-// user-input questions.
-export function answersInCard(kind: string): boolean {
-  return kind === "mcp_elicitation" || kind === "codex_user_input" || kind === "claude_user_input";
+export type QuestionKey = "question" | "id";
+export function answerFormat(kind: string): "schema" | QuestionKey | null {
+  switch (kind) {
+    case "mcp_elicitation": return "schema";
+    case "codex_user_input": return "id";
+    case "claude_user_input": return "question";
+    default: return null;
+  }
 }
 
 // The first request owns the sheet. Keep the others in order so their drafts
 // survive while a higher-priority request is in front of them.
 export type ActiveSheet =
-  | { kind: "form" | "approval" | "cleanup"; prompt: ApprovalPrompt }
+  | { kind: "form"; format: "schema" | QuestionKey; prompt: ApprovalPrompt }
+  | { kind: "approval" | "cleanup"; prompt: ApprovalPrompt }
   | { kind: "recovery"; detail: JSONValue }
   | { kind: "conflict" }
   | { kind: "limit"; limit: LimitQuestion }
@@ -108,8 +113,9 @@ export type ActiveSheet =
 function* requests(control: ControlSnapshot): Generator<ActiveSheet> {
   const prompt = control.pending;
   if (prompt) {
-    const kind = answersInCard(prompt.kind) ? "form" : prompt.kind.includes("cleanup") ? "cleanup" : "approval";
-    yield { kind, prompt };
+    const format = answerFormat(prompt.kind);
+    if (format) yield { kind: "form", format, prompt };
+    else yield { kind: prompt.kind.includes("cleanup") ? "cleanup" : "approval", prompt };
   }
   if (control.recovery && !control.running) yield { kind: "recovery", detail: control.recovery_detail };
   if (control.workspace_conflict != null) yield { kind: "conflict" };
@@ -130,7 +136,7 @@ export function activeSheet(control: ControlSnapshot | null): ActiveSheet | null
 function draftKey(control: ControlSnapshot, request: ActiveSheet): string {
   switch (request.kind) {
     case "form": case "approval": case "cleanup":
-      return `pending ${request.prompt.id} ${JSON.stringify(request.prompt.detail)}`;
+      return `pending ${request.prompt.kind} ${request.prompt.id} ${JSON.stringify(request.prompt.detail)}`;
     case "recovery": return `recovery ${JSON.stringify(control.recovery)}`;
     case "conflict": return `conflict ${control.workspace_conflict}`;
     case "limit": return `limit ${request.limit.role} ${JSON.stringify(request.limit.model)} ${request.limit.window ?? ""}`;
@@ -274,20 +280,20 @@ export function formContent(fields: readonly Field[], values: ReadonlyMap<string
 
 // A platform's own questions: Codex's requestUserInput or Claude's
 // AskUserQuestion. Codex keys answers by question ID, Claude by question text.
-export function userQuestions(detail: JSONValue, claude: boolean): readonly JSONValue[] {
+export function userQuestions(detail: JSONValue, key: QuestionKey): readonly JSONValue[] {
   const params = at(detail, "params");
-  return items(at(claude ? at(params, "input") : params, "questions"));
+  return items(at(key === "question" ? at(params, "input") : params, "questions"));
 }
-export function questionKey(question: JSONValue, claude: boolean): string {
-  return text(at(question, claude ? "question" : "id"));
+export function questionKey(question: JSONValue, key: QuestionKey): string {
+  return text(at(question, key));
 }
-export function userInputContent(questions: readonly JSONValue[], claude: boolean, values: ReadonlyMap<string, FieldValue>): JSONValue {
+export function userInputContent(questions: readonly JSONValue[], key: QuestionKey, values: ReadonlyMap<string, FieldValue>): JSONValue {
   const answers: Record<string, JSONValue> = {};
   for (const question of questions) {
-    const id = questionKey(question, claude);
+    const id = questionKey(question, key);
     const value = values.get(id);
     const answer = value?.kind === "text" ? value.text : value?.kind === "choice" ? value.value : null;
-    if (answer !== null) answers[id] = claude ? answer : { answers: [answer] };
+    if (answer !== null) answers[id] = key === "question" ? answer : { answers: [answer] };
   }
   return { answers };
 }

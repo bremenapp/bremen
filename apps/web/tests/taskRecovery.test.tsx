@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup, taskView } from "./support/app";
 import { field, home } from "./support/shell";
-import { LeadStopRow } from "../src/screens/Composer";
+import { Composer, LeadStopRow } from "../src/screens/Composer";
 
 async function row(control: Record<string, unknown>) {
   const host = quiet(setup());
@@ -37,4 +37,19 @@ test("a direct retry runs the saved turn instead of submitting the message again
 test("a Lead question without a failed direct turn still waits", async () => {
   const { screen } = await row({ question: "What next?", can_run: true });
   assert.equal(screen.querySelector("button"), null);
+});
+
+test("recovery shows progress and keeps drafts until the previous run stops", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("s1", { running: true, recovering: true }));
+  const task = pane(model);
+  task.setDraft("Follow up");
+  const screen = await draw(<Composer task={task} openCall={() => {}} back={() => {}} />);
+  assert.match(text(screen), /Checking whether the last run stopped/);
+  assert.equal(task.canSendReview(), false);
+  task.sendMessage();
+  assert.equal(host.count("action"), 0);
+  assert.equal(task.store.state.draft, "Follow up");
 });

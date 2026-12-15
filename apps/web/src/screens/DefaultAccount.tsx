@@ -11,11 +11,14 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
     return (
       <div class="dialog" role="alertdialog" aria-label="Change the default account?">
         <div class="dialog-title">Change the default account?</div>
-        <div class="dialog-message">This account doesn’t support these models with their current settings. Replacements apply while this account is the default.</div>
+        <div class="dialog-message">Choose replacements that keep your current settings. They apply while this account is the default.</div>
         <div class="default-choices">
           {choices.map((choice, index) => (
             <div class="dialog-message" key={index}>
               <strong>{choice.model}</strong>
+              <div>{choice.model_offered
+                ? "This model doesn’t support the saved effort or speed on this account."
+                : "This account doesn’t offer this model."}</div>
               {choice.alternatives.length ? (
                 <select aria-label={`Replacement for ${choice.model}`} value={choice.replacement ?? ""}
                   onChange={(event) => {
@@ -25,7 +28,7 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
                   <option value="">Keep {choice.model}</option>
                   {choice.alternatives.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
-              ) : <div>No compatible replacement</div>}
+              ) : <div>No compatible replacement. Cancel to adjust the affected roles first.</div>}
               <details open={choice.affected.length <= 5}>
                 <summary>Affected roles ({choice.affected.length})</summary>
                 {choice.affected.map((label) => <div key={label}>{label}</div>)}
@@ -33,7 +36,7 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
             </div>
           ))}
         </div>
-        {incomplete && <div class="dialog-message">Calls may fail for models you keep.</div>}
+        {incomplete && <div class="dialog-message">Calls may fail for {choices.filter((choice) => !choice.replacement).map((choice) => choice.model).join(", ")}.</div>}
         <div class="dialog-buttons">
           <button class="dialog-button secondary" data-default="" onClick={() => dismiss()}>Cancel</button>
           <button class={`dialog-button ${incomplete ? "destructive" : "primary"}`}

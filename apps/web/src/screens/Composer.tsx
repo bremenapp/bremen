@@ -36,8 +36,10 @@ export function Composer({ task, to = null, openCall, back }: {
   task: TaskView; to?: RoleCallEntry | null; openCall: (entry: string) => void; back: () => void;
 }) {
   const queued = useStore(task.store, (s) => s.queued);
+  const recovering = useStore(task.store, (s) => s.control?.recovering);
   // While the task runs, a message on its way joins the queue it is headed for.
   const outgoing = useStore(task.store, (s) => s.control?.running ? s.outgoing : null);
+  if (recovering) return <div class="composer" role="status">Checking whether the last run stopped…</div>;
   return (
     <div class="composer">
       {queued.length > 0 || (outgoing && !to) ? <QueueTray task={task} queued={queued} outgoing={to ? null : outgoing} /> : null}
