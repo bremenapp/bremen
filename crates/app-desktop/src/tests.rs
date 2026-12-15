@@ -1394,6 +1394,28 @@ fn offline_team_journey_survives_restart_and_a_large_history() -> Result<()> {
         query: "greet.py".into(),
     })?;
     assert!(!found["matches"].as_array().unwrap().is_empty());
+    // A local edit after the tests must survive paging and relaunch even
+    // when Home asks for recaps before the page requests another diff.
+    let session = view["control"]["session"].as_str().unwrap().to_owned();
+    for sync in [true, false] {
+        host.dispatch(Request::GitStatus {
+            task_id: done,
+            session: session.clone(),
+            sync,
+        })?;
+    }
+    let file = host.store.task(done)?.workspace.join("greet.py");
+    fs::write(file, "# local edit after tests")?;
+    let diff = host.dispatch(Request::Diff {
+        task_id: done,
+        session,
+    })?;
+    let checks = host.store.result_checks(done)?;
+    assert_eq!(json!(checks.latest_edit_ms), diff["latest_edit_ms"]);
+    assert!(checks
+        .tests
+        .iter()
+        .any(|t| t.label == "unittest" && t.outdated));
     let before = host.store.report(waiting)?.attempts.len();
     let question = host.dispatch(Request::OpenTask { task_id: waiting })?;
     assert_eq!(
@@ -1435,12 +1457,16 @@ fn offline_team_journey_survives_restart_and_a_large_history() -> Result<()> {
     }
     assert!(seen.len() >= 107 && seen.contains(&waiting) && seen.contains(&ready));
     assert!(!seen.contains(&done));
+    let recaps = host.dispatch(Request::TaskRecaps {
+        task_ids: vec![done],
+    })?;
+    assert_eq!(recaps[0]["checks"], json!(checks));
     host.dispatch(Request::ArchiveTask {
         task_id: done,
         archived: false,
     })?;
     let reopened = host.dispatch(Request::OpenTask { task_id: done })?;
-    assert_eq!(reopened["result_checks"], view["result_checks"]);
+    assert_eq!(reopened["result_checks"], json!(checks));
     let resumed = host.dispatch(Request::OpenTask { task_id: waiting })?;
     assert_eq!(
         resumed["control"]["question_options"],
