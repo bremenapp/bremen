@@ -22,6 +22,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::fmt::Write;
 use std::time::{Duration, Instant};
 pub(super) const POLL: Duration = Duration::from_millis(50);
 /// How long a provider may take to end its turn after Stop. Past it the run
@@ -1190,7 +1191,7 @@ pub(crate) fn session_instructions_in(
     assignment: &Assignment,
     crew: &crate::CrewConfig,
 ) -> Result<String> {
-    let rules = if store.is_standalone_chat(task_id)? {
+    let mut rules = if store.is_standalone_chat(task_id)? {
         let general = "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.";
         let role = crew.role(&assignment.role)?;
         // A role working alone keeps its own instructions. The Lead's coordinate
@@ -1209,6 +1210,14 @@ pub(crate) fn session_instructions_in(
     } else {
         prompt::session_rules(assignment, crew)?
     };
+    if assignment.writes_workspace
+        && store
+            .git_workspace(task_id)?
+            .is_some_and(|git| git.worktree.is_some())
+    {
+        let fetch = crate::git_protection::FETCH_TIP.join(" ");
+        write!(rules, "\nTo check or integrate a remote branch, run `git {fetch} <remote> <branch>` and use FETCH_HEAD before the next fetch. This keeps shared remote-tracking refs unchanged.")?;
+    }
     Ok(format!(
         "{rules}\n{}",
         crate::task_port::instruction(task_id)

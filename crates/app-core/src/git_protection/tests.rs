@@ -246,9 +246,30 @@ fn managed(provider: &str) -> Result<()> {
     f.denies(provider, &["stash", "drop"])?;
     assert_eq!(git(&f.source, &["rev-parse", "refs/stash"])?, stash);
     f.denies(provider, &["push", "--delete", "origin", "other"])?;
-    // Diverge from the remote's main so --force really attempts non-FF.
-    git(&f.source, &["commit", "--allow-empty", "-m", "user"])?;
-    git(&f.source, &["push", "origin", "main"])?;
+    // Only the remote knows this commit. The role can read it without
+    // acquiring permission to update the shared origin/main or its reflog.
+    let remote = f.workspace.join("remote.git");
+    let before = git(&f.source, &["rev-parse", "origin/main"])?;
+    let upstream = git(
+        &remote,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit-tree",
+            "main^{tree}",
+            "-p",
+            "main",
+            "-m",
+            "upstream",
+        ],
+    )?;
+    git(&remote, &["update-ref", "refs/heads/main", &upstream])?;
+    f.succeeds(provider, &[FETCH_TIP, &["origin", "main"]].concat())?;
+    f.succeeds(provider, &["cat-file", "-e", "FETCH_HEAD^{commit}"])?;
+    assert_eq!(git(&f.workspace, &["rev-parse", "FETCH_HEAD"])?, upstream);
+    assert_eq!(git(&f.source, &["rev-parse", "origin/main"])?, before);
     f.denies(provider, &["push", "--force", "origin", "HEAD:main"])?;
     let another = f.source.parent().unwrap().join("another");
     f.denies(

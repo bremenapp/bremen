@@ -24,6 +24,17 @@ mod push_result;
 pub(crate) use push_result::refresh as refresh_push;
 pub use push_result::{PushOutcome, PushResult};
 
+/// Fetch a single tip into this worktree's `FETCH_HEAD` without moving shared refs.
+pub(crate) const FETCH_TIP: &[&str] = &[
+    "fetch",
+    "--no-tags",
+    "--no-prune",
+    "--no-prune-tags",
+    "--no-recurse-submodules",
+    "--refmap=",
+    "--",
+];
+
 pub(crate) struct GitProtection {
     pub metadata: Vec<PathBuf>,
     /// The folder holding the role's `git`, for an app-managed worktree.
