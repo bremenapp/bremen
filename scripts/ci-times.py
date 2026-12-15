@@ -54,6 +54,10 @@ def main():
     parser.add_argument("attempt", nargs="?", type=int, default=1)
     parser.add_argument("--retry-unassigned", action="store_true")
     args = parser.parse_args()
+    if args.run_id <= 0:
+        parser.error("run_id must be greater than 0")
+    if args.attempt <= 0:
+        parser.error("attempt must be greater than 0")
     url = f"repos/{{owner}}/{{repo}}/actions/runs/{args.run_id}/attempts/{args.attempt}/jobs?per_page=100"
     data = json.loads(subprocess.check_output(["gh", "api", url]))
     if data["total_count"] != len(data["jobs"]):

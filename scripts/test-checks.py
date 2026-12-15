@@ -1,5 +1,7 @@
 # Run with python3 scripts/test-checks.py. No Cargo build or fixtures needed.
 import runpy
+from contextlib import redirect_stderr
+from io import StringIO
 import subprocess
 from pathlib import Path
 import unittest
@@ -9,6 +11,20 @@ runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
 
 
 class JobTimes(unittest.TestCase):
+    def test_nonpositive_run_ids_and_attempts_fail_before_gh(self):
+        ci = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))
+        for argv, message in ((["ci-times.py", "0"], "run_id must be greater than 0"),
+                              (["ci-times.py", "-1"], "run_id must be greater than 0"),
+                              (["ci-times.py", "1", "0"], "attempt must be greater than 0"),
+                              (["ci-times.py", "1", "-1"], "attempt must be greater than 0")):
+            with self.subTest(argv=argv), patch("sys.argv", argv), \
+                    patch("subprocess.check_output", side_effect=AssertionError("gh must not run")):
+                stderr = StringIO()
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                    ci["main"]()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+
     def test_retry_only_when_all_failures_were_unassigned(self):
         ci = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))
         job = dict(id=5, status="completed", conclusion="failure", runner_id=0, steps=[],
