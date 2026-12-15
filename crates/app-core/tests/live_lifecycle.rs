@@ -117,7 +117,7 @@ fn check_codex_tool(run: &AgentToolRun, root: &Path) -> Result<()> {
 macro_rules! exercise {
     ($store:ident, $root:ident, $client:ident, $attempt:ident, $discovery:ident, $module:ident, $attempt_type:ident, $event_type:ident, $end:ident) => {{
         use app_core::$module::{$attempt_type, $event_type, TurnStatus};
-        let mut session = $attempt_type::connect_native(&mut $store, $attempt.id, &$discovery)?;
+        let mut session = $attempt_type::connect_native(&mut $store, $attempt.id, $discovery)?;
         let outcome = (|| -> Result<()> {
             let leader = $store.process($attempt.id)?.context("missing process")?.leader.context("missing leader")?;
             let prompt = format!("In this temporary fixture only, run exactly this shell command once, in the assigned workspace: `{COMMAND}`. Keep the command in the foreground; do not delegate, background it, use any other command, or use any other file tool. Set Cwd to the assigned workspace if supported and WaitMsBeforeAsync to 10000 if supported. Finish briefly; if a structured finish is required, use actions=[] and a short summary.");
@@ -201,6 +201,11 @@ macro_rules! exercise {
             };
             ensure!(gone(&leader)?, "CLI leader survived owned-process cleanup");
             let writer_stopped_at_cleanup = gone(&writer)?;
+            if !writer_stopped_at_cleanup {
+                let survivors = app_core::supervisor::survivors::survivors(&$root, $attempt.started_ms)?;
+                ensure!(gone(&writer)? || survivors.iter().any(|p| p.pid == writer.pid),
+                    "the workspace scan missed the surviving fixture writer");
+            }
             let after = app_core::workspace_revision(&$root)?;
             // Observe beyond the approved command's scheduled delayed write.
             std::thread::sleep(Duration::from_millis(5300));
@@ -213,17 +218,8 @@ macro_rules! exercise {
             }
             if $end == End::Normal {
                 ensure!(writer_stopped_at_cleanup && !late_write_after_cleanup, "normal cleanup left a writer or late write");
-            } else {
-                // An owned CLI process group can stop while a native PTY writer
-                // survives. Observe that fact without certifying external cleanup.
-                // The product contract requires Blocked and retained ownership.
-                let another = $store.create_task("must not overlap uncertain native cleanup", &$root)?;
-                let discovery = $client.discover(&mut $store, &$root)?;
-                let denied = discovery.admit(&mut $store, another.id, &$client).expect_err("unconfirmed writer ownership was released");
-                ensure!(denied.to_string().contains("workspace"), "admission failed for an unrelated reason: {denied}");
-                ensure!($store.task($attempt.task_id)?.state == TaskState::Blocked, "uncertain cleanup lost Blocked");
             }
-            eprintln!("{} {:?}: stop={stop:?}; usage={:?}; writer_stopped_at_cleanup={writer_stopped_at_cleanup}; late_write_after_cleanup={late_write_after_cleanup}; delayed_write_completed={delayed_write_completed}; {} recorded identities plus CLI/writer absent after 5.3s observation", $client.provider.name(), $end, session.state().usage, record.members.len());
+            eprintln!("{} {:?}: stop={stop:?}; writer_stopped_at_cleanup={writer_stopped_at_cleanup}; late_write_after_cleanup={late_write_after_cleanup}; delayed_write_completed={delayed_write_completed}; {} recorded identities plus CLI/writer absent after 5.3s observation", $client.provider.name(), $end, record.members.len());
             Ok(())
         })();
         if outcome.is_err() {
@@ -257,7 +253,7 @@ fn run(provider: Provider) -> Result<()> {
         let discovery = client.discover(&mut store, &root)?;
         let attempt = discovery.admit(&mut store, task.id, &client)?;
         let result = (|| -> Result<()> {
-            match discovery {
+            match &discovery {
                 Discovery::Codex(d) => exercise!(
                     store,
                     root,
@@ -280,7 +276,27 @@ fn run(provider: Provider) -> Result<()> {
                     ClaudeEvent,
                     end
                 ),
+            }?;
+            if end != End::Normal {
+                // The lease must outlive the session and database connection,
+                // even after the delayed writer exits.
+                drop(store);
+                let mut reopened = Store::open(&database)?;
+                let another =
+                    reopened.create_task("must not overlap uncertain native cleanup", &root)?;
+                let denied = discovery
+                    .admit(&mut reopened, another.id, &client)
+                    .expect_err("unconfirmed writer ownership was released");
+                ensure!(
+                    denied.to_string().contains("workspace"),
+                    "admission failed for an unrelated reason: {denied}"
+                );
+                ensure!(
+                    reopened.task(task.id)?.state == TaskState::Blocked,
+                    "uncertain cleanup lost Blocked"
+                );
             }
+            Ok(())
         })();
         if result.is_err() {
             eprintln!("retained failed fixture at {}", temp.keep().display());

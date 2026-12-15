@@ -177,31 +177,26 @@ fn live_team(lead: Provider, coding: Provider) -> Result<()> {
         "LIVE_MEASUREMENT outcome={outcome:?} state={:?}",
         report.task.state
     );
-    eprintln!("LIVE_REPORT {}", serde_json::to_string(&report)?);
-    // Diagnostics for a stalled run: every native tool run with its status and
-    // the task timeline, plus a copy of the database when APP_LIVE_KEEP names
-    // a directory, so a failure can be read after the fixture is gone.
-    for run in p.store.agent_tools(p.task.id, 0, 200)? {
+    // A transcript or tool result can include account and workspace data.
+    // Print measurements only. Keep the database only on explicit request.
+    for run in &report.attempts {
         eprintln!(
-            "LIVE_TOOL attempt={} turn={} status={:?} tool={}",
-            run.attempt_id,
-            run.turn_id,
-            run.status,
-            serde_json::to_string(&run.tool)?
-                .chars()
-                .take(300)
-                .collect::<String>()
+            "LIVE_INPUT attempt={} provider={} role={} prompt_bytes={} turns={:?}",
+            run.attempt.id,
+            run.attempt.assignment.model.provider,
+            run.attempt.assignment.role,
+            run.inputs
+                .iter()
+                .map(|input| input.total_bytes)
+                .sum::<u64>(),
+            run.submitted_turns
         );
-    }
-    let timeline = app_core::timeline::TimelineReader::open(&p.db)?;
-    for entry in timeline.history(p.task.id, None, 200)?.entries {
-        eprintln!(
-            "LIVE_EVENT seq={} kind={:?} text={} detail={}",
-            entry.seq,
-            entry.kind,
-            entry.text.chars().take(200).collect::<String>(),
-            entry.detail.chars().take(300).collect::<String>()
-        );
+        for usage in &run.usage {
+            eprintln!(
+                "LIVE_USAGE input={:?} cached={:?} output={:?} final={}",
+                usage.input_tokens, usage.cached_input_tokens, usage.output_tokens, usage.is_final
+            );
+        }
     }
     if let Some(keep) = std::env::var_os("APP_LIVE_KEEP") {
         let keep = std::path::PathBuf::from(keep);

@@ -36,6 +36,17 @@ class JobTimes(unittest.TestCase):
 
 
 class CheckScope(unittest.TestCase):
+    def test_core_pool_matches_main_on_scoped_ci_runs(self):
+        parse = runner["parse"]
+        with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="true"):
+            self.assertEqual(parse(["app-core"])[2], 6)
+            self.assertEqual(parse(["app-core/orchestration"])[2], 6)
+            self.assertEqual(parse(["--jobs", "2", "app-core"])[2], 2)
+            self.assertEqual(parse(["--ignored", "app-core"])[2], 3)
+            self.assertEqual(parse(["app-desktop"])[2], 3)
+        with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="false"):
+            self.assertEqual(parse(["app-core"])[2], 3)
+
     def scope(self, *paths):
         command = """
             changed=$1

@@ -182,7 +182,7 @@ fn end_wait(flow: &mut Workflow, waiting: &Offline, failure: Option<&anyhow::Err
     }
 }
 
-const STARTED: &str = "Its report comes to you as data in a later input, together with the other reports. Start any other independent role now, then end your turn; do not wait or poll.";
+const STARTED: &str = "Its report comes to you as data later. Start only independent calls now. Defer dependent reviews until the report arrives.";
 const FINISHED: &str = "Task finished. Give the user your final response.";
 /// A finish while roles work: their reports start the Lead's next turn. The
 /// text names nothing the Lead could explain to the user.

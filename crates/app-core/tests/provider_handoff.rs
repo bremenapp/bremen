@@ -686,12 +686,15 @@ fn live_both_adapter_handoffs() -> Result<()> {
             assert_link(&a, &before);
             let mut session = d.connect(&mut p.store, a.id)?;
             let (operator, number) = operations[stage];
-            let instruction = if stage == 0 {
-                "Create pipeline.py with exactly one function transform(x) returning x + 1. Use normal Python formatting.".to_string()
-            } else {
-                format!("Read pipeline.py with the native file reader. In transform(x), wrap the existing return expression in parentheses, then apply {operator} {number}. Preserve the existing expression exactly inside the parentheses. Use the native file editor to replace the file.")
+            // Codex has a patch tool but no standalone file reader in this
+            // fixture. Supply the independently checked source without a shell.
+            let instruction = match (provider, stage) {
+                (Provider::Codex, 0) => "Use tools.apply_patch to create pipeline.py with one function transform(x) returning x + 1.".to_owned(),
+                (Provider::Codex, _) => format!("Use tools.apply_patch to edit pipeline.py. Current file:\n{}\nIn transform(x), wrap the return expression in parentheses, then apply {operator} {number}.", fs::read_to_string(p.workspace.join("pipeline.py"))?),
+                (Provider::Claude, _) => format!("Use Read and Edit on pipeline.py. In transform(x), wrap the return expression in parentheses, then apply {operator} {number}."),
             };
-            let prompt = format!("Continue task {} at stage {stage}. Saved handoff: {}\n{instruction}\nUse only native synchronous file tools; finish with an empty actions array when required by this adapter. Do not run commands, delegate, create tests or other files. Keep the final summary brief.", p.task.id, serde_json::to_string(&before)?);
+            let progress = before.checkpoint.as_ref().map(|c| &c.progress);
+            let prompt = format!("Continue task {} at stage {stage}. Saved progress: {}\n{instruction}\nDo not run shell commands, delegate, create tests or other files. Finish briefly.", p.task.id, serde_json::to_string(&progress)?);
             session.start(&mut p.store, &prompt)?;
             assert_eq!(
                 session.wait(&mut p.store, Duration::from_secs(180))?,
@@ -724,7 +727,7 @@ fn live_both_adapter_handoffs() -> Result<()> {
             );
             eprintln!(
                 "handoff live: {}",
-                json!({"stage":stage,"provider":provider.name(),"attempt":a.id,"previous_attempt":a.previous_attempt,"input_checkpoint":a.input_checkpoint,"usage":current.usage})
+                json!({"stage":stage,"provider":provider.name(),"attempt":a.id,"previous_attempt":a.previous_attempt,"input_checkpoint":a.input_checkpoint})
             );
             if stage == ROUTE.len() - 1 {
                 let verified = p.store.record_verification(
@@ -752,7 +755,10 @@ fn live_both_adapter_handoffs() -> Result<()> {
     })();
     // Include partial reported usage on failure; do not present it as zero.
     if let Ok(report) = p.store.report(p.task.id) {
-        eprintln!("handoff live report: {}", serde_json::to_string(&report)?);
+        eprintln!(
+            "handoff live totals: {}",
+            serde_json::to_string(&report.tokens)?
+        );
     }
     run
 }

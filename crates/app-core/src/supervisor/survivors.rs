@@ -128,11 +128,9 @@ fn descends_from(mut seen: Observed, ancestor: i32) -> bool {
 
 /// The process's working directory, else its first open file, under `root`.
 fn used_path(pid: i32, root: &Path) -> Option<PathBuf> {
-    cwd(pid).filter(|cwd| cwd.starts_with(root)).or_else(|| {
-        open_paths(pid)
-            .into_iter()
-            .find(|path| path.starts_with(root))
-    })
+    cwd(pid)
+        .filter(|cwd| cwd.starts_with(root))
+        .or_else(|| open_path_under(pid, root))
 }
 
 fn cwd(pid: i32) -> Option<PathBuf> {
@@ -157,34 +155,40 @@ fn cwd(pid: i32) -> Option<PathBuf> {
     vnode_path(&info.pvi_cdir)
 }
 
-fn open_paths(pid: i32) -> Vec<PathBuf> {
-    let mut fds = vec![
-        libc::proc_fdinfo {
-            proc_fd: 0,
-            proc_fdtype: 0
-        };
-        4096
-    ];
-    let bytes = mem::size_of_val(fds.as_slice());
-    // SAFETY: fds is a live, initialized allocation of exactly bytes bytes.
-    // proc_pidinfo writes complete proc_fdinfo entries and retains no pointer.
-    let read = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDLISTFDS,
-            0,
-            fds.as_mut_ptr().cast(),
-            bytes as i32,
-        )
+// A full descriptor buffer can hide an open workspace file. Grow until
+// macOS returns a partial buffer, then stop at the first matching path.
+fn open_path_under(pid: i32, root: &Path) -> Option<PathBuf> {
+    let empty = libc::proc_fdinfo {
+        proc_fd: 0,
+        proc_fdtype: 0,
     };
-    if read <= 0 {
-        return Vec::new();
+    let mut fds = vec![empty; 64];
+    loop {
+        let bytes = i32::try_from(mem::size_of_val(fds.as_slice())).ok()?;
+        // SAFETY: the byte count covers exactly the writable entries in fds.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                fds.as_mut_ptr().cast(),
+                bytes,
+            )
+        };
+        if read <= 0 {
+            return None;
+        }
+        if read == bytes {
+            fds.resize(fds.len() * 2, empty);
+            continue;
+        }
+        return fds
+            .iter()
+            .take(read as usize / mem::size_of::<libc::proc_fdinfo>())
+            .filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
+            .filter_map(|fd| fd_path(pid, fd.proc_fd))
+            .find(|path| path.starts_with(root));
     }
-    fds.iter()
-        .take(read as usize / mem::size_of::<libc::proc_fdinfo>())
-        .filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
-        .filter_map(|fd| fd_path(pid, fd.proc_fd))
-        .collect()
 }
 
 #[repr(C)]
@@ -253,6 +257,22 @@ mod tests {
     use super::*;
     use crate::store::now;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn finds_an_open_file_beyond_the_initial_descriptor_buffer() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let _earlier = (0..70)
+            .map(|_| std::fs::File::open("/dev/null"))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        let path = root.join("output");
+        let _writer = std::fs::File::create(&path)?;
+        assert_eq!(
+            open_path_under(std::process::id() as i32, &root),
+            Some(path)
+        );
+        Ok(())
+    }
 
     /// A `sleep` in `workspace` whose parent has exited, as a process that
     /// left a stopped run's group. Killed when dropped.

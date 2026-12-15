@@ -108,7 +108,7 @@ impl Tools {
 /// task's team changes; the roster arrives in the Lead's input instead.
 pub(crate) fn specs() -> Vec<Value> {
     let mut specs = vec![
-        json!({"name":CALL,"description":"Start a role from the team roster in your input by its role id or name. Calls return immediately. Start independent roles together. Work calls run one at a time. If a role needs another role’s result, end your turn and start it after you receive that report. For example, start review after implementation reports back. Specify the result you need and the relevant paths or references. purpose: work changes files, builds and tests; read_only investigates; review checks finished work independently.",
+        json!({"name":CALL,"description":"Start a roster role by id or name. Calls return immediately. Give the expected result and paths. work edits, builds or tests, one writer at a time. read_only investigates. review independently checks finished work.",
         "inputSchema":{"type":"object","properties":{
             "role":{"type":"string","description":"Role name from the team roster"},
             "instructions":{"type":"string","description":"Instructions for this role"},
