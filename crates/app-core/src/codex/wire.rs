@@ -10,6 +10,8 @@ use std::time::Instant;
 pub(super) struct Wire {
     inner: JsonLines,
     next_id: u64,
+    #[cfg(feature = "test-support")]
+    pub(super) fresh_index: bool,
 }
 impl Deref for Wire {
     type Target = JsonLines;
@@ -25,6 +27,8 @@ impl DerefMut for Wire {
 impl Wire {
     pub fn try_new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
         Ok(Self {
+            #[cfg(feature = "test-support")]
+            fresh_index: false,
             inner: JsonLines::try_new(stdin, stdout, stderr)?,
             next_id: 1,
         })
@@ -43,7 +47,15 @@ impl Wire {
         mut event: impl FnMut(&mut Self, Value) -> Result<()>,
     ) -> Result<Value> {
         let id = self.request(method, params)?;
-        let deadline = Instant::now() + rpc_wait();
+        let wait = rpc_wait();
+        // An isolated live server builds its index before answering initialize.
+        #[cfg(feature = "test-support")]
+        let wait = if method == "initialize" && self.fresh_index {
+            std::time::Duration::from_secs(120)
+        } else {
+            wait
+        };
+        let deadline = Instant::now() + wait;
         while let Some(value) = self.next(deadline.saturating_duration_since(Instant::now()))? {
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
             {
@@ -54,7 +66,7 @@ impl Wire {
                 break;
             }
         }
-        Err(self.no_answer(method, rpc_wait(), "Codex RPC response timed out"))
+        Err(self.no_answer(method, wait, "Codex RPC response timed out"))
     }
 
     pub fn deny_request(&mut self, value: &Value) -> Result<bool> {

@@ -5,6 +5,7 @@ use super::protocol::{self, CodexState};
 use super::runtime;
 use super::wire::{self, Wire};
 use crate::providers::{Client, Provider};
+use crate::supervisor::ProcessCommand;
 use crate::Store;
 use anyhow::{ensure, Context, Result};
 use rusqlite::params;
@@ -27,7 +28,23 @@ pub(crate) struct Storage {
     sqlite_home: Option<PathBuf>,
 }
 
+pub(super) fn use_index(spec: &mut ProcessCommand, database: &Path) -> Result<()> {
+    spec.args.extend([
+        "-c".into(),
+        format!("sqlite_home={}", serde_json::to_string(database)?).into(),
+    ]);
+    Ok(())
+}
+
 impl Storage {
+    pub(super) fn verify_index(&self, expected: &Path) -> Result<()> {
+        ensure!(
+            self.sqlite_home.as_deref() == Some(expected),
+            "Codex opened a different database location"
+        );
+        Ok(())
+    }
+
     pub(super) fn capture(executable: &Path, initialized: &Value, pid: i32) -> Result<Self> {
         let home = runtime::home(initialized)?.logical;
         Ok(Self {
@@ -164,10 +181,7 @@ impl Connection {
                     database.canonicalize()? == *database,
                     "The original Codex database path changed; cleanup is pending"
                 );
-                spec.args.extend([
-                    "-c".into(),
-                    format!("sqlite_home={}", serde_json::to_string(database)?).into(),
-                ]);
+                use_index(&mut spec, database)?;
             }
         } else {
             codex_attempt::apply_profile(&mut spec, profile);
@@ -208,11 +222,10 @@ impl Connection {
         }
         let pid = runtime::process_id(&mut wire)?;
         let storage = Storage::capture(executable, &initialized, pid)?;
-        if let Some(saved) = saved.filter(|s| s.sqlite_home.is_some()) {
-            ensure!(
-                storage.sqlite_home == saved.sqlite_home,
-                "Codex opened a different database location; cleanup is pending"
-            );
+        if let Some(expected) = saved.and_then(|s| s.sqlite_home.as_deref()) {
+            storage
+                .verify_index(expected)
+                .context("Codex cleanup is pending")?;
         }
         Ok(Self {
             wire,

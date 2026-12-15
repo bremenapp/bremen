@@ -1,26 +1,47 @@
-//! Temporary directories for adapter tests. Only opt-in live fixtures retire
-//! the conversations they recorded, including when a test unwinds.
+//! Live tests keep the Codex thread index in their temporary directory.
+//! They retire recorded conversations even when a test unwinds.
 use crate::Store;
 use anyhow::{ensure, Result};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+const LIVE_PREFIX: &str = "bremen-live-";
 
 pub struct TestDirectory {
     root: tempfile::TempDir,
-    live: bool,
 }
 
 impl TestDirectory {
     pub fn try_new() -> Result<Self> {
         Ok(Self {
             root: tempfile::tempdir()?,
-            live: false,
         })
     }
 
     pub fn live() -> Result<Self> {
-        let mut directory = Self::try_new()?;
-        directory.live = true;
-        Ok(directory)
+        Ok(Self {
+            root: tempfile::Builder::new()
+                .prefix(LIVE_PREFIX)
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()?,
+        })
+    }
+
+    fn is_live(root: &Path) -> bool {
+        root.file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(LIVE_PREFIX.as_bytes()))
+    }
+
+    // Reopening the same task must also reopen its isolated index. Keep the
+    // CLI's own login in place and never copy credentials into a fixture.
+    pub(crate) fn codex_index(store: &Store) -> Result<Option<PathBuf>> {
+        let Some(root) = store.path.parent().filter(|root| Self::is_live(root)) else {
+            return Ok(None);
+        };
+        let path = root.canonicalize()?.join("codex-index");
+        std::fs::create_dir_all(&path)?;
+        ensure!(path.canonicalize()? == path, "Test index path changed");
+        Ok(Some(path))
     }
 
     /// Offline app previews explicitly keep their generated data.
@@ -71,7 +92,7 @@ impl TestDirectory {
 
 impl Drop for TestDirectory {
     fn drop(&mut self) {
-        if self.live {
+        if Self::is_live(self.path()) {
             if let Err(error) = self.cleanup() {
                 if std::thread::panicking() {
                     eprintln!("Live test cleanup failed: {error:#}");
@@ -80,5 +101,33 @@ impl Drop for TestDirectory {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TestDirectory;
+    use crate::Store;
+    use anyhow::Result;
+
+    #[test]
+    fn only_live_fixtures_reopen_a_private_codex_index() -> Result<()> {
+        let offline = TestDirectory::try_new()?;
+        let ordinary = Store::open(&offline.path().join("tasks.sqlite"))?;
+        assert!(TestDirectory::codex_index(&ordinary)?.is_none());
+
+        let live = TestDirectory::live()?;
+        let db = live.path().join("tasks.sqlite");
+        let index = TestDirectory::codex_index(&Store::open(&db)?)?
+            .expect("Live runs need an isolated index");
+        assert!(index.starts_with(live.path().canonicalize()?));
+        assert_eq!(
+            TestDirectory::codex_index(&Store::open(&db)?)?,
+            Some(index.clone())
+        );
+        std::fs::remove_dir(&index)?;
+        std::os::unix::fs::symlink(offline.path(), &index)?;
+        assert!(TestDirectory::codex_index(&Store::open(&db)?).is_err());
+        Ok(())
     }
 }
