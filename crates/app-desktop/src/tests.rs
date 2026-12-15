@@ -1221,6 +1221,7 @@ fn web_panel_fixture() -> Result<()> {
 #[ignore = "creates a retained, offline-only data directory for checking the real app"]
 fn app_check_fixture() -> Result<()> {
     let (p, _) = offline_team_tasks()?;
+    fs::write(p.root.path().join("codex/quota-epoch"), "rolling")?;
     println!("DESKTOP_APP_DATA={}", p.root.keep().display());
     Ok(())
 }
