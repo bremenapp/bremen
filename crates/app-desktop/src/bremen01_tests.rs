@@ -492,7 +492,9 @@ fn native_contract_matches_the_page() -> Result<()> {
     let (call_snapshots, call_diff, workspace_restore) = snapshot_native_replies()?;
     let checker =
         std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Native contract checker")?;
-    let (p, mut host) = fixture()?;
+    // Use the standalone role for the server. The fake team Lead wraps every
+    // command in sandbox-exec, which cannot run inside a sandboxed CLI.
+    let (p, mut host) = chat_fixture()?;
     command(&p,&host,"import socket,time\ns=socket.socket();s.bind(('127.0.0.1',0));s.listen()\nwhile True: time.sleep(.02)")?;
     run(&mut host)?;
     let pending = wait(&host, |s| s.pending.is_some())?;
