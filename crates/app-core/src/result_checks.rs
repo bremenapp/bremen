@@ -16,6 +16,8 @@ use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ResultChecks {
+    /// The live diff observation used when selecting the representative run.
+    pub latest_edit_ms: Option<i64>,
     /// Distinguish missing command evidence from unrecognized commands.
     pub has_finished_commands: bool,
     /// The last standalone gh pr create failed. A chain has no per-step exit.
@@ -194,10 +196,14 @@ impl Store {
         }
         // Keep the runner order stable. Prefer a current result, then
         // a failure, then the latest observation of equal standing.
+        let latest_edit_ms = self.observed_edits.get(&task_id).copied();
         let mut tests: Vec<TestRun> = Vec::new();
         for mut test in runs {
             let id = test.tool_id;
-            test.outdated |= last_edit.is_some_and(|edit| id < edit);
+            test.outdated |= last_edit.is_some_and(|edit| id < edit)
+                || latest_edit_ms
+                    .zip(test.started_ms)
+                    .is_some_and(|(edit, start)| edit > start);
             match tests.iter_mut().find(|old| old.label == test.label) {
                 None => tests.push(test),
                 Some(old) => {
@@ -234,6 +240,7 @@ impl Store {
             None => None,
         };
         Ok(ResultChecks {
+            latest_edit_ms,
             tests,
             review,
             has_finished_commands,

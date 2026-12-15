@@ -190,7 +190,14 @@ fn an_alternates_file_in_the_task_store_refuses_the_import() -> Result<()> {
     )?;
     assert!(p.store.import_task_objects(task.id).is_err());
     let tools = crate::PullRequestTools::user();
-    let problem = p.store.merge_plan(task.id, &tools).unwrap_err().to_string();
+    // Older tasks may have no merge target. Their objects still need sync.
+    p.store.db.execute(
+        "UPDATE git_workspaces SET data=json_remove(data,'$.base_branch') WHERE task_id=?1",
+        [task.id],
+    )?;
+    let error = p.store.merge_plan(task.id, &tools).unwrap_err();
+    assert!(error.is::<crate::GitSyncFailure>());
+    let problem = error.to_string();
     assert!(
         problem.contains(&format!("task {}", task.id)) && problem.contains("other object stores"),
         "{problem}"
@@ -199,7 +206,7 @@ fn an_alternates_file_in_the_task_store_refuses_the_import() -> Result<()> {
     assert!(!p.store.retire_git_workspace(task.id)?);
     assert!(task.workspace.exists());
     fs::remove_file(alternates)?;
-    p.store.merge_plan(task.id, &tools)?;
+    assert!(p.store.merge_plan(task.id, &tools)?.is_none());
     assert!(shared_has(&p, &tip));
     assert!(p.store.retire_git_workspace(task.id)?);
     assert!(shared_has(&p, &tip));

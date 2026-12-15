@@ -79,6 +79,17 @@ pub struct LocalMerge {
     pub continued: bool,
 }
 
+/// Distinguishes object transfer from a later branch or plan read.
+#[derive(Debug)]
+pub struct GitSyncFailure(String);
+
+impl std::fmt::Display for GitSyncFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for GitSyncFailure {}
+
 impl Store {
     /// What Merge into main would do for this task now; none when the task
     /// has no worktree on a branch of its own, already merged, or has nothing
@@ -87,6 +98,18 @@ impl Store {
         let Some(workspace) = load(&self.db, task_id)? else {
             return Ok(None);
         };
+        // Sync even when the task has no starting branch or already merged.
+        if workspace.worktree.is_some() && !workspace.retired {
+            super::task_objects::import(
+                &Lock::acquire(self).map_err(|e| GitSyncFailure(e.to_string()))?,
+                &workspace,
+            )
+            .map_err(|error| {
+                GitSyncFailure(format!(
+                    "Couldn’t sync task {task_id} with the repository. {error:#}"
+                ))
+            })?;
+        }
         let (Some(branch), Some(base)) = (
             workspace
                 .worktree
@@ -106,9 +129,6 @@ impl Store {
             return Ok(None);
         }
         let directory = &workspace.directory;
-        self.import_task_objects(task_id).map_err(|error| {
-            anyhow::anyhow!("Couldn’t sync task {task_id} with the repository. {error:#}")
-        })?;
         let reference = |name: &str| -> Result<String> {
             stdout(
                 &tools.git(

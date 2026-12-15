@@ -73,7 +73,7 @@ export interface TaskState {
   readonly pullRequest: { readonly plan: PullRequestPlan; readonly job: number | null } | null;
   // What Merge into main would bring, read when a run ends, and where the
   // last merge stopped. Null while the task works or has nothing to merge.
-  readonly gitError: string | null;
+  readonly gitError: { sync: boolean; text: string } | null;
   readonly merge: { readonly plan: MergePlan; readonly stop: MergeOutcome | null } | null;
   // The result card's test and review rows; null while the task works.
   readonly resultChecks: ResultChecks | null;
@@ -407,6 +407,7 @@ export class TaskView {
       return;
     }
     this.changesRefresh.begin();
+    if (this.s.control?.running === false) this.loadMergePlan(session);
     const epoch = this.generation;
     call(requests.diff(this.id, session)).then(
       (value) => {
@@ -432,8 +433,10 @@ export class TaskView {
           return;
         }
         this.changesKey = key;
-        this.set({ changes: value, changesError: null });
-        if (this.s.control?.running === false) this.loadMergePlan(session);
+        const checks = this.s.resultChecks;
+        const reread = !!checks?.tests.length && (checks.latest_edit_ms ?? null) !== (value.latest_edit_ms ?? null);
+        if (reread) this.taskRefresh.needed = true;
+        this.set({ changes: value, changesError: null, resultChecks: reread ? null : checks });
       },
       (error) => {
         if (!this.acceptRead(this.changesRefresh, epoch)) return;
@@ -1000,12 +1003,16 @@ export class TaskView {
     const current = () => this.generation === epoch && this.live && read === this.mergeRead && !this.s.control?.running;
     call(requests.mergePlan(this.id, session)).then((plan) => {
       if (!current()) return;
+      if (plan && "sync_error" in plan) {
+        this.set({ merge: null, gitError: { sync: true, text: plan.sync_error } });
+        return;
+      }
       const old = this.s.merge;
       const stop = old && plan && old.plan.head === plan.head ? old.stop : null;
       const next = plan ? { plan, stop } : null;
       if (this.s.gitError || !sameJSON(old, next)) this.set({ merge: next, gitError: null });
     }, (error) => {
-      if (current()) this.set({ merge: null, gitError: message(error) });
+      if (current()) this.set({ merge: null, gitError: { sync: false, text: message(error) } });
     });
   }
   // Merge into main: commit the listed files with the task title, rebase if

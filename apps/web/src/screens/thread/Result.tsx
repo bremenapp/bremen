@@ -59,7 +59,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   // Open PR ends it; the PR line then takes the branch's place.
   // Without a remote the branch merges locally instead (E28), and the head
   // says so; after the merge it says where the branch went.
-  const opens = !gitError && row.alone !== null && branch !== null && !noRemote && local === null
+  const opens = !gitError?.sync && row.alone !== null && branch !== null && !noRemote && local === null
     && !prs.some((pr) => pr.state === "open" || pr.state === "draft" || pr.state === "merged");
   const headed = branch !== null && (opens || noRemote || local !== null);
   return (
@@ -84,8 +84,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <span class="fog"><Icon name="external" size={10} /></span>
         </button>
       ))}
-      {gitError && <div class="result-push" role="alert">{gitError}
-        <Button tactile="ghost" onClick={() => task.retryGit()}>Retry Git sync</Button>
+      {gitError && <div class="result-push" role="alert">{gitError.text}
+        <Button tactile="ghost" onClick={() => task.retryGit()}>{gitError.sync ? "Retry Git sync" : "Retry merge check"}</Button>
       </div>}
       {failedPush ? (
         <div class="result-push">
@@ -241,7 +241,6 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   const checks = useStore(task.store, (s) => s.resultChecks);
   const alone = useStore(task.app.store, (s) => task.app.isAlone(task.id, s));
   const canInspect = useCanAct(task);
-  const edited = useStore(task.store, (s) => s.changes?.latest_edit_ms);
   if (!checks) return null;
   const open = (attempt: number) => (alone ? null : () => task.openCall(attempt));
   // The model and effort the call ran on, as the core recorded it. Never the
@@ -253,8 +252,7 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
     return { symbol: role.symbol, name: role.name, model };
   };
   const { review } = checks;
-  const ordered = checks.tests.map(t => ({ ...t, outdated: t.outdated ||
-    (edited != null && t.started_ms != null && edited > t.started_ms) })).sort((a,b) =>
+  const ordered = [...checks.tests].sort((a,b) =>
     Number(!!a.outdated) - Number(!!b.outdated) || Number(a.passed !== false) - Number(b.passed !== false));
 
   const blocks = (n: number) => (n === 1 ? "1 block" : `${n} blocks`);

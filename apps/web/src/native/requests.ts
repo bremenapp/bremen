@@ -276,7 +276,7 @@ export const requests = {
   missingTaskIds: (ids: readonly number[]) => request("missing_task_ids", arr(int), { task_ids: ids }),
   taskRecaps: (taskIDs: readonly number[]) => request("task_recaps", arr(TaskRecap), { task_ids: taskIDs }),
   mergePlan: (taskID: number, session: string) =>
-    request("merge_plan", nullable(MergePlan), { task_id: taskID, session }),
+    request("merge_plan", nullable(oneOf(MergePlan, obj({ sync_error: str }))), { task_id: taskID, session }),
   mergeIntoMain: (taskID: number, session: string, plan: MergePlan, title: string) =>
     request("merge_into_main", MergeOutcome, { task_id: taskID, session, plan, title }),
   keepBranch: (taskID: number, session: string, head: string) =>

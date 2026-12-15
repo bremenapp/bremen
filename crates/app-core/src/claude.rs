@@ -16,7 +16,7 @@ mod wire;
 use crate::supervisor::ProcessCommand;
 use crate::{
     AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt, Cost, Outcome, QuotaObservation,
-    StopEvidence, StopScope, Store, Usage,
+    StopScope, Store, Usage,
 };
 use anyhow::{ensure, Context, Result};
 pub use protocol::{

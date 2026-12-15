@@ -120,18 +120,40 @@ fn lock(state: &(Mutex<State>, Condvar)) -> std::sync::MutexGuard<'_, State> {
 }
 
 // A saved project folder that is gone: deleted, moved, or on a volume that is
-// not mounted. One lstat looks only at the path, never inside the folder, and
-// a folder macOS refused or still asks about is skipped. Any other error, such
+// not mounted. Follow a replacement link without listing the folder. A
+// folder macOS refused or still asks about is skipped. Any other error, such
 // as a denied lookup, is not called missing.
 fn folder_gone(path: &Path) -> bool {
     if app_core::folder_access::refused_or_pending(path) {
         return false;
     }
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => !(metadata.is_dir() || metadata.is_symlink()),
+    match std::fs::metadata(path) {
+        Ok(metadata) => !metadata.is_dir(),
         Err(e) => matches!(
             e.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_gone;
+    use std::fs;
+
+    #[test]
+    fn saved_paths_follow_replacement_links_and_recover() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let link = root.path().join("project");
+        let target = root.path().join("moved");
+        std::os::unix::fs::symlink(&target, &link)?;
+        assert!(folder_gone(&link));
+        fs::create_dir(&target)?;
+        assert!(!folder_gone(&link));
+        fs::remove_dir(&target)?;
+        fs::write(&target, "")?;
+        assert!(folder_gone(&link));
+        assert!(folder_gone(&target.join("project")));
+        Ok(())
     }
 }

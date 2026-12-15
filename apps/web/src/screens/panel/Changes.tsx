@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { loadAttemptFiles, showsChanges } from "../../app/attemptFiles";
 import { basename, dirname } from "../../app/format";
 import type { PanelFile } from "../../app/pane";
-import { previewKind, previewURL } from "../../app/preview";
+import { previewKind } from "../../app/preview";
 import type { ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
@@ -24,7 +24,7 @@ import { requests } from "../../native/requests";
 import type { FileChange, RoleSymbol } from "../../native/types";
 import { DiffView, type LineRole } from "../../ui/DiffView";
 import { FileCounts, FileRow } from "../../ui/FileRow";
-import { FilePreview } from "../../ui/FilePreview";
+import { FilePreview, PreviewFailure, usePreview } from "../../ui/FilePreview";
 import { RoleTile } from "../../ui/RoleTile";
 import { Segments } from "../../ui/Segments";
 import { Button, Copyable, CopyButton, Icon } from "../../ui/common";
@@ -50,8 +50,8 @@ export function ChangesList({ view, open, changedBy, select }: {
       <div class="panel-scroll">
         {/* A failed read keeps the last list and says so in one line; the reason is its tip. */}
         {error ? <div class="changes-note" {...tipped(error, true)}><Icon name="triangle" size={11} /> Couldn't refresh</div> : null}
-        {gitError && <div class="changes-note">{gitError}
-          <Button tactile="ghost" onClick={() => view.retryGit()}>Retry Git sync</Button>
+        {gitError && <div class="changes-note">{gitError.text}
+          <Button tactile="ghost" onClick={() => view.retryGit()}>{gitError.sync ? "Retry Git sync" : "Retry merge check"}</Button>
         </div>}
         {mine ? mine.files.map((entry) => (
           <FileRow key={entry.file.display_path} file={entry.file} path open={() => void openRoleFile(view, mine.role, entry, select)} />
@@ -308,28 +308,13 @@ export function FileView({ root, path, line, back }: { root: string; path: strin
   );
 }
 
-// Product decision: a file shows up to 2 MB of text; past that, it opens in the editor.
-const TEXT_LIMIT = 2 * 1024 * 1024;
 function TextView({ root, path, line }: { root: string; path: string; line: number | null }) {
-  const [text, setText] = useState<string | null | undefined>(undefined);
-  useEffect(() => {
-    let current = true;
-    void previewURL(root, path).then(async (url) => {
-      try {
-        const response = url ? await fetch(url) : null;
-        const blob = response?.ok ? await response.blob() : null;
-        const body = blob && blob.size <= TEXT_LIMIT ? await blob.text() : null;
-        if (current) setText(body);
-      } catch {
-        if (current) setText(null);
-      }
-    });
-    return () => { current = false; };
-  }, [root, path]);
+  const { value, failure, retry } = usePreview(root, path, "lines");
+  const text = value?.text;
   const target = useRef<HTMLDivElement>(null);
   useEffect(() => target.current?.scrollIntoView({ block: "center" }), [text]);
+  if (failure) return <PreviewFailure reason={failure} retry={retry} root={root} path={path} />;
   if (text === undefined) return <div class="panel-scroll" />;
-  if (text === null) return <div class="changes-note padded">Can't preview this file.</div>;
   // Two columns of one text each, so a long file stays a few nodes; the line
   // named is marked by a band at its row.
   const count = text.replace(/\n$/, "").split("\n").length;

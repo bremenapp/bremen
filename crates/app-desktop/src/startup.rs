@@ -164,29 +164,59 @@ pub(crate) fn start_empty(directory: &Path) -> Result<PathBuf> {
     Ok(moved)
 }
 
-/// Renames the store's files into a new folder beside them. Nothing is
-/// deleted or overwritten, and the names inside stay the same, so moving them
-/// back restores the store. The renames are separate: a crash between them
-/// leaves the set split between the two folders, still whole.
+const PENDING: &str = ".moving-tasks";
+
+/// The relative link publishes the destination atomically before any rename.
 fn move_aside(directory: &Path) -> Result<PathBuf> {
     let directory = directory.canonicalize()?;
     // Refuse while another app instance uses the store.
     let _claim = AppHost::claim(&directory)?;
+    if let Some(path) = resume_move(&directory)? {
+        return Ok(path);
+    }
     let stamp = app_core::diagnostics::timestamp(std::time::SystemTime::now()).replace(':', ".");
     let aside = directory.join(format!("Tasks moved {stamp}"));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&aside)
         .with_context(|| format!("Could not create {}", aside.display()))?;
+    std::os::unix::fs::symlink(aside.strip_prefix(&directory)?, directory.join(PENDING))?;
+    fs::File::open(&directory)?.sync_all()?;
+    resume_move(&directory)?.context("The task backup folder disappeared")
+}
+
+/// Called under the app claim, before SQLite or cleanup can touch either set.
+pub(crate) fn resume_move(directory: &Path) -> Result<Option<PathBuf>> {
+    let marker = directory.join(PENDING);
+    let target = match fs::read_link(&marker) {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("Could not read the pending task backup"),
+    };
+    ensure!(
+        target.as_os_str() == target.file_name().unwrap_or_default()
+            && target.to_string_lossy().starts_with("Tasks moved "),
+        "Invalid task backup location"
+    );
+    let aside = directory.join(target);
+    ensure!(
+        fs::symlink_metadata(&aside)?.is_dir(),
+        "Expected a backup folder at {}",
+        aside.display()
+    );
     // Folders the store's tasks own go first. With an empty store, cleanup
     // removes untracked attachment files after 30 days, and new tasks reuse
     // the moved tasks' numbers, which name their Git hook state and Antigravity
     // conversations. The database goes last, so its WAL never sits beside the
     // empty store the next Open creates.
-    for name in ["attachments", "tasks.git-hooks", "tasks.sqlite.gemini"]
+    let names = ["attachments", "tasks.git-hooks", "tasks.sqlite.gemini"]
         .into_iter()
-        .chain(STORE_FILES.into_iter().rev())
-    {
+        .chain(STORE_FILES.into_iter().rev());
+    for name in names.clone() {
+        ensure!(!(present(&directory.join(name))? && present(&aside.join(name))?),
+            "Both {} and {} contain {name}. Keep both copies and move one elsewhere before retrying.", directory.display(), aside.display());
+    }
+    for name in names {
         match fs::rename(directory.join(name), aside.join(name)) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -197,7 +227,57 @@ fn move_aside(directory: &Path) -> Result<PathBuf> {
         }
     }
     fs::File::open(&aside)?.sync_all()?;
-    fs::File::open(&directory)?.sync_all()?;
+    fs::File::open(directory)?.sync_all()?;
+    fs::remove_file(marker)?;
+    fs::File::open(directory)?.sync_all()?;
     app_core::diagnostic!("host", "moved the task store aside");
-    Ok(aside)
+    Ok(Some(aside))
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fs, AppHost, PENDING};
+    use anyhow::Result;
+
+    #[test]
+    fn an_invalid_backup_destination_never_moves_task_data() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let path = root.path();
+        fs::write(path.join("tasks.sqlite"), b"original")?;
+        std::os::unix::fs::symlink(other.path(), path.join("Tasks moved test"))?;
+        std::os::unix::fs::symlink("Tasks moved test", path.join(PENDING))?;
+        assert!(AppHost::open(path).is_err());
+        assert_eq!(fs::read(path.join("tasks.sqlite"))?, b"original");
+        assert!(!other.path().join("tasks.sqlite").try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn resume_move_before_sqlite_opens() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        let aside = path.join("Tasks moved test");
+        fs::create_dir(&aside)?;
+        fs::write(path.join("tasks.sqlite"), b"damaged")?;
+        fs::write(aside.join("tasks.sqlite-wal"), b"original")?;
+        fs::write(path.join("tasks.sqlite-wal"), b"collision")?;
+        std::os::unix::fs::symlink("Tasks moved test", path.join(PENDING))?;
+        assert!(AppHost::open(path).is_err());
+        assert_eq!(fs::read(path.join("tasks.sqlite-wal"))?, b"collision");
+        fs::remove_file(path.join("tasks.sqlite-wal"))?;
+        drop(AppHost::open(path)?);
+        assert_eq!(fs::read(aside.join("tasks.sqlite-wal"))?, b"original");
+        assert_eq!(fs::read(aside.join("tasks.sqlite"))?, b"damaged");
+        assert!(fs::symlink_metadata(path.join(PENDING)).is_err());
+        Ok(())
+    }
 }

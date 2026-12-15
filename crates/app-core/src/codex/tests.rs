@@ -1512,7 +1512,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                 .finish_attempt(
                     p.attempt.id,
                     Outcome::Failed,
-                    StopEvidence {
+                    crate::StopEvidence {
                         scope: crate::StopScope::AllWriters,
                         provider_finished: true,
                         owned_processes_stopped: true,
