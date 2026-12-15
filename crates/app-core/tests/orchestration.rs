@@ -85,7 +85,7 @@ fn live_team(lead: Provider, coding: Provider) -> Result<()> {
             Ok(Instant::now() >= self.deadline)
         }
     }
-    let mut p = Project::try_new()?;
+    let mut p = Project::live()?;
     fs::write(p.workspace.join("api.py"), BAD)?;
     git(&p, &["init", "-q"])?;
     git(&p, &["add", "api.py"])?;
@@ -259,7 +259,7 @@ fn live_claude_team_override_reaches_only_that_team_and_deploy_runs() -> Result<
     // instructions; a real Lead in each team asks Coding for its codeword and
     // asks Deploy to answer without running anything.
     const CODEWORD: &str = "PELICAN";
-    let mut p = Project::try_new()?;
+    let mut p = Project::live()?;
     let live = support::Client::live(Provider::Claude)?;
     let mut configured = live.configured();
     let discovery = configured.discover(&mut p.store, &p.workspace)?;
@@ -640,9 +640,7 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
-    assert!(
-        launches.contains(&json!({"lead":true,"agents_off":true,"shell_off":true,"hook":false}))
-    );
+    assert!(launches.contains(&json!({"lead":true,"agents_off":true,"shell_off":true,"hook":true})));
     assert!(
         launches.contains(&json!({"lead":false,"agents_off":false,"shell_off":false,"hook":true}))
     );

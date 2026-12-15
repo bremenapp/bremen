@@ -10,6 +10,8 @@ pub use catalog::{
     ModelExclusionReason,
 };
 mod inheritance;
+#[cfg(all(feature = "test-support", target_os = "macos"))]
+pub(crate) mod test_directory;
 pub(crate) use compatibility::Refusal;
 pub use compatibility::{
     connection_stalled, usage_read_failure, AccountChanged, CliCompatibility, CliMissing,

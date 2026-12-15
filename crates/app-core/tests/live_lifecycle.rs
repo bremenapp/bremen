@@ -243,7 +243,7 @@ fn run(provider: Provider) -> Result<()> {
         .into_iter()
         .filter(|end| selected.is_none_or(|selected| selected == *end));
     for end in selected_endings {
-        let temp = tempfile::tempdir()?;
+        let temp = app_core::TestDirectory::live()?;
         let root = temp.path().join("workspace");
         fs::create_dir(&root)?;
         let root = root.canonicalize()?;
@@ -298,9 +298,6 @@ fn run(provider: Provider) -> Result<()> {
             }
             Ok(())
         })();
-        if result.is_err() {
-            eprintln!("retained failed fixture at {}", temp.keep().display());
-        }
         result?;
     }
     Ok(())

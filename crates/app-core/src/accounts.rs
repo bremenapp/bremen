@@ -305,9 +305,6 @@ impl Store {
                     matches(&c.model, provider, account) && c.model.product == model.product
                 })
             };
-            if offered().any(|c| c.model.model == model.model) {
-                return;
-            }
             let choice = missing
                 .entry((model.product.clone(), model.model.clone()))
                 .or_insert_with(|| MissingModelChoice {
@@ -352,7 +349,12 @@ impl Store {
                 }
             }
         }
-        let mut missing: Vec<_> = missing.into_values().collect();
+        // A replacement affects every follower of this model. Intersect
+        // their effort and speed requirements before checking the name.
+        let mut missing: Vec<_> = missing
+            .into_values()
+            .filter(|choice| !choice.alternatives.contains(&choice.model))
+            .collect();
         for choice in &mut missing {
             choice.affected.sort();
             choice.affected.dedup();
@@ -652,8 +654,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(accounts(&store), ["personal"]);
-        let mut offered = catalog(&["company"]);
+        assert!(store
+            .change_default_account("openai", "company", &catalog(&["company"]), None)
+            .unwrap()
+            .is_none());
+        store.set_default_account("openai", "personal").unwrap();
+        let mut offered = catalog(&["company", "company"]);
         offered[0].model.model = "other".into();
+        offered[1].effort = EffortSupport::Levels(vec!["low".into()]);
         let change = |confirmed: Option<&[super::MissingModelChoice]>| {
             store
                 .change_default_account("openai", "company", &offered, confirmed)

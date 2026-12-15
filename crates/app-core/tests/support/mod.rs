@@ -13,6 +13,7 @@ pub(crate) mod team;
 use anyhow::{ensure, Context, Result};
 use app_core::claude::{ClaudeAttempt, ClaudeDiscovery, ClaudeEvent};
 use app_core::codex::{ApprovalDecision, CodexApproval, CodexAttempt, CodexDiscovery, CodexEvent};
+use app_core::TestDirectory;
 use app_core::{
     AgentStop, AgentTool, AgentToolStatus, Assignment, Attempt, Billing, Checkpoint, CrewRef,
     Effort, ExecutionPreferences, ExecutionSelection, ModelId, ModelPolicy, Outcome, Policy,
@@ -21,7 +22,6 @@ use app_core::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
@@ -376,7 +376,7 @@ fn file_permission(store: &Store, id: i64, params: &serde_json::Value) -> Result
 }
 
 pub struct Project {
-    pub root: TempDir,
+    pub root: TestDirectory,
     pub workspace: PathBuf,
     pub db: PathBuf,
     pub store: Store,
@@ -384,7 +384,12 @@ pub struct Project {
 }
 impl Project {
     pub fn try_new() -> Result<Self> {
-        let root = tempfile::tempdir()?;
+        Self::in_directory(TestDirectory::try_new()?)
+    }
+    pub fn live() -> Result<Self> {
+        Self::in_directory(TestDirectory::live()?)
+    }
+    fn in_directory(root: TestDirectory) -> Result<Self> {
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace)?;
         let db = root.path().join("tasks.sqlite");

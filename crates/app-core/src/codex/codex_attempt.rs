@@ -724,9 +724,8 @@ impl CodexAttempt {
         apply_profile(&mut spec, discovery.profile.as_deref());
         if tools.lead {
             runtime::restrict_lead(&mut spec);
-        } else {
-            super::tool_guard::apply(&mut spec);
         }
+        super::tool_guard::apply(&mut spec);
         let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
         if let Some(git) = &git {
             git.environment(&mut spec)?;
@@ -831,7 +830,10 @@ impl CodexAttempt {
         runtime::settings(config, false)?;
         if this.tools.lead {
             runtime::lead_settings(config)?;
-        } else {
+        }
+        // Lead has no subagents. With user hooks off it can still ask via
+        // team_ask. Other roles always require the ownership guard.
+        if !this.tools.lead || !runtime::feature_off(config, "hooks") {
             super::tool_guard::verify_config(config)?;
             let hooks = this.rpc(store, "hooks/list", json!({"cwds":[&workspace]}))?;
             super::tool_guard::verify_list(&hooks)?;

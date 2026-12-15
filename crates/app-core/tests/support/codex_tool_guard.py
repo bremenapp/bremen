@@ -178,12 +178,38 @@ class AppServer:
             self.child.wait()
 
 
+def check_questions(guarded):
+    # A gpt-6 model is offered request_user_input_async; the hook refuses
+    # it, and the blocking request_user_input it points to reaches the
+    # client as a server request in Default mode.
+    first = len(requests)
+    plan[:] = [
+        lambda _: {'type': 'function_call', 'name': 'request_user_input_async',
+            'arguments': json.dumps({'questions': [{'title': 'Pick red or blue.', 'options': ['Red', 'Blue']}]})},
+        lambda _: {'type': 'function_call', 'name': 'request_user_input',
+            'arguments': json.dumps({'questions': [{'id': 'pick', 'header': 'Color', 'question': 'Pick red or blue.',
+                'options': [{'label': 'Red', 'description': 'Red'}, {'label': 'Blue', 'description': 'Blue'}]}]})},
+    ]
+    questions = guarded.turn(guarded.thread('gpt-6.1-sol'), TASK,
+        answer={'item/tool/requestUserInput': {'answers': {'pick': {'answers': ['Red']}}}})
+    asked = requests[first:]
+    del requests[first:]
+    # gpt-6 models receive their tools in an additional_tools input item.
+    assert '"name": "request_user_input_async"' in json.dumps(asked[0]), 'Codex no longer offers request_user_input_async'
+    outputs = {item['call_id']: json.dumps(item.get('output')) for request in asked
+        for item in request.get('input', []) if item.get('type') == 'function_call_output'}
+    assert 'blocked by PreToolUse hook' in outputs['c0'] and 'Ask with request_user_input' in outputs['c0'], outputs
+    assert [q['params']['questions'][0]['id'] for q in questions] == ['pick'], (questions, outputs)
+    assert 'Red' in outputs['c1'], outputs
+
+
 def lead():
     """The Lead's arguments remove subagents for a v1 and a v2 model."""
     lead = AppServer(fixture['args'])
     try:
         config = lead.request('config/read', {'includeLayers': False, 'cwd': str(workspace)})['config']
-        print(json.dumps({'config': config}), flush=True)
+        hooks = lead.request('hooks/list', {'cwds': [str(workspace)]})
+        print(json.dumps({'config': config, 'hooks': hooks}), flush=True)
         assert sys.stdin.readline().strip() == 'verified'
         results = {}
         for model, namespace, arguments in [
@@ -222,6 +248,7 @@ def lead():
             json.dumps([item for item in request['input'] if item.get('type') == 'additional_tools'])]
             if re.search(r'"name": "(exec_command|write_stdin|shell)"|\b(exec_command|write_stdin)\(args', text)]
         assert not offered, 'the Lead is offered a command tool'
+        check_questions(lead)
     finally:
         lead.stop()
     print(json.dumps({'status': 'Official app-server: the Lead arguments remove spawn_agent for multi-agent v1 and v2 models and offer no command tool.'}))
@@ -255,21 +282,7 @@ try:
         ]
         guarded.turn(task, TASK)
         loaded = guarded.request('thread/loaded/list', {})['data']
-        # A gpt-6 model is offered request_user_input_async; the hook refuses
-        # it, and the blocking request_user_input it points to reaches the
-        # client as a server request in Default mode.
-        first = len(requests)
-        plan[:] = [
-            lambda _: {'type': 'function_call', 'name': 'request_user_input_async',
-                'arguments': json.dumps({'questions': [{'title': 'Pick red or blue.', 'options': ['Red', 'Blue']}]})},
-            lambda _: {'type': 'function_call', 'name': 'request_user_input',
-                'arguments': json.dumps({'questions': [{'id': 'pick', 'header': 'Color', 'question': 'Pick red or blue.',
-                    'options': [{'label': 'Red', 'description': 'Red'}, {'label': 'Blue', 'description': 'Blue'}]}]})},
-        ]
-        questions = guarded.turn(guarded.thread('gpt-6.1-sol'), TASK,
-            answer={'item/tool/requestUserInput': {'answers': {'pick': {'answers': ['Red']}}}})
-        asked = requests[first:]
-        del requests[first:]
+        check_questions(guarded)
     finally:
         guarded.stop()
     outputs = {}
@@ -284,13 +297,6 @@ try:
     agent = thread_id(outputs['c2'])
     assert agent in outputs['c3'] and 'not found' not in outputs['c4'], outputs
     assert foreign not in loaded, loaded
-    # gpt-6 models receive their tools in an additional_tools input item.
-    assert '"name": "request_user_input_async"' in json.dumps(asked[0]), 'Codex no longer offers request_user_input_async'
-    outputs = {item['call_id']: json.dumps(item.get('output')) for request in asked
-        for item in request.get('input', []) if item.get('type') == 'function_call_output'}
-    assert 'blocked by PreToolUse hook' in outputs['c0'] and 'Ask with request_user_input' in outputs['c0'], outputs
-    assert [q['params']['questions'][0]['id'] for q in questions] == ['pick'], (questions, outputs)
-    assert 'Red' in outputs['c1'], outputs
     database = next(home.glob('state_*.sqlite'))
     edges = sqlite3.connect(database).execute('select parent_thread_id, child_thread_id from thread_spawn_edges').fetchall()
     assert (task, agent) in edges and all(child != foreign for _, child in edges), edges

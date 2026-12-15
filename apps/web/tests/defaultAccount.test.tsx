@@ -81,6 +81,8 @@ test("a missing model needs confirmation before switching the default", async ()
   assert.match(text(screen.querySelector(".dialog")), /model-a/);
   assert.equal(model.store.state.home?.default_accounts?.openai, "personal");
   assert.match(text(screen.querySelector(".dialog")), /Task #42 · Lead/);
+  assert.match(text(screen.querySelector(".dialog")), /current settings/);
+  assert.ok(button("Change anyway"));
   await click(button("Cancel"));
   assert.equal(host.count("set_default_account"), 0);
   await click(button("Make default"));

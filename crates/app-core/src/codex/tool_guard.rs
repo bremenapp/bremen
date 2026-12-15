@@ -1,4 +1,4 @@
-//! Blocks two Codex tools in every Bremen execution except the Task Lead,
+//! Blocks two Codex tools when hooks are enabled,
 //! and lets those executions ask the user with the blocking question tool.
 //!
 //! - Multi-agent v1 `resume_agent` has no ownership check. It reopens any

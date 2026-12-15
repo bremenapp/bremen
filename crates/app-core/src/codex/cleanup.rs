@@ -386,6 +386,21 @@ impl Store {
     }
 }
 
+#[cfg(feature = "test-support")]
+pub(crate) fn retire_fixture(store: &mut Store, task: i64, workspace: &Path) -> Result<()> {
+    for conversation in conversations(store, task)? {
+        if conversation.state.conversation_deleted {
+            continue;
+        }
+        ensure!(
+            conversation.state.workspace.as_deref() == Some(workspace),
+            "test thread workspace changed"
+        );
+        delete(store, workspace, &conversation, None, false)?;
+    }
+    Ok(())
+}
+
 fn delete(
     store: &mut Store,
     workspace: &Path,

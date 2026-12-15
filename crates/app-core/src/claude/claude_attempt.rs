@@ -1020,8 +1020,6 @@ impl ClaudeAttempt {
                 }
                 return Err(error);
             }
-            let m = this.rpc(store, "mcp_status", json!({}))?;
-            native::validate_mcp(&m, inherit_extensions)?;
             let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;
             let rules = this.rpc(store, "list_permission_rules", json!({}))?;
             sandbox::verify(
@@ -1034,6 +1032,10 @@ impl ClaudeAttempt {
             if !disallowed.is_empty() {
                 native::verify_tool_rules(&rules, &disallowed)?;
             }
+            // Give the SDK server the two sandbox checks to connect before
+            // sampling its status. A pending sample costs a polling interval.
+            let m = this.rpc(store, "mcp_status", json!({}))?;
+            native::validate_mcp(&m, inherit_extensions)?;
             if this.tools.enabled() {
                 wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
             }

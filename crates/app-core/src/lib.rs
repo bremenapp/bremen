@@ -16,6 +16,9 @@ extern crate self as app_core;
 )]
 mod test_support;
 
+#[cfg(all(feature = "test-support", target_os = "macos"))]
+pub use providers::test_directory::TestDirectory;
+
 #[cfg(target_os = "macos")]
 mod attachment;
 #[cfg(target_os = "macos")]

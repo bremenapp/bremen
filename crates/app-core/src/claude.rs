@@ -2,6 +2,8 @@
 //! and native tools; the app owns admission, permission replies and stop evidence.
 mod cli_text;
 mod display;
+#[cfg(all(feature = "test-support", target_os = "macos"))]
+pub(crate) mod fixture_cleanup;
 pub(crate) use cli_text::CliText;
 mod native;
 mod runtime_directory;

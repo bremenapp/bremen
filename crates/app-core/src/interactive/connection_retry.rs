@@ -35,6 +35,16 @@ pub(super) const FIRST_RETRY_DELAY: Duration =
     crate::provider_io::test_scaled(Duration::from_secs(1));
 const MAX_RETRY_DELAY: Duration = crate::provider_io::test_scaled(Duration::from_secs(30));
 
+// A session-start timeout has already waited for the local CLI. Probe the
+// account immediately once, then retain the normal backoff on any failure.
+fn initial_pause(reason: LeadStopReason, resumes: u32, delay: Duration) -> Duration {
+    if reason == LeadStopReason::Unresponsive && resumes == 0 && delay == FIRST_RETRY_DELAY {
+        Duration::ZERO
+    } else {
+        delay
+    }
+}
+
 fn next_delay(delay: Duration) -> Duration {
     (delay * 2).min(MAX_RETRY_DELAY)
 }
@@ -104,6 +114,7 @@ pub(super) fn wait(
     let mut reason = store
         .lead_stop_reason(task_id)?
         .unwrap_or(LeadStopReason::Disconnected);
+    let mut pause = initial_pause(reason, *resumes, delay);
     *retry_delay = next_delay(*retry_delay);
     loop {
         {
@@ -113,12 +124,12 @@ pub(super) fn wait(
             }
             state.retrying_connection = true;
             state.connection_retry_at_ms =
-                Some(crate::store::now()?.saturating_add(delay.as_millis() as i64));
+                Some(crate::store::now()?.saturating_add(pause.as_millis() as i64));
             state.status = Some(reason.retry_status().into());
             state.changed();
             let _state = shared
                 .ready
-                .wait_timeout_while(state, delay, |state| !state.closed && !state.cancelling)
+                .wait_timeout_while(state, pause, |state| !state.closed && !state.cancelling)
                 .expect("Runtime state must not be poisoned")
                 .0;
         }
@@ -176,6 +187,7 @@ pub(super) fn wait(
             }
         }
         delay = next_delay(delay);
+        pause = delay;
         *retry_delay = delay;
     }
 }
@@ -183,6 +195,19 @@ pub(super) fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_first_stalled_start_skips_the_initial_pause() {
+        let first = FIRST_RETRY_DELAY;
+        let stalled = LeadStopReason::Unresponsive;
+        assert_eq!(initial_pause(stalled, 0, first), Duration::ZERO);
+        assert_eq!(initial_pause(stalled, 1, first), first);
+        assert_eq!(
+            initial_pause(stalled, 0, next_delay(first)),
+            next_delay(first)
+        );
+        assert_eq!(initial_pause(LeadStopReason::Disconnected, 0, first), first);
+    }
+
     #[test]
     fn automatic_retry_requires_transport_evidence_and_known_input_delivery() -> Result<()> {
         let (_root, mut view, _) = super::super::tests::fixture()?;
