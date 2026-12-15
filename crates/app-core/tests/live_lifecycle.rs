@@ -168,7 +168,9 @@ macro_rules! exercise {
                 ensure!(session.state().turn_status == Some(TurnStatus::Completed), "normal turn did not complete");
                 let tools = session.settle_native(&mut $store)?;
                 ensure!(tools.len() == 1 && tools[0].status == AgentToolStatus::Completed, "missing completed native command");
-                if !approved {
+                if $client.provider == Provider::Codex {
+                    check_codex_tool(&tools[0], &$root)?;
+                } else if !approved {
                     ensure!(matches!(&tools[0].tool, AgentTool::Command { command, .. } if command == COMMAND), "unexpected sandboxed command");
                 }
                 ensure!(gone(&writer)? && fs::read_to_string($root.join("late"))? == "late", "normal writer has not completed");
@@ -305,28 +307,42 @@ fn metadata_preflight_without_model_calls() -> Result<()> {
     let root = temp.path().join("workspace");
     fs::create_dir(&root)?;
     let mut store = Store::open(&temp.path().join("tasks.sqlite"))?;
+    let mut failures = Vec::new();
     for provider in support::PROVIDERS {
-        let client = Client::live(provider)?;
-        let discovery = client.discover(&mut store, &root)?;
-        discovery.check_quota(&client)?;
-        let capabilities = match &discovery {
-            Discovery::Codex(d) => d.capabilities(),
-            Discovery::Claude(d) => d.capabilities(),
-        };
-        ensure!(
-            capabilities.iter().any(|c| c.model.model == client.model),
-            "selected lifecycle model unavailable"
-        );
-        eprintln!(
-            "{}: selected model {} is available; windows={:?}",
-            provider.name(),
-            client.model,
-            discovery
-                .observations()
-                .iter()
-                .map(|o| (&o.bucket.window, o.used_percent))
-                .collect::<Vec<_>>()
-        );
+        if let Err(error) = preflight(&mut store, &root, provider) {
+            failures.push(format!("{}: {error:#}", provider.name()));
+        }
     }
+    ensure!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+fn preflight(store: &mut Store, root: &Path, provider: Provider) -> Result<()> {
+    let client = Client::live(provider)?;
+    let discovery = client.discover(store, root)?;
+    discovery.check_quota(&client).context("usage check")?;
+    let capabilities = match &discovery {
+        Discovery::Codex(d) => d.capabilities(),
+        Discovery::Claude(d) => d.capabilities(),
+    };
+    ensure!(
+        capabilities.iter().any(|c| c.model.model == client.model),
+        "model {} unavailable. Available models: {:?}",
+        client.model,
+        capabilities
+            .iter()
+            .map(|c| &c.model.model)
+            .collect::<Vec<_>>()
+    );
+    eprintln!(
+        "{}: selected model {} is available; windows={:?}",
+        provider.name(),
+        client.model,
+        discovery
+            .observations()
+            .iter()
+            .map(|o| (&o.bucket.window, o.used_percent))
+            .collect::<Vec<_>>()
+    );
     Ok(())
 }

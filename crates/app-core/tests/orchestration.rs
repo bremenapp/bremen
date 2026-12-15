@@ -26,6 +26,22 @@ use support::{Project, Provider, PROVIDERS};
 #[test]
 #[ignore = "requires an explicitly selected Claude subscription; consumes model usage"]
 fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
+    live_team(Provider::Claude, Provider::Claude)
+}
+
+#[test]
+#[ignore = "uses both real subscriptions for one team"]
+fn live_claude_leads_codex() -> Result<()> {
+    live_team(Provider::Claude, Provider::Codex)
+}
+
+#[test]
+#[ignore = "uses both real subscriptions for one team"]
+fn live_codex_leads_claude() -> Result<()> {
+    live_team(Provider::Codex, Provider::Claude)
+}
+
+fn live_team(lead: Provider, coding: Provider) -> Result<()> {
     // Measures the app's share of each model call next to the provider's token
     // and cache report on a real subscription. Fixture bounds only.
     use std::time::{Duration, Instant};
@@ -77,61 +93,63 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
     let instructions = format!("Use the implementation and verification role tools. Have the implementation role fix api.py so greet strips surrounding whitespace before greeting. The exact required Python source is {GOOD:?}; edit the file with the native Edit or Write tool and do not run other commands in this fixture. The independently authorized fixture command is {}. Have a fresh read-only verification session inspect the implementation and run exactly this command; no other command is authorized. No clarification is needed.", "python3 -B -c \"import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}\"");
     p.task = p.store.create_git_task(&instructions, &p.workspace)?;
     p.workspace = p.task.workspace.clone();
-    let live = support::Client::live(Provider::Claude)?;
-    let mut configured = live.configured();
-    let discovery = configured.discover(&mut p.store, &p.workspace)?;
-    configured.accept_discovery(&discovery)?;
-    let caps = discovery.capabilities();
-    let available: Vec<_> = caps.iter().map(|c| c.model.model.clone()).collect();
-    let selected = caps
-        .into_iter()
-        .find(|c| c.model.model == live.model)
-        .ok_or_else(|| {
-            anyhow::anyhow!("explicit live model is not discovered; available: {available:?}")
-        })?;
-    let policy = Policy {
-        revision: "orchestration-live-claude-fixture".into(),
-        models: vec![ModelPolicy {
+    let mut clients = Vec::new();
+    let mut catalog = Vec::new();
+    let mut policy = Policy {
+        revision: "orchestration-live-fixture".into(),
+        models: Vec::new(),
+    };
+    for provider in PROVIDERS {
+        if provider != lead && provider != coding {
+            continue;
+        }
+        let live = support::Client::live(provider)?;
+        let mut configured = live.configured();
+        let discovery = configured.discover(&mut p.store, &p.workspace)?;
+        configured.accept_discovery(&discovery)?;
+        let selected = discovery
+            .capabilities()
+            .into_iter()
+            .find(|c| c.model.model == live.model)
+            .with_context(|| format!("{} model {} unavailable", provider.name(), live.model))?;
+        policy.models.push(ModelPolicy {
             model: selected.model.clone(),
             allow_workspace_write: true,
-            // No the app cap for the measurement: the subscription's own limit
-            // still applies, and the observed usage is printed for the record.
             limits: discovery
                 .observations()
                 .iter()
+                .filter(|o| o.bucket.product == selected.model.product)
                 .map(|o| QuotaLimit {
                     continue_until_reset: None,
                     window: o.bucket.window.clone(),
-                    max_percent: 100.,
+                    max_percent: 80.,
                     max_age_ms: 60_000,
                 })
                 .collect(),
-        }],
-    };
-    for o in discovery.observations() {
-        eprintln!(
-            "LIVE_QUOTA window={} used_percent={} resets_ms={}",
-            o.bucket.window, o.used_percent, o.resets_ms
-        );
+        });
+        for o in discovery.observations() {
+            eprintln!(
+                "LIVE_QUOTA provider={} window={} used_percent={} resets_ms={}",
+                provider.name(),
+                o.bucket.window,
+                o.used_percent,
+                o.resets_ms
+            );
+        }
+        catalog.push(selected);
+        clients.push(configured);
     }
-    let catalog = vec![selected];
-    let mut first = request(
-        &catalog,
-        Provider::Claude,
-        "orchestrator",
-        flow::Purpose::Work,
-    );
+    let mut first = request(&catalog, lead, "orchestrator", flow::Purpose::Work);
     first.effort = Effort::Level("low".into());
     first.instructions = instructions;
     first.reason =
         "explicit live fixture bootstrap; subsequent roles are native crew tool calls".into();
-    let mut implementation = first.clone();
-    implementation.role = "implementation".into();
+    let mut implementation = request(&catalog, coding, "implementation", flow::Purpose::Work);
+    implementation.effort = first.effort.clone();
     let mut review = first.clone();
     review.role = "verification".into();
     review.purpose = flow::Purpose::Review;
     start(&mut p, first, &[implementation, review])?;
-    let clients = vec![configured];
     let mut host = LiveHost {
         workspace: p.workspace.clone(),
         deadline: Instant::now() + Duration::from_secs(600),
@@ -199,6 +217,25 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
     ensure!(
         report.task.state == TaskState::Completed,
         "live workflow did not complete: {outcome:?}"
+    );
+    for (role, provider) in [
+        ("orchestrator", lead),
+        ("implementation", coding),
+        ("verification", lead),
+    ] {
+        ensure!(
+            report
+                .attempts
+                .iter()
+                .any(|a| a.attempt.assignment.role == role
+                    && a.attempt.assignment.model.provider == provider.identity().0
+                    && !a.usage.is_empty()),
+            "missing usage for {role} on {provider:?}"
+        );
+    }
+    ensure!(
+        fs::read_to_string(p.workspace.join("api.py"))?.trim() == GOOD.trim(),
+        "unexpected API implementation"
     );
     Ok(())
 }
