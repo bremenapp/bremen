@@ -28,6 +28,8 @@ pub struct ResultChecks {
 /// The run representing a test runner on the result card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TestRun {
+    /// Read this command on demand through `TimelineReference::Tool`.
+    pub tool_id: i64,
     /// The runner as a short command, such as `cargo test` or `pytest`.
     pub label: String,
     /// The command that ran it exited 0.
@@ -81,7 +83,7 @@ impl Store {
              AND json_extract(data,'$.workspace_snapshot.restore.applied')=1 ORDER BY id DESC LIMIT 1",
             [task_id], |r| r.get(0)).optional()?;
         let mut query = self.db.prepare(
-            "SELECT data FROM agent_tools WHERE task_id=?1 AND (json_extract(data,'$.tool.Command') IS NOT NULL OR json_extract(data,'$.tool.FileChange') IS NOT NULL) ORDER BY id",
+            "SELECT id,data FROM agent_tools WHERE task_id=?1 AND (json_extract(data,'$.tool.Command') IS NOT NULL OR json_extract(data,'$.tool.FileChange') IS NOT NULL) ORDER BY id",
         )?;
         // A long task can have many megabytes of command output. Decode
         // one row at a time and retain only the evidence for the card.
@@ -90,15 +92,16 @@ impl Store {
         // A filtered rerun cannot clear a failure of another command. Keep
         // command text and directories internal, never in the card payload.
         let mut scopes = std::collections::HashMap::new();
-        let mut runs: Vec<(i64, TestRun)> = Vec::new();
+        let mut runs: Vec<TestRun> = Vec::new();
         let mut has_finished_commands = false;
         let mut pr_create_failed = false;
         while let Some(row) = rows.next()? {
-            let run: AgentToolRun = store::decode(row.get(0)?)?;
+            let tool_id = row.get(0)?;
+            let run: AgentToolRun = store::decode(row.get(1)?)?;
             if matches!(run.tool, AgentTool::FileChange { .. })
                 && run.status == AgentToolStatus::Completed
             {
-                last_edit = Some(run.id);
+                last_edit = Some(tool_id);
                 continue;
             }
             let AgentTool::Command {
@@ -134,6 +137,7 @@ impl Store {
             }
             for label in steps.iter().filter_map(|step| test_label(step)) {
                 let value = TestRun {
+                    tool_id,
                     outdated: restore
                         .is_some_and(|time| run.started_ms.is_none_or(|start| start <= time)),
                     count: passed_count(&label, text),
@@ -149,28 +153,29 @@ impl Store {
                 let key = (directory.clone(), command.clone(), value.label.clone());
                 let index = *scopes.entry(key).or_insert(runs.len());
                 if index == runs.len() {
-                    runs.push((run.id, value));
+                    runs.push(value);
                 } else {
-                    runs[index] = (run.id, value);
+                    runs[index] = value;
                 }
             }
         }
         // Keep the runner order stable. Prefer a current result, then
         // a failure, then the latest observation of equal standing.
-        let mut shown: Vec<(i64, TestRun)> = Vec::new();
-        for (id, mut test) in runs {
+        let mut tests: Vec<TestRun> = Vec::new();
+        for mut test in runs {
+            let id = test.tool_id;
             test.outdated |= last_edit.is_some_and(|edit| id < edit);
-            match shown.iter_mut().find(|(_, old)| old.label == test.label) {
-                None => shown.push((id, test)),
-                Some((old_id, old)) => {
-                    if (!test.outdated, !test.passed, id) > (!old.outdated, !old.passed, *old_id) {
+            match tests.iter_mut().find(|old| old.label == test.label) {
+                None => tests.push(test),
+                Some(old) => {
+                    if (!test.outdated, !test.passed, id)
+                        > (!old.outdated, !old.passed, old.tool_id)
+                    {
                         *old = test;
-                        *old_id = id;
                     }
                 }
             }
         }
-        let mut tests: Vec<_> = shown.into_iter().map(|(_, test)| test).collect();
         for test in &mut tests {
             test.role = self.attempt_role_identity(test.attempt_id)?;
             test.run = self.call_run(test.attempt_id)?;

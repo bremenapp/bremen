@@ -52,7 +52,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const outcome = push?.outcome;
   const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
   const failedCreate = checks?.pr_create_failed && prs.length === 0;
-  if (prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate) return null;
+  if (prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate && !checks?.tests.length && !checks?.review) return null;
   // Product decision (E26): one role working alone in a worktree opens its own
   // PR. Until one is open or merged, the branch heads the card, as in E28, and
   // Open PR ends it; the PR line then takes the branch's place.
@@ -227,7 +227,7 @@ function PushLine({ outcome, text }: { outcome: keyof typeof PUSH_FAILED; text: 
 
 // Product decision: up to five files show; the rest wait in Changes.
 const SHOWN_FILES = 5;
-// Product decision (E12, T2): the tests roles ran and Review's result each
+// Product decision (E12, T2): each test runner and Review’s result
 // take a row above the files, with the check on them, signed at the right
 // with the role and the model and effort of the call it comes from (G1). Each row opens
 // that call, except for a role working alone, whose turns are the
@@ -236,6 +236,7 @@ const SHOWN_FILES = 5;
 function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   const checks = useStore(task.store, (s) => s.resultChecks);
   const alone = useStore(task.app.store, (s) => task.app.isAlone(task.id, s));
+  const canInspect = useCanAct(task);
   if (!checks) return null;
   const open = (attempt: number) => (alone ? null : () => task.openCall(attempt));
   // The model and effort the call ran on, as the core recorded it. Never the
@@ -247,26 +248,30 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
     return { symbol: role.symbol, name: role.name, model };
   };
   const { review } = checks;
-  const tests = checks.tests.filter(t => !t.outdated);
-  const outdated = checks.tests.filter(t => t.outdated);
-  const failed = tests.filter((t) => !t.passed);
-  const runs = [...failed, ...tests.filter((t) => t.passed)]
-    .map((t) => (t.count !== null ? `${t.label} ${t.count}` : t.label)).join(", ");
-  const latest = tests.reduce<(typeof tests)[number] | null>((last, t) => (last === null || t.attempt_id > last.attempt_id ? t : last), null);
+  const ordered = [...checks.tests].sort((a,b) =>
+    Number(!!a.outdated) - Number(!!b.outdated) || Number(a.passed) - Number(b.passed));
+
   const blocks = (n: number) => (n === 1 ? "1 block" : `${n} blocks`);
   return (
     <div class="result-checks">
-      {latest ? (
-        <CheckRow open={open(latest.attempt_id)} signer={signer(latest.role, latest.run)}
-          state={failed.length > 0 ? "failed" : "passed"} text={`${failed.length > 0 ? "Tests fail" : "Tests pass"} · ${runs}`} />
-      ) : changed && !outdated.length ? (
-        <div class="row result-check"><span class="result-check-mark fog">—</span><span>Tests not run · {checks.has_finished_commands === false ? "No finished commands recorded" : "No test command recognized"}</span></div>
-      ) : null}
-      {outdated.length ? (
-        <div class="row result-check"><span class="result-check-mark fog">—</span>
-          <span>Changes since last run · {outdated.map(t => t.label).join(", ")}</span>
-        </div>
-      ) : null}
+      {ordered.map((t) => {
+        const state = t.outdated ? "outdated" : t.passed ? "passed" : "failed";
+        const title = t.outdated ? "Changes since last run" : t.passed ? "Tests pass" : "Tests fail";
+        const count = !t.outdated && t.count !== null ? ` ${t.count}` : "";
+        const tool = t.tool_id;
+        return (
+          <div key={`${t.attempt_id}-${t.label}-${tool}`} class="result-run">
+            <CheckRow open={open(t.attempt_id)} signer={signer(t.role, t.run)} state={state}
+              text={`${title} · ${t.label}${count}`} />
+            {tool != null && <Button tactile="ghost" class="result-output" disabled={!canInspect} why={task.whyNot()}
+              aria-label={`Show command and output for ${t.label}`}
+              onClick={() => task.inspect({ kind: "tool", id: tool })}>Output</Button>}
+          </div>
+        );
+      })}
+      {changed && !ordered.length && (
+        <div class="row result-check"><span class="result-check-mark fog">—</span><span>{checks.has_finished_commands === false ? "No finished commands recorded" : "No test command recognized"}</span></div>
+      )}
       {review ? (
         <CheckRow open={open(review.attempt_id)} signer={signer(review.role, review.run)}
           state={review.open > 0 ? "failed" : "passed"}
@@ -279,11 +284,11 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
 interface Signer { symbol: RoleSymbol; name: string; model: string | null }
 
 function CheckRow({ open, signer, state, text }: {
-  open: (() => void) | null; signer: Signer | null; state: "passed" | "failed"; text: string;
+  open: (() => void) | null; signer: Signer | null; state: "passed" | "failed" | "outdated"; text: string;
 }) {
   const body = (
     <>
-      <span class="result-check-mark">{state === "passed" ? <Icon name="checkmark" size={10} /> : <ProblemMark />}</span>
+      <span class="result-check-mark">{state === "outdated" ? "—" : state === "passed" ? <Icon name="checkmark" size={10} /> : <ProblemMark />}</span>
       <span class="result-check-text">{text}</span>
       <span class="spacer" />
       {signer ? (

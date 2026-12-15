@@ -166,6 +166,7 @@ export interface TrunkBranch {
   // A failed call's own exit code (128 plus the signal that ended it); null when
   // it exited cleanly, Bremen stopped it, or the record predates exit codes.
   readonly exitCode?: number | null;
+  readonly signedOut?: boolean | null;
   readonly summary?: string | null;
   // Earlier attempts of the same role on the same assigned scope.
   readonly redo: number;
@@ -190,6 +191,8 @@ export const TrunkBranch: Schema<TrunkBranch> = obj({
   endedMs: optional(int),
   endReason: optional(AttemptEndReason),
   exitCode: optional(int),
+  // Historical sign-out on this attempt, not the account’s current login.
+  signedOut: optional(bool),
   summary: optional(str),
   redo: int,
   blocks: arr(TrunkBlock),

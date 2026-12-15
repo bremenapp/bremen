@@ -2937,6 +2937,12 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
     let partial = f.store.result_checks(f.flow.task_id)?;
     assert!(!partial.tests[0].passed);
     assert_eq!(partial.tests[0].count, Some(3));
+    let reference = crate::timeline::TimelineReference::Tool(partial.tests[0].tool_id);
+    let reader = crate::timeline::TimelineReader::open(&f._root.path().join("tasks.sqlite"))?;
+    let evidence = reader.reference(f.flow.task_id, &reference)?;
+    assert!(evidence.starts_with("cargo test\n"));
+    assert!(evidence.contains("Exit code: 101"));
+    assert!(evidence.contains("1 failed"));
     f.command(
         work.id,
         "all-again",

@@ -28,6 +28,9 @@ pub struct Snapshot {
     pub pending: Option<Prompt>,
     pub requesting_role: Option<crate::RoleIdentity>,
     pub queued_requests: usize,
+    pub undelivered_request: Option<u64>,
+    /// A persisted direct turn that can be started again without resending input.
+    pub retry_direct: Option<i64>,
     pub running_commands: Vec<crate::RunningCommand>,
     /// Role calls working beside the Lead, oldest first.
     pub running_roles: Vec<crate::RunningRole>,
@@ -219,6 +222,12 @@ impl TaskController {
                 None
             },
             queued_requests: state.queued_requests,
+            undelivered_request: state.undelivered_request,
+            retry_direct: flow
+                .direct
+                .as_ref()
+                .filter(|_| idle && limit.is_none() && flow.workspace_conflict.is_none())
+                .map(|turn| turn.call),
             running_commands: store.running_commands(self.task_id)?,
             status: if state.closed {
                 Some("The app runtime has shut down".into())

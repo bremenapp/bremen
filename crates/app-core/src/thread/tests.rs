@@ -1254,3 +1254,26 @@ fn open_capture_remains_streaming_during_waiting_and_runtime_transitions() {
 }
 #[path = "scale_tests.rs"]
 mod scale;
+
+#[test]
+fn role_sign_out_uses_the_recorded_cause_even_when_the_text_changes() {
+    let (_root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    page.chapters.push(chapter_fixture(2, "worker", Some(1)));
+    let mut failure = row_fixture(100, 2, TimelineKind::Error, "Translated error");
+    failure.source = Some(page.chapters.last().unwrap().source.clone());
+    failure.payload = Some(TimelinePayload::Problem {
+        cause: ProblemCause::SignedOut,
+    });
+    page.entries.push(failure);
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let shown = store.thread_open(task, 40).unwrap();
+    assert!(
+        shown
+            .items
+            .iter()
+            .any(|row| matches!(&row.value, Item::Branch { branch } if branch.signed_out)),
+        "{:?}",
+        shown.items
+    );
+}

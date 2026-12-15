@@ -7,7 +7,7 @@ import { connectionCheck, connectionProblem, connectionRunning, signInFor } from
 import { archiveNote } from "../src/app/text";
 import type { ClientConfiguration, TaskRow, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
-import { AppModel, hidden, opened, providers, quiet, setup, shell, track, pane } from "./support/app";
+import { AppModel, hidden, opened, providers, quiet, setup, shell, track, pane, taskView } from "./support/app";
 import { execution, field, home, sleep, task, waitFor } from "./support/shell";
 
 const team = (id: number, revision: number) => {
@@ -589,4 +589,50 @@ test("a launch with a saved account skips the first run, and leaving a step ends
   model.chooseFirstFolder();
   model.setScreen("teams");
   assert.equal(model.store.state.firstRun, null);
+});
+
+test("folder reads coalesce and a late failure cannot overwrite a newer choice of the same path", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.selectProject("/a");
+  const first = host.request("project_info");
+  model.selectProject("/a");
+  assert.equal(host.count("project_info"), 1);
+  model.selectProject("/b");
+  model.selectProject("/a");
+  await host.reply("project_info", { git: null, setup: null }, r => r !== first && r.project === "/a");
+  await host.fail("project_info", "stale");
+  await host.fail("project_info", "also stale");
+  assert.equal(model.store.state.error, null);
+  assert.equal(model.store.state.project, "/a");
+  assert.ok(model.store.state.projectInfo);
+});
+
+test("switching the default reloads the open team's account even at the same revision", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ default_accounts: {openai:"personal"} }));
+  model.openTask(1);
+  await host.reply("open_task", taskView("first"));
+  const before = host.sentCount("task_execution");
+  host.auto.home = () => home({ default_accounts: {openai:"work"} });
+  model.refreshHome();
+  await waitFor(() => host.sentCount("task_execution") > before, "refresh the team");
+});
+
+test("a chosen folder loses stale Git details when missing and is read again on return", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.selectProject("/moving");
+  await host.reply("project_info", { git: null, setup: null });
+  assert.ok(model.store.state.projectInfo);
+  host.auto.home = () => home({ projects: ["/moving"], folder_missing: ["/moving"] });
+  model.refreshHome();
+  await waitFor(() => model.folderMissing("/moving"), "the folder disappearing");
+  assert.equal(model.store.state.projectInfo, null);
+  assert.equal(host.sentCount("project_info"), 1);
+  host.auto.home = () => home({ projects: ["/moving"] });
+  model.refreshHome();
+  await waitFor(() => host.count("project_info") === 1, "the folder returning");
+  await host.reply("project_info", { git: null, setup: null });
+  assert.ok(model.store.state.projectInfo);
 });

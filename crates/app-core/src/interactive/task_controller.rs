@@ -347,6 +347,8 @@ pub(super) struct State {
     /// The last request whose session ended before it was answered, so a
     /// later answer to it can say why it went nowhere.
     pub(super) exited_request: Option<u64>,
+    // The user answered before retirement, but the CLI never took the reply.
+    pub(super) undelivered_request: Option<u64>,
 }
 /// The worker's status: its own words, or a label with the error under it.
 /// One value, so a label never outlives its text.
@@ -1287,10 +1289,13 @@ impl InteractiveHost {
         // A response can race the provider's cancellation. Both the displayed
         // prompt and that response belong only to this resolved permission.
         state.pending = None;
-        state.answer = None;
+        let answered = state.answer.take().is_some();
         // A stopped task already refuses the answer with its own reason.
         if retired && !state.closed && !state.cancelling {
             state.exited_request = Some(input.id);
+            if answered {
+                state.undelivered_request = Some(input.id);
+            }
         }
         state.changed();
         self.shared.ready.notify_all();

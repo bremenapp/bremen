@@ -69,6 +69,11 @@ class CoreSelection(unittest.TestCase):
 
 
 class DesktopSelection(unittest.TestCase):
+    def test_only_the_full_journey_waits_for_the_full_suite(self):
+        journey = ("app-desktop/app_desktop host::tests::offline_team_journey_survives_restart_and_a_large_history",)
+        recovery = ("app-desktop/app_desktop host::tests::reopening_finds_a_deleted_project_without_losing_its_task",)
+        self.assertEqual(runner["scoped_cases"]([journey, recovery]), [recovery])
+
     def test_keep_related_groups_and_other_targets(self):
         groups = [(f"app-desktop/app_desktop host::tests::{group}::test",)
                   for group in ("accounts", "quotas", "notifications", "bremen01")]

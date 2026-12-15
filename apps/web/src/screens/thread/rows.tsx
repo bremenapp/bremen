@@ -216,6 +216,8 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
         {rewound ? <div class="relay-rewound">Files rewound</div> : null}
         {quit ? <div class="relay-quit">{render.files.length > 0
           ? `stopped when Bremen quit · ${counted(render.files.length, "file")} changed so far` : "stopped when Bremen quit"}</div> : null}
+        {branch.signedOut && <div class="relay-quit">Signed out during this call · <Button tactile="ghost"
+          onClick={() => task?.app.openSettings("subscriptions")}>Check subscriptions</Button></div>}
         {restarted ? <div class="relay-quit">started over with the same instructions after the connection came back</div> : null}
         {caught ? <div class="catches">{caught.problems.map((p) => <CaughtLine key={p.id} problem={p} />)}</div> : null}
         {waiting ? (

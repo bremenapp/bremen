@@ -704,6 +704,41 @@ fn form_prompts_reject_invalid_or_stale_answers_and_keep_user_content() -> Resul
     Ok(())
 }
 
+#[test]
+fn an_answer_retired_before_collection_is_reported_and_never_replayed() -> Result<()> {
+    let (_root, mut controller, _) = fixture()?;
+    let mut host = InteractiveHost {
+        shared: controller.execution.shared.clone(),
+        input_request: None,
+    };
+    let request = crate::providers::fixtures::elicitation_request(
+        json!({"mode":"form","serverName":"test","requestedSchema":{"type":"object","required":["choice"],"properties":{"choice":{"type":"string","enum":["a","b"]}}}}),
+    );
+    // This fixture has no persisted attempt. Omit its synthetic attempt id.
+    let offer = |host: &mut InteractiveHost| -> Result<()> {
+        assert!(host
+            .poll_native(request.kind(), Some(&request), || Ok(json!({})))?
+            .is_none());
+        host.input_request.as_mut().unwrap().approval = Some(request.clone());
+        Ok(())
+    };
+    offer(&mut host)?;
+    let snapshot = controller.snapshot()?;
+    let id = snapshot.pending.unwrap().id;
+    controller.apply(Action::RespondElicitation {
+        session: snapshot.session,
+        revision: snapshot.revision,
+        request_id: id,
+        decision: ElicitationDecision::Accept,
+        content: Some(json!({"choice":"a"})),
+    })?;
+    host.native_approval_resolved(request.clone(), true)?;
+    assert_eq!(controller.snapshot()?.undelivered_request, Some(id));
+    offer(&mut host)?;
+    assert_ne!(controller.snapshot()?.pending.unwrap().id, id);
+    Ok(())
+}
+
 /// An admitted attempt with a saved workflow, before anything runs.
 fn admitted() -> Result<crate::supervisor::tests::Project> {
     let p = crate::supervisor::tests::Project::new();
@@ -971,6 +1006,7 @@ fn a_direct_turn_that_failed_to_start_can_run_again() -> Result<()> {
     });
     crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
     assert!(controller.snapshot()?.can_run);
+    assert_eq!(controller.snapshot()?.retry_direct, Some(1));
     run(&mut controller)?;
     Ok(())
 }

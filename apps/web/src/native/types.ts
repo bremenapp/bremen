@@ -256,6 +256,10 @@ export const ControlSnapshot = obj({
   requesting_role: optional(RoleIdentity),
   // Requests behind the displayed request, excluding the displayed one.
   queued_requests: optional(int),
+  // A reply retired before the CLI collected it. Never resend it.
+  undelivered_request: optional(int),
+  // Original role attempt of a saved direct message waiting to start again.
+  retry_direct: optional(int),
   running_commands: optional(arr(RunningCommandData)),
   // Role calls working beside the Lead, oldest first. Each is stoppable on its
   // own; the Lead is not. Work calls behind a writer are queued_roles.
@@ -801,6 +805,8 @@ export const ResultChecks = obj({
   // Latest standalone gh pr create command, independent of the push.
   pr_create_failed: optional(bool),
   tests: arr(obj({
+    // Open this exact command and its recorded output via reference.
+    tool_id: optional(int),
     label: str,
     passed: bool,
     // An observed file edit or restore followed this runner's last test.

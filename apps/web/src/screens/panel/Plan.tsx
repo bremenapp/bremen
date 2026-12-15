@@ -21,7 +21,7 @@ const CHANGE_MARK = { added: "+", changed: "~", removed: "−" } as const;
 export function PlanPanel({ view }: { view: TaskView }) {
   const plan = useStore(view.store, (s) => s.taskPlan);
   const request = useStore(view.app.store, (s) => view.app.taskRow(view.id, s)?.request ?? "");
-  useEffect(() => view.refreshPlan(), []);
+  useEffect(() => view.watchPlan(), [view]);
   const goal = plan?.goal ? plan.goal : request;
   // Product decision (E65): who saved the plan, its version and when, at the
   // goal's right; the Lead's notes on its last change under the to-dos.

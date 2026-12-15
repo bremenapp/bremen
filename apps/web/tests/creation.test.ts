@@ -39,7 +39,7 @@ test("a new task is created in the background and opens only when it is ready", 
   model.changed(every(Scope.task));
   await host.reply("poll_task_creation", creation("c1", "ready", { result: created }));
   assert.equal(model.focused()?.id, 1);
-  assert.equal(host.sentCount("task_plan"), 1);
+  assert.equal(host.sentCount("task_plan"), 0, "the Plan panel is closed");
   assert.equal(pane(model).store.state.connected, true);
   assert.equal(state().creation, null);
   assert.match(state().startNotices[1] ?? "", /main/);
