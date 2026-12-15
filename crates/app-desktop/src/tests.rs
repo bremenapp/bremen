@@ -1438,9 +1438,13 @@ fn offline_team_journey_survives_restart_and_a_large_history() -> Result<()> {
 
     // Move all three past the first page. Paging must not lose a task or
     // wake the unanswered Lead, including after reopening the data store.
+    // Only the three original tasks need Git. Paging rows need no Git
+    // status checks or copies of the original project's workspace baseline.
+    let history = p.root.path().join("history");
+    fs::create_dir(&history)?;
     for index in 0..105 {
         host.store
-            .create_task(&format!("History {index}"), &p.workspace)?;
+            .create_task(&format!("History {index}"), &history)?;
     }
     host.dispatch(Request::Shutdown {})?;
     drop(host);
