@@ -2817,13 +2817,18 @@ fn unavailable_limits_block_the_turn_without_recommending_another_cli() {
     let mut usage = quota_reply(1.0, 2.0);
     for limits in [Value::Null, json!("invalid")] {
         usage["rate_limits"] = limits;
+        let mut reads = 0;
         let error = super::claude_attempt::checked_quota(
             &check,
             &mut p.store,
             &p.discovery.account,
-            &usage,
+            || {
+                reads += 1;
+                Ok(usage.clone())
+            },
         )
         .expect_err("Absent or malformed limits must block the turn");
+        assert_eq!(reads, if usage["rate_limits"].is_null() { 2 } else { 1 });
         assert_eq!(
             error.is::<crate::policy::QuotaRefreshRequired>(),
             usage["rate_limits"].is_null()
@@ -2833,4 +2838,22 @@ fn unavailable_limits_block_the_turn_without_recommending_another_cli() {
             !usage["rate_limits"].is_null()
         );
     }
+    let mut denied = [json!({"rate_limits_available":false})].into_iter();
+    assert!(super::claude_attempt::checked_quota(
+        &check,
+        &mut p.store,
+        &p.discovery.account,
+        || { Ok(denied.next().expect("Never retry a rejected billing path")) }
+    )
+    .is_err());
+    let mut replies = [
+        json!({"subscription_type":"pro","rate_limits_available":true}),
+        quota_reply(1.0, 2.0),
+    ]
+    .into_iter();
+    super::claude_attempt::checked_quota(&check, &mut p.store, &p.discovery.account, || {
+        Ok(replies.next().expect("Only one retry is allowed"))
+    })
+    .expect("The second read supplies both limits and billing evidence");
+    assert!(replies.next().is_none());
 }
