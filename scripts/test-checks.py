@@ -34,9 +34,27 @@ class JobTimes(unittest.TestCase):
         self.assertTrue(ci["retryable"]([job, dict(conclusion="success")], notes))
         self.assertEqual(ci["timings"](job), ("900s", "-"))
         self.assertFalse(ci["retryable"]([job], lambda _: []))
-        for other in (dict(runner_id=1), dict(steps=[{}]), dict(conclusion="cancelled"), dict(labels=["ubuntu-24.04"])):
+        cancelled = dict(job, conclusion="cancelled")
+        self.assertTrue(ci["retryable"]([cancelled], notes))
+        self.assertFalse(ci["retryable"]([cancelled], lambda _: []))
+        for other in (dict(runner_id=1), dict(steps=[{}]), dict(conclusion="timed_out"), dict(labels=["ubuntu-24.04"])):
             self.assertFalse(ci["retryable"]([job, dict(job, **other)], notes))
 
+
+    def test_retry_unassigned_job_only_in_a_failed_current_run(self):
+        ci = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))
+        jobs = '{"total_count":1,"jobs":[{"id":5,"conclusion":"cancelled","runner_id":0,"steps":[],"labels":["macos-26"],"status":"completed","created_at":null,"completed_at":null,"name":"core"}]}'
+        notes = '[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]'
+        for conclusion in ("failure", "cancelled"):
+            run = '{"run_attempt":1,"head_branch":"main","head_sha":"abc","conclusion":"%s"}' % conclusion
+            with patch("sys.argv", ["ci-times.py", "8", "--retry-unassigned"]), \
+                    patch("subprocess.check_output", side_effect=[jobs, notes, run, '{"commit":{"sha":"abc"}}']), \
+                    patch("subprocess.run") as post, patch("sys.stdout", StringIO()):
+                ci["main"]()
+                if conclusion == "failure":
+                    post.assert_called_once_with(["gh", "api", "-X", "POST", "repos/{owner}/{repo}/actions/jobs/5/rerun"], check=True)
+                else:
+                    post.assert_not_called()
 
     def test_partial_reruns_do_not_count_an_earlier_attempt(self):
         timings = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))["timings"]
