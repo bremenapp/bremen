@@ -52,7 +52,7 @@ all= base=
 case "${1-}" in
   '') base=${CHECK_BASE:-$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)} ;;
   --all) all=1 ;;
-  --portable) portable_checks; exit 0 ;;
+  --portable) portable_checks; exit ;;
   *) printf '%s\n' 'Usage: scripts/check.sh [--all | --portable]' >&2; exit 1 ;;
 esac
 
@@ -153,7 +153,10 @@ fi
 if [ -n "$all" ]; then
   rust=1 app_lint=1 web=1 contract=1
 fi
-if [ -z "$quick" ]; then step portable portable_checks; fi
+if [ -z "$quick" ]; then
+  step portable portable_checks
+  if [ -n "$style" ]; then rust=1; fi
+fi
 if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'No code changed from the base commit. Run with --all for every check.'
   record_pass

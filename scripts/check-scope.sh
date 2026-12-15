@@ -1,7 +1,7 @@
 # Sourced by check.sh and the Ubuntu CI job. $changed contains one path per
 # line, including deletions. Both use the same rules to select checks.
 rust= app_lint= contract= web= core_lib= core_tests= desktop= desktop_paths=
-fallback= suite=native
+fallback= style= suite=native
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   # Only skip the second Clippy pass when neither library can change.
@@ -12,7 +12,8 @@ while IFS= read -r path; do
     *) app_lint=1 ;;
   esac
   case $path in
-    *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh | scripts/ci-times.py | scripts/analyze-task.py) ;;
+    *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh | scripts/ci-times.py | \
+    scripts/analyze-task.py | scripts/test-checks.py) ;;
     product.json) rust=1 core_lib=all desktop=1 contract=1 ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
@@ -47,16 +48,17 @@ while IFS= read -r path; do
     apps/web/src/native/* | apps/web/contract/* | apps/web/package.json | apps/web/package-lock.json)
       web=1 contract=1 ;;
     apps/web/* | scripts/build-web.sh) web=1 ;;
+    tools/rust-style/src/*) style=1 ;;
     tools/rust-style/*) rust=1 ;;
-    scripts/check.sh | scripts/check-scope.sh | scripts/run-tests.py | scripts/test-checks.py | .github/workflows/core.yml) rust=1 contract=1 ;;
+    scripts/check.sh | scripts/check-scope.sh | scripts/run-tests.py | .github/workflows/core.yml) rust=1 contract=1 ;;
     *) fallback=$path; suite=full; break ;;
   esac
 done <<EOF
 $changed
 EOF
 
-# CI can skip the macOS toolchain and Cargo cache only when neither Rust
-# tests nor the Native contract need them. Empty input is a full CI run.
+# Ubuntu checks rust-style itself. Native Rust and the contract need macOS.
+# Empty input is a full CI run.
 if [ -z "$changed" ]; then
   suite=full
 elif [ "$suite" != full ] && [ -z "$rust$contract" ]; then
