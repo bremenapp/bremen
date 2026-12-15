@@ -12,53 +12,80 @@ import { tipped } from "./tips";
 // The workspace, and the file as the role named it, relative to the workspace.
 export function FilePreview({ root, path }: { root: string; path: string }) {
   const kind = previewKind(path);
-  const [url, setURL] = useState<string | null | undefined>(undefined);
-  const [text, setText] = useState<string | null | undefined>(undefined);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let current = true;
-    setURL(undefined);
-    setText(undefined);
-    setFailed(false);
-    void previewURL(root, path).then(async (address) => {
-      if (!current) return;
-      setURL(address);
-      if (address === null || (kind !== "markdown" && kind !== "patch")) return;
-      try {
-        const response = await fetch(address);
-        const body = response.ok ? await response.text() : null;
-        if (current) setText(body);
-      } catch {
-        if (current) setText(null);
-      }
-    });
-    return () => { current = false; };
-  }, [root, path, kind]);
-
-  if (kind === null || url === null || failed || text === null) return <Missing />;
-  if (url === undefined) return <div class="preview-empty" />;
+  const framed = kind === "image" || kind === "page";
+  const { value, failure, retry, fail } = usePreview(root, path, framed ? "frame" : "text");
+  if (failure) return <PreviewFailure reason={failure} retry={retry} root={root} path={path} />;
+  if (!value) return <div class="preview-empty" />;
+  const { url, text } = value;
   switch (kind) {
     case "image":
       return (
         <div class="preview-image">
-          <img src={url} alt={basename(path)} onError={() => setFailed(true)} />
+          <img src={url} alt={basename(path)} onError={() => fail("This image could not be displayed.")} />
         </div>
       );
     case "page":
       return <PageFrame url={url} />;
     case "markdown":
-      return text === undefined ? <div class="preview-empty" /> : (
+      return (
         <Copyable class="preview-scroll" text={text}><Markdown text={text} keepLines={false} class="preview-markdown" /></Copyable>
       );
     case "patch":
-      return text === undefined ? <div class="preview-empty" /> : (
+      return (
         <Copyable class="preview-scroll" text={text}><div class="preview-patch"><DiffView patch={text} /></div></Copyable>
       );
+    case null: return null;
   }
 }
 
-function Missing() {
-  return <div class="preview-missing">Can't preview this file.</div>;
+// The line-number view has a smaller limit than rendered previews.
+const TEXT_LIMIT = 2 * 1024 * 1024;
+
+export function usePreview(root: string, path: string, mode: "frame" | "text" | "lines") {
+  const [attempt, setAttempt] = useState(0);
+  const [failure, fail] = useState("");
+  const [value, setValue] = useState<{ url: string; text: string } | null>(null);
+  useEffect(() => {
+    let current = true;
+    setValue(null);
+    fail("");
+    void previewURL(root, path).then(async url => {
+      if (!current) return;
+      if (!url) return fail("Can't access the workspace folder.");
+      try {
+        const response = await fetch(url, { method: mode === "frame" ? "HEAD" : "GET" });
+        if (!current) return;
+        if (!response.ok) {
+          return fail(response.status === 413 ? "This file exceeds the 64 MiB preview limit."
+            : response.status === 404 ? "File not found in this workspace." : "Can't read this file.");
+        }
+        const body = mode === "frame" ? null : await response.blob();
+        if (!current) return;
+        if (mode === "lines" && body && body.size > TEXT_LIMIT) return fail("Text view is limited to 2 MiB.");
+        const text = body ? await body.text() : "";
+        if (current) setValue({ url, text });
+      } catch {
+        if (current) fail("Can't read this file.");
+      }
+    });
+    return () => { current = false; };
+  }, [root, path, mode, attempt]);
+  return { value, failure, fail, retry: () => setAttempt(n => n + 1) };
+}
+
+export function PreviewFailure({ reason, retry, root, path }: {
+  reason: string; retry: () => void; root: string; path: string;
+}) {
+  const [error, setError] = useState(false);
+  return <div class="preview-missing" role="alert">
+    {reason}
+    <button type="button" class="tactile row" onClick={retry}>Try again</button>
+    {previewKind(path) && <button type="button" class="tactile row"
+      onClick={() => void openPreview(root, path).catch(() => setError(true))}>
+      {previewKind(path) === "page" ? "Open in editor" : "Open in app"}
+    </button>}
+    {error && "Couldn’t open this file."}
+  </div>;
 }
 
 // Product decision: a page lays out at 1200 CSS px, a desktop browser's width,
@@ -116,14 +143,16 @@ function PageFrame({ url }: { url: string }) {
 // the editor.
 export function DraftPreview({ root, path }: { root: string; path: string }) {
   const name = basename(path);
+  const [openFailed, setOpenFailed] = useState(false);
   return (
     <div class="draft-preview">
       <FilePreview key={path} root={root} path={path} />
       {/* On its own card, so it reads over whatever the page puts in that corner. */}
       <button type="button" class="tactile row draft-open" aria-label={`Open ${name}`} {...tipped(`Open ${name} in its app`)}
-        onClick={() => void openPreview(root, path)}>
+        onClick={() => void openPreview(root, path).then(() => setOpenFailed(false), () => setOpenFailed(true))}>
         <Icon name="external" size={12} />
       </button>
+      {openFailed && <div role="alert">Couldn’t open this file.</div>}
     </div>
   );
 }

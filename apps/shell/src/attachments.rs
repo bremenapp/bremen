@@ -51,18 +51,30 @@ fn read(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
 /// page, Markdown or patch needs more.
 pub const LARGEST: u64 = 64 << 20;
 
-/// The file's bytes, or the status that refuses it: missing, not a regular
+/// The open file and its size, or the status that refuses it: missing, not a regular
 /// file (opening a named pipe would wait forever), or past `LARGEST` before or
-/// while it is read.
-pub fn read_capped(file: &Path) -> Result<Vec<u8>, StatusCode> {
+/// when it is opened.
+pub fn open_capped(file: &Path) -> Result<(File, u64), StatusCode> {
     if !std::fs::metadata(file).is_ok_and(|m| m.is_file()) {
         return Err(StatusCode::NOT_FOUND);
     }
-    let opened = File::open(file).map_err(|_| StatusCode::NOT_FOUND)?;
+    let opened = File::open(file).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    })?;
     let size = opened.metadata().map_err(|_| StatusCode::NOT_FOUND)?.len();
     if size > LARGEST {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
+    Ok((opened, size))
+}
+
+/// Check the actual length too, in case the file grows after opening.
+pub fn read_capped(file: &Path) -> Result<Vec<u8>, StatusCode> {
+    let (opened, size) = open_capped(file)?;
     let mut bytes = Vec::with_capacity(size as usize);
     opened
         .take(LARGEST + 1)

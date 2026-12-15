@@ -96,13 +96,36 @@ pub fn serve(
         .headers()
         .get(header::ORIGIN)
         .is_some_and(|origin| origin == PAGE_ORIGIN);
-    tauri::async_runtime::spawn_blocking(move || responder.respond(read(&path, page)));
+    let head = request.method() == tauri::http::Method::HEAD;
+    tauri::async_runtime::spawn_blocking(move || responder.respond(read(&path, page, head)));
 }
 
-fn read(path: &str, page: bool) -> Response<Vec<u8>> {
+fn read(path: &str, page: bool, head: bool) -> Response<Vec<u8>> {
+    let mut response = serve_file(path, head);
+    if page {
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            header::HeaderValue::from_static(PAGE_ORIGIN),
+        );
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+fn serve_file(path: &str, head: bool) -> Response<Vec<u8>> {
     let Some(file) = resolve(path) else {
         return refused(StatusCode::NOT_FOUND);
     };
+    // Check a frame or image without copying its contents into the parent.
+    if head {
+        return match attachments::open_capped(&file) {
+            Ok(_) => Response::new(Vec::new()),
+            Err(status) => refused(status),
+        };
+    }
     let mut bytes = match attachments::read_capped(&file) {
         Ok(bytes) => bytes,
         Err(status) => return refused(status),
@@ -111,14 +134,9 @@ fn read(path: &str, page: bool) -> Response<Vec<u8>> {
     if kind.starts_with("text/html") {
         bytes.extend_from_slice(PAGE_SCRIPT.as_bytes());
     }
-    let mut response = Response::builder();
-    if page {
-        response = response.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, PAGE_ORIGIN);
-    }
-    response
+    Response::builder()
         .header(header::CONTENT_TYPE, kind)
         .header("Content-Security-Policy", PAGE_POLICY)
-        .header(header::CACHE_CONTROL, "no-store")
         .body(bytes)
         .unwrap_or_else(|_| refused(StatusCode::INTERNAL_SERVER_ERROR))
 }
@@ -196,7 +214,18 @@ mod tests {
             std::fs::File::create(temp.path().join(name))
                 .and_then(|file| file.set_len(size))
                 .expect("file");
-            assert_eq!(read(&format!("/{token}/{name}"), false).status(), status);
+            let path = format!("/{token}/{name}");
+            assert_eq!(read(&path, false, false).status(), status);
+            let check = read(&path, true, true);
+            assert_eq!(check.status(), status);
+            assert!(check.body().is_empty());
+            assert_eq!(
+                check.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+                PAGE_ORIGIN
+            );
+            assert!(!read(&path, false, true)
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
         }
     }
 

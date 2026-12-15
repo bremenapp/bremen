@@ -32,6 +32,7 @@ function folder(root: string): Promise<string | null> {
   if (!token) {
     token = native.allowPreview(root).then((t) => t ?? null, () => null);
     folders.set(root, token);
+    void token.then(value => { if (value === null) folders.delete(root); });
   }
   return token;
 }
@@ -45,5 +46,6 @@ export function previewURL(root: string, path: string): Promise<string | null> {
 // the editor rather than the browser.
 export async function openPreview(root: string, path: string): Promise<void> {
   const token = await folder(root);
-  if (token !== null) await native.openPreview(token, path);
+  if (token === null) throw new Error("Can’t access the workspace folder.");
+  await native.openPreview(token, path);
 }
