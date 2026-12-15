@@ -132,8 +132,7 @@ jobs:
         run: |
           # A separate process group lets us stop Cargo too if CLI setup fails.
           set -m
-          # Many integration cases wait on mock CLI processes.
-          ./scripts/run-tests.py --jobs 6 app-core &
+          ./scripts/run-tests.py app-core &
           tests=$!
           if ./scripts/check-cli.sh --prepare; then
             wait "$tests"
