@@ -176,7 +176,10 @@ start_step() {
   n=$((n + 1))
 }
 trap 'wait || :' EXIT
-if [ -n "$web" ]; then start_step web ./scripts/build-web.sh --check; fi
+# Native contract and app builds still bundle the page on macOS.
+if [ -n "$web" ] && { [ -z "$quick" ] || [ "${WEB_CHECKS-}" != linux ]; }; then
+  start_step web ./scripts/build-web.sh --check
+fi
 if [ -n "$all" ] && [ -z "$rest" ]; then start_step cli-prepare ./scripts/check-cli.sh --prepare; fi
 if [ -n "$rust" ]; then
   if [ -z "$quick" ]; then

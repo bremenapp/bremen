@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       split: ${{ steps.scope.outputs.split }}
+      web: ${{ steps.scope.outputs.web }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -44,6 +45,10 @@ jobs:
           fi
           . ./scripts/check-scope.sh
           echo "split=$split" >> "$GITHUB_OUTPUT"
+          # Web-only PRs already run on Ubuntu in core.
+          if [ "$split" = full ] || { [ "$split" != no-cargo ] && [ -n "$web" ]; }; then
+            echo "web=linux" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Check formatting
@@ -53,12 +58,22 @@ jobs:
       - name: Test Rust source checks
         run: cargo test -p rust-style --locked
 
+  web:
+    needs: quick
+    if: needs.quick.outputs.web == 'linux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: ./scripts/build-web.sh --check
+
   core:
     needs: quick
     # The same revision already passed the platform-independent source checks.
     env:
       QUICK_CHECKS: ${{ needs.quick.result }}
       MACOSX_DEPLOYMENT_TARGET: '26.0'
+      WEB_CHECKS: ${{ needs.quick.outputs.web }}
     runs-on: ${{ needs.quick.outputs.split == 'no-cargo' && 'ubuntu-24.04' || 'macos-26' }}
     # A run without the Rust cache builds everything first, about 25 minutes.
     timeout-minutes: 40
@@ -93,6 +108,7 @@ jobs:
     timeout-minutes: 40
     env:
       MACOSX_DEPLOYMENT_TARGET: '26.0'
+      WEB_CHECKS: ${{ needs.quick.outputs.web }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
