@@ -121,9 +121,8 @@ fn subagent_fixture(
     let mut spec = ProcessCommand::new("codex".into());
     if lead {
         crate::codex::runtime::restrict_lead(&mut spec);
-    } else {
-        crate::codex::tool_guard::apply(&mut spec);
     }
+    crate::codex::tool_guard::apply(&mut spec);
     let args: Vec<_> = spec
         .args
         .iter()
@@ -180,7 +179,9 @@ fn codex_tool_hooks_block_other_conversations_and_async_questions() -> Result<()
 #[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn codex_task_lead_runs_without_subagents_or_commands() -> Result<()> {
     let status = subagent_fixture(true, |read| {
-        crate::codex::runtime::lead_settings(&read["config"])
+        crate::codex::runtime::lead_settings(&read["config"])?;
+        crate::codex::tool_guard::verify_config(&read["config"])?;
+        crate::codex::tool_guard::verify_list(&read["hooks"])
     })?;
     ensure!(status.contains("offer no command tool"), "{status}");
     Ok(())

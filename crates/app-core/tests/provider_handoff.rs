@@ -659,7 +659,7 @@ fn verify_pipeline(p: &Project, expression: &str) -> Result<CheckResult> {
 #[test]
 #[ignore = "requires APP_{CODEX,CLAUDE}_{BIN,MODEL}; uses both real subscriptions"]
 fn live_both_adapter_handoffs() -> Result<()> {
-    let mut p = Project::try_new()?;
+    let mut p = Project::live()?;
     // Fail before any provider call if a selected executable/model is missing.
     let clients = PROVIDERS
         .into_iter()

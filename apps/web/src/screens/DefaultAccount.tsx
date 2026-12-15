@@ -11,7 +11,7 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
     return (
       <div class="dialog" role="alertdialog" aria-label="Change the default account?">
         <div class="dialog-title">Change the default account?</div>
-        <div class="dialog-message">This account doesn’t list the models below. Replacements apply while this account is the default.</div>
+        <div class="dialog-message">This account doesn’t support these models with their current settings. Replacements apply while this account is the default.</div>
         <div class="default-choices">
           {choices.map((choice, index) => (
             <div class="dialog-message" key={index}>
@@ -33,7 +33,7 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
             </div>
           ))}
         </div>
-        {incomplete && <div class="dialog-message">Calls to missing models may fail.</div>}
+        {incomplete && <div class="dialog-message">Calls may fail for models you keep.</div>}
         <div class="dialog-buttons">
           <button class="dialog-button secondary" data-default="" onClick={() => dismiss()}>Cancel</button>
           <button class={`dialog-button ${incomplete ? "destructive" : "primary"}`}

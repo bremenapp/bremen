@@ -865,7 +865,7 @@ fn live_edit_reuse_and_cancel() {
     let executable =
         PathBuf::from(std::env::var_os("APP_CODEX_BIN").expect("set APP_CODEX_BIN explicitly"));
     let model_name = std::env::var("APP_CODEX_MODEL").expect("set APP_CODEX_MODEL explicitly");
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::TestDirectory::live().unwrap();
     let workspace = root.path().join("workspace");
     fs::create_dir(&workspace).unwrap();
     let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();

@@ -1235,14 +1235,14 @@ fn native_quota_refresh_never_revives_cancelled_or_newly_denied_approval() {
     }
 }
 
-pub(super) fn live_native_fixture() -> (tempfile::TempDir, PathBuf, Store, ClaudeAttempt) {
+pub(super) fn live_native_fixture() -> (crate::TestDirectory, PathBuf, Store, ClaudeAttempt) {
     live_native_fixture_with_sample("before\n")
 }
 
 pub(super) fn live_native_fixture_with_sample(
     sample: &str,
-) -> (tempfile::TempDir, PathBuf, Store, ClaudeAttempt) {
-    let root = tempfile::tempdir().unwrap();
+) -> (crate::TestDirectory, PathBuf, Store, ClaudeAttempt) {
+    let root = crate::TestDirectory::live().unwrap();
     let workspace = root.path().join("workspace");
     fs::create_dir(&workspace).unwrap();
     let workspace = workspace.canonicalize().unwrap();
