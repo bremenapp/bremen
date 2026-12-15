@@ -26,7 +26,7 @@ export function StartupFailureScreen({ model, failure }: { model: AppModel; fail
       if (!moved) return;
       void showDialog({
         title: "Your tasks were moved",
-        message: `They are in ${moved}. Move them back to restore them.`,
+        message: `They are in ${moved}. To restore them, quit Bremen, move any new task data to a separate folder, then return the original files together.`,
         buttons: [
           { id: "ok", label: "OK", kind: "secondary", role: "cancel" },
           { id: "finder", label: "Show in Finder", kind: "primary", role: "default" },
@@ -58,7 +58,7 @@ export function StartupFailureScreen({ model, failure }: { model: AppModel; fail
 // The title, the one line of facts, and what Start with empty data warns of
 // (null where the core does not allow it).
 function describe(detail: Exclude<StartupFailure, { kind: "other" }>): { title: string; facts: string; empty: string | null } {
-  const kept = "Bremen moves the task data into a new folder beside it and starts empty. Nothing is deleted.";
+  const kept = "Bremen moves the task data into a new folder beside it and starts empty. Nothing is deleted. If interrupted, Bremen finishes the move the next time it opens.";
   switch (detail.kind) {
     case "damaged_store":
       return { title: "App data is damaged", facts: "Bremen can't read its task store.", empty: kept };

@@ -233,6 +233,7 @@ impl AppHost {
             .create(directory)?;
         let directory = directory.canonicalize()?;
         let claim = Self::claim(&directory)?;
+        crate::startup::resume_move(&directory)?;
         app_core::diagnostics::install(&directory);
         app_core::diagnostic!("host", "opened");
         let config_path = directory.join("settings.json");
