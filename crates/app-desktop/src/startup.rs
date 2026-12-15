@@ -227,7 +227,7 @@ pub(crate) fn resume_move(directory: &Path) -> Result<Option<PathBuf>> {
         }
     }
     fs::File::open(&aside)?.sync_all()?;
-    fs::File::open(&directory)?.sync_all()?;
+    fs::File::open(directory)?.sync_all()?;
     fs::remove_file(marker)?;
     fs::File::open(directory)?.sync_all()?;
     app_core::diagnostic!("host", "moved the task store aside");
@@ -246,6 +246,20 @@ fn present(path: &Path) -> Result<bool> {
 mod tests {
     use super::{fs, AppHost, PENDING};
     use anyhow::Result;
+
+    #[test]
+    fn an_invalid_backup_destination_never_moves_task_data() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let path = root.path();
+        fs::write(path.join("tasks.sqlite"), b"original")?;
+        std::os::unix::fs::symlink(other.path(), path.join("Tasks moved test"))?;
+        std::os::unix::fs::symlink("Tasks moved test", path.join(PENDING))?;
+        assert!(AppHost::open(path).is_err());
+        assert_eq!(fs::read(path.join("tasks.sqlite"))?, b"original");
+        assert!(!other.path().join("tasks.sqlite").try_exists()?);
+        Ok(())
+    }
 
     #[test]
     fn resume_move_before_sqlite_opens() -> Result<()> {
