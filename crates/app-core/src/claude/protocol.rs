@@ -522,6 +522,19 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             | "spend"
             | "member_dashboard_available"
             | "seven_day_breakdown" => {}
+            // The CLI also sends display thresholds. Only the exact shape
+            // without usage, scope or billing fields is presentation metadata.
+            "meter" => {
+                let thresholds = ["show_from", "warning", "critical"].map(|k| value[k].as_u64());
+                if !value
+                    .as_object()
+                    .is_some_and(|m| m.len() == thresholds.len())
+                    || !matches!(thresholds, [Some(start), Some(warn), Some(critical)]
+                        if start <= warn && warn <= critical && critical <= 100)
+                {
+                    result.unsupported.push(name.clone());
+                }
+            }
             "limits" => {
                 // Account-wide rows apply to the product regardless of duration.
                 // Scoped rows still require a verified model mapping.
