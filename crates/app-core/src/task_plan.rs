@@ -1,4 +1,5 @@
-//! A task's display details: its title, its Archive flag, whether one role works alone and
+//! A task’s display details include its title, Archive flag, last observed diff
+//! modification time, whether one role works alone and
 //! the Plan the Lead saves. Plan items and decisions name roles by id or name; saving checks
 //! each against the task's team and keeps the id, name and mark it shows. A save that changes
 //! the goal or the steps, not only their progress, is a new version with its time and the
@@ -99,7 +100,8 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     crate::store::add_column_if_missing(db, "task_details", "chat", "INTEGER NOT NULL DEFAULT 0")?;
     // When the task was last archived; null for tasks archived before the
     // column existed and for tasks not archived.
-    crate::store::add_column_if_missing(db, "task_details", "archived_ms", "INTEGER")
+    crate::store::add_column_if_missing(db, "task_details", "archived_ms", "INTEGER")?;
+    crate::store::add_column_if_missing(db, "task_details", "latest_edit_ms", "INTEGER")
 }
 /// The `chat` column marks a task where one role works alone, with or
 /// without a folder. The name predates Git folders for one role.

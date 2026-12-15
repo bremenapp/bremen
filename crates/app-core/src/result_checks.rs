@@ -76,6 +76,31 @@ fn priority(passed: Option<bool>) -> u8 {
 }
 
 impl Store {
+    /// Keep the last stable diff across restarts. A recap must not run Git or
+    /// scan a workspace. Avoid waking Home on repeated reads of the same diff.
+    pub(crate) fn record_diff_edit(&self, task_id: i64, time: Option<i64>) -> Result<()> {
+        if self.diff_edit(task_id)? != time {
+            self.db.execute(
+                "INSERT INTO task_details(task_id,latest_edit_ms) VALUES(?1,?2)
+                 ON CONFLICT(task_id) DO UPDATE SET latest_edit_ms=excluded.latest_edit_ms",
+                rusqlite::params![task_id, time],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn diff_edit(&self, task_id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT latest_edit_ms FROM task_details WHERE task_id=?1",
+                [task_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     fn call_run(&self, attempt_id: i64) -> Result<CallRun> {
         let assignment = self.attempt(attempt_id)?.assignment;
         Ok(CallRun {
@@ -196,7 +221,7 @@ impl Store {
         }
         // Keep the runner order stable. Prefer a current result, then
         // a failure, then the latest observation of equal standing.
-        let latest_edit_ms = self.observed_edits.get(&task_id).copied();
+        let latest_edit_ms = self.diff_edit(task_id)?;
         let mut tests: Vec<TestRun> = Vec::new();
         for mut test in runs {
             let id = test.tool_id;
