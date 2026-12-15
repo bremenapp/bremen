@@ -822,9 +822,6 @@ pub struct Store {
     pub(crate) metadata_policy: Option<crate::MetadataPolicy>,
     pub(crate) live_policy: Option<std::sync::Arc<std::sync::RwLock<Policy>>>,
     pub(crate) db: Connection,
-    // Last successful live diff per task on this connection. Recaps must
-    // never launch Git or scan workspaces just to display test results.
-    pub(crate) observed_edits: std::collections::BTreeMap<i64, i64>,
     legacy_conversations: bool,
     pub(crate) path: PathBuf,
     #[cfg(target_os = "macos")]
@@ -972,7 +969,6 @@ impl Store {
             live_policy: None,
             connections: Default::default(),
             metadata_policy: None,
-            observed_edits: Default::default(),
             legacy_conversations,
             db,
             path,

@@ -110,7 +110,10 @@ thread_params = {}
 thread_sandbox = 'read-only'
 quota_epoch_path = root / 'quota-epoch'
 if not quota_epoch_path.exists(): quota_epoch_path.write_text(str(int(time.time())))
-quota_epoch = int(quota_epoch_path.read_text())
+# Retained app previews can outlive the first simulated quota window.
+# Automated cases keep their fixed reset times, including expired ones.
+epoch = quota_epoch_path.read_text()
+quota_epoch = int(time.time()) if epoch == 'rolling' else int(epoch)
 def mode():
     p = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
     return p.read_text() if p.exists() else ''

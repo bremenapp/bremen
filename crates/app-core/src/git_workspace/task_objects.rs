@@ -405,10 +405,12 @@ pub(super) fn import_repository(lock: &Lock, db: &Connection, source: &Path) -> 
 impl Store {
     /// Import a managed task's new commits, unless another thread of this
     /// host holds the Git lock.
-    pub(crate) fn import_task_objects(&self, task_id: i64) -> Result<()> {
+    pub fn import_task_objects(&self, task_id: i64) -> Result<()> {
         match load(&self.db, task_id)? {
-            Some(workspace) => import(&Lock::acquire(self)?, &workspace),
-            None => Ok(()),
+            Some(workspace) if workspace.worktree.is_some() && !workspace.retired => {
+                import(&Lock::acquire(self)?, &workspace)
+            }
+            _ => Ok(()),
         }
     }
 

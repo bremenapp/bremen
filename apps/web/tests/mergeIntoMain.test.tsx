@@ -28,10 +28,15 @@ const plan = (extra: Record<string, unknown> = {}) => ({
 async function screen(row: Record<string, unknown>, merging: Record<string, unknown> | null | (() => Record<string, unknown>)) {
   const host = setup();
   let shown = view();
+  const syncs: unknown[] = [];
+  host.auto.git_status = request => {
+    syncs.push(request.sync);
+    return typeof merging === "function" ? merging() : merging;
+  };
   Object.assign(host.auto, {
     home: () => home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }),
     storage: () => storage(), task_execution: () => execution(), diff: () => changes("README.md"),
-    merge_plan: () => (typeof merging === "function" ? merging() : merging), poll: () => shown,
+    poll: () => shown,
   });
   const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }));
   model.openTask(1);
@@ -39,7 +44,7 @@ async function screen(row: Record<string, unknown>, merging: Record<string, unkn
   await waitFor(() => pane(model).store.state.merge !== null || !!pane(model).store.state.gitError || merging === null, "merge plan");
   await waitFor(() => (pane(model).store.state.changes?.files.length ?? 0) > 0, "changes");
   const card = await draw(<><Result task={pane(model)} openFile={() => {}} /><Bottom task={pane(model)} /></>);
-  return { host, model, card, merged: (extra: Record<string, unknown>) => { shown = view([], extra); } };
+  return { host, model, card, syncs, merged: (extra: Record<string, unknown>) => { shown = view([], extra); } };
 }
 
 test("a task without a remote asks to merge into main instead of the message box, then shows the merge", async () => {
@@ -116,7 +121,7 @@ test("a merge refused because main moved reads the plan again, so the card says 
 
 test("a failed Git read drops the action until sync succeeds", async () => {
   let calls = 0;
-  const { card, model } = await screen({}, () => {
+  const { card, model, syncs } = await screen({}, () => {
     if (++calls === 1) return { sync_error: "Import refused" };
     return plan();
   });
@@ -124,10 +129,18 @@ test("a failed Git read drops the action until sync succeeds", async () => {
   await click([...all(card, "button")].find(b => text(b) === "Retry Git sync"));
   await waitFor(() => pane(model).store.state.merge !== null);
   assert.equal(pane(model).store.state.gitError, null);
+  assert.deepEqual(syncs, [true, true]);
 });
 
 test("a branch read failure does not report a failed import", async () => {
-  const { card } = await screen({}, () => { throw new Error("Missing base"); });
+  let first = true;
+  const { card, syncs, model } = await screen({}, () => {
+    if (first) { first = false; throw new Error("Missing base"); }
+    return plan();
+  });
   assert.match(text(card), /Retry merge check/);
   assert.doesNotMatch(text(card), /Retry Git sync/);
+  await click([...all(card, "button")].find(b => text(b) === "Retry merge check"));
+  await waitFor(() => pane(model).store.state.merge !== null);
+  assert.deepEqual(syncs, [true, false]);
 });

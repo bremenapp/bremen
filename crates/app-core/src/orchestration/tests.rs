@@ -2994,11 +2994,18 @@ fn result_checks_rank_current_runs_before_old_failures_including_recaps() -> Res
     )?;
     f.store.db.execute("UPDATE agent_tools SET data=json_set(data, '$.started_ms', ?1) WHERE task_id=?2 AND json_extract(data,'$.item_id')='b'", rusqlite::params![first+2, task])?;
     assert_eq!(f.store.result_checks(task)?.tests[0].passed, Some(false));
-    f.store.observed_edits.insert(task, first + 1);
+    f.store.record_diff_edit(task, Some(first + 1))?;
+    let writes = f.store.db.total_changes();
+    f.store.record_diff_edit(task, Some(first + 1))?;
+    assert_eq!(f.store.db.total_changes(), writes);
     let checks = f.store.result_checks(task)?;
     assert_eq!(checks.tests[0].passed, Some(true));
     assert!(!checks.tests[0].outdated);
     assert_eq!(f.store.task_recaps(&[task])?[0].checks, checks);
+    let reopened = Store::open(&f._root.path().join("tasks.sqlite"))?;
+    assert_eq!(reopened.task_recaps(&[task])?[0].checks, checks);
+    reopened.record_diff_edit(task, None)?;
+    assert_eq!(f.store.result_checks(task)?.latest_edit_ms, None);
     Ok(())
 }
 

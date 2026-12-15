@@ -1221,6 +1221,7 @@ fn web_panel_fixture() -> Result<()> {
 #[ignore = "creates a retained, offline-only data directory for checking the real app"]
 fn app_check_fixture() -> Result<()> {
     let (p, _) = offline_team_tasks()?;
+    fs::write(p.root.path().join("codex/quota-epoch"), "rolling")?;
     println!("DESKTOP_APP_DATA={}", p.root.keep().display());
     Ok(())
 }
@@ -1394,6 +1395,28 @@ fn offline_team_journey_survives_restart_and_a_large_history() -> Result<()> {
         query: "greet.py".into(),
     })?;
     assert!(!found["matches"].as_array().unwrap().is_empty());
+    // A local edit after the tests must survive paging and relaunch even
+    // when Home asks for recaps before the page requests another diff.
+    let session = view["control"]["session"].as_str().unwrap().to_owned();
+    for sync in [true, false] {
+        host.dispatch(Request::GitStatus {
+            task_id: done,
+            session: session.clone(),
+            sync,
+        })?;
+    }
+    let file = host.store.task(done)?.workspace.join("greet.py");
+    fs::write(file, "# local edit after tests")?;
+    let diff = host.dispatch(Request::Diff {
+        task_id: done,
+        session,
+    })?;
+    let checks = host.store.result_checks(done)?;
+    assert_eq!(json!(checks.latest_edit_ms), diff["latest_edit_ms"]);
+    assert!(checks
+        .tests
+        .iter()
+        .any(|t| t.label == "unittest" && t.outdated));
     let before = host.store.report(waiting)?.attempts.len();
     let question = host.dispatch(Request::OpenTask { task_id: waiting })?;
     assert_eq!(
@@ -1435,12 +1458,16 @@ fn offline_team_journey_survives_restart_and_a_large_history() -> Result<()> {
     }
     assert!(seen.len() >= 107 && seen.contains(&waiting) && seen.contains(&ready));
     assert!(!seen.contains(&done));
+    let recaps = host.dispatch(Request::TaskRecaps {
+        task_ids: vec![done],
+    })?;
+    assert_eq!(recaps[0]["checks"], json!(checks));
     host.dispatch(Request::ArchiveTask {
         task_id: done,
         archived: false,
     })?;
     let reopened = host.dispatch(Request::OpenTask { task_id: done })?;
-    assert_eq!(reopened["result_checks"], view["result_checks"]);
+    assert_eq!(reopened["result_checks"], json!(checks));
     let resumed = host.dispatch(Request::OpenTask { task_id: waiting })?;
     assert_eq!(
         resumed["control"]["question_options"],
@@ -5225,6 +5252,29 @@ fn a_task_store_from_a_newer_build_names_both_schemas() -> Result<()> {
 }
 
 #[test]
+fn starting_empty_rechecks_a_replaced_or_repaired_database() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let database = root.path().join("tasks.sqlite");
+    drop(AppHost::open(root.path())?);
+    let healthy = fs::read(&database)?;
+    for replace in [true, false] {
+        damage(&database)?;
+        assert!(crate::startup::open(root.path()).is_err());
+        if replace {
+            let replacement = root.path().join("replacement");
+            fs::write(&replacement, &healthy)?;
+            fs::rename(replacement, &database)?;
+        } else {
+            fs::write(&database, &healthy)?;
+        }
+        assert!(crate::startup::start_empty(root.path()).is_err());
+        assert_eq!(fs::read(&database)?, healthy);
+        drop(crate::startup::open(root.path())?);
+    }
+    Ok(())
+}
+
+#[test]
 fn starting_empty_moves_a_failed_store_and_its_attachments_aside() -> Result<()> {
     let root = tempfile::tempdir()?;
     drop(AppHost::open(root.path())?);
@@ -5247,12 +5297,12 @@ fn starting_empty_moves_a_failed_store_and_its_attachments_aside() -> Result<()>
     assert_eq!(fs::read(&database)?, saved);
     let journal = root.path().join("tasks.sqlite-journal");
     fs::write(&journal, b"rollback journal")?;
+    assert!(crate::startup::start_empty(root.path()).is_err());
+    assert_eq!(fs::read(&database)?, saved);
+    assert_eq!(fs::read(&journal)?, b"rollback journal");
+    fs::rename(&journal, root.path().join("saved-journal"))?;
+    assert!(crate::startup::open(root.path()).is_err());
     let moved = crate::startup::start_empty(root.path())?;
-    assert_eq!(
-        fs::read(moved.join("tasks.sqlite-journal"))?,
-        b"rollback journal"
-    );
-    assert!(!journal.try_exists()?);
     assert_eq!(fs::read(moved.join("tasks.sqlite"))?, saved);
     assert_eq!(fs::read(moved.join("attachments/saved"))?, b"picture");
     assert!(!attachment.try_exists()?);

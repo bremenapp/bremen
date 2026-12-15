@@ -18,7 +18,7 @@ async function card(checks: Record<string, unknown> | null, file = "README.md", 
   Object.assign(host.auto, {
     home: () => home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }),
     storage: () => storage(), task_execution: () => execution(), diff: () => ({ ...changes(file), latest_edit_ms: edited }),
-    merge_plan: () => null, pull_request_plan: () => null, poll: () => edited ? view([], { result_checks: {
+    git_status: () => null, pull_request_plan: () => null, poll: () => edited ? view([], { result_checks: {
       ...checks, latest_edit_ms: edited,
       tests: (checks?.tests as { started_ms?: number }[]).map(t => ({ ...t, outdated: t.started_ms !== undefined && t.started_ms < edited })),
     } }) : shown,

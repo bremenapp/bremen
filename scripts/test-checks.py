@@ -97,6 +97,10 @@ class DesktopSelection(unittest.TestCase):
         for shared in ("tests.rs", "host/app_host.rs", "new.rs"):
             self.assertEqual(select(cases, ["notification_tests.rs", shared]), cases)
         self.assertEqual(select(cases, ["folder_probe.rs"]), cases)
+        probe = [("app-desktop/app_desktop folder_probe::tests::links",)]
+        probe.extend((f"app-desktop/app_desktop host::tests::{prefix}test",)
+                     for prefix in runner["DESKTOP_GROUPS"]["folder_probe.rs"])
+        self.assertEqual(select(groups + probe, ["folder_probe.rs"]), probe)
         self.assertEqual(select(cases, []), cases)
 
 
