@@ -15,6 +15,7 @@
 - 모델과 effort는 어디서나 모델 다음 effort 순서로 쓰고, 읽기만 하는 곳은 "모델 · effort" 글자다. 바꿀 수 있는 곳은 칩 하나이며, 그 목록에서 모델을 고르면 그 모델의 기본 effort(없으면 맞는 지금 단계)를 쓰고 맨 아래 Effort 줄에서 그 모델이 제공하는 단계를 고른다(←→로 한 단계씩, Home·End로 끝까지).
 - 기본 역할은 Lead·Quick·Research·Design·Architecture·Coding·Review다. Lead·Design은 Opus 5.5, Architecture는 Fable 5.2, Quick은 GPT-6.1 Terra, Research·Review는 GPT-6 Astra, Coding은 GPT-6.1 Sol을 사용한다.
 - 이전 저장소의 Product·Deploy 역할은 지우지 않고 사용자 역할로 남긴다.
+- 같은 역할이 모델이나 계정을 바꿨다가 돌아오면 이전 세션을 건너뛰어 재개하지 않고 새로 시작한다. 특정 호출에 직접 보낸 질문은 그 호출의 대화를 따른다.
 - Review의 effort는 high이며 Lead가 부를 때마다 새 세션으로 시작하고, 사용자의 직접 대화는 그 Review 호출의 세션을 이어 간다.
 - 카탈로그의 기본 effort는 CLI가 보고한 값만 담고, Claude의 미보고 기본값은 비워 두되 역할 추천은 해당 모델의 문서화된 기본값을 지원 목록과 대조한다.
 - 한 제공사만 연결되면 연결된 카탈로그에서 같은 급의 후보를 사용한다. 지원하지 않는 설정을 임의의 낮은 값으로 바꾸지 않는다.

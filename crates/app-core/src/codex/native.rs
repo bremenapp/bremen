@@ -4,7 +4,7 @@
 use super::{
     ensure, json, rpc_wait, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision,
     Attempt, CodexAttempt, CodexEvent, CodexState, Context, Duration, HashSet, Instant, Outcome,
-    Result, StopEvidence, StopScope, Store, TurnStatus, Usage, Value,
+    Result, StopScope, Store, TurnStatus, Usage, Value,
 };
 use crate::codex::{protocol, wire};
 
@@ -193,45 +193,13 @@ pub(super) fn tool(
 }
 
 pub(super) fn previous_thread(store: &Store, owner: &Attempt) -> Result<Option<CodexState>> {
-    // Review runs start independently. The Lead and work roles may return to
-    // their own previous conversation after another role or command finishes.
-    if !owner.assignment.writes_workspace
-        && owner.question_for.is_none()
-        && !crate::role_tools::is_lead(store, owner)?
-    {
-        return Ok(None);
-    }
-    let target = crate::providers::conversation_target::<CodexState>(store, owner)?;
-    let mut query = store
-        .db
-        .prepare("SELECT data FROM attempts WHERE task_id=?1 AND id<?2 ORDER BY id DESC")?;
-    let rows = query.query_map(rusqlite::params![owner.task_id, owner.id], |r| {
-        r.get::<_, String>(0)
-    })?;
-    for raw in rows {
-        let previous: Attempt = crate::store::decode(raw?)?;
-        if !crate::providers::conversation_matches::<CodexState>(
-            store,
-            owner,
-            &previous,
-            target.as_deref(),
-        )? {
-            continue;
-        }
-        if previous.outcome != Some(Outcome::Succeeded)
-            || !previous.stop.as_ref().is_some_and(StopEvidence::confirmed)
-        {
-            return Ok(None);
-        }
-        let state: Option<CodexState> = store.provider_state(previous.id)?;
-        return Ok(state.filter(|s| {
-            !s.protocol_failed
-                && !s.conversation_deleted
-                && s.settled_turn.is_some()
-                && s.thread_id.is_some()
-        }));
-    }
-    Ok(None)
+    let state = crate::providers::previous_session::<CodexState>(store, owner)?;
+    Ok(state.filter(|s| {
+        !s.protocol_failed
+            && !s.conversation_deleted
+            && s.settled_turn.is_some()
+            && s.thread_id.is_some()
+    }))
 }
 
 pub(super) fn usage_since(total: &Usage, baseline: Option<&Usage>, resumed: bool) -> Result<Usage> {

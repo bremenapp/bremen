@@ -1759,6 +1759,21 @@ fn resume_does_not_skip_a_failed_attempt_or_reinterpret_old_saved_state() {
     let state = session::previous(&p.store, &owner, &p.discovery.cli_version)
         .unwrap()
         .unwrap();
+    let original = latest.assignment.model.clone();
+    latest.assignment.model.account.push_str("-other");
+    p.store
+        .db
+        .execute(
+            "UPDATE attempts SET data=?1 WHERE id=?2",
+            rusqlite::params![serde_json::to_string(&latest).unwrap(), latest.id],
+        )
+        .unwrap();
+    assert!(
+        session::previous(&p.store, &owner, &p.discovery.cli_version)
+            .unwrap()
+            .is_none()
+    );
+    latest.assignment.model = original;
     latest.outcome = Some(Outcome::Cancelled);
     p.store
         .db

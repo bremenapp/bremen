@@ -16,8 +16,7 @@ mod wire;
 pub use crate::providers::ApprovalDecision;
 use crate::supervisor::ProcessCommand;
 use crate::{
-    AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt, Outcome, StopEvidence, StopScope,
-    Store, Usage,
+    AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt, Outcome, StopScope, Store, Usage,
 };
 use anyhow::{ensure, Context, Result};
 pub use native::CodexApproval;

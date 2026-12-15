@@ -15,10 +15,57 @@ pub(crate) struct Transition {
     pub external_writers_possible: Option<bool>,
 }
 
+/// Resume only a confirmed, successful turn. Each adapter then checks its
+/// own protocol, persistence and usage evidence.
+pub(crate) fn previous_session<S: State>(
+    store: &crate::Store,
+    owner: &crate::Attempt,
+) -> Result<Option<S>> {
+    if !owner.assignment.writes_workspace
+        && owner.question_for.is_none()
+        && !crate::role_tools::is_lead(store, owner)?
+    {
+        return Ok(None);
+    }
+    let target = conversation_target::<S>(store, owner)?;
+    let mut query = store
+        .db
+        .prepare("SELECT data FROM attempts WHERE task_id=?1 AND id<?2 ORDER BY id DESC")?;
+    let rows = query.query_map(rusqlite::params![owner.task_id, owner.id], |r| {
+        r.get::<_, String>(0)
+    })?;
+    for raw in rows {
+        let previous: crate::Attempt = crate::store::decode(raw?)?;
+        if !conversation_matches::<S>(store, owner, &previous, target.as_deref())? {
+            // A normal role turn cannot jump back over a model or account
+            // change. Direct replies stay anchored to their original call.
+            if owner.question_for.is_none()
+                && previous.question_for.is_none()
+                && owner.assignment.role == previous.assignment.role
+                && owner.assignment.model != previous.assignment.model
+            {
+                return Ok(None);
+            }
+            continue;
+        }
+        // Never skip a failed recent attempt to recover an older conversation.
+        if previous.outcome != Some(crate::Outcome::Succeeded)
+            || !previous
+                .stop
+                .as_ref()
+                .is_some_and(crate::StopEvidence::confirmed)
+        {
+            return Ok(None);
+        }
+        return store.provider_state(previous.id);
+    }
+    Ok(None)
+}
+
 // A direct question belongs to one call's conversation even though its turn
 // has stricter permissions. Later work must use that conversation's latest
 // usage baseline, including the question, rather than charge its tokens twice.
-pub(crate) fn conversation_target<S: State>(
+fn conversation_target<S: State>(
     store: &crate::Store,
     owner: &crate::Attempt,
 ) -> Result<Option<String>> {
@@ -43,7 +90,7 @@ pub(crate) fn conversation_target<S: State>(
     Ok(None)
 }
 
-pub(crate) fn conversation_matches<S: State>(
+fn conversation_matches<S: State>(
     store: &crate::Store,
     owner: &crate::Attempt,
     previous: &crate::Attempt,
