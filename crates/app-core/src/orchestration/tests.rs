@@ -2920,7 +2920,7 @@ fn an_account_switch_invalidates_the_offline_probe_without_changing_the_assignme
     let original = request.clone();
     let mut other = original.model.clone();
     other.account = "other".into();
-    let capability = ModelCapabilities {
+    let capability = crate::ModelCapabilities {
         model: other.clone(),
         effort: crate::EffortSupport::ModelDefined,
         default_effort: None,
