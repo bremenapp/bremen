@@ -120,7 +120,7 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check the desktop, web and Native contract
+      - name: Check the desktop and Native contract
         if: needs.quick.outputs.split == 'mixed'
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha }}

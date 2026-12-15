@@ -7,7 +7,8 @@ set -eu
 # PRs changing shared app-core test fixtures,
 # --ci-rest runs everything except the app-core tests and CLI fixtures in the other job.
 # Mixed PRs split the selected tests across two runners. The core runner
-# lints the whole workspace; the desktop runner also checks web and contract.
+# lints the whole workspace; the desktop runner checks the Native contract.
+# Ubuntu runs the web tests alongside macOS when both are needed.
 # Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
 # build of the core and host, without test-support) and the tests of the

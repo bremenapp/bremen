@@ -77,18 +77,6 @@ struct Offline {
     last_error: String,
 }
 
-impl Offline {
-    // Read overrides when a probe starts or ends, never on every poll.
-    fn refresh_model(&mut self, store: &Store, task_id: i64) -> Result<bool> {
-        let next = self
-            .request
-            .reconfigured(&store.task_crew_revision(task_id)?)?;
-        let changed = self.request.model != next.model;
-        self.request = next;
-        Ok(changed)
-    }
-}
-
 /// A work call waiting for the running writer to finish.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueuedCall {
@@ -809,7 +797,7 @@ impl<'a, H: Host> Pool<'a, H> {
                 waiting.probe = None;
                 changed = true;
                 // Never use an old account's answer after a model switch.
-                match waiting.refresh_model(store, flow.task_id) {
+                match waiting.request.refresh_model(store, flow.task_id) {
                     Ok(true) => {
                         waiting.due = Instant::now();
                         self.offline.push(waiting);
@@ -851,7 +839,7 @@ impl<'a, H: Host> Pool<'a, H> {
                     changed = true;
                     continue;
                 }
-                if let Err(error) = waiting.refresh_model(store, flow.task_id) {
+                if let Err(error) = waiting.request.refresh_model(store, flow.task_id) {
                     self.give_up(flow, &waiting, error);
                     changed = true;
                     continue;

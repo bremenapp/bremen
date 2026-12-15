@@ -420,6 +420,14 @@ impl ModelRequest {
         Ok(next)
     }
 
+    // Read overrides when a probe starts or ends, never on every poll.
+    pub(super) fn refresh_model(&mut self, store: &Store, task_id: i64) -> Result<bool> {
+        let next = self.reconfigured(&store.task_crew_revision(task_id)?)?;
+        let changed = self.model != next.model;
+        *self = next;
+        Ok(changed)
+    }
+
     pub(super) fn assignment(&self, crew: CrewRef) -> Assignment {
         Assignment {
             purpose: Some(self.purpose),

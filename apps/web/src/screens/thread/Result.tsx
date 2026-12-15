@@ -255,7 +255,7 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   const { review } = checks;
   const ordered = checks.tests.map(t => ({ ...t, outdated: t.outdated ||
     (edited != null && t.started_ms != null && edited > t.started_ms) })).sort((a,b) =>
-    Number(!!a.outdated) - Number(!!b.outdated) || Number(a.passed) - Number(b.passed));
+    Number(!!a.outdated) - Number(!!b.outdated) || Number(a.passed !== false) - Number(b.passed !== false));
 
   const blocks = (n: number) => (n === 1 ? "1 block" : `${n} blocks`);
   return (

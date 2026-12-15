@@ -224,6 +224,9 @@ test("the records name who asks, the PR and tests, and the role that failed", ()
   const tests = [{ label: "npm test", passed: true, count: 3, attempt_id: 1, role: null }];
   assert.equal(TaskAlerts.recorded(done, recap({ pull_request: 631, checks: { tests, review: null } })),
     "Done · PR #631 · tests pass");
+  assert.equal(TaskAlerts.recorded(done, recap({ checks: {
+    tests: tests.map(t => ({ ...t, passed: null, count: null })), review: null,
+  } })), "Done · test result unknown");
   assert.equal(TaskAlerts.recorded(done, recap()), "Done");
   assert.equal(TaskAlerts.recorded(failed, recap({ failed: coding })), "Coding failed");
   assert.equal(TaskAlerts.recorded(failed, recap()), "Stopped with an error");

@@ -2914,6 +2914,37 @@ fn a_saved_teams_own_instructions_now_follow_the_roles() -> Result<()> {
 }
 
 #[test]
+fn an_account_switch_invalidates_the_offline_probe_without_changing_the_assignment() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let mut request = f.request()?;
+    let original = request.clone();
+    let mut other = original.model.clone();
+    other.account = "other".into();
+    let capability = ModelCapabilities {
+        model: other.clone(),
+        effort: crate::EffortSupport::ModelDefined,
+        default_effort: None,
+        unavailable_efforts: vec![],
+        speeds: vec![],
+        unavailable_speeds: vec![],
+    };
+    let task = f.flow.task_id;
+    f.store.set_task_role_model(
+        task,
+        &request.role,
+        other.clone(),
+        Effort::ModelDefined,
+        &[capability],
+    )?;
+    assert!(request.refresh_model(&f.store, task)?);
+    assert_eq!(request.model, other);
+    assert_eq!(request.instructions, original.instructions);
+    assert_eq!(request.purpose, original.purpose);
+    assert!(!request.refresh_model(&f.store, task)?);
+    Ok(())
+}
+
+#[test]
 fn ambiguous_commands_do_not_claim_a_test_ran() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
