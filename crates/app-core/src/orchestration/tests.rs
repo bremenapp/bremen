@@ -2970,6 +2970,39 @@ fn ambiguous_commands_do_not_claim_a_test_ran() -> Result<()> {
 }
 
 #[test]
+fn result_checks_rank_current_runs_before_old_failures_including_recaps() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let work = f.child(parent.id)?;
+    let task = f.flow.task_id;
+    f.command(
+        work.id,
+        "a",
+        AgentToolStatus::Completed,
+        "cargo test",
+        Some(1),
+        "",
+    )?;
+    let first = f.store.result_checks(task)?.tests[0].started_ms.unwrap();
+    f.command(
+        work.id,
+        "b",
+        AgentToolStatus::Completed,
+        "cargo test one",
+        Some(0),
+        "",
+    )?;
+    f.store.db.execute("UPDATE agent_tools SET data=json_set(data, '$.started_ms', ?1) WHERE task_id=?2 AND json_extract(data,'$.item_id')='b'", rusqlite::params![first+2, task])?;
+    assert_eq!(f.store.result_checks(task)?.tests[0].passed, Some(false));
+    f.store.observed_edits.insert(task, first + 1);
+    let checks = f.store.result_checks(task)?;
+    assert_eq!(checks.tests[0].passed, Some(true));
+    assert!(!checks.tests[0].outdated);
+    assert_eq!(f.store.task_recaps(&[task])?[0].checks, checks);
+    Ok(())
+}
+
+#[test]
 fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let parent = f.parent()?;

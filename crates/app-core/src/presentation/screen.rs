@@ -461,6 +461,11 @@ impl Store {
                 .ok()
             })
             .max();
+        if let Some(time) = latest_edit_ms {
+            self.observed_edits.insert(task_id, time);
+        } else {
+            self.observed_edits.remove(&task_id);
+        }
         Ok(WorkspaceChanges {
             latest_edit_ms,
             updating: false,

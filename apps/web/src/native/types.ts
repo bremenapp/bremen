@@ -800,6 +800,7 @@ export type BlockingProblem = Infer<typeof BlockingProblem>;
 export const CallRun = obj({ model: str, effort: nullable(Effort) });
 export type CallRun = Infer<typeof CallRun>;
 export const ResultChecks = obj({
+  latest_edit_ms: optional(nullable(int)), // Diff observation used to choose each runner’s result.
   // True if the task recorded any finished command, including failed commands.
   has_finished_commands: optional(bool),
   // Latest standalone gh pr create command, independent of the push.

@@ -433,7 +433,10 @@ export class TaskView {
           return;
         }
         this.changesKey = key;
-        this.set({ changes: value, changesError: null });
+        const checks = this.s.resultChecks;
+        const reread = !!checks?.tests.length && (checks.latest_edit_ms ?? null) !== (value.latest_edit_ms ?? null);
+        if (reread) this.taskRefresh.needed = true;
+        this.set({ changes: value, changesError: null, resultChecks: reread ? null : checks });
       },
       (error) => {
         if (!this.acceptRead(this.changesRefresh, epoch)) return;
