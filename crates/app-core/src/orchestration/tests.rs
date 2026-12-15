@@ -228,7 +228,11 @@ impl Fixture {
     }
     fn queue_work_call(&mut self, parent: i64) -> Result<()> {
         let request = self.request()?;
-        self.flow.queued.push(QueuedCall { request, parent });
+        self.flow.queued.push(QueuedCall {
+            request,
+            parent,
+            previous: None,
+        });
         self.store.save_workflow(&mut self.flow)
     }
 }
@@ -2138,6 +2142,11 @@ fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() ->
             },
         )?;
     }
+    let fresh = prompt::continuation(&f.store, &f.flow, child.id, false)?;
+    assert!(fresh.contains("cart.py") && fresh.contains("exit 0") && fresh.contains("rejected"));
+    assert!(!fresh.contains("rm -rf"));
+    let resumed = prompt::continuation(&f.store, &f.flow, child.id, true)?;
+    assert!(!resumed.contains("cart.py"));
     f.flow.calls.push(RoleCall {
         question_for: None,
         role: "implementation".into(),
@@ -2524,6 +2533,7 @@ fn a_quit_keeps_what_was_working_for_resume_or_hand_back() -> Result<()> {
         assert_eq!(queued.request.instructions, "Edit files");
         assert_eq!(queued.request.purpose, Purpose::Work);
         assert_eq!(queued.parent, parent.id);
+        assert_eq!(queued.previous, Some(child.id));
         assert_eq!(f.flow.awaiting_roles, !lead_working);
     }
     Ok(())

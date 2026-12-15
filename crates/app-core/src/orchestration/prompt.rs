@@ -157,6 +157,36 @@ fn append_record(store: &Store, out: &mut String, attempt: i64, room: usize) -> 
     Ok(fits)
 }
 
+/// Reuse this call's bounded history. A resumed provider already has the
+/// earlier conversation. Never send a different call's work by role name.
+pub(super) fn continuation(
+    store: &Store,
+    flow: &Workflow,
+    previous: i64,
+    resumed: bool,
+) -> Result<String> {
+    let mut note = String::from("This call was interrupted. Check the current state before continuing. Preserve completed work and finish only what remains. Verify any uncertain side effects before repeating a command, commit or push.");
+    if !resumed {
+        let mut id = previous;
+        loop {
+            let room = CALL_BYTES.saturating_sub(note.len());
+            if !append_record(store, &mut note, id, room)? {
+                break;
+            }
+            let Some(prior) = flow
+                .offline_roles
+                .iter()
+                .rev()
+                .find(|r| r.continued_in == Some(id) && r.attempt_id < id)
+            else {
+                break;
+            };
+            id = prior.attempt_id;
+        }
+    }
+    Ok(note)
+}
+
 /// A finished call for a resumed Lead, which still holds the instructions it gave.
 fn finished_call(store: &Store, call: &RoleCall, budget: usize) -> Result<String> {
     let (role, _) = crate::timeline::clip(&call.role, 256);

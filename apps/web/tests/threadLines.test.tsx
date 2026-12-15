@@ -1,9 +1,9 @@
 // System lines in the conversation, drawn from what the host sends.
-import { all, draw, roughLayout, text } from "./support/dom";
+import { all, click, draw, roughLayout, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
-import { control, userItem, view } from "./support/shell";
+import { control, execution, userItem, view, waitFor } from "./support/shell";
 import { Thread } from "../src/screens/thread/Thread";
 import { PaneContext } from "../src/screens/paneHooks";
 
@@ -135,24 +135,31 @@ test("a queued call, then the roles Lead's plan names next, sit dim at the end w
 
 // A role call whose connection dropped (E64): Offline · retrying while it
 // waits, then a line that it continued below, and the call it continued in
-// says when it started over with the same instructions.
+// identifies the new session.
 test("a dropped role call says Offline · retrying, then where it continued", async () => {
   const host = quiet(setup());
   const model = await opened(host);
   model.openTask(1);
+  host.auto.task_execution = () => execution("T", [{ id: "writer", name: "Coding" }]);
   const offline = (continuedIn: number | null) => [
     { attempt_id: 2, since_ms: 1_000, retry_at_ms: continuedIn == null ? 5_000 : null, continued_in: continuedIn, restarted: true },
   ];
-  const items = [userItem("u1", 1, "Run the eval"), failedCall("b1", 2, null), failedCall("b2", 3, null)];
+  const interrupted = failedCall("b1", 2, null);
+  Object.assign(interrupted.value.branch._0, { roleId: "writer" });
+  const items = [userItem("u1", 1, "Run the eval"), interrupted, failedCall("b2", 3, null)];
   await host.reply("open_task", view(items, { control: control({ running: true, offline_roles: offline(null) }) }));
   const task = pane(model);
   const screen = await draw(<PaneContext.Provider value={task}><Thread task={task} alone={null} openRole={() => {}} /></PaneContext.Provider>);
   const bodies = () => all(screen, ".relay-body").map(text);
-  assert.match(bodies()[0] ?? "", /^Offline · retrying/);
+  await waitFor(() => task.store.state.taskCrew !== null);
+  assert.match(bodies()[0] ?? "", /Offline · retrying/);
+  await click(all(screen, "button").find(b => text(b) === "Change Coding’s model"));
+  assert.equal(task.store.state.roleChip, "writer");
+  assert.equal(task.panel.state.tab, "team");
   task.store.set({ control: { ...task.store.state.control!, offline_roles: offline(3) } });
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.match(bodies()[0] ?? "", /^connection lost · continued below/);
-  assert.match(bodies()[1] ?? "", /^started over with the same instructions/);
+  assert.match(bodies()[1] ?? "", /^continued in a new session/);
 });
 
 // A role call the user stopped (app check 12-10 #3): "Stopping…" while it
