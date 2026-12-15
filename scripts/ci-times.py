@@ -26,12 +26,14 @@ def timings(job):
     # Queued jobs may have a placeholder started_at equal to created_at.
     if job["status"] not in ("in_progress", "completed"):
         return "-", "-"
+    if job["conclusion"] == "skipped":
+        return "-", "-"
     if job.get("runner_id") == 0 and not job.get("steps"):
         return duration(job["created_at"], job["completed_at"]), "-"
     waited = duration(job["created_at"], job["started_at"])
     # GitHub can carry a previous result into a partial rerun. Its old
     # start predates the new job record, so neither interval belongs here.
-    if waited == "-" or job["conclusion"] == "skipped":
+    if waited == "-":
         return "-", "-"
     return waited, duration(job["started_at"], job["completed_at"])
 

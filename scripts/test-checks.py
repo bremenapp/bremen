@@ -31,6 +31,7 @@ class JobTimes(unittest.TestCase):
         self.assertEqual(timings(dict(pending, status="queued", started_at=job["created_at"])), ("-", "-"))
         self.assertEqual(timings(dict(pending, status="in_progress")), ("603s", "-"))
         self.assertEqual(timings(dict(job, conclusion="skipped")), ("-", "-"))
+        self.assertEqual(timings(dict(job, conclusion="skipped", runner_id=0, steps=[])), ("-", "-"))
         self.assertEqual(timings(dict(job, created_at="2026-01-01T11:00:00Z")), ("-", "-"))
 
 
