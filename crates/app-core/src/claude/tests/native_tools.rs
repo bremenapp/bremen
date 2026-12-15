@@ -1249,7 +1249,7 @@ pub(super) fn live_native_fixture_with_sample(
     fs::write(workspace.join("sample.txt"), sample).unwrap();
     let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
     let executable = PathBuf::from(std::env::var_os("APP_CLAUDE_BIN").unwrap());
-    let d = super::fixture_discovery(&mut store, &executable, &workspace).unwrap();
+    let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
     for observation in &d.quota.observations {
         eprintln!(
             "native fixture quota {}: {}%",
@@ -1692,7 +1692,7 @@ fn live_native_subscription_continues_and_resumes_saved_context() {
     drop(store);
     let mut store = Store::open(&path).unwrap();
     let executable = PathBuf::from(std::env::var_os("APP_CLAUDE_BIN").unwrap());
-    let discovery = super::fixture_discovery(&mut store, &executable, &workspace).unwrap();
+    let discovery = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
     let attempt = store
         .start_attempt(
             prior.task_id,
@@ -1725,8 +1725,13 @@ fn live_native_subscription_continues_and_resumes_saved_context() {
         }
     }
     assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
-    assert_eq!(approvals, 1);
-    settle(&mut s, &mut store);
+    // A workspace write can finish inside the CLI sandbox without a host prompt.
+    assert!(approvals <= 1);
+    let tools = settle(&mut s, &mut store);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].status, AgentToolStatus::Completed);
+    assert!(matches!(&tools[0].tool, AgentTool::FileChange { paths }
+        if paths.len() == 1 && Path::new(&paths[0]) == workspace.join("resumed.txt")));
     assert_eq!(
         fs::read_to_string(workspace.join("resumed.txt")).unwrap(),
         format!("{marker}-resumed")

@@ -1074,6 +1074,33 @@ fn quota_reply(five_hour: f64, weekly: f64) -> Value {
 }
 
 #[test]
+fn display_thresholds_are_not_quota_windows() {
+    let at = super::now().unwrap();
+    let mut reply = quota_reply(10., 14.);
+    let expected = protocol::quota("test", &reply, at).unwrap();
+    let meter = json!({"critical":90,"show_from":70,"warning":75});
+    reply["rate_limits"]["meter"] = meter.clone();
+    let parsed = protocol::quota("test", &reply, at).unwrap();
+    assert!(parsed.unsupported.is_empty());
+    assert_eq!(parsed.observations, expected.observations);
+    assert_eq!(parsed.credits_enabled, Some(false));
+    for (field, value) in [
+        ("scope", json!("other")),
+        ("utilization", json!(100)),
+        ("warning", json!(92)),
+        ("critical", json!(101)),
+        ("show_from", Value::Null),
+    ] {
+        reply["rate_limits"]["meter"] = meter.clone();
+        reply["rate_limits"]["meter"][field] = value;
+        assert_eq!(
+            protocol::quota("test", &reply, at).unwrap().unsupported,
+            ["meter"]
+        );
+    }
+}
+
+#[test]
 fn server_quota_rows_preserve_all_limits_and_reject_unmapped_scopes() {
     let p = Project::new();
     let at = super::now().unwrap();
