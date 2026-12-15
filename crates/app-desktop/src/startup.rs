@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -108,9 +108,45 @@ fn find<T: std::error::Error + Send + Sync + 'static>(error: &anyhow::Error) -> 
     error.chain().find_map(|cause| cause.downcast_ref::<T>())
 }
 
-/// The folder whose last Open failed on its task store. Only that store may
-/// move aside, so a page mistake can't hide a store that opens.
-static MOVABLE: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The data files that failed to open. SQLite's shared-memory index can be
+/// rebuilt and changes on reads, so only the database and journals count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+}
+
+fn store_stamp(directory: &Path) -> Result<Vec<Option<FileStamp>>> {
+    STORE_FILES
+        .iter()
+        .filter(|name| !name.ends_with("-shm"))
+        .map(|name| match fs::symlink_metadata(directory.join(name)) {
+            Ok(m) => {
+                ensure!(m.is_file(), "Expected a regular task file at {name}");
+                Ok(Some(FileStamp {
+                    device: m.dev(),
+                    inode: m.ino(),
+                    size: m.len(),
+                    changed: (m.ctime(), m.ctime_nsec()),
+                }))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && *name != STORE_FILES[0] => {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct FailedStore {
+    directory: PathBuf,
+    stamp: Vec<Option<FileStamp>>,
+}
+
+static MOVABLE: Mutex<Option<FailedStore>> = Mutex::new(None);
 
 /// Opens the host and reads Home. Damage that opening misses fails the first
 /// Home read with the same codes.
@@ -141,8 +177,14 @@ pub(crate) fn open(directory: &Path) -> Result<(AppHost, Value)> {
     });
     if let Ok(mut slot) = MOVABLE.lock() {
         if movable {
-            *slot = Some(directory.to_owned());
-        } else if slot.as_deref() == Some(directory) {
+            *slot = store_stamp(directory).ok().map(|stamp| FailedStore {
+                directory: directory.to_owned(),
+                stamp,
+            });
+        } else if slot
+            .as_ref()
+            .is_some_and(|store| store.directory == directory)
+        {
             *slot = None;
         }
     }
@@ -153,11 +195,10 @@ pub(crate) fn open(directory: &Path) -> Result<(AppHost, Value)> {
 /// Open starts with an empty task list. Returns the folder it moved to.
 pub(crate) fn start_empty(directory: &Path) -> Result<PathBuf> {
     let movable = MOVABLE.lock().ok().and_then(|slot| slot.clone());
-    ensure!(
-        movable.as_deref() == Some(directory),
-        "Only a task store that Bremen couldn't open can be moved aside"
-    );
-    let moved = move_aside(directory)?;
+    let failed = movable
+        .filter(|store| store.directory == directory)
+        .context("Try opening the task store again before moving it.")?;
+    let moved = move_aside(&failed)?;
     if let Ok(mut slot) = MOVABLE.lock() {
         *slot = None;
     }
@@ -167,13 +208,15 @@ pub(crate) fn start_empty(directory: &Path) -> Result<PathBuf> {
 const PENDING: &str = ".moving-tasks";
 
 /// The relative link publishes the destination atomically before any rename.
-fn move_aside(directory: &Path) -> Result<PathBuf> {
-    let directory = directory.canonicalize()?;
+fn move_aside(failed: &FailedStore) -> Result<PathBuf> {
+    let directory = failed.directory.canonicalize()?;
     // Refuse while another app instance uses the store.
     let _claim = AppHost::claim(&directory)?;
     if let Some(path) = resume_move(&directory)? {
         return Ok(path);
     }
+    ensure!(store_stamp(&directory)? == failed.stamp,
+        "Task data changed since Bremen tried to open it. Choose Try again to check the current data.");
     let stamp = app_core::diagnostics::timestamp(std::time::SystemTime::now()).replace(':', ".");
     let aside = directory.join(format!("Tasks moved {stamp}"));
     fs::DirBuilder::new()
@@ -269,6 +312,7 @@ mod tests {
         fs::create_dir(&aside)?;
         fs::write(path.join("tasks.sqlite"), b"damaged")?;
         fs::write(aside.join("tasks.sqlite-wal"), b"original")?;
+        fs::write(path.join("tasks.sqlite-journal"), b"rollback journal")?;
         fs::write(path.join("tasks.sqlite-wal"), b"collision")?;
         std::os::unix::fs::symlink("Tasks moved test", path.join(PENDING))?;
         assert!(AppHost::open(path).is_err());
@@ -276,6 +320,10 @@ mod tests {
         fs::remove_file(path.join("tasks.sqlite-wal"))?;
         drop(AppHost::open(path)?);
         assert_eq!(fs::read(aside.join("tasks.sqlite-wal"))?, b"original");
+        assert_eq!(
+            fs::read(aside.join("tasks.sqlite-journal"))?,
+            b"rollback journal"
+        );
         assert_eq!(fs::read(aside.join("tasks.sqlite"))?, b"damaged");
         assert!(fs::symlink_metadata(path.join(PENDING)).is_err());
         Ok(())

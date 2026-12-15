@@ -5225,6 +5225,29 @@ fn a_task_store_from_a_newer_build_names_both_schemas() -> Result<()> {
 }
 
 #[test]
+fn starting_empty_rechecks_a_replaced_or_repaired_database() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let database = root.path().join("tasks.sqlite");
+    drop(AppHost::open(root.path())?);
+    let healthy = fs::read(&database)?;
+    for replace in [true, false] {
+        damage(&database)?;
+        assert!(crate::startup::open(root.path()).is_err());
+        if replace {
+            let replacement = root.path().join("replacement");
+            fs::write(&replacement, &healthy)?;
+            fs::rename(replacement, &database)?;
+        } else {
+            fs::write(&database, &healthy)?;
+        }
+        assert!(crate::startup::start_empty(root.path()).is_err());
+        assert_eq!(fs::read(&database)?, healthy);
+        drop(crate::startup::open(root.path())?);
+    }
+    Ok(())
+}
+
+#[test]
 fn starting_empty_moves_a_failed_store_and_its_attachments_aside() -> Result<()> {
     let root = tempfile::tempdir()?;
     drop(AppHost::open(root.path())?);
@@ -5247,12 +5270,12 @@ fn starting_empty_moves_a_failed_store_and_its_attachments_aside() -> Result<()>
     assert_eq!(fs::read(&database)?, saved);
     let journal = root.path().join("tasks.sqlite-journal");
     fs::write(&journal, b"rollback journal")?;
+    assert!(crate::startup::start_empty(root.path()).is_err());
+    assert_eq!(fs::read(&database)?, saved);
+    assert_eq!(fs::read(&journal)?, b"rollback journal");
+    fs::rename(&journal, root.path().join("saved-journal"))?;
+    assert!(crate::startup::open(root.path()).is_err());
     let moved = crate::startup::start_empty(root.path())?;
-    assert_eq!(
-        fs::read(moved.join("tasks.sqlite-journal"))?,
-        b"rollback journal"
-    );
-    assert!(!journal.try_exists()?);
     assert_eq!(fs::read(moved.join("tasks.sqlite"))?, saved);
     assert_eq!(fs::read(moved.join("attachments/saved"))?, b"picture");
     assert!(!attachment.try_exists()?);
