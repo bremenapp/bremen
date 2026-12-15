@@ -4,16 +4,18 @@ rust= app_lint= contract= web= core_lib= core_tests= desktop= desktop_paths=
 fallback= style= suite=native
 while IFS= read -r path; do
   [ -n "$path" ] || continue
+  # These changes need only the portable checks, even alongside native files.
+  case $path in
+    *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh | scripts/ci-times.py | \
+    scripts/analyze-task.py | scripts/test-checks.py | .github/workflows/retry-runner.yml) continue ;;
+  esac
   # Only skip the second Clippy pass when neither library can change.
   case $path in
     crates/app-core/tests/* | crates/app-desktop/src/*_tests.rs | crates/app-desktop/src/tests.rs | \
-    apps/web/* | apps/shell/src/* | tools/rust-style/src/* | *.md | docs/* | \
-    scripts/* | .github/workflows/core.yml | .claude/* | .gitignore) ;;
+    apps/web/* | apps/shell/src/* | tools/rust-style/src/* | scripts/* | .github/workflows/core.yml) ;;
     *) app_lint=1 ;;
   esac
   case $path in
-    *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh | scripts/ci-times.py | \
-    scripts/analyze-task.py | scripts/test-checks.py) ;;
     product.json) rust=1 core_lib=all desktop=1 contract=1 ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
@@ -44,6 +46,9 @@ while IFS= read -r path; do
     crates/app-desktop/*) rust=1 desktop=1 contract=1 ;;
     scripts/check-contract.sh) contract=1 ;;
     apps/shell/* | scripts/build-macos.sh) rust=1 ;;
+    # The page tests exercise the Tauri transport. The contract checker imports
+    # requests and schemas directly and never loads host.ts.
+    apps/web/src/native/host.ts) web=1 ;;
     # The Native contract check reads these.
     apps/web/src/native/* | apps/web/contract/* | apps/web/package.json | apps/web/package-lock.json)
       web=1 contract=1 ;;
