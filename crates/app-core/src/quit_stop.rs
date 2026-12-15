@@ -170,7 +170,11 @@ pub(crate) fn restarts(
             "Bremen closed while this call was working; the user resumed it".into(),
         )?;
         request.purpose = call.purpose;
-        calls.push(QueuedCall { request, parent });
+        calls.push(QueuedCall {
+            request,
+            parent,
+            previous: Some(id),
+        });
     }
     Ok(Some((calls, lead)))
 }

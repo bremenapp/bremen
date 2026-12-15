@@ -272,6 +272,8 @@ pub struct Branch {
     pub replies: Vec<RoleReply>,
     #[serde(default)]
     pub signed_out: bool,
+    #[serde(default)]
+    pub role_id: Option<String>,
     #[serde(rename = "attemptID")]
     pub attempt_id: i64,
     pub title: String,

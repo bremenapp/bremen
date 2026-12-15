@@ -378,7 +378,7 @@ fn migrate(quarantine: &Path, shared_store: &Path) -> Result<()> {
 /// Import every managed task of the repository at `source`, so a fetch there
 /// finds the objects its references name. While a task's commits are only
 /// in its own store, Git's connectivity check refuses the fetch. A task that
-/// cannot import is recorded and skipped.
+/// cannot import must be identified before Git tries to fetch.
 pub(super) fn import_repository(lock: &Lock, db: &Connection, source: &Path) -> Result<()> {
     let common = output_path(
         source,
@@ -392,13 +392,12 @@ pub(super) fn import_repository(lock: &Lock, db: &Connection, source: &Path) -> 
         .map(|raw| crate::store::decode::<GitWorkspace>(raw?))
         .collect::<Result<Vec<_>>>()?;
     for workspace in workspaces {
-        if let Err(error) = import(lock, &workspace) {
-            crate::diagnostic!(
-                "git",
-                "task {}: could not import the task's Git objects before a fetch: {error:#}",
+        import(lock, &workspace).map_err(|error| {
+            anyhow::anyhow!(
+                "Couldn’t fetch. Open task {} and retry Git sync. {error:#}",
                 workspace.task_id
-            );
-        }
+            )
+        })?;
     }
     Ok(())
 }

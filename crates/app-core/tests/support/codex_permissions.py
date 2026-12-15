@@ -75,7 +75,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if index < len(steps):
             name, arguments = steps[index]
             item = {'type': 'function_call', 'call_id': f'c{index}', 'name': name, 'arguments': json.dumps(arguments)}
-            if code_mode:
+            # Keep the approval request a native call. The commands on both
+            # sides of the approval still run in the code-mode host.
+            if code_mode and name != "request_permissions":
                 item = {'type': 'custom_tool_call', 'call_id': f'c{index}', 'name': 'exec',
                     'input': 'text(await tools.' + name + '(' + json.dumps(arguments) + '));'}
             events.append({'type': 'response.output_item.done', 'item': item})

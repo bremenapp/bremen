@@ -233,6 +233,7 @@ export const WorkspaceChanges = obj({
   updating: optional(bool),
   location: WorkspaceLocation,
   baseline_available: bool,
+  latest_edit_ms: optional(nullable(int)), // Newest observed edit in the live diff.
   files: arr(FileChange),
 });
 export type WorkspaceChanges = Infer<typeof WorkspaceChanges>;

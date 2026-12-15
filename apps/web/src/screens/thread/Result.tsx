@@ -39,6 +39,7 @@ export function Result({ task, openFile }: { task: TaskView; openFile: (path: st
 function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const stopped = useStore(task.store, (s) => s.control?.running === false);
+  const gitError = useStore(task.store, (s) => s.gitError);
   const files = useStore(task.store, (s) => s.changes?.files);
   const branch = useStore(task.store, (s) => s.workspace?.branch ?? null);
   const shown = useStore(task.panel, (p) => (p.open && p.file && "path" in p.file ? p.file.path : null));
@@ -52,13 +53,13 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const outcome = push?.outcome;
   const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
   const failedCreate = checks?.pr_create_failed && prs.length === 0;
-  if (prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate && !checks?.tests.length && !checks?.review) return null;
+  if (!gitError && prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate && !checks?.tests.length && !checks?.review) return null;
   // Product decision (E26): one role working alone in a worktree opens its own
   // PR. Until one is open or merged, the branch heads the card, as in E28, and
   // Open PR ends it; the PR line then takes the branch's place.
   // Without a remote the branch merges locally instead (E28), and the head
   // says so; after the merge it says where the branch went.
-  const opens = row.alone !== null && branch !== null && !noRemote && local === null
+  const opens = !gitError && row.alone !== null && branch !== null && !noRemote && local === null
     && !prs.some((pr) => pr.state === "open" || pr.state === "draft" || pr.state === "merged");
   const headed = branch !== null && (opens || noRemote || local !== null);
   return (
@@ -83,6 +84,9 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <span class="fog"><Icon name="external" size={10} /></span>
         </button>
       ))}
+      {gitError && <div class="result-push" role="alert">{gitError}
+        <Button tactile="ghost" onClick={() => task.retryGit()}>Retry Git sync</Button>
+      </div>}
       {failedPush ? (
         <div class="result-push">
           <PushLine outcome={failedPush.outcome} text={failedPush.text} />
@@ -237,6 +241,7 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
   const checks = useStore(task.store, (s) => s.resultChecks);
   const alone = useStore(task.app.store, (s) => task.app.isAlone(task.id, s));
   const canInspect = useCanAct(task);
+  const edited = useStore(task.store, (s) => s.changes?.latest_edit_ms);
   if (!checks) return null;
   const open = (attempt: number) => (alone ? null : () => task.openCall(attempt));
   // The model and effort the call ran on, as the core recorded it. Never the
@@ -248,15 +253,16 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
     return { symbol: role.symbol, name: role.name, model };
   };
   const { review } = checks;
-  const ordered = [...checks.tests].sort((a,b) =>
-    Number(!!a.outdated) - Number(!!b.outdated) || Number(a.passed) - Number(b.passed));
+  const ordered = checks.tests.map(t => ({ ...t, outdated: t.outdated ||
+    (edited != null && t.started_ms != null && edited > t.started_ms) })).sort((a,b) =>
+    Number(!!a.outdated) - Number(!!b.outdated) || Number(a.passed !== false) - Number(b.passed !== false));
 
   const blocks = (n: number) => (n === 1 ? "1 block" : `${n} blocks`);
   return (
     <div class="result-checks">
       {ordered.map((t) => {
-        const state = t.outdated ? "outdated" : t.passed ? "passed" : "failed";
-        const title = t.outdated ? "Changes since last run" : t.passed ? "Tests pass" : "Tests fail";
+        const state = t.outdated || t.passed === null ? "outdated" : t.passed ? "passed" : "failed";
+        const title = t.outdated ? "Changes since last run" : t.passed === null ? "Result unknown" : t.passed ? "Tests pass" : "Tests fail";
         const count = !t.outdated && t.count !== null ? ` ${t.count}` : "";
         const tool = t.tool_id;
         return (

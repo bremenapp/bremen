@@ -73,6 +73,7 @@ export interface TaskState {
   readonly pullRequest: { readonly plan: PullRequestPlan; readonly job: number | null } | null;
   // What Merge into main would bring, read when a run ends, and where the
   // last merge stopped. Null while the task works or has nothing to merge.
+  readonly gitError: string | null;
   readonly merge: { readonly plan: MergePlan; readonly stop: MergeOutcome | null } | null;
   // The result card's test and review rows; null while the task works.
   readonly resultChecks: ResultChecks | null;
@@ -135,7 +136,7 @@ export class TaskView {
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", outgoing: app.drafts.retry(id), chatSettings: null, servers: [], pullRequest: null, merge: null, resultChecks: null,
+      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", outgoing: app.drafts.retry(id), chatSettings: null, servers: [], pullRequest: null, gitError: null, merge: null, resultChecks: null,
     });
   }
   private get s(): TaskState {
@@ -983,20 +984,29 @@ export class TaskView {
 
   // Read once a run ends with its changes: a stop the user has not answered
   // stays while the branch is the same.
+  private mergeRead = 0;
+  retryGit(): void {
+    const control = this.s.control;
+    if (control && !control.running && this.s.gitError) this.loadMergePlan(control.session);
+  }
   private loadMergePlan(session: string): void {
+    const read = ++this.mergeRead;
     const workspace = this.s.workspace;
     if (workspace?.mode !== "git_worktree" || workspace.retired === true) {
-      if (this.s.merge !== null) this.set({ merge: null });
+      if (this.s.merge || this.s.gitError) this.set({ merge: null, gitError: null });
       return;
     }
     const epoch = this.generation;
+    const current = () => this.generation === epoch && this.live && read === this.mergeRead && !this.s.control?.running;
     call(requests.mergePlan(this.id, session)).then((plan) => {
-      if (this.generation !== epoch || !this.live) return;
+      if (!current()) return;
       const old = this.s.merge;
       const stop = old && plan && old.plan.head === plan.head ? old.stop : null;
       const next = plan ? { plan, stop } : null;
-      if (!sameJSON(old, next)) this.set({ merge: next });
-    }, () => {});
+      if (this.s.gitError || !sameJSON(old, next)) this.set({ merge: next, gitError: null });
+    }, (error) => {
+      if (current()) this.set({ merge: null, gitError: message(error) });
+    });
   }
   // Merge into main: commit the listed files with the task title, rebase if
   // the starting branch moved on, and fast-forward it.

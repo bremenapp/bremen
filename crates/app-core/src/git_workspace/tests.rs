@@ -2155,6 +2155,7 @@ fn screen_common_diff_preserves_raw_paths_counts_types_modes_and_old_location_ga
     p.git(&["config", "color.ui", "always"]);
     let diff = p.store.workspace_changes(task.id).unwrap();
     assert!(diff.baseline_available);
+    assert!(diff.latest_edit_ms.is_some());
     let file = |name: &[u8]| diff.files.iter().find(|f| f.path == name).unwrap();
     assert_eq!(
         (file(&raw).additions, file(&raw).deletions),

@@ -228,7 +228,11 @@ impl Fixture {
     }
     fn queue_work_call(&mut self, parent: i64) -> Result<()> {
         let request = self.request()?;
-        self.flow.queued.push(QueuedCall { request, parent });
+        self.flow.queued.push(QueuedCall {
+            request,
+            parent,
+            previous: None,
+        });
         self.store.save_workflow(&mut self.flow)
     }
 }
@@ -2138,6 +2142,11 @@ fn a_finished_report_carries_the_commands_and_changes_recorded_for_its_call() ->
             },
         )?;
     }
+    let fresh = prompt::continuation(&f.store, &f.flow, child.id, false)?;
+    assert!(fresh.contains("cart.py") && fresh.contains("exit 0") && fresh.contains("rejected"));
+    assert!(!fresh.contains("rm -rf"));
+    let resumed = prompt::continuation(&f.store, &f.flow, child.id, true)?;
+    assert!(!resumed.contains("cart.py"));
     f.flow.calls.push(RoleCall {
         question_for: None,
         role: "implementation".into(),
@@ -2524,6 +2533,7 @@ fn a_quit_keeps_what_was_working_for_resume_or_hand_back() -> Result<()> {
         assert_eq!(queued.request.instructions, "Edit files");
         assert_eq!(queued.request.purpose, Purpose::Work);
         assert_eq!(queued.parent, parent.id);
+        assert_eq!(queued.previous, Some(child.id));
         assert_eq!(f.flow.awaiting_roles, !lead_working);
     }
     Ok(())
@@ -2904,6 +2914,62 @@ fn a_saved_teams_own_instructions_now_follow_the_roles() -> Result<()> {
 }
 
 #[test]
+fn an_account_switch_invalidates_the_offline_probe_without_changing_the_assignment() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let mut request = f.request()?;
+    let original = request.clone();
+    let mut other = original.model.clone();
+    other.account = "other".into();
+    let capability = crate::ModelCapabilities {
+        model: other.clone(),
+        effort: crate::EffortSupport::ModelDefined,
+        default_effort: None,
+        unavailable_efforts: vec![],
+        speeds: vec![],
+        unavailable_speeds: vec![],
+    };
+    let task = f.flow.task_id;
+    f.store.set_task_role_model(
+        task,
+        &request.role,
+        other.clone(),
+        Effort::ModelDefined,
+        &[capability],
+    )?;
+    assert!(request.refresh_model(&f.store, task)?);
+    assert_eq!(request.model, other);
+    assert_eq!(request.instructions, original.instructions);
+    assert_eq!(request.purpose, original.purpose);
+    assert!(!request.refresh_model(&f.store, task)?);
+    Ok(())
+}
+
+#[test]
+fn ambiguous_commands_do_not_claim_a_test_ran() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let work = f.child(parent.id)?;
+    for (id, command, code) in [
+        ("a", "npm test && cargo test", 1),
+        ("b", "true || pytest", 0),
+        ("c", "go test | tail", 0),
+    ] {
+        f.command(
+            work.id,
+            id,
+            AgentToolStatus::Completed,
+            command,
+            Some(code),
+            "",
+        )?;
+    }
+    let checks = f.store.result_checks(f.flow.task_id)?;
+    assert_eq!(checks.tests.len(), 4);
+    assert!(checks.tests.iter().all(|test| test.passed.is_none()));
+    Ok(())
+}
+
+#[test]
 fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
@@ -2935,7 +3001,7 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         "test result: ok. 4 passed; 0 failed\ntest result: ok. 10 passed; 0 failed",
     )?;
     let partial = f.store.result_checks(f.flow.task_id)?;
-    assert!(!partial.tests[0].passed);
+    assert_eq!(partial.tests[0].passed, Some(false));
     assert_eq!(partial.tests[0].count, Some(3));
     let reference = crate::timeline::TimelineReference::Tool(partial.tests[0].tool_id);
     let reader = crate::timeline::TimelineReader::open(&f._root.path().join("tasks.sqlite"))?;
@@ -2983,7 +3049,7 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
     let shown: Vec<_> = checks
         .tests
         .iter()
-        .map(|t| (t.label.as_str(), t.passed, t.count))
+        .map(|t| (t.label.as_str(), t.passed.unwrap(), t.count))
         .collect();
     assert_eq!(
         shown,

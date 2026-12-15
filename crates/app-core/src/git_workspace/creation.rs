@@ -419,14 +419,7 @@ impl Store {
                 Some(name) => {
                     let tracking = format!("refs/remotes/{remote}/{name}");
                     let refspec = format!("+{remote_branch}:{tracking}");
-                    if let Err(error) =
-                        super::task_objects::import_repository(&lock, &self.db, source)
-                    {
-                        crate::diagnostic!(
-                            "git",
-                            "could not import task Git objects before a fetch: {error:#}"
-                        );
-                    }
+                    super::task_objects::import_repository(&lock, &self.db, source)?;
                     // Network waits must not hold the store-wide lock needed by
                     // already running workspaces; Git locks the ref it updates.
                     drop(lock);

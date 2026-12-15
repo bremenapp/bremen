@@ -3,8 +3,8 @@ set -eu
 
 # Usage: scripts/check-cli.sh [--prepare | --tests | --recapture]
 #
-# Install the locked Codex and Claude CLIs, compare their text with the
-# committed CLI contract, then run only the offline sandbox, approval and
+# Install the locked Codex and Claude CLIs and check their contracts alongside
+# the offline sandbox, approval and
 # code-mode host handshake compatibility tests listed below. check.sh --all
 # includes this stage; ordinary Cargo tests report these cases as ignored with
 # this command.
@@ -12,9 +12,9 @@ set -eu
 # The explicit --ignored list excludes subscription and account-metadata tests.
 # Node.js and npm are required. Update tools/test-cli through the weekly Dependabot PR.
 # --recapture installs the locked releases and updates output.json and sources.json.
-# Review the diff, check the Codex schema and update the tested versions in Rust
+# Review the diff, check the Codex schema and review the captured versions
 # before running the full suite. CI only compares, never rewrites the snapshots.
-# --prepare only installs and compares the CLI text; --tests only runs the
+# --prepare only installs and prints versions; --tests only runs the
 # tests. check.sh --all runs --prepare before its other tests and --tests after.
 
 cd "$(dirname "$0")/.."
@@ -39,17 +39,18 @@ if [ -n "$prepare" ]; then
     printf '%s\n' "$cli_bin/$cli"
     "$cli_bin/$cli" --version
   done
-  # The committed CLI text contract and tested versions must match the locked
-  # releases. When the lock moves, recapture with capture.py --write and review.
-  for codex_native in tools/test-cli/node_modules/@openai/codex-darwin-*/vendor/*/bin/codex; do break; done
-  [ -x "$codex_native" ] || { printf '%s\n' 'The locked native Codex binary is missing.' >&2; exit 1; }
-  if [ "${1-}" = --recapture ]; then set -- --write; else set --; fi
-  python3 crates/app-core/tests/cli_contracts/capture.py "$@" --codex "$(pwd)/$codex_native" \
-    --claude "$(pwd)/tools/test-cli/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+fi
+for codex_native in tools/test-cli/node_modules/@openai/codex-darwin-*/vendor/*/bin/codex; do break; done
+[ -x "$codex_native" ] || { printf '%s\n' 'The locked native Codex binary is missing.' >&2; exit 1; }
+export BREMEN_CAPTURE_CODEX="$(pwd)/$codex_native"
+export BREMEN_CAPTURE_CLAUDE="$(pwd)/tools/test-cli/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+if [ "${1-}" = --recapture ]; then
+  python3 crates/app-core/tests/cli_contracts/capture.py --write --codex "$BREMEN_CAPTURE_CODEX" --claude "$BREMEN_CAPTURE_CLAUDE"
 fi
 [ -n "$run_tests" ] || exit 0
 
-tests='codex::isolation::tests::saved_command_allows_cannot_bypass_role_write_boundaries
+tests='providers::client::tests::locked_cli_contracts
+codex::isolation::tests::saved_command_allows_cannot_bypass_role_write_boundaries
 codex::runtime::tests::locked_code_mode_host_opens_a_session
 codex::tests::conformance::codex_a_outside_writes_ask_or_fail
 codex::tests::conformance::codex_b_foreign_signals_fail

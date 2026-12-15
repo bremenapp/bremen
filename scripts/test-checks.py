@@ -9,6 +9,19 @@ runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
 
 
 class JobTimes(unittest.TestCase):
+    def test_retry_only_when_all_failures_were_unassigned(self):
+        ci = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))
+        job = dict(id=5, status="completed", conclusion="failure", runner_id=0, steps=[],
+                   labels=["macos-26"], created_at="2026-01-01T10:00:00Z", completed_at="2026-01-01T10:15:00Z")
+        def notes(_):
+            return [{"message": "The job was not acquired by Runner of type hosted even after multiple attempts"}]
+        self.assertTrue(ci["retryable"]([job, dict(conclusion="success")], notes))
+        self.assertEqual(ci["timings"](job), ("900s", "-"))
+        self.assertFalse(ci["retryable"]([job], lambda _: []))
+        for other in (dict(runner_id=1), dict(steps=[{}]), dict(conclusion="cancelled"), dict(labels=["ubuntu-24.04"])):
+            self.assertFalse(ci["retryable"]([job, dict(job, **other)], notes))
+
+
     def test_partial_reruns_do_not_count_an_earlier_attempt(self):
         timings = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))["timings"]
         job = dict(status="completed", created_at="2026-01-01T10:00:00Z", started_at="2026-01-01T10:10:03Z",

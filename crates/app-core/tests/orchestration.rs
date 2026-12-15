@@ -1737,7 +1737,7 @@ fn a_role_whose_connection_drops_continues_once_it_is_back_while_the_other_role_
                     "record_input":true}
             ],
             // Its CLI goes away in the middle of the first turn.
-            "implementation":[{"text":"Unused","exit_mid_turn":true},{"text":"Implementation done"}],
+            "implementation":[{"text":"Unused","exit_mid_turn":true},{"text":"Implementation done","record_input":true}],
             "verification":[{"text":"Verification findings","delay":1.5}]
         }),
     )?;
@@ -1764,6 +1764,7 @@ fn a_role_whose_connection_drops_continues_once_it_is_back_while_the_other_role_
     // the call starts over with the same instructions.
     assert!(saved.offline_roles[0].restarted);
     let inputs = evidence(&p, which, "crew-inputs")?;
+    assert_eq!(inputs.matches("This call was interrupted.").count(), 1);
     assert!(inputs.contains("Implementation done") && !inputs.contains("Role failed"));
     Ok(())
 }

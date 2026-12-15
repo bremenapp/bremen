@@ -80,6 +80,9 @@ struct Offline {
 /// A work call waiting for the running writer to finish.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueuedCall {
+    /// The exact call interrupted by quit, never inferred from matching words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<i64>,
     pub request: super::ModelRequest,
     /// The Lead turn that made the call.
     pub parent: i64,
@@ -400,7 +403,7 @@ impl<'a, H: Host> Pool<'a, H> {
         flow.next_instruction = None;
         store.claim_workflow(flow)?;
         store.clear_lead_error(flow.task_id)?;
-        match self.runner.launch(store, flow, request, None) {
+        match self.runner.launch(store, flow, request, None, None) {
             Ok(live) => self.top = Some(live),
             Err(error) => {
                 if error.is::<store::PendingUserMessages>() {
@@ -424,7 +427,7 @@ impl<'a, H: Host> Pool<'a, H> {
             .request
             .clone();
         store.claim_workflow(flow)?;
-        let mut result = self.runner.launch(store, flow, request.clone(), None);
+        let mut result = self.runner.launch(store, flow, request.clone(), None, None);
         if result
             .as_ref()
             .is_err_and(|error| error.is::<crate::providers::ResumeUnavailable>())
@@ -432,7 +435,7 @@ impl<'a, H: Host> Pool<'a, H> {
             self.idle(flow);
             store.save_workflow(flow)?;
             store.claim_workflow(flow)?;
-            result = self.runner.launch(store, flow, request, None);
+            result = self.runner.launch(store, flow, request, None, None);
         }
         match result {
             Ok(live) => self.top = Some(live),
@@ -482,7 +485,7 @@ impl<'a, H: Host> Pool<'a, H> {
             }
         };
         let before = flow.calls.len();
-        if let Err(report) = self.start_role(store, flow, request, next.parent)? {
+        if let Err(report) = self.start_role(store, flow, request, next.parent, next.previous)? {
             // The Lead reads the failure with the other reports.
             match flow.calls.get_mut(before) {
                 Some(call) => call.undelivered = true,
@@ -501,6 +504,7 @@ impl<'a, H: Host> Pool<'a, H> {
         flow: &mut Workflow,
         request: super::ModelRequest,
         parent: i64,
+        previous: Option<i64>,
     ) -> Result<std::result::Result<i64, String>> {
         let caller = store.attempt(parent)?;
         observe(
@@ -515,7 +519,7 @@ impl<'a, H: Host> Pool<'a, H> {
         let before = flow.calls.len();
         match self
             .runner
-            .launch(store, flow, request.clone(), Some(parent))
+            .launch(store, flow, request.clone(), Some(parent), previous)
         {
             Ok(live) => {
                 let id = live.id();
@@ -792,6 +796,19 @@ impl<'a, H: Host> Pool<'a, H> {
                 };
                 waiting.probe = None;
                 changed = true;
+                // Never use an old account's answer after a model switch.
+                match waiting.request.refresh_model(store, flow.task_id) {
+                    Ok(true) => {
+                        waiting.due = Instant::now();
+                        self.offline.push(waiting);
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.give_up(flow, &waiting, error);
+                        continue;
+                    }
+                }
                 match answer {
                     Ok(()) if waiting.writes && self.running_writer() => {
                         // Another writer took the files meanwhile; check again.
@@ -818,6 +835,11 @@ impl<'a, H: Host> Pool<'a, H> {
                         waiting.request.role,
                         waiting.last_error
                     );
+                    self.give_up(flow, &waiting, error);
+                    changed = true;
+                    continue;
+                }
+                if let Err(error) = waiting.request.refresh_model(store, flow.task_id) {
                     self.give_up(flow, &waiting, error);
                     changed = true;
                     continue;
@@ -909,9 +931,13 @@ impl<'a, H: Host> Pool<'a, H> {
         mut waiting: Offline,
     ) -> Result<()> {
         let before = flow.calls.len();
-        let launched =
-            self.runner
-                .launch(store, flow, waiting.request.clone(), Some(waiting.parent));
+        let launched = self.runner.launch(
+            store,
+            flow,
+            waiting.request.clone(),
+            Some(waiting.parent),
+            Some(waiting.attempt_id),
+        );
         // The launch records a new call; this call goes on instead.
         flow.calls.truncate(before);
         match launched {
@@ -1319,6 +1345,7 @@ impl<'a, H: Host> Pool<'a, H> {
                     .map_or_else(|_| request.role.clone(), |r| r.name.clone());
                 if request.purpose == Purpose::Work && (self.writing() || !flow.queued.is_empty()) {
                     flow.queued.push(QueuedCall {
+                        previous: None,
                         request,
                         parent: live.id(),
                     });
@@ -1327,7 +1354,7 @@ impl<'a, H: Host> Pool<'a, H> {
                         format!("{role} starts once the current file changes are done. {STARTED}");
                     return live.session.role_result(&call.receipt, &message, true);
                 }
-                match self.start_role(store, flow, request, live.id())? {
+                match self.start_role(store, flow, request, live.id(), None)? {
                     Ok(id) => {
                         let message = format!("Started {role} (attempt_id={id}). {STARTED}");
                         live.session.role_result(&call.receipt, &message, true)

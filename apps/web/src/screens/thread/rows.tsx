@@ -193,6 +193,8 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
   const working = useStore(task!.store, (state) => state.control?.running ?? false);
   const waiting = working && offline != null && offline.retry_at_ms != null;
   const continued = offline?.continued_in != null;
+  const role = useStore(task!.store, (s) => (branch.signedOut || waiting || quit)
+    ? s.taskCrew?.members.find(m => m.id === branch.roleId && !m.lead)?.id : undefined);
   // Product decision: a call the user stopped, alone or with the task, says
   // Stopping… until it ends and Stopped after; what the stop cut off is not a
   // failure (app check 12-10).
@@ -218,7 +220,8 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
           ? `stopped when Bremen quit · ${counted(render.files.length, "file")} changed so far` : "stopped when Bremen quit"}</div> : null}
         {branch.signedOut && <div class="relay-quit">Signed out during this call · <Button tactile="ghost"
           onClick={() => task?.app.openSettings("subscriptions")}>Check subscriptions</Button></div>}
-        {restarted ? <div class="relay-quit">started over with the same instructions after the connection came back</div> : null}
+        {role && <Button tactile="ghost" onClick={() => task?.openRoleChip(role)}>Change {branch.role}’s model</Button>}
+        {restarted ? <div class="relay-quit">continued in a new session after reconnecting</div> : null}
         {caught ? <div class="catches">{caught.problems.map((p) => <CaughtLine key={p.id} problem={p} />)}</div> : null}
         {waiting ? (
           <div class="relay-live"><span class="relay-doing">Offline · retrying</span></div>

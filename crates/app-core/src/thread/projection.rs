@@ -432,6 +432,7 @@ impl Input {
                 branch: Branch {
                     replies: vec![],
                     signed_out: signed_out(rows),
+                    role_id: Some(chapter.source.role.clone()),
                     attempt_id: chapter.attempt_id,
                     title: chapter
                         .instructions

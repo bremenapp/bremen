@@ -420,6 +420,14 @@ impl ModelRequest {
         Ok(next)
     }
 
+    // Read overrides when a probe starts or ends, never on every poll.
+    pub(super) fn refresh_model(&mut self, store: &Store, task_id: i64) -> Result<bool> {
+        let next = self.reconfigured(&store.task_crew_revision(task_id)?)?;
+        let changed = self.model != next.model;
+        *self = next;
+        Ok(changed)
+    }
+
     pub(super) fn assignment(&self, crew: CrewRef) -> Assignment {
         Assignment {
             purpose: Some(self.purpose),
@@ -643,6 +651,7 @@ impl<H: Host> Runner<'_, H> {
         flow: &mut Workflow,
         mut request: ModelRequest,
         parent: Option<i64>,
+        previous: Option<i64>,
     ) -> Result<Live> {
         let crew = store.task_crew_revision(flow.task_id)?;
         // Apply the current execution policy to each new Lead attempt, including
@@ -764,13 +773,19 @@ impl<H: Host> Runner<'_, H> {
             stopping: false,
             cancelled_at: None,
         };
-        match self.begin(store, flow, &mut live) {
+        match self.begin(store, flow, &mut live, previous) {
             Ok(()) => Ok(live),
             Err(error) => Err(self.abort(store, flow, &mut live, error)),
         }
     }
 
-    fn begin(&mut self, store: &mut Store, flow: &mut Workflow, live: &mut Live) -> Result<()> {
+    fn begin(
+        &mut self,
+        store: &mut Store,
+        flow: &mut Workflow,
+        live: &mut Live,
+        previous: Option<i64>,
+    ) -> Result<()> {
         let attempt = &live.attempt;
         // First, so that any failure below ends a capture this turn opened.
         if attempt.parent_attempt.is_none() {
@@ -778,7 +793,7 @@ impl<H: Host> Runner<'_, H> {
         }
         let session = &mut live.session;
         let lead = attempt.is_lead();
-        let (prompt, messages) = prompt::build(
+        let (mut prompt, messages) = prompt::build(
             store,
             flow,
             &live.request,
@@ -786,6 +801,23 @@ impl<H: Host> Runner<'_, H> {
             session.resumed(),
             self.catalog,
         )?;
+        if let Some(previous) = previous {
+            let prior = store.attempt(previous)?;
+            ensure!(
+                prior.task_id == attempt.task_id
+                    && prior.assignment.role == attempt.assignment.role
+                    && prior.parent_attempt == attempt.parent_attempt,
+                "The interrupted call no longer matches this role"
+            );
+            let note = prompt::continuation(store, flow, previous, session.resumed())?;
+            prompt
+                .input
+                .pieces
+                .insert("continuation".into(), note.len() as u64);
+            prompt.text.push_str("\n\n");
+            prompt.text.push_str(&note);
+            prompt.input.total_bytes = prompt.text.len() as u64;
+        }
         let id = attempt.id;
         let sending = store.record_message_sending(attempt.task_id, id, &messages)?;
         let turns = session.turns_started();

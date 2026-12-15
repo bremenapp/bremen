@@ -221,7 +221,6 @@ def record_sources(captured, codex, claude):
         source = sources[name]
         old = source["captured_version"]
         source["captured_version"] = version
-        source["tested_versions"] = [version if v == old else v for v in source["tested_versions"]]
         source["sources"] = [url.replace(f"/rust-v{old}/", f"/rust-v{version}/") for url in source["sources"]]
         with open(executable, "rb") as binary:
             digest = hashlib.sha256()
@@ -235,10 +234,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", required=True)
     parser.add_argument("--claude", required=True)
-    parser.add_argument("--write", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--write", action="store_true")
+    modes.add_argument("--stdout", action="store_true", help="Emit observations for the offline Rust checks")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="bremen-cli-contract-", dir="/private/tmp") as directory:
         captured = capture(str(Path(args.codex).resolve()), str(Path(args.claude).resolve()), Path(directory))
+    if args.stdout:
+        print(json.dumps(captured))
+        raise SystemExit(0)
     destination = Path(__file__).with_name("output.json")
     expected = json.loads(destination.read_text())
     if captured != expected:

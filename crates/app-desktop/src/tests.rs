@@ -1313,7 +1313,7 @@ fn offline_team_tasks() -> Result<(Project, [i64; 3])> {
         checks
             .tests
             .iter()
-            .any(|t| t.label == "unittest" && t.passed),
+            .any(|t| t.label == "unittest" && t.passed == Some(true)),
         "Fixture test run missing: {checks:?}"
     );
     let changes = host.store.workspace_changes(tasks[0].id)?;

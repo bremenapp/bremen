@@ -12,12 +12,12 @@ const done = { kind: "done", reason: "completed", label: null, detail: null, res
 const code = { id: "role-2", name: "Code", symbol: "code" };
 const review = { id: "role-3", name: "Review", symbol: "shield_check" };
 
-async function card(checks: Record<string, unknown> | null, file = "README.md", row: Record<string, unknown> = {}) {
+async function card(checks: Record<string, unknown> | null, file = "README.md", row: Record<string, unknown> = {}, edited?: number) {
   const host = setup();
   const shown = view([], { result_checks: checks });
   Object.assign(host.auto, {
     home: () => home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }),
-    storage: () => storage(), task_execution: () => execution(), diff: () => changes(file),
+    storage: () => storage(), task_execution: () => execution(), diff: () => ({ ...changes(file), latest_edit_ms: edited }),
     merge_plan: () => null, pull_request_plan: () => null, poll: () => shown,
   });
   const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }));
@@ -125,4 +125,13 @@ test("a verification-only task opens only the selected command on demand", async
   await click(screen.querySelector('button[aria-label="Show command and output for cargo test"]')!);
   assert.deepEqual(host.request("reference").reference, { kind: "tool", id: 102 });
   await host.reply("reference", "cargo test");
+});
+
+test("an ambiguous command and a later local edit cannot show a pass", async () => {
+  const { screen } = await card({ tests: [
+    { label: "pytest", passed: null, count: null, attempt_id: 1, role: code },
+    { label: "npm test", started_ms: 100, passed: true, count: 2, attempt_id: 2, role: code },
+  ], review: null }, "local.ts", {}, 101);
+  assert.deepEqual([...all(screen, ".result-check-text")].map(r => text(r)),
+    ["Result unknown · pytest", "Changes since last run · npm test"]);
 });

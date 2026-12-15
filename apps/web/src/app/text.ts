@@ -217,7 +217,8 @@ export function resultParts(pullRequest: number | null, recap: TaskRecap | null)
   const review = recap?.checks.review ?? null;
   return [
     pullRequest !== null ? `PR #${pullRequest}` : null,
-    tests.length === 0 ? null : tests.some(t => !t.outdated && !t.passed) ? "tests fail"
+    tests.length === 0 ? null : tests.some(t => !t.outdated && t.passed === false) ? "tests fail"
+      : tests.some(t => !t.outdated && t.passed === null) ? "test result unknown"
       : tests.some(t => t.outdated) ? "tests need rerun" : "tests pass",
     !review ? null : review.open > 0 ? `${blocks(review.open)} open` : review.fixed > 0 ? `${blocks(review.fixed)} fixed` : null,
   ].filter((part) => part !== null);

@@ -32,8 +32,9 @@ pub struct TestRun {
     pub tool_id: i64,
     /// The runner as a short command, such as `cargo test` or `pytest`.
     pub label: String,
-    /// The command that ran it exited 0.
-    pub passed: bool,
+    /// None when a compound command gives no separate runner outcome.
+    pub passed: Option<bool>,
+    pub started_ms: Option<i64>,
     /// A recorded edit or applied restore followed this run.
     pub outdated: bool,
     /// Tests the runner's summary says passed; none without that line.
@@ -62,6 +63,14 @@ pub struct ReviewCheck {
 pub struct CallRun {
     pub model: String,
     pub effort: Option<Effort>,
+}
+
+fn priority(passed: Option<bool>) -> u8 {
+    match passed {
+        Some(false) => 2,
+        None => 1,
+        Some(true) => 0,
+    }
 }
 
 impl Store {
@@ -125,7 +134,7 @@ impl Store {
                 run.status == AgentToolStatus::Completed && exit_code.is_none_or(|code| code == 0);
             let text = output.as_deref().unwrap_or("");
             let steps = crate::orchestration::command_steps(&command);
-            if let [step] = steps.as_slice() {
+            if let [(_, step)] = steps.as_slice() {
                 let mut words = step.split_whitespace();
                 if words.next().and_then(|w| w.rsplit('/').next()) == Some("gh")
                     && words.next() == Some("pr")
@@ -135,13 +144,37 @@ impl Store {
                     pr_create_failed = !finished;
                 }
             }
-            for label in steps.iter().filter_map(|step| test_label(step)) {
+            let labels: Vec<_> = steps
+                .iter()
+                .filter_map(|(_, step)| test_label(step))
+                .collect();
+            // A shell reports one exit status, even for skipped branches.
+            // Only attribute a pipeline summary to a single leading runner.
+            let succeeded_chain = finished
+                && labels.len() == 1
+                && steps.iter().skip(1).all(|(sep, _)| *sep == " && ");
+            let pipeline = labels.len() == 1
+                && steps.first().is_some_and(|(_, s)| test_label(s).is_some())
+                && steps.iter().skip(1).all(|(sep, _)| *sep == " | ");
+            for label in labels {
+                let count = passed_count(&label, text);
+                let failed = failed_count(&label, text);
+                let passed = if steps.len() == 1 || succeeded_chain {
+                    Some(finished && failed.unwrap_or(0) == 0)
+                } else if pipeline && failed.is_some_and(|n| n > 0) {
+                    Some(false)
+                } else if pipeline && finished && count.is_some() && failed == Some(0) {
+                    Some(true)
+                } else {
+                    None
+                };
                 let value = TestRun {
                     tool_id,
                     outdated: restore
                         .is_some_and(|time| run.started_ms.is_none_or(|start| start <= time)),
-                    count: passed_count(&label, text),
-                    passed: finished && failed_count(&label, text).unwrap_or(0) == 0,
+                    count: passed.and(count),
+                    passed,
+                    started_ms: run.started_ms,
                     label,
                     attempt_id: run.attempt_id,
                     role: None,
@@ -168,8 +201,8 @@ impl Store {
             match tests.iter_mut().find(|old| old.label == test.label) {
                 None => tests.push(test),
                 Some(old) => {
-                    if (!test.outdated, !test.passed, id)
-                        > (!old.outdated, !old.passed, old.tool_id)
+                    if (!test.outdated, priority(test.passed), id)
+                        > (!old.outdated, priority(old.passed), old.tool_id)
                     {
                         *old = test;
                     }

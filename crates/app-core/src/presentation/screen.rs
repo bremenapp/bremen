@@ -251,6 +251,9 @@ pub struct FileChange {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceChanges {
+    /// Latest observed modification among the files in the live diff.
+    #[serde(default)]
+    pub latest_edit_ms: Option<i64>,
     /// Transient display state, not an empty diff. Retain the last snapshot
     /// until a later request returns a stable comparison.
     #[serde(default)]
@@ -331,6 +334,7 @@ impl Store {
                     baseline_available,
                     files: Vec::new(),
                     updating: true,
+                    latest_edit_ms: None,
                 })
             }
             result => result,
@@ -440,7 +444,25 @@ impl Store {
             anyhow::Error::new(crate::store::WorkspaceReadChanged)
                 .context("Workspace activity changed while reading the diff. Try again.")
         );
+        // Use the existing diff, including edits outside the provider's tool log.
+        use std::os::unix::ffi::OsStrExt;
+        let latest_edit_ms = files
+            .iter()
+            .filter(|_| !location.retired)
+            .filter_map(|file| {
+                let path = location.path.join(std::ffi::OsStr::from_bytes(&file.path));
+                let modified = path.symlink_metadata().ok()?.modified().ok()?;
+                i64::try_from(
+                    modified
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_millis(),
+                )
+                .ok()
+            })
+            .max();
         Ok(WorkspaceChanges {
+            latest_edit_ms,
             updating: false,
             location,
             baseline_available,
