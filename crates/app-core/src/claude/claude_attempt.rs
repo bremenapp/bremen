@@ -243,6 +243,33 @@ fn prefer_hook_isolation(wire: &mut Wire, check: &Check) {
         .and_then(|hooks| check.prefer("hook isolation", validate_hooks(&hooks)));
 }
 /// Every usage window is understood and the additional-billing status is known.
+pub(super) fn checked_quota(
+    check: &Check,
+    store: &mut Store,
+    account: &str,
+    usage: &Value,
+) -> Result<ClaudeQuota> {
+    check.require(
+        "subscription limit availability",
+        protocol::rate_limits_available(usage),
+    )?;
+    let observed = observe_quota(store, account, usage, now()?);
+    // A recognized subscription can temporarily omit its limits. Block the
+    // turn, but don't suggest replacing the CLI to recover usage data.
+    if observed
+        .as_ref()
+        .is_err_and(|e| e.is::<crate::policy::QuotaRefreshRequired>())
+    {
+        return observed;
+    }
+    let quota = check.require("subscription usage and billing evidence", observed)?;
+    check.require(
+        "complete usage windows and additional-billing status",
+        billing_complete(&quota),
+    )?;
+    Ok(quota)
+}
+
 fn billing_complete(quota: &ClaudeQuota) -> Result<()> {
     ensure!(
         quota.unsupported.is_empty() && quota.overage.is_some() && quota.credits_enabled.is_some(),
@@ -519,18 +546,7 @@ impl ClaudeDiscovery {
             })(),
         )?;
         let usage = wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)?;
-        check.require(
-            "subscription limit availability",
-            protocol::rate_limits_available(&usage),
-        )?;
-        let quota = check.require(
-            "subscription usage and billing evidence",
-            observe_quota(store, &account, &usage, now()?),
-        )?;
-        check.require(
-            "complete usage windows and additional-billing status",
-            billing_complete(&quota),
-        )?;
+        let quota = checked_quota(&check, store, &account, &usage)?;
         if !client.has_current_evidence() {
             guard.stop()?;
             return Err(ChangedConnection.into());
@@ -712,18 +728,7 @@ impl ClaudeDiscovery {
             "subscription usage and billing evidence",
             wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata),
         )?;
-        check.require(
-            "subscription limit availability",
-            protocol::rate_limits_available(&usage),
-        )?;
-        let quota = check.require(
-            "subscription usage and billing evidence",
-            observe_quota(store, &account, &usage, now()?),
-        )?;
-        check.require(
-            "complete usage windows and additional-billing status",
-            billing_complete(&quota),
-        )?;
+        let quota = checked_quota(&check, store, &account, &usage)?;
         let role_tools = check
             .prefer(
                 crate::role_tools::CAPABILITY,

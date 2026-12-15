@@ -1,7 +1,7 @@
 // Answering the Lead's questions and approvals, and the question sheet's draft.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalView, numberChoice, numberedQuestion, questionDraft } from "../src/app/sheet";
+import { answerFormat, approvalView, numberChoice, numberedQuestion, questionDraft } from "../src/app/sheet";
 import { radioKey, radioStop } from "../src/ui/focus";
 import type { QuestionOption } from "../src/native/types";
 import { opened, quiet, setup, taskView, pane } from "./support/app";
@@ -167,10 +167,14 @@ test("a form sends only what the user entered, typed as its schema says; platfor
   assert.deepEqual(formContent(fields, new Map([
     ["count", { kind: "text", text: " 12 " }], ["tags", { kind: "choices", values: ["c", "a"] }],
   ] as const)), { count: 12, tags: ["a", "c"] });
-  const claude = userQuestions({ params: { input: { questions: [{ question: "Which?" }] } } }, true);
-  assert.deepEqual(userInputContent(claude, true, new Map([["Which?", { kind: "choice", value: "Left" }]])), { answers: { "Which?": "Left" } });
-  const codex = userQuestions({ params: { questions: [{ id: "q1", question: "Name?" }] } }, false);
-  assert.deepEqual(userInputContent(codex, false, new Map([["q1", { kind: "text", text: "Ada" }]])), { answers: { q1: { answers: ["Ada"] } } });
+  assert.equal(answerFormat("mcp_elicitation"), "schema");
+  assert.equal(answerFormat("claude_user_input"), "question");
+  assert.equal(answerFormat("codex_user_input"), "id");
+  assert.equal(answerFormat("unknown"), null);
+  const claude = userQuestions({ params: { input: { questions: [{ question: "Which?" }] } } }, "question");
+  assert.deepEqual(userInputContent(claude, "question", new Map([["Which?", { kind: "choice", value: "Left" }]])), { answers: { "Which?": "Left" } });
+  const codex = userQuestions({ params: { questions: [{ id: "q1", question: "Name?" }] } }, "id");
+  assert.deepEqual(userInputContent(codex, "id", new Map([["q1", { kind: "text", text: "Ada" }]])), { answers: { q1: { answers: ["Ada"] } } });
 });
 
 test("an approved team names proposed roles by index and added ones by role, and waits for every model", async () => {

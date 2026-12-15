@@ -5,7 +5,7 @@
 // another task gets a new one.
 import type { Receipt } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
-import { activeSheet, answersInCard } from "./sheet";
+import { activeSheet, answerFormat } from "./sheet";
 import { citedCalls } from "./callLinks";
 import { fly } from "./flight";
 import { call, NativeFailure } from "../native/host";
@@ -771,7 +771,7 @@ export class TaskView {
         break;
       case "stopRole": action = actions.stopRole({ ...base, attempt: name.attempt }); break;
       case "respondElicitation":
-        if (!control.pending || !answersInCard(control.pending.kind)) return;
+        if (!control.pending || !answerFormat(control.pending.kind)) return;
         action = actions.respondElicitation({
           ...base, request: control.pending.id, decision: name.decision,
           content: name.decision === "accept" ? (name.content ?? undefined) : undefined,
@@ -868,7 +868,7 @@ export class TaskView {
   // while the task runs, starting a turn when it is idle. They never answer a sheet; a Lead
   // reply without choices takes them as the answer, like the composer.
   canSendReview(state = this.s): boolean {
-    return this.canAct(state) && state.control !== null && !this.asksInSheet(state);
+    return this.canAct(state) && state.control !== null && !state.control.recovering && !this.asksInSheet(state);
   }
   sendReview(text: string, sent: () => void): void {
     if (this.canSendReview()) this.send(text, { sent, queue: true });
@@ -888,7 +888,7 @@ export class TaskView {
   } = {}): void {
     const { input, sent, to, shown, queue } = options;
     const control = this.s.control;
-    if (!this.canAct() || !control || text.trim() === "") return;
+    if (!this.canAct() || !control || control.recovering || text.trim() === "") return;
     // A message to a role never answers the Lead's question.
     const reply = to !== undefined || (control.question === null && control.limit_question === null)
       ? null : control.workflow_revision;

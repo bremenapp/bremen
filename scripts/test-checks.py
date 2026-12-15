@@ -97,6 +97,16 @@ class CheckScope(unittest.TestCase):
 
 
 class CoreSelection(unittest.TestCase):
+    def test_history_changes_order_only_and_ignores_invalid_durations(self):
+        cases = [("fast",), ("slow",), ("new",), (runner["JOURNEY"],)]
+        with patch("builtins.open", return_value=StringIO(
+                "0.2\tfast\nbroken\nnan\tnew\n-1\tnew\n12\tslow\n99\tremoved\n")):
+            times = runner["read_times"]("test-times.tsv")
+        self.assertEqual(times, {"fast": 0.2, "slow": 12, "removed": 99})
+        runner["order_cases"](cases, times)
+        self.assertEqual(cases, [(runner["JOURNEY"],), ("new",), ("slow",), ("fast",)])
+
+
     def test_reproduce_selects_one_test_and_keeps_the_contract_setup(self):
         import shlex
         command = runner["reproduce"]("app-core/orchestration quiet_role")

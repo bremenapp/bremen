@@ -25,6 +25,7 @@
 # time in target/test-times.tsv and starts the slowest known tests first, so
 # the last tests to finish are short ones.
 import json
+import math
 import os
 import shlex
 import signal
@@ -214,6 +215,28 @@ def reproduce(key):
     return shlex.join(["./scripts/run-tests.py", "--exact", f"{target}={name}"])
 
 
+def read_times(path):
+    times = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as file:
+            for line in file:
+                value, _, key = line.rstrip("\n").partition("\t")
+                try:
+                    seconds = float(value)
+                except ValueError:
+                    continue
+                if key and math.isfinite(seconds) and seconds >= 0:
+                    times[key] = seconds
+    except OSError:
+        pass
+    return times
+
+
+def order_cases(cases, times):
+    # Start the long journey even on a cold runner. New tests may also be slow.
+    cases.sort(key=lambda case: (case[0] != JOURNEY, -times.get(case[0], float("inf"))))
+
+
 def main():
     args = sys.argv[1:]
     contract = args[:1] in (["--with-contract"], ["--contract-only"])
@@ -247,18 +270,9 @@ def main():
         sys.exit("No tests found for the requested CI group")
     if contract:
         cases.extend(select(found, True, True, [CONTRACT]))
-    times = {}
-    try:
-        with open(TIMES) as file:
-            for line in file:
-                seconds, _, key = line.rstrip("\n").partition("\t")
-                times[key] = float(seconds)
-    except (OSError, ValueError):
-        pass
-    # Unknown tests first: a new test may be slow.
-    # A cold runner has no timing history. Start the long desktop journey
-    # before the short cases so it cannot hold the whole job at the end.
-    cases.sort(key=lambda case: (case[0] != JOURNEY, -times.get(case[0], float("inf"))))
+    times = read_times(TIMES)
+    order_cases(cases, times)
+    known = sum(case[0] in times for case in cases)
 
     running, lock, stopping = {}, threading.Lock(), threading.Event()
 
@@ -316,7 +330,7 @@ def main():
     os.replace(TIMES + ".new", TIMES)
     slowest = sorted(results, key=lambda r: -r[1])[:3]
     print(f"{len(results) - len(failed)} passed, {len(failed)} failed in "
-          f"{time.monotonic() - started:.0f}s with {jobs} at once; slowest: "
+          f"{time.monotonic() - started:.0f}s with {jobs} at once; prior times for {known}/{len(cases)}; slowest: "
           + ", ".join(f"{key.split(' ', 1)[1]} {took:.0f}s" for key, took, _ in slowest))
     for key, _ in failed:
         print(f"FAILED {key}")

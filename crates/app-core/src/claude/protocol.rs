@@ -445,9 +445,17 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         ),
         "This is not a Claude subscription billing path"
     );
-    let q = v.get("rate_limits").and_then(Value::as_object).context(
-        "Claude subscription limit results are missing. Refresh usage percentages and reset times.",
-    )?;
+    let q = match v.get("rate_limits") {
+        None | Some(Value::Null) => {
+            return Err(policy::QuotaRefreshRequired(
+                "Claude did not return subscription limits. Refresh usage and try again.".into(),
+            )
+            .into())
+        }
+        Some(value) => value
+            .as_object()
+            .context("Invalid Claude subscription limits")?,
+    };
     let mut result = ClaudeQuota {
         plan: v
             .get("subscription_type")
