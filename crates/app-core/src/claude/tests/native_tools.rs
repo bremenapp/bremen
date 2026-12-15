@@ -1725,8 +1725,13 @@ fn live_native_subscription_continues_and_resumes_saved_context() {
         }
     }
     assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
-    assert_eq!(approvals, 1);
-    settle(&mut s, &mut store);
+    // A workspace write can finish inside the CLI sandbox without a host prompt.
+    assert!(approvals <= 1);
+    let tools = settle(&mut s, &mut store);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].status, AgentToolStatus::Completed);
+    assert!(matches!(&tools[0].tool, AgentTool::FileChange { paths }
+        if paths.len() == 1 && Path::new(&paths[0]) == workspace.join("resumed.txt")));
     assert_eq!(
         fs::read_to_string(workspace.join("resumed.txt")).unwrap(),
         format!("{marker}-resumed")
