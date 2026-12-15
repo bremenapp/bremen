@@ -20,7 +20,7 @@
 # listed names exactly and fails when one of them is missing. --ignored runs
 # only ignored tests.
 #
-# Prints each failure's output tail and one summary line. Records each test's
+# Reports build and execution times separately and prints each failure’s tail. Records each test's
 # time in target/test-times.tsv and starts the slowest known tests first, so
 # the last tests to finish are short ones.
 import json
@@ -169,6 +169,8 @@ def desktop_cases(cases, paths):
         return cases
     groups = {"app-desktop/app_desktop host::tests::" + prefix
               for path in paths for prefix in DESKTOP_GROUPS[path]}
+    if "folder_probe.rs" in paths:
+        groups.add("app-desktop/app_desktop folder_probe::tests::")
     # A renamed or deleted test must not silently leave an empty filter.
     if any(not any(case[0].startswith(group) for case in cases) for group in groups):
         return cases
@@ -181,11 +183,13 @@ def desktop_cases(cases, paths):
 CONTRACT = ("app-desktop", "app_desktop", ["host::tests::bremen01::native_contract_matches_the_page"])
 
 
+JOURNEY = "app-desktop/app_desktop host::tests::offline_team_journey_survives_restart_and_a_large_history"
+
+
 def scoped_cases(cases):
     # The first-run UI and individual recovery paths run in scoped checks.
     # Replaying the whole team and reopening a paged history belongs to --all.
-    journey = "app-desktop/app_desktop host::tests::offline_team_journey_survives_restart_and_a_large_history"
-    return [case for case in cases if case[0] != journey]
+    return [case for case in cases if case[0] != JOURNEY]
 
 
 def missing_core_groups(cases, specs):
@@ -211,7 +215,9 @@ def main():
     if contract and (ignored or exact or not os.environ.get("APP_NATIVE_CONTRACT_CHECK")):
         sys.exit("Use scripts/check-contract.sh for the offline contract")
     targets = specs + [CONTRACT] if contract and (only or specs) else specs
+    building = time.monotonic()
     found = binaries(targets)
+    print(f"Test build: {time.monotonic() - building:.1f}s", flush=True)
     cases = [] if only else desktop_cases(select(found, ignored, exact, specs), paths)
     if os.environ.get("BREMEN_CHECK_SCOPE") and not (ignored or exact):
         cases = scoped_cases(cases)
@@ -232,7 +238,9 @@ def main():
     except (OSError, ValueError):
         pass
     # Unknown tests first: a new test may be slow.
-    cases.sort(key=lambda case: -times.get(case[0], float("inf")))
+    # A cold runner has no timing history. Start the long desktop journey
+    # before the short cases so it cannot hold the whole job at the end.
+    cases.sort(key=lambda case: (case[0] != JOURNEY, -times.get(case[0], float("inf"))))
 
     running, lock, stopping = {}, threading.Lock(), threading.Event()
 
