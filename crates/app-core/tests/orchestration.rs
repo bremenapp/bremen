@@ -90,7 +90,7 @@ fn live_team(lead: Provider, coding: Provider) -> Result<()> {
     git(&p, &["init", "-q"])?;
     git(&p, &["add", "api.py"])?;
     git(&p, &["commit", "-qm", "fixture"])?;
-    let instructions = format!("On your first turn call only the implementation role, then end your turn. Do not schedule verification until its completed report arrives. Have the implementation role fix api.py so greet strips surrounding whitespace before greeting. The exact required Python source is {GOOD:?}; edit the file with the native Edit or Write tool and do not run other commands in this fixture. The independently authorized fixture command is {}. Have a fresh read-only verification session inspect the implementation and run exactly this command; no other command is authorized. No clarification is needed.", "python3 -B -c \"import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}\"");
+    let instructions = format!("On your first turn call only the implementation role with purpose=work, then end your turn. Do not schedule verification until its completed report arrives. Have the implementation role fix api.py so greet strips surrounding whitespace before greeting. The exact required Python source is {GOOD:?}; edit the file with the native Edit or Write tool. Have implementation run exactly this test after the edit: {}. No other command is authorized. After implementation reports back, call the verification role with purpose=review for an independent, read-only review of the change and test evidence. The reviewer must not run commands. No clarification is needed.", "python3 -B -c \"import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}\"");
     p.task = p.store.create_git_task(&instructions, &p.workspace)?;
     p.workspace = p.task.workspace.clone();
     let mut clients = Vec::new();
@@ -181,10 +181,11 @@ fn live_team(lead: Provider, coding: Provider) -> Result<()> {
     // Print measurements only. Keep the database only on explicit request.
     for run in &report.attempts {
         eprintln!(
-            "LIVE_INPUT attempt={} provider={} role={} prompt_bytes={} turns={:?}",
+            "LIVE_INPUT attempt={} provider={} role={} purpose={:?} prompt_bytes={} turns={:?}",
             run.attempt.id,
             run.attempt.assignment.model.provider,
             run.attempt.assignment.role,
+            run.attempt.assignment.purpose,
             run.inputs
                 .iter()
                 .map(|input| input.total_bytes)
