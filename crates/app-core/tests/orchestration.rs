@@ -2318,14 +2318,37 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
     Ok(())
 }
 
+// Ignore waits already ended by other changes. Measure the wake itself.
+// Even if the worker never parks, run the action so held roles can finish
+// and report the missed wake after the worker returns.
+fn wake_time(
+    waits: &std::sync::mpsc::Receiver<std::sync::mpsc::Receiver<std::time::Instant>>,
+    deadline: std::time::Instant,
+    act: impl FnOnce() -> Result<()>,
+) -> Result<std::time::Duration> {
+    use std::time::{Duration, Instant};
+    let until = deadline.min(Instant::now() + Duration::from_secs(5));
+    while let Ok(wake) = waits.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        if wake.recv_timeout(Duration::from_millis(20)).is_ok() {
+            continue;
+        }
+        let at = Instant::now();
+        act()?;
+        return Ok(wake
+            .recv_timeout(Duration::from_secs(5))
+            .ok()
+            .and_then(|woke| woke.checked_duration_since(at))
+            .unwrap_or(Duration::MAX));
+    }
+    act()?;
+    Ok(Duration::MAX)
+}
+
 /// While one role's turn waits and nothing else runs, the worker sleeps
 /// between checks. A message the user sends or a Stop still reaches it at once
 /// rather than when the sleep ends a second later.
 #[test]
 fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
-    // The quiet worker sleeps 4 seconds here, so a change that reaches it
-    // within 2.5 woke it, even on a loaded machine.
-    app_core::orchestration::lengthen_parked_sleep();
     use std::time::{Duration, Instant};
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
@@ -2344,6 +2367,7 @@ fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
         )?;
         let peer = p.root.path().join(which.name());
         let (db, task_id) = (p.db.clone(), p.task.id);
+        let waits = flow::observe_role_waits();
         let user = std::thread::spawn(move || -> Result<(Duration, Duration)> {
             let mut store = app_core::Store::open(&db)?;
             let deadline = Instant::now() + Duration::from_secs(30);
@@ -2357,15 +2381,14 @@ fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
             until("The role did not start waiting", &mut || {
                 Ok(peer.join("sleeping").exists())
             })?;
-            // Past the first sleep, so each change lands while the worker sleeps.
-            std::thread::sleep(Duration::from_millis(1300));
             let role = store.running_roles(task_id)?[0].attempt_id;
-            let sent = Instant::now();
-            ensure!(store.send_message(task_id, "quiet-role", "Also mention the prices")?);
+            let read = wake_time(&waits, deadline, || {
+                ensure!(store.send_message(task_id, "quiet-role", "Also mention the prices")?);
+                Ok(())
+            })?;
             until("The message was not read", &mut || {
                 Ok(store.pending_messages(task_id)? == 0)
             })?;
-            let read = sent.elapsed();
             // The Lead's turn for the message ends; the role waits alone again.
             until("The Lead did not end its turn", &mut || {
                 Ok(store.running_roles(task_id)?.len() == 1
@@ -2373,18 +2396,16 @@ fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
                         a.attempt.parent_attempt.is_some() || a.attempt.ended_ms.is_some()
                     }))
             })?;
-            std::thread::sleep(Duration::from_millis(1300));
-            let stopped = Instant::now();
-            store.stop_role(task_id, role)?;
+            let stopped = wake_time(&waits, deadline, || store.stop_role(task_id, role))?;
             until("Stop did not reach the role", &mut || {
                 Ok(store.attempt(role)?.ended_ms.is_some())
             })?;
-            Ok((read, stopped.elapsed()))
+            Ok((read, stopped))
         });
         let status = models.advance(&mut p, &mut Host::new());
         let (read, stopped) = user.join().unwrap()?;
         status?;
-        eprintln!("{which:?}: message read in {read:?}, role stopped in {stopped:?}");
+        eprintln!("{which:?}: message wake in {read:?}, stop wake in {stopped:?}");
         assert!(read < Duration::from_millis(2500), "{which:?}: {read:?}");
         assert!(
             stopped < Duration::from_millis(2500),
@@ -2400,9 +2421,6 @@ fn a_message_and_a_stop_reach_a_quiet_role_at_once() -> Result<()> {
 /// while two are, and the last role's output alone.
 #[test]
 fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()> {
-    // The quiet worker sleeps 4 seconds here, so a change that reaches it
-    // within 2.5 woke it, even on a loaded machine.
-    app_core::orchestration::lengthen_parked_sleep();
     use std::time::{Duration, Instant};
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
@@ -2432,6 +2450,7 @@ fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()
         let peer = p.root.path().join(which.name());
         let (first_gate, last_gate) = (gate("first"), gate("last"));
         let (db, task_id) = (p.db.clone(), p.task.id);
+        let waits = flow::observe_role_waits();
         let user = std::thread::spawn(move || -> Result<[Duration; 4]> {
             let mut store = app_core::Store::open(&db)?;
             let deadline = Instant::now() + Duration::from_secs(30);
@@ -2467,26 +2486,21 @@ fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()
                 unreachable!()
             };
             ensure!(store.attempt(held_last)?.assignment.role == "verification");
-            // Past the first sleep, so the message lands while the worker sleeps.
-            std::thread::sleep(Duration::from_millis(1300));
-            let sent = Instant::now();
-            ensure!(store.send_message(task_id, "quiet-roles", "Also mention the prices")?);
+            let read = wake_time(&waits, deadline, || {
+                ensure!(store.send_message(task_id, "quiet-roles", "Also mention the prices")?);
+                Ok(())
+            })?;
             until("The message was not read", &mut || {
                 Ok(store.pending_messages(task_id)? == 0)
             })?;
-            let read = sent.elapsed();
             until("The Lead did not end its turn", &mut || {
                 lead_waits(&mut store, 2)
             })?;
-            // Each later change lands after the timeline flush that ends the
-            // sleep before it, so a sleep the change does not end shows.
             let mut timed =
                 |what: &str, id: i64, act: &mut dyn FnMut(&mut app_core::Store) -> Result<()>| {
-                    std::thread::sleep(Duration::from_millis(300));
-                    let at = Instant::now();
-                    act(&mut store)?;
+                    let latency = wake_time(&waits, deadline, || act(&mut store))?;
                     until(what, &mut || Ok(store.attempt(id)?.ended_ms.is_some()))?;
-                    Ok::<_, anyhow::Error>(at.elapsed())
+                    Ok::<_, anyhow::Error>(latency)
                 };
             let first = timed(
                 "The first role's output was not read",
@@ -2507,8 +2521,8 @@ fn a_message_a_stop_and_any_role_output_reach_quiet_roles_at_once() -> Result<()
         let [read, first, stopped, last] = user.join().unwrap()?;
         status?;
         eprintln!(
-            "{which:?}: message read in {read:?}, first output in {first:?}, \
-             role stopped in {stopped:?}, last output in {last:?}"
+            "{which:?}: message wake in {read:?}, first output in {first:?}, \
+             stop wake in {stopped:?}, last output in {last:?}"
         );
         // The worker sleeps 4 seconds here; a change or any output ends it.
         assert!(read < Duration::from_millis(2500), "{which:?}: {read:?}");

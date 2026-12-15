@@ -97,6 +97,18 @@ class CheckScope(unittest.TestCase):
 
 
 class CoreSelection(unittest.TestCase):
+    def test_reproduce_selects_one_test_and_keeps_the_contract_setup(self):
+        import shlex
+        command = runner["reproduce"]("app-core/orchestration quiet_role")
+        script, *args = shlex.split(command)
+        self.assertEqual(script, "./scripts/run-tests.py")
+        ignored, exact, _, specs = runner["parse"](args)
+        self.assertTrue(exact)
+        self.assertFalse(ignored)
+        self.assertEqual(specs, [("app-core", "orchestration", ["quiet_role"])])
+        package, binary, names = runner["CONTRACT"]
+        self.assertEqual(runner["reproduce"](f"{package}/{binary} {names[0]}"), "./scripts/check-contract.sh")
+
     def test_empty_core_job_fails_with_or_without_worker_limit(self):
         main = runner["main"]
         for options in ([], ["--jobs", "4"]):

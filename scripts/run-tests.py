@@ -18,13 +18,15 @@
 # test runs when a SPEC selects its target and, if the SPEC lists prefixes,
 # its name starts with one. No SPEC selects every target. --exact matches the
 # listed names exactly and fails when one of them is missing. --ignored runs
-# only ignored tests.
+# only ignored tests. Failures print a standalone command for each ordinary
+# test or Native contract. Never suggest a subscription run.
 #
 # Reports build and execution times separately and prints each failure’s tail. Records each test's
 # time in target/test-times.tsv and starts the slowest known tests first, so
 # the last tests to finish are short ones.
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -204,6 +206,14 @@ def missing_core_groups(cases, specs):
     return sorted(prefix for prefix in prefixes if not any(name.startswith(prefix) for name in names))
 
 
+def reproduce(key):
+    target, name = key.split(" ", 1)
+    package, binary, names = CONTRACT
+    if target == f"{package}/{binary}" and name in names:
+        return "./scripts/check-contract.sh"
+    return shlex.join(["./scripts/run-tests.py", "--exact", f"{target}={name}"])
+
+
 def main():
     args = sys.argv[1:]
     contract = args[:1] in (["--with-contract"], ["--contract-only"])
@@ -310,6 +320,8 @@ def main():
           + ", ".join(f"{key.split(' ', 1)[1]} {took:.0f}s" for key, took, _ in slowest))
     for key, _ in failed:
         print(f"FAILED {key}")
+        if not ignored:
+            print(f"Reproduce: {reproduce(key)}")
     return 1 if failed else 0
 
 

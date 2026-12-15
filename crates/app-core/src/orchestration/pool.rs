@@ -30,23 +30,19 @@ use std::time::{Duration, Instant};
 /// once.
 const PARKED: Duration = Duration::from_secs(1);
 #[cfg(any(test, feature = "short-waits"))]
-static LONG_PARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn parked() -> Duration {
-    #[cfg(any(test, feature = "short-waits"))]
-    if LONG_PARK.load(std::sync::atomic::Ordering::Relaxed) {
-        return Duration::from_secs(4);
-    }
-    PARKED
+thread_local! {
+    static ROLE_WAITS: std::cell::RefCell<Option<mpsc::Sender<mpsc::Receiver<Instant>>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// For a test that checks a change wakes a quiet worker: the worker in this
-/// process sleeps up to 4 seconds instead of one, so a wake stays apart from
-/// the sleep's end on a loaded machine. `scripts/run-tests.py` runs each test
-/// in its own process.
+/// Observe this worker's quiet waits. Each receiver reports when one wait
+/// ended, before any CLI teardown or database updates.
 #[cfg(any(test, feature = "short-waits"))]
-pub fn lengthen_parked_sleep() {
-    LONG_PARK.store(true, std::sync::atomic::Ordering::Relaxed);
+#[must_use]
+pub fn observe_role_waits() -> mpsc::Receiver<mpsc::Receiver<Instant>> {
+    let (send, receive) = mpsc::channel();
+    ROLE_WAITS.set(Some(send));
+    receive
 }
 
 /// Product decision: a role whose connection dropped checks its account again
@@ -588,8 +584,29 @@ impl<'a, H: Host> Pool<'a, H> {
         // streamed text keeps its batching and is not held for `PARKED`.
         let timeout = store
             .timeline_due_in()
-            .map_or(parked(), |due| due.min(parked()));
+            .map_or(PARKED, |due| due.min(PARKED));
+        #[cfg(any(test, feature = "short-waits"))]
+        let observer = ROLE_WAITS.with_borrow(|observer| {
+            if timeout != PARKED || self.top.is_some() || self.roles.is_empty() {
+                return None;
+            }
+            let observer = observer.as_ref()?;
+            let (send, receive) = mpsc::channel();
+            observer.send(receive).ok()?;
+            Some(send)
+        });
+        // A timeout must exceed the wake tests' 2.5 second bound.
+        #[cfg(any(test, feature = "short-waits"))]
+        let timeout = if observer.is_some() {
+            Duration::from_secs(4)
+        } else {
+            timeout
+        };
         let slept = output.wait(timeout);
+        #[cfg(any(test, feature = "short-waits"))]
+        if let Some(observer) = observer {
+            let _ = observer.send(Instant::now());
+        }
         // Take the trigger after the sleep and before the checks, so the next
         // sleep ends only on a change those checks have not seen.
         let _ = wake.queue.wait(Some(Duration::ZERO));
