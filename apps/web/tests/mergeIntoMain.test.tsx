@@ -36,7 +36,7 @@ async function screen(row: Record<string, unknown>, merging: Record<string, unkn
   const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }));
   model.openTask(1);
   await host.reply("open_task", shown);
-  await waitFor(() => pane(model).store.state.merge !== null || merging === null, "merge plan");
+  await waitFor(() => pane(model).store.state.merge !== null || !!pane(model).store.state.gitError || merging === null, "merge plan");
   await waitFor(() => (pane(model).store.state.changes?.files.length ?? 0) > 0, "changes");
   const card = await draw(<><Result task={pane(model)} openFile={() => {}} /><Bottom task={pane(model)} /></>);
   return { host, model, card, merged: (extra: Record<string, unknown>) => { shown = view([], extra); } };
@@ -112,4 +112,16 @@ test("a merge refused because main moved reads the plan again, so the card says 
   await waitFor(() => /first rebases the branch onto main/.test(text(card.querySelector(".decision-card"))), "new plan");
   await click([...all(card, "button")].find((b) => text(b) === "Merge into main"));
   assert.equal(field(host.request("merge_into_main"), "plan", "base_head"), "777aaa");
+});
+
+test("a failed Git read drops the action until sync succeeds", async () => {
+  let calls = 0;
+  const { card, model } = await screen({}, () => {
+    if (++calls === 1) throw new Error("Import refused");
+    return plan();
+  });
+  assert.equal(card.querySelector(".decision-card"), null);
+  await click([...all(card, "button")].find(b => text(b) === "Retry Git sync"));
+  await waitFor(() => pane(model).store.state.merge !== null);
+  assert.equal(pane(model).store.state.gitError, null);
 });

@@ -189,10 +189,18 @@ fn an_alternates_file_in_the_task_store_refuses_the_import() -> Result<()> {
         p.root.path().join("elsewhere").to_str().unwrap(),
     )?;
     assert!(p.store.import_task_objects(task.id).is_err());
+    let tools = crate::PullRequestTools::user();
+    let problem = p.store.merge_plan(task.id, &tools).unwrap_err().to_string();
+    assert!(
+        problem.contains(&format!("task {}", task.id)) && problem.contains("other object stores"),
+        "{problem}"
+    );
     // A removal that cannot import keeps the checkout and its store.
     assert!(!p.store.retire_git_workspace(task.id)?);
     assert!(task.workspace.exists());
     fs::remove_file(alternates)?;
+    p.store.merge_plan(task.id, &tools)?;
+    assert!(shared_has(&p, &tip));
     assert!(p.store.retire_git_workspace(task.id)?);
     assert!(shared_has(&p, &tip));
     Ok(())

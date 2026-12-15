@@ -39,6 +39,7 @@ export function Result({ task, openFile }: { task: TaskView; openFile: (path: st
 function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const stopped = useStore(task.store, (s) => s.control?.running === false);
+  const gitError = useStore(task.store, (s) => s.gitError);
   const files = useStore(task.store, (s) => s.changes?.files);
   const branch = useStore(task.store, (s) => s.workspace?.branch ?? null);
   const shown = useStore(task.panel, (p) => (p.open && p.file && "path" in p.file ? p.file.path : null));
@@ -52,13 +53,13 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const outcome = push?.outcome;
   const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
   const failedCreate = checks?.pr_create_failed && prs.length === 0;
-  if (prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate && !checks?.tests.length && !checks?.review) return null;
+  if (!gitError && prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate && !checks?.tests.length && !checks?.review) return null;
   // Product decision (E26): one role working alone in a worktree opens its own
   // PR. Until one is open or merged, the branch heads the card, as in E28, and
   // Open PR ends it; the PR line then takes the branch's place.
   // Without a remote the branch merges locally instead (E28), and the head
   // says so; after the merge it says where the branch went.
-  const opens = row.alone !== null && branch !== null && !noRemote && local === null
+  const opens = !gitError && row.alone !== null && branch !== null && !noRemote && local === null
     && !prs.some((pr) => pr.state === "open" || pr.state === "draft" || pr.state === "merged");
   const headed = branch !== null && (opens || noRemote || local !== null);
   return (
@@ -83,6 +84,9 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
           <span class="fog"><Icon name="external" size={10} /></span>
         </button>
       ))}
+      {gitError && <div class="result-push" role="alert">{gitError}
+        <Button tactile="ghost" onClick={() => task.retryGit()}>Retry Git sync</Button>
+      </div>}
       {failedPush ? (
         <div class="result-push">
           <PushLine outcome={failedPush.outcome} text={failedPush.text} />

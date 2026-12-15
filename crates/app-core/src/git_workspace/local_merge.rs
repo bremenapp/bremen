@@ -106,7 +106,9 @@ impl Store {
             return Ok(None);
         }
         let directory = &workspace.directory;
-        self.import_task_objects(task_id)?;
+        self.import_task_objects(task_id).map_err(|error| {
+            anyhow::anyhow!("Couldn’t sync task {task_id} with the repository. {error:#}")
+        })?;
         let reference = |name: &str| -> Result<String> {
             stdout(
                 &tools.git(
