@@ -127,8 +127,6 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
 
 #[test]
 fn claude_screen_usage_has_its_own_budget_and_recovery_keeps_the_normal_deadline() -> Result<()> {
-    // One deadline here is never met, so this test waits the short time.
-    crate::shorten_deadlines();
     let mut project = Project::try_new()?;
     let fixture = project.fixture(Provider::Claude)?;
     let mut client = fixture.configured();
@@ -137,6 +135,8 @@ fn claude_screen_usage_has_its_own_budget_and_recovery_keeps_the_normal_deadline
     let root = fixture.executable.parent().unwrap();
     project.mode(Provider::Claude, "usage-slow")?;
     fs::write(root.join("trace-metadata"), "")?;
+    // Keep the normal deadline for CLI discovery on a cold runner.
+    crate::shorten_deadlines();
     // Test builds cut the budgets to 9s on screen and 4s for recovery. The
     // peer answers after 6s, past the recovery budget but within the screen one.
     fs::write(root.join("usage-delay"), "6")?;
