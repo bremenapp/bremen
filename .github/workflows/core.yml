@@ -45,9 +45,6 @@ jobs:
           fi
           . ./scripts/check-scope.sh
           echo "suite=$suite" >> "$GITHUB_OUTPUT"
-          if [ -n "$style" ] && [ -z "$rust" ]; then
-            echo "lint_style=true" >> "$GITHUB_OUTPUT"
-          fi
           # Web-only PRs already run on Ubuntu in core.
           if [ "$suite" = full ] || { [ "$suite" != portable ] && [ -n "$web" ]; }; then
             echo "web=linux" >> "$GITHUB_OUTPUT"
@@ -61,7 +58,6 @@ jobs:
       - name: Check Rust source rules
         run: cargo run -p rust-style --locked --quiet
       - name: Lint the Rust source checker
-        if: steps.scope.outputs.lint_style == 'true'
         run: cargo clippy -p rust-style --all-targets --locked -- -D warnings
       - name: Test Rust source checks
         run: cargo test -p rust-style --locked

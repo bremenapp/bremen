@@ -1,5 +1,6 @@
 # Run with python3 scripts/test-checks.py. No Cargo build or fixtures needed.
 import runpy
+import tempfile
 from contextlib import redirect_stderr
 from io import StringIO
 import subprocess
@@ -70,6 +71,12 @@ class JobTimes(unittest.TestCase):
 
 
 class CheckScope(unittest.TestCase):
+    def test_only_skip_the_checker_after_ubuntu_passed(self):
+        with patch.dict("os.environ", BREMEN_WORKSPACE_TESTS="native"):
+            self.assertEqual(runner["build_targets"]({}, []), ["--workspace", "--all-targets", "--exclude", "rust-style"])
+            with patch.dict("os.environ", BREMEN_WORKSPACE_TESTS="all"):
+                self.assertEqual(runner["build_targets"]({}, []), ["--workspace", "--all-targets"])
+
     def test_core_pool_matches_main_on_scoped_ci_runs(self):
         parse = runner["parse"]
         with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="true"):
@@ -97,7 +104,7 @@ class CheckScope(unittest.TestCase):
     def test_native_code_and_the_contract_need_macos(self):
         self.assertEqual(self.scope("apps/web/src/app/model.ts"), ["portable", "web"])
         for path in ("scripts/analyze-task.py", "scripts/test-checks.py", "tools/rust-style/src/main.rs",
-                     ".github/workflows/retry-runner.yml"):
+                     "tools/rust-style/Cargo.toml", "rustfmt.toml", ".github/workflows/retry-runner.yml"):
             self.assertEqual(self.scope(path), ["portable"])
             self.assertEqual(self.scope(path, "crates/app-core/src/store.rs"), ["native", "clippy-app"])
         self.assertEqual(self.scope("tools/rust-style/src/main.rs", "apps/web/src/native/host.ts"),
@@ -119,14 +126,41 @@ class CheckScope(unittest.TestCase):
 
 
 class CoreSelection(unittest.TestCase):
+    def test_next_run_removes_only_abandoned_live_roots(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("tempfile.tempdir", tmp), patch.dict("os.environ", APP_CODEX_BIN="fixture"):
+            other = Path(tmp, "bremen-run-unmarked")
+            other.mkdir(mode=0o700)
+            linked = Path(tmp, "bremen-run-linked")
+            linked.mkdir(mode=0o700)
+            (linked / runner["OWNER"]).symlink_to(other)
+            with runner["test_environment"](".", True) as (env, descriptors):
+                root = Path(env["BREMEN_LIVE_ROOT"])
+                runner["remove_abandoned_runs"]()
+                self.assertTrue(root.exists())
+                child = subprocess.Popen(["python3", "-c", "input()"], stdin=subprocess.PIPE,
+                                         env=env, pass_fds=descriptors)
+                # Simulate losing the parent's handle without unwinding the fixture.
+                abandoned = Path(tmp, "bremen-run-abandoned")
+                root.rename(abandoned)
+            try:
+                runner["remove_abandoned_runs"]()
+                self.assertTrue(abandoned.exists())
+            finally:
+                child.communicate(b"done\n", timeout=10)
+            self.assertEqual(child.returncode, 0)
+            with runner["test_environment"](".", True):
+                self.assertFalse(abandoned.exists())
+                self.assertTrue(other.exists())
+                self.assertTrue(linked.exists())
+
     def test_killed_live_process_leaves_no_temporary_index(self):
-        with patch.dict("os.environ", APP_CODEX_BIN="fixture"):
-            with runner["test_environment"](".", True) as env:
+        with tempfile.TemporaryDirectory() as tmp, patch("tempfile.tempdir", tmp), patch.dict("os.environ", APP_CODEX_BIN="fixture"):
+            with runner["test_environment"](".", True) as (env, descriptors):
                 root = Path(env["BREMEN_LIVE_ROOT"])
                 child = subprocess.run(["python3", "-c",
                     "import os, pathlib, signal; "
                     "pathlib.Path(os.environ['BREMEN_LIVE_ROOT'], 'index').touch(); "
-                    "os.kill(os.getpid(), signal.SIGKILL)"], env=env)
+                    "os.kill(os.getpid(), signal.SIGKILL)"], env=env, pass_fds=descriptors)
                 self.assertLess(child.returncode, 0)
                 self.assertTrue((root / "index").is_file())
             self.assertFalse(root.exists())

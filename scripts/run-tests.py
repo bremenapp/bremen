@@ -24,16 +24,20 @@
 # For live --ignored tests with APP_CODEX_BIN or APP_CLAUDE_BIN set, the
 # runner also owns a private temporary directory. It removes the test files
 # after a child exits, including a killed child. Run through this script for
-# that protection. A direct cargo test relies on the test process unwinding.
+# that protection. If the runner dies too, the next live run removes abandoned
+# local files after the child exits. Direct cargo tests rely on unwinding.
 #
 # Reports build and execution times separately and prints each failure’s tail. Records each test's
 # time in target/test-times.tsv and starts the slowest known tests first, so
 # the last tests to finish are short ones.
+import fcntl
 import json
 import math
 import os
 import shlex
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,6 +45,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIMES = os.path.join(ROOT, "target", "test-times.tsv")
@@ -76,8 +81,12 @@ def parse(argv):
 
 
 def build_targets(packages, specs):
-    if not specs or os.environ.get("BREMEN_WORKSPACE_TESTS"):
-        return ["--workspace", "--all-targets"]
+    workspace = os.environ.get("BREMEN_WORKSPACE_TESTS")
+    if not specs or workspace:
+        args = ["--workspace", "--all-targets"]
+        if workspace == "native":
+            args.extend(["--exclude", "rust-style"])
+        return args
     args = []
     targets = set()
     for name in sorted({s[0] for s in specs}):
@@ -244,14 +253,46 @@ def order_cases(cases, times):
     cases.sort(key=lambda case: (case[0] != JOURNEY, -times.get(case[0], float("inf"))))
 
 
+LIVE_PREFIX = "bremen-run-"
+OWNER = ".bremen-live-owner"
+
+
+def remove_abandoned_runs():
+    for root in Path(tempfile.gettempdir()).glob(LIVE_PREFIX + "*"):
+        try:
+            info = root.lstat()
+            if info.st_uid != os.getuid() or info.st_mode != (stat.S_IFDIR | 0o700):
+                continue
+            if not stat.S_ISREG((root / OWNER).lstat().st_mode):
+                continue
+            fd = os.open(root / OWNER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(root)
+            finally:
+                os.close(fd)
+        except (FileNotFoundError, BlockingIOError):
+            continue
+
+
 @contextmanager
 def test_environment(directory, ignored):
     env = {**os.environ, "CARGO_MANIFEST_DIR": directory}
-    if ignored and (env.get("APP_CODEX_BIN") or env.get("APP_CLAUDE_BIN")):
-        with tempfile.TemporaryDirectory(prefix="bremen-run-") as root:
-            yield {**env, "BREMEN_LIVE_ROOT": root}
-    else:
-        yield env
+    if not ignored or not (env.get("APP_CODEX_BIN") or env.get("APP_CLAUDE_BIN")):
+        yield env, ()
+        return
+
+    remove_abandoned_runs()
+    with tempfile.TemporaryDirectory(prefix=LIVE_PREFIX) as root:
+        # Publish only a locked marker. The test inherits the same lock, so
+        # losing the parent alone cannot make a running test look abandoned.
+        with open(Path(root) / ".starting", "xb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            os.rename(owner.name, Path(root) / OWNER)
+            try:
+                yield {**env, "BREMEN_LIVE_ROOT": root}, (owner.fileno(),)
+            finally:
+                Path(root, OWNER).unlink(missing_ok=True)
 
 
 def main():
@@ -298,10 +339,10 @@ def main():
         if stopping.is_set():
             return key, 0.0, None
         started = time.monotonic()
-        with test_environment(directory, run_ignored) as env:
+        with test_environment(directory, run_ignored) as (env, descriptors):
             process = subprocess.Popen(
                 [executable, "--exact", name, "--test-threads=1"] + (["--ignored"] if run_ignored else []),
-                cwd=directory, env=env,
+                cwd=directory, env=env, pass_fds=descriptors,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             )
             with lock:
