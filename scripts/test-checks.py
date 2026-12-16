@@ -119,6 +119,18 @@ class CheckScope(unittest.TestCase):
 
 
 class CoreSelection(unittest.TestCase):
+    def test_killed_live_process_leaves_no_temporary_index(self):
+        with patch.dict("os.environ", APP_CODEX_BIN="fixture"):
+            with runner["test_environment"](".", True) as env:
+                root = Path(env["BREMEN_LIVE_ROOT"])
+                child = subprocess.run(["python3", "-c",
+                    "import os, pathlib, signal; "
+                    "pathlib.Path(os.environ['BREMEN_LIVE_ROOT'], 'index').touch(); "
+                    "os.kill(os.getpid(), signal.SIGKILL)"], env=env)
+                self.assertLess(child.returncode, 0)
+                self.assertTrue((root / "index").is_file())
+            self.assertFalse(root.exists())
+
     def test_history_changes_order_only_and_ignores_invalid_durations(self):
         cases = [("fast",), ("slow",), ("new",), (runner["JOURNEY"],)]
         with patch("builtins.open", return_value=StringIO(

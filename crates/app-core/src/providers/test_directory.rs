@@ -23,7 +23,10 @@ impl TestDirectory {
             root: tempfile::Builder::new()
                 .prefix(LIVE_PREFIX)
                 .permissions(std::fs::Permissions::from_mode(0o700))
-                .tempdir()?,
+                .tempdir_in(
+                    std::env::var_os("BREMEN_LIVE_ROOT")
+                        .map_or_else(std::env::temp_dir, PathBuf::from),
+                )?,
         })
     }
 

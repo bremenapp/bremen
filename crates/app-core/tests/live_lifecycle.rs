@@ -242,9 +242,11 @@ fn run(provider: Provider) -> Result<()> {
     let selected_endings = [End::Normal, End::Cancel, End::Kill]
         .into_iter()
         .filter(|end| selected.is_none_or(|selected| selected == *end));
+    // Reuse the isolated Codex index across endings. Keep distinct workspaces
+    // so a blocked writer from one case cannot affect the next.
+    let temp = app_core::TestDirectory::live()?;
     for end in selected_endings {
-        let temp = app_core::TestDirectory::live()?;
-        let root = temp.path().join("workspace");
+        let root = temp.path().join(format!("workspace-{end:?}"));
         fs::create_dir(&root)?;
         let root = root.canonicalize()?;
         let database = temp.path().join("tasks.sqlite");

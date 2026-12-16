@@ -21,6 +21,11 @@
 # only ignored tests. Failures print a standalone command for each ordinary
 # test or Native contract. Never suggest a subscription run.
 #
+# For live --ignored tests with APP_CODEX_BIN or APP_CLAUDE_BIN set, the
+# runner also owns a private temporary directory. It removes the test files
+# after a child exits, including a killed child. Run through this script for
+# that protection. A direct cargo test relies on the test process unwinding.
+#
 # Reports build and execution times separately and prints each failure’s tail. Records each test's
 # time in target/test-times.tsv and starts the slowest known tests first, so
 # the last tests to finish are short ones.
@@ -31,9 +36,11 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIMES = os.path.join(ROOT, "target", "test-times.tsv")
@@ -237,6 +244,16 @@ def order_cases(cases, times):
     cases.sort(key=lambda case: (case[0] != JOURNEY, -times.get(case[0], float("inf"))))
 
 
+@contextmanager
+def test_environment(directory, ignored):
+    env = {**os.environ, "CARGO_MANIFEST_DIR": directory}
+    if ignored and (env.get("APP_CODEX_BIN") or env.get("APP_CLAUDE_BIN")):
+        with tempfile.TemporaryDirectory(prefix="bremen-run-") as root:
+            yield {**env, "BREMEN_LIVE_ROOT": root}
+    else:
+        yield env
+
+
 def main():
     args = sys.argv[1:]
     contract = args[:1] in (["--with-contract"], ["--contract-only"])
@@ -281,17 +298,18 @@ def main():
         if stopping.is_set():
             return key, 0.0, None
         started = time.monotonic()
-        process = subprocess.Popen(
-            [executable, "--exact", name, "--test-threads=1"] + (["--ignored"] if run_ignored else []),
-            cwd=directory, env={**os.environ, "CARGO_MANIFEST_DIR": directory},
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
-        with lock:
-            running[process.pid] = process
-        output = process.stdout.read().decode(errors="replace")
-        process.wait()
-        with lock:
-            running.pop(process.pid, None)
+        with test_environment(directory, run_ignored) as env:
+            process = subprocess.Popen(
+                [executable, "--exact", name, "--test-threads=1"] + (["--ignored"] if run_ignored else []),
+                cwd=directory, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            with lock:
+                running[process.pid] = process
+            output = process.stdout.read().decode(errors="replace")
+            process.wait()
+            with lock:
+                running.pop(process.pid, None)
         took = time.monotonic() - started
         passed = process.returncode == 0 and " 1 passed;" in output
         return key, took, None if passed else output
