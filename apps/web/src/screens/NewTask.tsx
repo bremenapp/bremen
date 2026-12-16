@@ -347,6 +347,7 @@ function ConnectLines({ model }: { model: AppModel }) {
         const problem = connectionProblem(s, info.provider, client);
         const signIn = signInFor(s.home, info.provider, client);
         const connect = () => model.connect(info.provider, client?.account ?? undefined);
+        const action = info.cli?.installing ? "Installing…" : info.cli?.failure ? "Try again" : "Connect";
         return (
           <div key={info.provider} class="connect-line">
             <ProviderMark provider={info.usage_provider} size={7} />
@@ -356,7 +357,7 @@ function ConnectLines({ model }: { model: AppModel }) {
               <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, info.cli_name)} check={connect}
                 signIn={() => model.signIn(info.provider, client?.account ?? undefined)} disabled={s.busy} />
             ) : (
-              <Button tactile="ghost" class="settings-action" disabled={s.busy || !!info.cli?.installing} onClick={connect}>{info.cli?.installing ? "Installing…" : info.cli?.failure ? "Try again" : "Connect"}</Button>
+              <Button tactile="ghost" class="settings-action" disabled={s.busy || !!info.cli?.installing} aria-label={`${action} ${info.display_name}`} onClick={connect}>{action}</Button>
             )}
           </div>
         );

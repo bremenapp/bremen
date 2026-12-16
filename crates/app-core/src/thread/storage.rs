@@ -241,42 +241,59 @@ fn stream_input(db: &Connection, task: i64, context: &ContextFacts, attempt: i64
     })
 }
 fn row(db: &Connection, task: i64, id: &str) -> Result<Option<Row>> {
-    db.query_row(
-        "SELECT data FROM thread_rows WHERE task_id=?1 AND id=?2",
-        params![task, id],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()?
-    .map(store::decode)
-    .transpose()
+    db.prepare_cached("SELECT data FROM thread_rows WHERE task_id=?1 AND id=?2")?
+        .query_row(params![task, id], |r| r.get::<_, String>(0))
+        .optional()?
+        .map(store::decode)
+        .transpose()
 }
-fn append_row(db: &Connection, task: i64, entry: &TimelineEntry) -> Result<()> {
-    let id = Row::key(entry);
-    let existing = row(db, task, &id)?;
-    let updating = existing.is_some();
-    let mut value = existing.unwrap_or_else(|| Row::new(entry));
-    value.apply(entry);
-    if updating {
-        db.execute(
-            "UPDATE thread_rows SET data=?3 WHERE task_id=?1 AND id=?2",
-            params![task, id, store::encode(&value)?],
-        )?;
-    } else {
-        let previous: Option<(Option<i64>, i64)> = db.query_row("SELECT attempt_id,segment FROM thread_rows WHERE task_id=?1 ORDER BY ordinal DESC LIMIT 1", [task], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        let segment = previous
-            .filter(|(attempt, _)| attempt.is_some() && *attempt == value.attempt_id)
-            .map_or(entry.seq, |(_, s)| s);
-        db.execute("INSERT INTO thread_rows(task_id,id,ordinal,attempt_id,segment,data) VALUES(?1,?2,?3,?4,?5,?6)", params![task,id,entry.seq,value.attempt_id,segment,store::encode(&value)?])?;
+
+// During replay, consecutive chunks often belong to one row. Keep only the
+// current row in memory and publish it before a different key can use it.
+struct PendingRow {
+    ordinal: i64,
+    updating: bool,
+    value: Row,
+}
+
+impl PendingRow {
+    fn start(db: &Connection, task: i64, entry: &TimelineEntry, id: String) -> Result<Self> {
+        let existing = row(db, task, &id)?;
+        let updating = existing.is_some();
+        let mut value = existing.unwrap_or_else(|| Row::with_id(entry, id));
+        value.apply(entry);
+        Ok(Self {
+            ordinal: entry.seq,
+            updating,
+            value,
+        })
     }
-    Ok(())
+
+    fn save(self, db: &Connection, task: i64) -> Result<()> {
+        let value = self.value;
+        let data = store::encode(&value)?;
+        if self.updating {
+            db.prepare_cached("UPDATE thread_rows SET data=?3 WHERE task_id=?1 AND id=?2")?
+                .execute(params![task, value.id, data])?;
+        } else {
+            let previous: Option<(Option<i64>, i64)> = db.prepare_cached("SELECT attempt_id,segment FROM thread_rows WHERE task_id=?1 ORDER BY ordinal DESC LIMIT 1")?.query_row([task], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let segment = previous
+                .filter(|(attempt, _)| attempt.is_some() && *attempt == value.attempt_id)
+                .map_or(self.ordinal, |(_, s)| s);
+            db.prepare_cached("INSERT INTO thread_rows(task_id,id,ordinal,attempt_id,segment,data) VALUES(?1,?2,?3,?4,?5,?6)")?
+                .execute(params![task,value.id,self.ordinal,value.attempt_id,segment,data])?;
+        }
+        Ok(())
+    }
 }
+
 fn rows(
     db: &Connection,
     task: i64,
     attempt: Option<i64>,
     limit: usize,
 ) -> Result<Vec<(i64, i64, Row)>> {
-    let mut rows = db.prepare("SELECT ordinal,segment,data FROM thread_rows WHERE task_id=?1 AND attempt_id IS ?2 ORDER BY ordinal DESC LIMIT ?3")?
+    let mut rows = db.prepare_cached("SELECT ordinal,segment,data FROM thread_rows WHERE task_id=?1 AND attempt_id IS ?2 ORDER BY ordinal DESC LIMIT ?3")?
         .query_map(params![task,attempt,limit as i64], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?,r.get::<_, String>(2)?)))?
         .map(|r| { let (ordinal, segment, raw) = r?; Ok((ordinal, segment, store::decode(raw)?)) }).collect::<Result<Vec<_>>>()?;
     rows.reverse();
@@ -574,7 +591,7 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
             params![task, store::encode(&next)?],
         )?;
     }
-    append_row(db, task, entry)?;
+    PendingRow::start(db, task, entry, Row::key(entry))?.save(db, task)?;
     let refreshed = if entry.stream.is_none() || fresh {
         refresh_facts(db, task, std::slice::from_ref(entry), &mut next)?
     } else {
@@ -790,6 +807,34 @@ fn interrupt_items(db: &Connection, task: i64) -> Result<()> {
     update.finish(&context, false)
 }
 
+fn replay_rows(
+    db: &Connection,
+    task: i64,
+    entries: impl Iterator<Item = Result<TimelineEntry>>,
+) -> Result<Vec<TimelineEntry>> {
+    let mut referenced = vec![];
+    let mut pending: Option<PendingRow> = None;
+    for entry in entries {
+        let entry = entry?;
+        let id = Row::key(&entry);
+        if let Some(current) = pending.as_mut().filter(|r| r.value.id == id) {
+            current.value.apply(&entry);
+        } else {
+            if let Some(previous) = pending.take() {
+                previous.save(db, task)?;
+            }
+            pending = Some(PendingRow::start(db, task, &entry, id)?);
+        }
+        if entry.stream.is_none() {
+            referenced.push(entry);
+        }
+    }
+    if let Some(last) = pending {
+        last.save(db, task)?;
+    }
+    Ok(referenced)
+}
+
 fn initialize(db: &Connection, task: i64) -> Result<()> {
     if saved_context(db, task)?.is_some() {
         return Ok(());
@@ -804,14 +849,7 @@ fn initialize(db: &Connection, task: i64) -> Result<()> {
     let mut query =
         db.prepare("SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq")?;
     let entries = query.query_map([task], |r| r.get::<_, String>(0))?;
-    let mut referenced = vec![];
-    for entry in entries {
-        let entry: TimelineEntry = store::decode(entry?)?;
-        append_row(db, task, &entry)?;
-        if entry.stream.is_none() {
-            referenced.push(entry);
-        }
-    }
+    let referenced = replay_rows(db, task, entries.map(|entry| store::decode(entry?)))?;
     refresh_facts(db, task, &referenced, &mut context)?;
     interrupt_rows(db, task)?;
     recontext(db, task, context.clone())?;
@@ -875,9 +913,7 @@ pub(super) fn replay_fixture(
         "INSERT INTO thread_heads(task_id,context) VALUES(?1,?2)",
         params![task, store::encode(&context)?],
     )?;
-    for entry in &page.entries {
-        append_row(db, task, entry)?;
-    }
+    replay_rows(db, task, page.entries.iter().cloned().map(Ok))?;
     if !page.capture_unfinished {
         mark_interrupted(db, task)?;
     }

@@ -301,7 +301,7 @@ function AddLine({ model, info, firstRun = false }: { model: AppModel; info: Pro
             // E85: while the copy installs, its Cancel is the line's only button.
             : info.cli?.installing || (info.cli?.failure && !info.cli.version) ? null
             : <Button tactile={signedIn ? "solid" : "row"} class={`settings-button${signedIn ? " primary" : ""}`}
-              disabled={s.busy} onClick={check_}>Connect</Button>}
+              aria-label={`Connect ${info.display_name}`} disabled={s.busy} onClick={check_}>Connect</Button>}
         </CliCopyHead>
       </div>
       {signIn && !signIn.running && !unfinished ? (
