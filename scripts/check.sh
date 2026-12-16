@@ -182,14 +182,15 @@ if [ -n "$rust" ]; then
     step fmt cargo fmt --all --check
     step rust-style cargo run -p rust-style --locked --quiet
   fi
-  step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+  # Ubuntu has already linted and tested the standalone checker.
+  step clippy cargo clippy --workspace ${quick:+--exclude rust-style} --all-targets --locked -- -D warnings
   # Test builds turn on app-core's test-support; lint the app build without it.
   if [ -n "$app_lint" ]; then
     step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
   fi
 fi
 if [ -n "$all" ]; then
-  export BREMEN_WORKSPACE_TESTS=all
+  if [ -n "$quick" ]; then export BREMEN_WORKSPACE_TESTS=native; else export BREMEN_WORKSPACE_TESTS=all; fi
 fi
 for pid in $workers; do wait "$pid"; done
 trap - EXIT

@@ -12,12 +12,12 @@ while IFS= read -r path; do
   # Only skip the second Clippy pass when neither library can change.
   case $path in
     crates/app-core/tests/* | crates/app-desktop/src/*_tests.rs | crates/app-desktop/src/tests.rs | \
-    apps/web/* | apps/shell/src/* | tools/rust-style/src/* | scripts/* | .github/workflows/core.yml) ;;
+    apps/web/* | apps/shell/src/* | tools/rust-style/* | rustfmt.toml | scripts/* | .github/workflows/core.yml) ;;
     *) app_lint=1 ;;
   esac
   case $path in
     product.json) rust=1 core_lib=all desktop=1 contract=1 ;;
-    Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
+    Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
     crates/app-core/src/lib.rs | crates/app-core/Cargo.toml) rust=1 core_lib=all ;;
     crates/app-core/src/*)
@@ -53,8 +53,7 @@ while IFS= read -r path; do
     apps/web/src/native/* | apps/web/contract/* | apps/web/package.json | apps/web/package-lock.json)
       web=1 contract=1 ;;
     apps/web/* | scripts/build-web.sh) web=1 ;;
-    tools/rust-style/src/*) style=1 ;;
-    tools/rust-style/*) rust=1 ;;
+    tools/rust-style/* | rustfmt.toml) style=1 ;;
     scripts/check.sh | scripts/check-scope.sh | scripts/run-tests.py | .github/workflows/core.yml) rust=1 contract=1 ;;
     *) fallback=$path; suite=full; break ;;
   esac
