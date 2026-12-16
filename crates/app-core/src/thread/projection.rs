@@ -69,9 +69,14 @@ impl Row {
                 .expect("Tool identity fields serialize without failure")
         )
     }
+    #[cfg(test)]
     pub fn new(entry: &TimelineEntry) -> Self {
+        Self::with_id(entry, Self::key(entry))
+    }
+
+    pub(super) fn with_id(entry: &TimelineEntry, id: String) -> Self {
         Self {
-            id: Self::key(entry),
+            id,
             kind: entry.kind,
             text: String::new(),
             detail: entry.detail.clone(),
