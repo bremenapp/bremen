@@ -235,8 +235,6 @@ fn cancelling_an_unapproved_spawn_does_not_start_a_child() {
 
 #[test]
 fn a_stop_acknowledgment_alone_does_not_release_a_child() {
-    // One deadline here is never met, so this test waits the short time.
-    crate::shorten_deadlines();
     let mut p = Project::new();
     p.mode("native-child-stop-ack");
     let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
@@ -250,6 +248,8 @@ fn a_stop_acknowledgment_alone_does_not_release_a_child() {
         s.next_event(&mut p.store, Duration::from_millis(10))
             .unwrap();
     }
+    // Only shutdown waits for missing evidence.
+    crate::shorten_deadlines();
     s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
     super::completed(&mut s, &mut p.store);
     assert!(s.settle_native(&mut p.store).is_err());
@@ -577,8 +577,6 @@ fn a_task_under_a_tool_that_is_not_a_delegation_does_not_fail_the_call() {
 
 #[test]
 fn an_unlinked_inventory_task_requires_terminal_evidence() {
-    // One deadline here is never met, so this test waits the short time.
-    crate::shorten_deadlines();
     let mut p = Project::new();
     p.mode("native-child-stop-ack");
     let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
@@ -592,6 +590,8 @@ fn an_unlinked_inventory_task_requires_terminal_evidence() {
         s.handle(&mut p.store, event).unwrap();
     }
     assert!(s.native.unlinked_tasks.contains("unlinked"));
+    // Only shutdown waits for missing evidence.
+    crate::shorten_deadlines();
     s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
     super::completed(&mut s, &mut p.store);
     assert!(s.settle_native(&mut p.store).is_err());
