@@ -301,27 +301,32 @@ impl Store {
             if model.provider != provider || model.account != preview {
                 return;
             }
-            let offered = || {
-                catalog.iter().filter(|c| {
-                    matches(&c.model, provider, account) && c.model.product == model.product
-                })
-            };
             let choice = missing
                 .entry((model.product.clone(), model.model.clone()))
-                .or_insert_with(|| MissingModelChoice {
-                    product: model.product.clone(),
-                    model: model.model.clone(),
-                    model_offered: offered().any(|c| c.model.model == model.model),
-                    affected: Vec::new(),
-                    alternatives: offered().map(|c| c.model.model.clone()).collect(),
-                    replacement: None,
+                .or_insert_with(|| {
+                    let mut alternatives: Vec<_> = catalog
+                        .iter()
+                        .map(|c| &c.model)
+                        .filter(|m| matches(m, provider, account) && m.product == model.product)
+                        .map(|m| m.model.clone())
+                        .collect();
+                    alternatives.sort();
+                    alternatives.dedup();
+                    MissingModelChoice {
+                        product: model.product.clone(),
+                        model: model.model.clone(),
+                        model_offered: alternatives.contains(&model.model),
+                        affected: Vec::new(),
+                        alternatives,
+                        replacement: None,
+                    }
                 });
             choice.affected.push(label);
+            let mut candidate = model.clone();
+            account.clone_into(&mut candidate.account);
             choice.alternatives.retain(|name| {
-                offered().any(|c| {
-                    c.model.model == *name
-                        && crate::roles::model_execution(&c.model, &preferences, catalog).is_ok()
-                })
+                candidate.model.clone_from(name);
+                crate::roles::model_execution(&candidate, &preferences, catalog).is_ok()
             });
         };
         for role in self.roles()? {
@@ -360,8 +365,6 @@ impl Store {
         for choice in &mut missing {
             choice.affected.sort();
             choice.affected.dedup();
-            choice.alternatives.sort();
-            choice.alternatives.dedup();
         }
         if !missing.is_empty() {
             let Some(confirmed) = confirmed_missing else {
@@ -685,6 +688,14 @@ mod tests {
         preview[0].replacement = Some("not offered".into());
         assert!(change(Some(&preview)).is_some());
         preview[0].replacement = Some("other".into());
+        // An account refresh can change the offer while the dialog is open.
+        assert_eq!(
+            store
+                .change_default_account("openai", "company", &offered[..1], Some(&preview))
+                .unwrap(),
+            Some(absent)
+        );
+        assert_eq!(accounts(&store), ["personal"]);
         assert!(change(Some(&preview)).is_none());
         let models = || {
             store

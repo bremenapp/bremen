@@ -83,7 +83,16 @@ test("a missing model needs confirmation before switching the default", async ()
   assert.match(text(screen.querySelector(".dialog")), /Task #42 · Lead/);
   assert.match(text(screen.querySelector(".dialog")), /current settings/);
   assert.match(text(screen.querySelector(".dialog")), /saved effort or speed/);
+  const select = () => screen.querySelector("select[aria-label='Replacement for model-a']") as HTMLSelectElement;
+  assert.equal(select().value, "model-b");
+  assert.ok(button("Change default"));
+  assert.equal(host.count("set_default_account"), 0);
+  await update(() => {
+    select().value = "";
+    select().dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
   assert.ok(button("Change anyway"));
+  assert.match(text(screen.querySelector(".dialog")), /Calls may fail for model-a/);
   await click(button("Cancel"));
   await click(button("Make default"));
   await host.reply("set_default_account", { missing_models: [{ ...choice, model_offered: false, alternatives: [] }] });
@@ -92,14 +101,17 @@ test("a missing model needs confirmation before switching the default", async ()
   await click(button("Cancel"));
   assert.equal(host.count("set_default_account"), 0);
   await click(button("Make default"));
-  await host.reply("set_default_account", { missing_models: [choice] });
+  const multiple = { ...choice, alternatives: ["model-b", "model-c"] };
+  await host.reply("set_default_account", { missing_models: [multiple] });
   await update(() => {});
-  const field = screen.querySelector("select[aria-label='Replacement for model-a']") as HTMLSelectElement;
+  const field = select();
+  assert.equal(field.value, "");
+  assert.ok(button("Change anyway"));
   await update(() => {
     field.value = "model-b";
     field.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
   await click(button("Change default"));
-  assert.deepEqual(host.request("set_default_account").confirmed_missing, [{ ...choice, replacement: "model-b" }]);
+  assert.deepEqual(host.request("set_default_account").confirmed_missing, [{ ...multiple, replacement: "model-b" }]);
   await host.reply("set_default_account", data({ default_accounts: { openai: "work" } }));
 });

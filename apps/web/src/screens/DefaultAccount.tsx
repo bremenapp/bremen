@@ -6,12 +6,14 @@ import { dismiss, present } from "../ui/Modal";
 
 export function reviewDefault(missing: readonly MissingModelChoice[], accept: (choices: readonly MissingModelChoice[]) => void): void {
   function Review() {
-    const [choices, setChoices] = useState(missing);
-    const incomplete = choices.some((choice) => !choice.replacement);
+    const [choices, setChoices] = useState(() => missing.map((choice) =>
+      choice.alternatives.length === 1 ? { ...choice, replacement: choice.alternatives[0]! } : choice));
+    const unresolved = choices.filter((choice) => !choice.replacement);
+    const incomplete = unresolved.length > 0;
     return (
       <div class="dialog" role="alertdialog" aria-label="Change the default account?">
         <div class="dialog-title">Change the default account?</div>
-        <div class="dialog-message">Choose replacements that keep your current settings. They apply while this account is the default.</div>
+        <div class="dialog-message">Review replacements that keep your current settings. They apply only while this account is the default.</div>
         <div class="default-choices">
           {choices.map((choice, index) => (
             <div class="dialog-message" key={index}>
@@ -30,13 +32,13 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
                 </select>
               ) : <div>No compatible replacement. Cancel to adjust the affected roles first.</div>}
               <details open={choice.affected.length <= 5}>
-                <summary>Affected roles ({choice.affected.length})</summary>
+                <summary>Affected roles, teams and tasks ({choice.affected.length})</summary>
                 {choice.affected.map((label) => <div key={label}>{label}</div>)}
               </details>
             </div>
           ))}
         </div>
-        {incomplete && <div class="dialog-message">Calls may fail for {choices.filter((choice) => !choice.replacement).map((choice) => choice.model).join(", ")}.</div>}
+        {incomplete && <div class="dialog-message">Calls may fail for {unresolved.map((choice) => choice.model).join(", ")}.</div>}
         <div class="dialog-buttons">
           <button class="dialog-button secondary" data-default="" onClick={() => dismiss()}>Cancel</button>
           <button class={`dialog-button ${incomplete ? "destructive" : "primary"}`}
