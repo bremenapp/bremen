@@ -96,12 +96,16 @@ class CheckScope(unittest.TestCase):
 
     def test_native_code_and_the_contract_need_macos(self):
         self.assertEqual(self.scope("apps/web/src/app/model.ts"), ["portable", "web"])
-        for path in ("scripts/analyze-task.py", "scripts/test-checks.py", "tools/rust-style/src/main.rs"):
+        for path in ("scripts/analyze-task.py", "scripts/test-checks.py", "tools/rust-style/src/main.rs",
+                     ".github/workflows/retry-runner.yml"):
             self.assertEqual(self.scope(path), ["portable"])
             self.assertEqual(self.scope(path, "crates/app-core/src/store.rs"), ["native", "clippy-app"])
         self.assertEqual(self.scope("tools/rust-style/src/main.rs", "apps/web/src/native/host.ts"),
-                         ["native", "contract", "web"])
-        for path in ("apps/web/src/native/host.ts", "apps/web/contract/check.ts", "apps/web/package-lock.json"):
+                         ["portable", "web"])
+        self.assertEqual(self.scope("apps/web/src/native/host.ts", "crates/app-core/src/store.rs"),
+                         ["native", "clippy-app", "web"])
+        for path in ("apps/web/src/native/requests.ts", "apps/web/src/native/schema.ts",
+                     "apps/web/contract/check.ts", "apps/web/package-lock.json"):
             self.assertEqual(self.scope(path), ["native", "contract", "web"])
         self.assertEqual(self.scope("scripts/check.sh"), ["native", "contract"])
         self.assertEqual(self.scope("scripts/check.sh", "crates/app-core/src/store.rs"), ["native", "clippy-app", "contract"])

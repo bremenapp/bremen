@@ -247,22 +247,25 @@ pub(super) fn checked_quota(
     check: &Check,
     store: &mut Store,
     account: &str,
-    usage: &Value,
+    mut read: impl FnMut() -> Result<Value>,
 ) -> Result<ClaudeQuota> {
-    check.require(
-        "subscription limit availability",
-        protocol::rate_limits_available(usage),
-    )?;
-    let observed = observe_quota(store, account, usage, now()?);
-    // A recognized subscription can temporarily omit its limits. Block the
-    // turn, but don't suggest replacing the CLI to recover usage data.
-    if observed
-        .as_ref()
-        .is_err_and(|e| e.is::<crate::policy::QuotaRefreshRequired>())
-    {
-        return observed;
-    }
-    let quota = check.require("subscription usage and billing evidence", observed)?;
+    // A subscription can omit its limits on the first read. Retry only
+    // metadata on this connection, before submitting any model input.
+    let mut observe = || {
+        let usage = read()?;
+        check.require(
+            "subscription limit availability",
+            protocol::rate_limits_available(&usage),
+        )?;
+        match observe_quota(store, account, &usage, now()?) {
+            Err(error) if error.is::<crate::policy::QuotaRefreshRequired>() => Err(error),
+            result => check.require("subscription usage and billing evidence", result),
+        }
+    };
+    let quota = match observe() {
+        Err(error) if error.is::<crate::policy::QuotaRefreshRequired>() => observe()?,
+        result => result?,
+    };
     check.require(
         "complete usage windows and additional-billing status",
         billing_complete(&quota),
@@ -545,8 +548,9 @@ impl ClaudeDiscovery {
                 Ok(())
             })(),
         )?;
-        let usage = wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)?;
-        let quota = checked_quota(&check, store, &account, &usage)?;
+        let quota = checked_quota(&check, store, &account, || {
+            wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)
+        })?;
         if !client.has_current_evidence() {
             guard.stop()?;
             return Err(ChangedConnection.into());
@@ -724,11 +728,12 @@ impl ClaudeDiscovery {
             "queued-input cancellation receipt",
             validate_receipt(&receipt),
         )?;
-        let usage = check.require(
-            "subscription usage and billing evidence",
-            wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata),
-        )?;
-        let quota = checked_quota(&check, store, &account, &usage)?;
+        let quota = checked_quota(&check, store, &account, || {
+            check.require(
+                "subscription usage and billing evidence",
+                wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata),
+            )
+        })?;
         let role_tools = check
             .prefer(
                 crate::role_tools::CAPABILITY,

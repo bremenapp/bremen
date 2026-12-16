@@ -722,6 +722,12 @@ impl CodexAttempt {
         let workspace = store.task(attempt.task_id)?.workspace;
         let mut spec = command(&discovery.executable, false)?;
         apply_profile(&mut spec, discovery.profile.as_deref());
+        #[cfg(feature = "test-support")]
+        let test_index = crate::TestDirectory::codex_index(store)?;
+        #[cfg(feature = "test-support")]
+        if let Some(path) = &test_index {
+            super::cleanup::use_index(&mut spec, path)?;
+        }
         if tools.lead {
             runtime::restrict_lead(&mut spec);
         }
@@ -810,6 +816,10 @@ impl CodexAttempt {
             tools,
         };
         store.save_provider_state(id, &this.state)?;
+        #[cfg(feature = "test-support")]
+        {
+            this.wire.fresh_index = test_index.is_some();
+        }
         let initialized = initialize(&mut this.wire)?;
         ensure!(
             runtime::home(&initialized)? == discovery.codex_home,
@@ -838,11 +848,13 @@ impl CodexAttempt {
             let hooks = this.rpc(store, "hooks/list", json!({"cwds":[&workspace]}))?;
             super::tool_guard::verify_list(&hooks)?;
         }
-        this.state.storage = Some(super::cleanup::Storage::capture(
-            &discovery.executable,
-            &initialized,
-            runtime.pid,
-        )?);
+        let storage =
+            super::cleanup::Storage::capture(&discovery.executable, &initialized, runtime.pid)?;
+        #[cfg(feature = "test-support")]
+        if let Some(path) = &test_index {
+            storage.verify_index(path)?;
+        }
+        this.state.storage = Some(storage);
         store.save_provider_state(id, &this.state)?;
         if let Some(policy) = &this.native_policy {
             policy.verify(config)?;
