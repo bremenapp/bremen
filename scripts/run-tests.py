@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Usage: scripts/run-tests.py [--with-contract | --contract-only] [--ignored] [--exact] [--jobs N] [SPEC...] [--desktop PATH...]
 #
-# Full CI and local --all run every ordinary test in one pool, including
-# the offline multi-launch journey. Real CLI fixtures run separately.
+# Local --all runs every ordinary test in one pool. Full CI splits app-core
+# from the other packages, including the offline multi-launch journey. Real CLI fixtures run separately.
 #
 # Scoped checks build only the packages and targets requested. Full checks
 # reuse the workspace build for the contract and CLI fixtures, so Cargo does
@@ -83,9 +83,13 @@ def parse(argv):
 def build_targets(packages, specs):
     workspace = os.environ.get("BREMEN_WORKSPACE_TESTS")
     if not specs or workspace:
+        if workspace == "core":
+            return ["-p", "app-core", "--all-targets"]
         args = ["--workspace", "--all-targets"]
-        if workspace == "native":
+        if workspace in ("native", "app"):
             args.extend(["--exclude", "rust-style"])
+        if workspace == "app":
+            args.extend(["--exclude", "app-core"])
         return args
     args = []
     targets = set()
@@ -322,7 +326,8 @@ def main():
             print("No runnable core tests for " + ", ".join(missing))
             return os.EX_CONFIG  # check.sh reruns the full suite.
     if not specs and not only and not ignored:
-        for package in ("app-core", "app-desktop"):
+        required = {"core": ("app-core",), "app": ("app-desktop", "app-shell")}
+        for package in required.get(os.environ.get("BREMEN_WORKSPACE_TESTS"), ("app-core", "app-desktop")):
             if not any(case[0].startswith(package + "/") for case in cases):
                 sys.exit(f"No tests found for {package}")
     if not cases and specs == [("app-core", "", [])]:

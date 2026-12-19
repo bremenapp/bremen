@@ -78,6 +78,14 @@ class CheckScope(unittest.TestCase):
             with patch.dict("os.environ", BREMEN_WORKSPACE_TESTS="all"):
                 self.assertEqual(runner["build_targets"]({}, []), ["--workspace", "--all-targets"])
 
+    def test_full_ci_packages_partition_the_native_workspace(self):
+        def targets(part):
+            with patch.dict("os.environ", BREMEN_WORKSPACE_TESTS=part):
+                return runner["build_targets"]({}, [])
+
+        self.assertEqual(targets("core"), ["-p", "app-core", "--all-targets"])
+        self.assertEqual(targets("app"), targets("native") + ["--exclude", "app-core"])
+
     def test_core_pool_matches_main_on_scoped_ci_runs(self):
         parse = runner["parse"]
         with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="true"):
@@ -152,6 +160,7 @@ class CheckScope(unittest.TestCase):
         mixed = ["crates/app-core/src/store.rs", "crates/app-desktop/src/tests.rs"]
         self.assertEqual(self.scope(*mixed), ["native", "clippy-app", "contract"])
         self.assertEqual(self.scope(), ["full"])
+        self.assertEqual(self.scope(".github/workflows/core.yml")[0], "full")
         for path in ("crates/app-core/tests/support/mod.rs", "tools/test-cli/package-lock.json", "unknown file"):
             self.assertEqual(self.scope(*mixed, path)[0], "full")
 
@@ -224,6 +233,18 @@ class CoreSelection(unittest.TestCase):
             with self.subTest(options=options), patch("sys.argv", ["run-tests.py", *options, "app-core"]), \
                     patch.dict(main.__globals__, binaries=lambda specs: []):
                 with self.assertRaisesRegex(SystemExit, "No tests found"):
+                    main()
+
+    def test_each_ci_part_rejects_missing_packages(self):
+        main = runner["main"]
+        for part, present, missing in (("core", "app-desktop", "app-core"),
+                                       ("app", "app-desktop", "app-shell"),
+                                       ("app", "app-shell", "app-desktop")):
+            with self.subTest(part=part, missing=missing), patch("sys.argv", ["run-tests.py"]), \
+                    patch.dict("os.environ", BREMEN_WORKSPACE_TESTS=part), \
+                    patch.dict(main.__globals__, binaries=lambda specs: [],
+                               select=lambda *args: [(present + "/lib test",)]):
+                with self.assertRaisesRegex(SystemExit, f"No tests found for {missing}"):
                     main()
 
     def test_full_run_requires_both_native_packages_before_adding_the_contract(self):
