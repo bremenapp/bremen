@@ -286,7 +286,7 @@ for line in sys.stdin:
    complete(mode()=='cancel-file')
   continue
  if m['type']=='user':
-  if mode() in ['turn-start-stall','turn-start-cancelled']:
+  if mode()=='turn-start-cancelled' or (mode()=='turn-start-stall' and not (state/'stalled-starts').exists()):
    # Claude Code 2.1.325 sometimes takes a first turn and never starts it.
    with (state/'stalled-starts').open('a') as log:log.write(str(os.getpid())+'\n')
    if mode()=='turn-start-cancelled':turn_id=m['uuid']
