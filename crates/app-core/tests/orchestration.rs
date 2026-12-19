@@ -656,6 +656,7 @@ fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Re
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    const MAX_AGE_MS: i64 = 1_000;
     struct DelayedApproval {
         host: Host,
         runtime: TaskRuntime,
@@ -693,7 +694,7 @@ fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Re
                 // Expire the fixture's cached 10% usage without waiting for the
                 // production 60-second age; native adapter tests cover that age.
                 for limit in &mut rule.limits {
-                    limit.max_age_ms = 5_000;
+                    limit.max_age_ms = MAX_AGE_MS;
                     if limit.window == "300m" {
                         limit.max_percent = 5.;
                     }
@@ -701,7 +702,7 @@ fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Re
                 self.runtime.set_policy(policy)?;
                 self.pending_since = Some(Instant::now());
             }
-            if self.pending_since.unwrap().elapsed() <= Duration::from_millis(5_100) {
+            if self.pending_since.unwrap().elapsed() <= Duration::from_millis(MAX_AGE_MS as u64) {
                 return Ok(None);
             }
             fs::write(
