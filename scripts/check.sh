@@ -18,8 +18,10 @@ set -eu
 # Native contract also run the contract check. --all runs every check and also
 # builds the debug app bundle.
 #
-# Tests run through scripts/run-tests.py: one build of the selected targets, then each
-# test in its own process in one pool. Every checkout runs its checks at once;
+# A full CI run sets CHECK_PART to core (app-core tests and offline CLIs) or
+# app (workspace lints, all other native tests, the contract and app build).
+# Local --all and scoped fallbacks run both sets in one checkout.
+# Each test runs in its own process. Every checkout runs its checks at once;
 # none waits for another, and the tests do not depend on an idle Mac.
 # Ordinary Rust tests use fixture CLIs. --all also runs scripts/check-cli.sh
 # with the locked Codex and Claude CLIs: cli-prepare installs them and
@@ -152,8 +154,16 @@ if [ -n "$fallback" ]; then
   exec "$0" --all
 fi
 
+part=
 if [ -n "$all" ]; then
-  rust=1 app_lint=1 web=1 contract=1
+  if [ -n "$quick" ]; then part=${CHECK_PART-}; fi
+  case "$part" in
+    core) export BREMEN_WORKSPACE_TESTS=core ;;
+    app) export BREMEN_WORKSPACE_TESTS=app ;;
+    '') if [ -n "$quick" ]; then export BREMEN_WORKSPACE_TESTS=native; else export BREMEN_WORKSPACE_TESTS=all; fi ;;
+    *) echo "Unknown CI part: $part" >&2; exit 1 ;;
+  esac
+  if [ "$part" != core ]; then rust=1 app_lint=1 web=1 contract=1; fi
 fi
 if [ -z "$quick" ]; then
   step portable portable_checks
@@ -169,7 +179,7 @@ if [ "$suite" = cli ]; then
   record_pass
   exit 0
 fi
-if [ -z "$rust$contract$web" ]; then
+if [ -z "$all$rust$contract$web" ]; then
   printf '%s\n' 'No code changed from the base commit. Run with --all for every check.'
   record_pass
   exit 0
@@ -195,7 +205,9 @@ trap 'wait || :' EXIT
 if [ -n "$web" ] && { [ -z "$quick" ] || [ "${WEB_CHECKS-}" != linux ]; }; then
   start_step web ./scripts/build-web.sh --check
 fi
-if [ -n "$all" ]; then start_step cli-prepare ./scripts/check-cli.sh --prepare; fi
+if [ -n "$all" ] && [ "$part" != app ]; then
+  start_step cli-prepare ./scripts/check-cli.sh --prepare
+fi
 if [ -n "$rust" ]; then
   if [ -z "$quick" ]; then
     step fmt cargo fmt --all --check
@@ -215,16 +227,15 @@ if [ -n "$rust" ]; then
     step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
   fi
 fi
-if [ -n "$all" ]; then
-  if [ -n "$quick" ]; then export BREMEN_WORKSPACE_TESTS=native; else export BREMEN_WORKSPACE_TESTS=all; fi
-fi
+# The core runner can install CLIs while ordinary tests use only fixtures.
+if [ "$part" = core ]; then step rust-tests ./scripts/run-tests.py; fi
 for pid in $workers; do wait "$pid"; done
 trap - EXIT
 if [ -n "$all" ]; then
-  step rust-tests ./scripts/check-contract.sh --with-contract
-  step cli-compatibility ./scripts/check-cli.sh --tests
+  if [ "$part" != core ]; then step rust-tests ./scripts/check-contract.sh --with-contract; fi
+  if [ "$part" != app ]; then step cli-compatibility ./scripts/check-cli.sh --tests; fi
   # Bundling rewrites the web assets Cargo watches. Build it after the last test binary.
-  step app ./scripts/build-macos.sh --debug
+  if [ "$part" != core ]; then step app ./scripts/build-macos.sh --debug; fi
   record_pass
   exit 0
 fi

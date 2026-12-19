@@ -57,7 +57,7 @@ while IFS= read -r path; do
       web=1 contract=1 ;;
     apps/web/* | scripts/build-web.sh) web=1 ;;
     tools/rust-style/* | rustfmt.toml) style=1 ;;
-    scripts/check.sh | scripts/check-scope.sh | scripts/run-tests.py | .github/workflows/core.yml) rust=1 contract=1 ;;
+    scripts/check.sh | scripts/check-scope.sh | scripts/run-tests.py) rust=1 contract=1 ;;
     *) fallback=$path; suite=full; break ;;
   esac
 done <<EOF

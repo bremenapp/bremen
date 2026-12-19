@@ -73,6 +73,12 @@ jobs:
 
   core:
     needs: quick
+    # Full runs split by Cargo package. Scoped PRs use just the original job.
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.quick.outputs.suite == 'full' && '["core","app"]' || '["core"]') }}
     # The same revision already passed the platform-independent source checks.
     env:
       QUICK_CHECKS: ${{ needs.quick.result }}
@@ -94,26 +100,31 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The app job builds the entire dependency graph for workspace Clippy.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'app' }}
       # Only successful main runs publish timings. A miss changes order, never coverage.
       - name: Restore Rust test durations
         if: needs.quick.outputs.suite != 'portable'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: target/test-times.tsv
-          key: rust-times-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: rust-times-v1-
+          key: rust-times-v1-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rust-times-v1-${{ matrix.part }}-
+            rust-times-v1-
       - name: Check the changes in the proposed merge
         if: needs.quick.outputs.suite != 'full'
         env:
           CHECK_BASE: ${{ github.event.pull_request.base.sha }}
         run: ./scripts/check.sh
-      - name: Check the app, all tests and offline CLIs
+      - name: Run full ${{ matrix.part }} checks
         if: needs.quick.outputs.suite == 'full'
+        env:
+          CHECK_PART: ${{ matrix.part }}
         run: ./scripts/check.sh --all
       - name: Save Rust test durations
         if: github.ref == 'refs/heads/main' && needs.quick.outputs.suite == 'full'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: target/test-times.tsv
-          key: rust-times-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rust-times-v1-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
