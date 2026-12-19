@@ -13,6 +13,28 @@ runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
 
 
 class JobTimes(unittest.TestCase):
+    def test_report_counts_overlapping_mac_jobs_but_not_ubuntu(self):
+        ci = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))
+        run = dict(created_at="2026-01-01T10:00:00Z", updated_at="2026-01-01T10:08:00Z",
+                   run_attempt=1, html_url="run", conclusion="success")
+        job = dict(id=1, name="core", status="completed", labels=["macos-26"], conclusion="success",
+                   created_at=run["created_at"], started_at="2026-01-01T10:00:03Z",
+                   completed_at="2026-01-01T10:05:19Z")
+        jobs = [job, dict(job, name="app"), dict(job, name="web", labels=["ubuntu-24.04"])]
+        log = b"Cache hit for: v0-rust-core\nok  309s  rust-tests\n1045 passed, 0 failed in 233s with 8 at once"
+        with patch("subprocess.check_output", return_value=log) as fetch, patch("sys.stdout", StringIO()) as out, \
+                patch.dict("os.environ", GITHUB_STEP_SUMMARY=""):
+            ci["report"](run, jobs)
+            self.assertEqual(fetch.call_count, 2)
+            self.assertIn("core | 3s | 316s | hit | 309s | 233s", out.getvalue())
+            self.assertIn("::warning::macOS runner time exceeded 630s (632s)", out.getvalue())
+            self.assertNotIn("::warning::Elapsed", out.getvalue())
+            ci["report"](dict(run, updated_at="2026-01-01T10:08:01Z"), [])
+            self.assertIn("::warning::Elapsed time exceeded 480s", out.getvalue())
+        self.assertEqual(ci["rust_details"]("Cache not found"), ("miss", "-", "-"))
+        self.assertEqual(ci["rust_details"](""), ("-", "-", "-"))
+
+
     def test_nonpositive_run_ids_and_attempts_fail_before_gh(self):
         ci = runpy.run_path(str(Path(__file__).with_name("ci-times.py")))
         for argv, message in ((["ci-times.py", "0"], "run_id must be greater than 0"),

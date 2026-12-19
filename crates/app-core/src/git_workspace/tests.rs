@@ -207,6 +207,9 @@ impl Project {
                 "core.hooksPath=/dev/null",
                 "-c",
                 "commit.gpgSign=false",
+                // Ephemeral repositories never need a maintenance subprocess.
+                "-c",
+                "maintenance.auto=false",
             ])
             .args(values)
             .current_dir(&self.source)
@@ -284,8 +287,7 @@ fn await_check(store: &Store, task: i64, checkpoint: &Checkpoint) -> Verificatio
 #[test]
 fn source_summary_lists_branches_and_uncommitted_paths_without_changes() {
     let p = Project::new();
-    p.git(&["branch", "feature/a"]);
-    p.git(&["checkout", "--quiet", "feature/a"]);
+    p.git(&["checkout", "--quiet", "-b", "feature/a"]);
     fs::write(p.source.join("tracked.txt"), "changed\n").unwrap();
     fs::write(p.source.join("new.txt"), "new\n").unwrap();
     fs::write(p.source.join("moved.txt"), "base\n").unwrap();

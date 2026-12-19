@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -S
 # An HTTP/2 gRPC peer for the code-mode host handshake. It answers only
 # OpenSession with SessionOpened and never evaluates code or contacts a model.
 import os, struct, sys, time

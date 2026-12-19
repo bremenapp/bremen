@@ -41,7 +41,11 @@ release=--release web=
 name=$(python3 -I -c 'import json; print(json.load(open("product.json"))["display_name"])')
 app="target/macos/$profile/$name.app"
 ./scripts/build-web.sh $web
-cargo build -p app-shell $release --locked
+set -- -p app-shell $release --locked
+if [ "$profile" = debug ] && [ "${GITHUB_ACTIONS-}" = true ]; then
+  set -- "$@" --config scripts/ci-debug.toml
+fi
+cargo build "$@"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # The shell's Cargo version is the app's version, which the updater compares.
