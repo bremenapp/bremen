@@ -5,7 +5,8 @@ set -eu
 #
 # CI checks a PR against CHECK_BASE (the exact base commit). On main and
 # PRs changing shared fixtures it runs --all. Ubuntu checks the web page
-# and runs --portable for docs, test selection and task records.
+# and runs --portable for docs, CLI versions, test selection and task records.
+# CLI-only changes run capture consumers and offline CLI tests on macOS.
 # Without arguments, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy (also on the app
 # build of the core and host, without test-support) and the tests of the
@@ -44,6 +45,7 @@ cd "$(dirname "$0")/.."
 
 portable_checks() {
   ./scripts/check-docs.sh &&
+    python3 crates/app-core/tests/cli_contracts/capture.py --check-versions &&
     python3 scripts/test-checks.py &&
     python3 scripts/analyze-task.py --self-test
 }
@@ -157,11 +159,28 @@ if [ -z "$quick" ]; then
   step portable portable_checks
   if [ -n "$style" ]; then rust=1; fi
 fi
+if [ "$suite" = cli ]; then
+  step cli-prepare ./scripts/check-cli.sh --prepare
+  groups=codex::cli_text::,claude::cli_text::,providers::compatibility::,providers::properties::
+  groups="$groups,codex::tests::captured_accounts_are_classified_by_their_fields"
+  groups="$groups,claude::tests::captured_accounts_are_classified_by_their_fields"
+  step rust-tests ./scripts/run-tests.py "app-core/app_core=$groups" app-core/cli_compatibility
+  step cli-compatibility ./scripts/check-cli.sh --tests
+  record_pass
+  exit 0
+fi
 if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'No code changed from the base commit. Run with --all for every check.'
   record_pass
   exit 0
 fi
+
+# Deleted integration test files no longer define Cargo targets.
+test_targets=
+for name in $(printf '%s\n' $core_tests | sort -u); do
+  [ -f "crates/app-core/tests/$name.rs" ] || continue
+  test_targets="$test_targets $name"
+done
 
 # The web tests and CLI fixtures have separate npm installs. Start both
 # alongside Cargo and join before the contract and app builds.
@@ -182,8 +201,15 @@ if [ -n "$rust" ]; then
     step fmt cargo fmt --all --check
     step rust-style cargo run -p rust-style --locked --quiet
   fi
-  # Ubuntu has already linted and tested the standalone checker.
-  step clippy cargo clippy --workspace ${quick:+--exclude rust-style} --all-targets --locked -- -D warnings
+  # Standalone integration tests cannot change the app or other test binaries.
+  if [ -n "$test_only" ] && [ -n "$test_targets" ] && [ -z "$all" ]; then
+    set -- -p app-core
+    for name in $test_targets; do set -- "$@" --test "$name"; done
+    step clippy cargo clippy "$@" --locked -- -D warnings
+  else
+    # Ubuntu has already linted and tested the standalone checker.
+    step clippy cargo clippy --workspace ${quick:+--exclude rust-style} --all-targets --locked -- -D warnings
+  fi
   # Test builds turn on app-core's test-support; lint the app build without it.
   if [ -n "$app_lint" ]; then
     step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
@@ -212,11 +238,7 @@ if [ "$core_lib" = all ]; then
 elif [ -n "$core_lib" ]; then
   specs="$specs app-core/app_core=$(printf '%s\n' $core_lib | sort -u | paste -sd, -)"
 fi
-for name in $(printf '%s\n' $core_tests | sort -u); do
-  # Deleted integration test files no longer define Cargo targets.
-  [ -f "crates/app-core/tests/$name.rs" ] || continue
-  specs="$specs app-core/$name"
-done
+for name in $test_targets; do specs="$specs app-core/$name"; done
 if [ -n "$desktop" ]; then
   specs="$specs app-desktop"
 elif [ -n "$desktop_paths" ]; then

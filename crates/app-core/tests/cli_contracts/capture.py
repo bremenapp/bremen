@@ -2,6 +2,7 @@
 """Capture/check real CLI text without credentials, network, or model turns (macOS).
 
 Usage: capture.py --codex /absolute/codex --claude /absolute/claude [--write]
+Use --check-versions alone for an offline manifest check on any OS.
 Without --write, compare the installed binaries with the committed captures.
 --write records the observed output, package versions and native binary hashes.
 On a tested-version change, recapture with that release and review the diff;
@@ -210,12 +211,33 @@ def differences(expected, actual):
                                                 f"saved/{label}", f"observed/{label}", lineterm="", n=1)
 
 
+PACKAGES = {"codex": "@openai/codex", "claude": "@anthropic-ai/claude-code"}
+CONTRACTS = Path(__file__).resolve().parent
+CLI = CONTRACTS.parents[3] / "tools/test-cli"
+
+
+def check_versions():
+    manifest = json.loads((CLI / "package.json").read_text())["dependencies"]
+    locked = json.loads((CLI / "package-lock.json").read_text())["packages"]
+    sources = json.loads((CONTRACTS / "sources.json").read_text())
+    output = json.loads((CONTRACTS / "output.json").read_text())
+    errors = []
+    for name, package in PACKAGES.items():
+        version = manifest[package]
+        if version != locked[""]["dependencies"][package] or version != locked["node_modules/" + package]["version"]:
+            errors.append(f"{package}: package-lock.json must match {version}")
+        if version != sources[name]["captured_version"] or version not in output[name]["version"].split():
+            errors.append(f"{package}: review {version} and run ./scripts/check-cli.sh --recapture")
+    if errors:
+        raise SystemExit("\n".join(errors))
+
+
 def record_sources(captured, codex, claude):
     path = Path(__file__).with_name("sources.json")
     sources = json.loads(path.read_text())
-    locked = json.loads((path.resolve().parents[4] / "tools/test-cli/package.json").read_text())["dependencies"]
-    for name, package, executable in [("codex", "@openai/codex", codex), ("claude", "@anthropic-ai/claude-code", claude)]:
-        version = locked[package]
+    locked = json.loads((CLI / "package.json").read_text())["dependencies"]
+    for name, executable in [("codex", codex), ("claude", claude)]:
+        version = locked[PACKAGES[name]]
         if version not in captured[name]["version"].split():
             raise SystemExit(f"{name}: expected {version}, got {captured[name]['version'].strip()}")
         source = sources[name]
@@ -232,12 +254,18 @@ def record_sources(captured, codex, claude):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--codex", required=True)
-    parser.add_argument("--claude", required=True)
+    parser.add_argument("--check-versions", action="store_true")
+    parser.add_argument("--codex")
+    parser.add_argument("--claude")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--write", action="store_true")
     modes.add_argument("--stdout", action="store_true", help="Emit observations for the offline Rust checks")
     args = parser.parse_args()
+    if args.check_versions:
+        check_versions()
+        raise SystemExit(0)
+    if not args.codex or not args.claude:
+        parser.error("--codex and --claude are required for capture")
     with tempfile.TemporaryDirectory(prefix="bremen-cli-contract-", dir="/private/tmp") as directory:
         captured = capture(str(Path(args.codex).resolve()), str(Path(args.claude).resolve()), Path(directory))
     if args.stdout:
