@@ -5,12 +5,15 @@ Run python3 scripts/ci-times.py RUN_ID [ATTEMPT] from the checkout with gh
 signed in. Pass the numeric ID in the Actions run URL. The first attempt is
 the default. Fetch one attempt at a time because a rerun can mix timestamps
 from different attempts. Overlapping jobs must not be added together.
+Use --report for the main run summary and non-blocking time warnings.
 The recovery workflow uses --retry-unassigned on the first failed attempt.
 It retries only if every unsuccessful job was refused a hosted macOS runner.
 """
 import argparse
 from datetime import datetime
 import json
+import os
+import re
 import subprocess
 
 
@@ -54,11 +57,55 @@ def retryable(jobs, annotations):
         for job in failed)
 
 
+def rust_details(log):
+    # Only include fixed labels and numeric measurements from the job log.
+    cache = "hit" if "Cache hit for:" in log else "miss" if "Cache not found" in log else "-"
+    stage = re.search(r"ok +([0-9]+s) +rust-tests", log)
+    tests = re.search(r"[0-9]+ passed, [0-9]+ failed in ([0-9]+s) with", log)
+    return cache, stage[1] if stage else "-", tests[1] if tests else "-"
+
+
+def report(run, jobs):
+    elapsed = duration(run["created_at"], run["updated_at"])
+    rows = ["| macOS job | Wait | Run | Rust cache | Rust stage | Test execution |",
+            "|---|---:|---:|---|---:|---:|"]
+    total = 0
+    for job in jobs:
+        if "macos-26" not in job["labels"]:
+            continue
+        wait, ran = timings(job)
+        details = ("-", "-", "-")
+        if ran != "-":
+            total += int(ran[:-1])
+            try:
+                log = subprocess.check_output([
+                    "gh", "api", "--allow-escape-sequences",
+                    f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs"])
+                details = rust_details(log.decode(errors="replace"))
+            except subprocess.CalledProcessError:
+                print("::warning::Could not read macOS job logs.")
+        rows.append("| " + " | ".join([job["name"], wait, ran, *details]) + " |")
+    attempt = run["run_attempt"]
+    summary = [f"## [Core checks]({run['html_url']}) · {run['conclusion']}",
+               f"Elapsed since creation: {elapsed}. macOS runner time in attempt {attempt}: {total}s.",
+               "", *rows, "", "The Rust stage includes test execution, compilation and contract setup."]
+    for label, value, limit in [("Elapsed", elapsed, 480), ("macOS runner", f"{total}s", 630)]:
+        if value != "-" and int(value[:-1]) > limit:
+            warning = f"{label} time exceeded {limit}s ({value})."
+            print("::warning::" + warning)
+            summary.append("- " + warning)
+    print("\n".join(summary))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as file:
+            print("\n".join(summary), file=file)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id", type=int)
     parser.add_argument("attempt", nargs="?", type=int, default=1)
     parser.add_argument("--retry-unassigned", action="store_true")
+    parser.add_argument("--report", action="store_true")
     args = parser.parse_args()
     if args.run_id <= 0:
         parser.error("run_id must be greater than 0")
@@ -68,6 +115,10 @@ def main():
     data = json.loads(subprocess.check_output(["gh", "api", url]))
     if data["total_count"] != len(data["jobs"]):
         raise SystemExit("The run has more jobs than this page contains.")
+    if args.report:
+        endpoint = f"repos/{{owner}}/{{repo}}/actions/runs/{args.run_id}/attempts/{args.attempt}"
+        report(json.loads(subprocess.check_output(["gh", "api", endpoint])), data["jobs"])
+        return
     if args.retry_unassigned and args.attempt == 1:
         def annotations(job_id):
             return json.loads(subprocess.check_output([

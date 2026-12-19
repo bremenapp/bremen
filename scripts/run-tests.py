@@ -118,11 +118,8 @@ def binaries(specs):
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout)["packages"]
     targets = build_targets({p["name"]: p for p in packages}, specs)
-    # CI needs source locations for failures, but no interactive debugger.
-    # Keep dependencies on their cached profile.
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        for package in ("app-core", "app-desktop"):
-            targets.extend(["--config", f'profile.test.package.{package}.debug="line-tables-only"'])
+        targets.extend(["--config", "scripts/ci-debug.toml"])
     by_manifest = {p["manifest_path"]: p["name"] for p in packages}
     build = subprocess.run(
         ["cargo", "test", *targets, "--locked", "--no-run",

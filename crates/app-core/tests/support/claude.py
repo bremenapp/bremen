@@ -23,12 +23,15 @@ if '--version' in sys.argv:
 if '--help' in sys.argv:
  print('auth login --claudeai');sys.exit(0)
 
+if sys.argv[1:] == ['update']:
+ import runpy
+ runpy.run_path(os.path.join(base, 'cli_update.py'), run_name='__main__')
+ sys.exit(0)
+
 from pathlib import Path
 root = Path(base)
 state=root
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
-if sys.argv[1:] == ['update']:
- os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 if sys.argv[1:] == ['plugin','list','--json']:
  assert profile is not None
  (root/'plugin-list-cwd').write_text(os.getcwd())
@@ -46,7 +49,6 @@ if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
  (profile/'fixture-account').write_text(account)
  sys.exit(0)
 import json
-from datetime import datetime,timezone
 def account_identity():
  source = profile/'fixture-account' if profile else root/'fixture-account'
  return source.read_text() if source.exists() else 'test@example.invalid'
@@ -91,6 +93,7 @@ def reply(i,v):
  else:send(response)
 def quota():
  if (root/'quota.json').exists():return json.loads((root/'quota.json').read_text())
+ from datetime import datetime,timezone
  q={'five_hour':{'utilization':90 if mode()=='high' or (mode()=='quota-before-first-turn' and session!='metadata' and usage_reads>=2) else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
  q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
  if mode()=='missing-extra':q.pop('extra_usage')

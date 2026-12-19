@@ -25,6 +25,11 @@ if '--help' in sys.argv:
 
 import fcntl
 from contextlib import contextmanager
+if sys.argv[1:] == ['update']:
+ import runpy
+ runpy.run_path(os.path.join(base, 'cli_update.py'), run_name='__main__')
+ sys.exit(0)
+
 from pathlib import Path
 root = Path(base)
 profile = Path(home) if home else None
@@ -43,8 +48,6 @@ def publish_json(path, value):
     temporary.write_text(json.dumps(value))
     temporary.replace(path)
 
-if sys.argv[1:] == ['update']:
- os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 import json
 if 'generate-json-schema' in sys.argv:
  out = Path(sys.argv[sys.argv.index('--out')+1])

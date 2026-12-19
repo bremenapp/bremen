@@ -100,8 +100,9 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false
-          # The app job builds the entire dependency graph for workspace Clippy.
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'app' }}
+          # Only the dedicated core job can omit the Tauri dependency graph.
+          shared-key: ${{ needs.quick.outputs.suite == 'full' && matrix.part == 'core' && 'app-core-only' || '' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Only successful main runs publish timings. A miss changes order, never coverage.
       - name: Restore Rust test durations
         if: needs.quick.outputs.suite != 'portable'

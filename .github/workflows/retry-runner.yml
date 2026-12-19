@@ -1,4 +1,4 @@
-name: Retry unassigned macOS checks
+name: Report CI times and retry unassigned macOS checks
 on:
   workflow_run:
     workflows: [Core checks]
@@ -6,11 +6,35 @@ on:
 
 permissions:
   contents: read
-  checks: read
-  actions: write
+  actions: read
 
 jobs:
+  report:
+    if: >-
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.path == '.github/workflows/core.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci-times.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 scripts/ci-times.py "$RUN_ID" "$ATTEMPT" --report
+
   retry:
+    permissions:
+      contents: read
+      checks: read
+      actions: write
     if: >-
       github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.run_attempt == 1 &&
