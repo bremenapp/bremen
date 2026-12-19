@@ -31,7 +31,7 @@ class JobTimes(unittest.TestCase):
             self.assertNotIn("::warning::Elapsed", out.getvalue())
             ci["report"](dict(run, updated_at="2026-01-01T10:08:01Z"), [])
             self.assertIn("::warning::Elapsed time exceeded 480s", out.getvalue())
-        self.assertEqual(ci["rust_details"]("Cache not found"), ("miss", "-", "-"))
+        self.assertEqual(ci["rust_details"]("No cache found."), ("miss", "-", "-"))
         self.assertEqual(ci["rust_details"](""), ("-", "-", "-"))
 
 
