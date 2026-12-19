@@ -1,4 +1,5 @@
 # Run with python3 scripts/test-checks.py. No Cargo build or fixtures needed.
+import json
 import runpy
 import tempfile
 from contextlib import redirect_stderr
@@ -80,9 +81,9 @@ class CheckScope(unittest.TestCase):
     def test_core_pool_matches_main_on_scoped_ci_runs(self):
         parse = runner["parse"]
         with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="true"):
-            self.assertEqual(parse([])[2], 6)
-            self.assertEqual(parse(["app-core"])[2], 6)
-            self.assertEqual(parse(["app-core/orchestration"])[2], 6)
+            self.assertEqual(parse([])[2], 8)
+            self.assertEqual(parse(["app-core"])[2], 8)
+            self.assertEqual(parse(["app-core/orchestration"])[2], 8)
             self.assertEqual(parse(["--jobs", "2", "app-core"])[2], 2)
             self.assertEqual(parse(["--ignored", "app-core"])[2], 3)
             self.assertEqual(parse(["app-desktop"])[2], 3)
@@ -94,6 +95,7 @@ class CheckScope(unittest.TestCase):
             changed=$1
             . ./scripts/check-scope.sh
             echo "$suite ${app_lint:+clippy-app} ${contract:+contract} ${web:+web}"
+            if [ -n "$core_tests" ] && [ -n "$test_only" ] && [ "$suite" = native ]; then echo integration; fi
         """
         result = subprocess.run(
             ["sh", "-eu", "-c", command, "scope", "\n".join(paths)],
@@ -116,6 +118,35 @@ class CheckScope(unittest.TestCase):
             self.assertEqual(self.scope(path), ["native", "contract", "web"])
         self.assertEqual(self.scope("scripts/check.sh"), ["native", "contract"])
         self.assertEqual(self.scope("scripts/check.sh", "crates/app-core/src/store.rs"), ["native", "clippy-app", "contract"])
+
+    def test_only_standalone_integration_tests_narrow_clippy(self):
+        integration = "crates/app-core/tests/orchestration.rs"
+        self.assertEqual(self.scope(integration), ["native", "integration"])
+        self.assertEqual(self.scope(integration, "crates/app-core/src/store.rs"), ["native", "clippy-app"])
+        self.assertEqual(self.scope("apps/shell/src/main.rs", integration), ["native"])
+
+    def test_stale_cli_version_fails_without_starting_a_binary(self):
+        capture = Path(__file__).resolve().parents[1] / "crates/app-core/tests/cli_contracts/capture.py"
+        check = runpy.run_path(str(capture))["check_versions"]
+        original = Path.read_text
+
+        def stale(path):
+            text = original(path)
+            if path.name != "sources.json":
+                return text
+            sources = json.loads(text)
+            sources["codex"]["captured_version"] = "0.0.0"
+            return json.dumps(sources)
+
+        with patch.object(Path, "read_text", stale), self.assertRaisesRegex(SystemExit, "@openai/codex.*recapture"):
+            check()
+
+    def test_cli_updates_keep_offline_checks_and_mixed_changes_run_everything(self):
+        paths = ["tools/test-cli/package.json", "tools/test-cli/package-lock.json",
+                 "crates/app-core/tests/cli_contracts/output.json"]
+        self.assertEqual(self.scope(*paths), ["cli"])
+        self.assertEqual(self.scope(*paths, "apps/web/src/app/model.ts")[0], "full")
+        self.assertEqual(self.scope("apps/web/src/app/model.ts", *paths)[0], "full")
 
     def test_full_checks_take_priority_over_a_mixed_change(self):
         mixed = ["crates/app-core/src/store.rs", "crates/app-desktop/src/tests.rs"]

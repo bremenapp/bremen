@@ -1,13 +1,20 @@
 # Sourced by check.sh and the Ubuntu CI job. $changed contains one path per
 # line, including deletions. Both use the same rules to select checks.
 rust= app_lint= contract= web= core_lib= core_tests= desktop= desktop_paths=
-fallback= style= suite=native
+fallback= cli= test_only=1 style= suite=native
 while IFS= read -r path; do
   [ -n "$path" ] || continue
-  # These changes need only the portable checks, even alongside native files.
+  # Handle CLI inputs and portable checks before choosing native targets.
   case $path in
+    tools/test-cli/package.json | tools/test-cli/package-lock.json | crates/app-core/tests/cli_contracts/*)
+      cli=1; continue ;;
     *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh | scripts/ci-times.py | \
     scripts/analyze-task.py | scripts/test-checks.py | .github/workflows/retry-runner.yml) continue ;;
+  esac
+  case $path in
+    crates/app-core/tests/support/*) test_only= ;;
+    crates/app-core/tests/*.rs) ;;
+    *) test_only= ;;
   esac
   # Only skip the second Clippy pass when neither library can change.
   case $path in
@@ -25,10 +32,6 @@ while IFS= read -r path; do
       module=${path#crates/app-core/src/}
       module=${module%%/*}
       [ "$core_lib" = all ] || core_lib="$core_lib ${module%.rs}::" ;;
-    crates/app-core/tests/cli_contracts/*)
-      # These real CLI captures are included by provider unit tests.
-      rust=1
-      [ "$core_lib" = all ] || core_lib="$core_lib codex::cli_text:: claude::cli_text::" ;;
     crates/app-core/tests/support/*)
       # Unit tests in both crates include this directory through #[path].
       suite=full rust=1 core_lib=all desktop=1
@@ -65,6 +68,15 @@ EOF
 # Empty input is a full CI run.
 if [ -z "$changed" ]; then
   suite=full
+elif [ -n "$cli" ]; then
+  # CLI-only updates exercise the captured text and all offline CLI tests.
+  # Mixed changes keep the full suite.
+  if [ "$suite" = full ] || [ -n "$rust$contract$web$style" ]; then
+    suite=full
+    fallback="The combined CLI and source update"
+  else
+    suite=cli
+  fi
 elif [ "$suite" != full ] && [ -z "$rust$contract" ]; then
   suite=portable
 fi

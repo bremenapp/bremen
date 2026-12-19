@@ -984,14 +984,13 @@ fn overloaded_lead_turn_shows_its_retry_then_runs_in_the_same_attempt() -> Resul
 
 #[test]
 fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<()> {
-    // One deadline here is never met, so this test waits the short time.
-    app_core::shorten_deadlines();
     let (p, mut host) = fixture()?;
     let db = rusqlite::Connection::open(&p.db)?;
     db.execute(
         "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
         [p.task.id],
     )?;
+    app_core::shorten_deadlines();
     p.mode(FixtureProvider::Codex, "thread-start-stall")?;
     run(&mut host)?;
     // The unanswered thread/start ends the first Lead after the RPC wait. The
@@ -1001,7 +1000,6 @@ fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<(
         waiting.lead_stop_reason,
         Some(app_core::LeadStopReason::Unresponsive)
     );
-    p.mode(FixtureProvider::Codex, "")?;
     wait(&host, |s| !s.running)?;
     assert_eq!(
         fs::read_to_string(p.root.path().join("codex/stalled-starts"))?
@@ -1057,7 +1055,6 @@ fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Resul
         waiting.lead_stop_reason,
         Some(app_core::LeadStopReason::Unresponsive)
     );
-    p.mode(FixtureProvider::Claude, "")?;
     let turns = p.root.path().join("claude/account-turns");
     // The fixture appends each line after creating the file.
     wait(&host, |_| {
