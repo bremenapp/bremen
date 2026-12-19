@@ -59,7 +59,11 @@ def retryable(jobs, annotations):
 
 def rust_details(log):
     # Only include fixed labels and numeric measurements from the job log.
-    cache = "hit" if "Cache hit for:" in log else "miss" if "Cache not found" in log else "-"
+    cache = "-"
+    if "Cache hit for:" in log:
+        cache = "hit"
+    elif "No cache found." in log:
+        cache = "miss"
     stage = re.search(r"ok +([0-9]+s) +rust-tests", log)
     tests = re.search(r"[0-9]+ passed, [0-9]+ failed in ([0-9]+s) with", log)
     return cache, stage[1] if stage else "-", tests[1] if tests else "-"
