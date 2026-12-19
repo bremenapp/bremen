@@ -15,13 +15,13 @@ use syn::{Attribute, ImplItemFn, ItemImpl, ItemUse, ReturnType, Type, UseTree, V
 
 #[derive(Default)]
 struct Check {
-    errors: Vec<(usize, &'static str)>,
+    errors: Vec<(usize, String)>,
     trait_impl: bool,
 }
 
 impl Check {
     fn reject(&mut self, span: Span, message: &'static str) {
-        self.errors.push((span.start().line, message));
+        self.errors.push((span.start().line, message.into()));
     }
 
     fn imports(&mut self, tree: &UseTree, parent: &str, exported: bool, exception: bool) {
@@ -120,10 +120,14 @@ impl<'ast> Visit<'ast> for Check {
     }
 }
 
-fn check_source(source: &str) -> Result<Check, syn::Error> {
+fn check_source(source: &str, path: &str) -> Result<Check, syn::Error> {
     let file = syn::parse_file(source)?;
     let mut check = Check::default();
     check.visit_file(&file);
+    if let Some(mut uses) = ProviderUses::for_file(path) {
+        uses.visit_file(&file);
+        check.errors.extend(uses.errors);
+    }
     Ok(check)
 }
 
@@ -153,7 +157,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             continue;
         }
         let source = fs::read_to_string(absolute)?;
-        match check_source(&source) {
+        match check_source(&source, path) {
             Ok(check) => {
                 for (line, message) in check.errors {
                     eprintln!("{path}:{line}: {message}");
@@ -164,13 +168,6 @@ fn run() -> Result<bool, Box<dyn Error>> {
                 eprintln!("{path}:{}: {error}", error.span().start().line);
                 failed = true;
                 continue;
-            }
-        }
-        if let Some(mut uses) = ProviderUses::for_file(path) {
-            uses.visit_file(&syn::parse_file(&source)?);
-            for (line, message) in uses.errors {
-                eprintln!("{path}:{line}: {message}");
-                failed = true;
             }
         }
     }
@@ -200,6 +197,17 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_source(source: &str) -> Result<Check, syn::Error> {
+        super::check_source(source, "fixture.rs")
+    }
+
+    #[test]
+    fn checks_imports_and_provider_boundaries_together() {
+        let check =
+            super::check_source("use crate::codex::*;", "crates/app-core/src/store.rs").unwrap();
+        assert_eq!(check.errors.len(), 2);
+    }
 
     #[test]
     fn rejects_grouped_module_paths_and_private_globs_even_in_tests() {
