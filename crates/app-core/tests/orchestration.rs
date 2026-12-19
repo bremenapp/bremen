@@ -2213,14 +2213,13 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
 /// ignores the interrupt, the run's stop deadline stops the process group.
 #[test]
 fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> Result<()> {
-    // One deadline here is never met, so this test waits the short time.
-    app_core::shorten_deadlines();
     use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
     use std::time::{Duration, Instant};
     let cases = [
         (Provider::Codex, false),
-        (Provider::Codex, true),
         (Provider::Claude, false),
+        // Short deadlines remain active for the rest of this test process.
+        (Provider::Codex, true),
     ];
     for (which, ignored) in cases {
         let mut p = Project::try_new()?;
@@ -2266,6 +2265,9 @@ fn stopping_a_waiting_role_interrupts_its_turn_and_the_lead_keeps_working() -> R
         }
         let role = p.store.running_roles(p.task.id)?[0].attempt_id;
         let snapshot = controller.snapshot()?;
+        if ignored {
+            app_core::shorten_deadlines();
+        }
         let stopped_at = Instant::now();
         controller.apply(Action::StopRole {
             session: snapshot.session,
