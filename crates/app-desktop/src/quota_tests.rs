@@ -484,8 +484,6 @@ fn selected_assignment(host: &AppHost) -> Assignment {
 
 #[test]
 fn startup_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> Result<()> {
-    // One deadline here is never met, so this test waits the short time.
-    app_core::shorten_deadlines();
     let (p, mut host) = fixture()?;
     host.cli_checks.stop();
     // Missing evidence also represents settings written before connection receipts were stored.
@@ -493,6 +491,7 @@ fn startup_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() ->
     next.runtime.clients[0].connection_evidence = None;
     host.save_settings(&next)?;
     host.replace_settings(next)?;
+    app_core::shorten_deadlines();
     p.mode(FixtureProvider::Codex, "pause-model-list")?;
     host.cli_checks.reset_started();
     host.check_cli_versions();
@@ -761,14 +760,13 @@ fn new_codex_periods_keep_settings_and_enforce_the_provider_limit() -> Result<()
 
 #[test]
 fn a_launch_check_that_stalls_once_tries_again_before_it_fails() -> Result<()> {
-    // One deadline here is never met, so this test waits the short time.
-    app_core::shorten_deadlines();
     let (p, mut host) = fixture()?;
     host.cli_checks.stop();
     let mut next = host.settings.clone();
     next.runtime.clients[0].connection_evidence = None;
     host.save_settings(&next)?;
     host.replace_settings(next)?;
+    app_core::shorten_deadlines();
     p.mode(FixtureProvider::Codex, "pause-model-list-once")?;
     host.cli_checks.reset_started();
     host.check_cli_versions();
