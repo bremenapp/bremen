@@ -4870,23 +4870,28 @@ fn usage_refresh_reads_in_the_background_without_changing_settings() -> Result<(
             account: "someone-else".into(),
         })
         .is_err());
-    let home = host.dispatch(Request::RefreshUsage {
+    // Hold the fixture reply so even a fast read is still pending when
+    // Home takes its snapshot and the second press reaches the host.
+    let root = p.root.path().join("codex");
+    let reads = root.join("quota-reads");
+    let before = fs::read_to_string(&reads)?.lines().count();
+    p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
+    let request = || Request::RefreshUsage {
         provider: provider.clone(),
         account: account.clone(),
-    })?;
-    assert_eq!(
-        home["usage_refreshing"],
-        json!([{"provider": provider, "account": account}])
-    );
-    // A second press while the read runs starts no second read. The first
-    // may already have finished, so the count is at most one.
-    host.dispatch(Request::RefreshUsage { provider, account })?;
-    assert!(host.usage_refresh.running().len() <= 1);
+    };
+    let home = host.dispatch(request())?;
+    let again = host.dispatch(request());
+    fs::write(root.join("quota-release"), "")?;
+    let expected = json!([{"provider": provider, "account": account}]);
+    assert_eq!(home["usage_refreshing"], expected);
+    assert_eq!(again?["usage_refreshing"], expected);
     let deadline = Instant::now() + Duration::from_secs(30);
     while !host.usage_refresh.running().is_empty() {
         ensure!(Instant::now() < deadline, "The usage read did not finish");
         std::thread::sleep(Duration::from_millis(50));
     }
+    assert_eq!(fs::read_to_string(reads)?.lines().count(), before + 1);
     let after = host.dispatch(Request::Home { before: None })?;
     assert_eq!(after["usage_refreshing"], json!([]));
     assert!(after["usage"].as_array().is_some_and(|u| !u.is_empty()));
