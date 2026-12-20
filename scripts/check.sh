@@ -235,9 +235,11 @@ for pid in $workers; do wait "$pid"; done
 trap - EXIT
 if [ -n "$all" ]; then
   if [ "$part" != core ]; then step rust-tests ./scripts/check-contract.sh --with-contract; fi
-  if [ -z "$part" ]; then step cli-compatibility ./scripts/check-cli.sh --tests; fi
-  # Bundling rewrites the web assets Cargo watches. Build it after the last test binary.
-  if [ "$part" != core ]; then step app ./scripts/build-macos.sh --debug; fi
+  # In split CI the app job bundles during test execution in run-tests.py.
+  if [ -z "$part" ]; then
+    step cli-compatibility ./scripts/check-cli.sh --tests
+    step app ./scripts/build-macos.sh --debug
+  fi
   record_pass
   exit 0
 fi

@@ -92,7 +92,7 @@ def report(run, jobs):
     attempt = run["run_attempt"]
     summary = [f"## [Core checks]({run['html_url']}) · {run['conclusion']}",
                f"Elapsed since creation: {elapsed}. macOS runner time in attempt {attempt}: {total}s.",
-               "", *rows, "", "The Rust stage includes test execution, compilation and contract setup."]
+               "", *rows, "", "The Rust stage includes compilation, contract setup and tests. The app job also builds the debug bundle during the tests."]
     for label, value, limit in [("Elapsed", elapsed, 480), ("macOS runner", f"{total}s", 630)]:
         if value != "-" and int(value[:-1]) > limit:
             warning = f"{label} time exceeded {limit}s ({value})."
