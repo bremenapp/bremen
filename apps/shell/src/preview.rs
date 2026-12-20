@@ -1,7 +1,8 @@
 //! Workspace files as the page previews them: a role's draft page, picture,
 //! Markdown or patch. The page asks `allow_preview` for a folder's token,
 //! then loads `preview://localhost/<token>/<relative path>`, a page inside a
-//! sandboxed frame and the rest as plain reads. Only folders the main frame
+//! sandboxed frame and the rest as plain reads. The line-number view adds
+//! `?lines` to request a smaller text response. Only folders the main frame
 //! registered are served, and each token is random, so a previewed page cannot
 //! guess another task's folder. A file outside its folder after links are
 //! followed is refused.
@@ -80,6 +81,16 @@ fn root(token: &str) -> Option<PathBuf> {
     Some(root.clone())
 }
 
+// Product decision: the line-number view accepts at most 2 MiB.
+const LINE_LIMIT: u64 = 2 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Head,
+    Lines,
+    Preview,
+}
+
 pub fn serve(
     context: UriSchemeContext<'_, tauri::Wry>,
     request: Request<Vec<u8>>,
@@ -96,12 +107,18 @@ pub fn serve(
         .headers()
         .get(header::ORIGIN)
         .is_some_and(|origin| origin == PAGE_ORIGIN);
-    let head = request.method() == tauri::http::Method::HEAD;
-    tauri::async_runtime::spawn_blocking(move || responder.respond(read(&path, page, head)));
+    let view = if request.method() == tauri::http::Method::HEAD {
+        View::Head
+    } else if page && request.uri().query() == Some("lines") {
+        View::Lines
+    } else {
+        View::Preview
+    };
+    tauri::async_runtime::spawn_blocking(move || responder.respond(read(&path, page, view)));
 }
 
-fn read(path: &str, page: bool, head: bool) -> Response<Vec<u8>> {
-    let mut response = serve_file(path, head);
+fn read(path: &str, page: bool, view: View) -> Response<Vec<u8>> {
+    let mut response = serve_file(path, view);
     if page {
         response.headers_mut().insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -115,22 +132,26 @@ fn read(path: &str, page: bool, head: bool) -> Response<Vec<u8>> {
     response
 }
 
-fn serve_file(path: &str, head: bool) -> Response<Vec<u8>> {
+fn serve_file(path: &str, view: View) -> Response<Vec<u8>> {
     let Some(file) = resolve(path) else {
         return refused(StatusCode::NOT_FOUND);
     };
     // Check a frame or image without copying its contents into the parent.
-    if head {
-        return match attachments::open_capped(&file) {
+    if view == View::Head {
+        return match attachments::open_capped(&file, attachments::LARGEST) {
             Ok(_) => Response::new(Vec::new()),
             Err(status) => refused(status),
         };
     }
-    let mut bytes = match attachments::read_capped(&file) {
+    let (limit, kind) = if view == View::Lines {
+        (LINE_LIMIT, "text/plain; charset=utf-8")
+    } else {
+        (attachments::LARGEST, content_type(&file))
+    };
+    let mut bytes = match attachments::read_capped(&file, limit) {
         Ok(bytes) => bytes,
         Err(status) => return refused(status),
     };
-    let kind = content_type(&file);
     if kind.starts_with("text/html") {
         bytes.extend_from_slice(PAGE_SCRIPT.as_bytes());
     }
@@ -215,18 +236,36 @@ mod tests {
                 .and_then(|file| file.set_len(size))
                 .expect("file");
             let path = format!("/{token}/{name}");
-            assert_eq!(read(&path, false, false).status(), status);
-            let check = read(&path, true, true);
+            assert_eq!(read(&path, false, View::Preview).status(), status);
+            let check = read(&path, true, View::Head);
             assert_eq!(check.status(), status);
             assert!(check.body().is_empty());
             assert_eq!(
                 check.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
                 PAGE_ORIGIN
             );
-            assert!(!read(&path, false, true)
+            assert!(!read(&path, false, View::Head)
                 .headers()
                 .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
         }
+    }
+
+    #[test]
+    fn line_view_caps_the_source_before_rendering() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let token = allow(&temp.path().display().to_string()).expect("folder");
+        let path = format!("/{token}/large.html");
+        let file = std::fs::File::create(temp.path().join("large.html")).expect("file");
+        file.set_len(LINE_LIMIT).expect("at limit");
+        let source = read(&path, true, View::Lines);
+        assert_eq!(source.status(), StatusCode::OK);
+        assert_eq!(source.body().len() as u64, LINE_LIMIT);
+        file.set_len(LINE_LIMIT + 1).expect("above limit");
+        let refused = read(&path, true, View::Lines);
+        assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(refused.body().is_empty());
+        let preview = read(&path, true, View::Preview);
+        assert!(preview.body().ends_with(PAGE_SCRIPT.as_bytes()));
     }
 
     #[test]
