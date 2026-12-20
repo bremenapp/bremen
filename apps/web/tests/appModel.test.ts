@@ -609,6 +609,25 @@ test("reading back asks for the page before once at a time, joins it above, and 
   assert.equal(pane(model).store.state.historyLoading, false);
 });
 
+test("a late call lookup or window cannot move the thread after another selection or close", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: { items: [userItem("i", 9, "nine")], deleted: [], total: 9,
+    head_revision: 5, has_earlier: true, queued: [], changes_revision: 0 } }));
+  const task = pane(model);
+  task.openCall(7);
+  task.openCall(8);
+  await host.reply("thread_call", { ordinal: 6 }, r => r.attempt_id === 8);
+  await host.reply("thread_call", { ordinal: 4 }, r => r.attempt_id === 7);
+  assert.equal(host.sentCount("thread_around"), 1);
+  task.closeRole();
+  await host.reply("thread_around", { items: [userItem("old", 6, "old")], deleted: [], total: 9,
+    head_revision: 5, has_later: true, queued: [], changes_revision: 0 });
+  assert.deepEqual(task.thread.items.map(e => e.id), ["i"]);
+  assert.equal(task.panel.state.role, null);
+});
+
 // A Lead citation of a call outside the loaded items loads the items around
 // the call, then names its entry; a direct reply names the call it answers.
 test("a cited call outside the loaded items opens after the items around it load", async () => {

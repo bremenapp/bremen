@@ -83,7 +83,9 @@ export class TaskDrafts {
     return this.entries.get(id)?.attachments ?? [];
   }
   hasInput(id: number): boolean {
-    return !!(this.text(id).trim() || this.attachments(id).length || this.entries.get(id)?.pending?.length);
+    const entry = this.entries.get(id);
+    return !!(this.text(id).trim() || this.attachments(id).length || entry?.pending?.length
+      || (entry?.roles && Object.values(entry.roles).some(text => text.trim())));
   }
   remember(id: number, draft: string): void {
     this.save(id, { text: draft });

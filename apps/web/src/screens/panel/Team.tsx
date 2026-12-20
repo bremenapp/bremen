@@ -37,7 +37,7 @@ export function TeamPanel({ view }: { view: TaskView }) {
   const open = (role: TeamRole) => {
     const latest = role.calls.at(-1);
     if (!latest) return;
-    void view.callEntry(latest.attempt).then((entry) => { if (entry !== null) view.openRole(entry); });
+    view.openCall(latest.attempt);
   };
   return (
     <div class="panel-scroll team">

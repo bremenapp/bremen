@@ -9,8 +9,8 @@
 // The tab asks the host for each ended writing call's files once per task
 // view, when Changes first shows, to know which roles changed what.
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { loadAttemptFiles } from "../../app/attemptFiles";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { loadAttemptFiles, missingReason } from "../../app/attemptFiles";
 import { basename, dirname } from "../../app/format";
 import type { PanelFile } from "../../app/pane";
 import { previewKind } from "../../app/preview";
@@ -53,9 +53,7 @@ export function ChangesList({ view, open, changedBy, select }: {
         {gitError && <div class="changes-note">{gitError.text}
           <Button tactile="ghost" onClick={() => view.retryGit()}>{gitError.sync ? "Retry Git sync" : "Retry merge check"}</Button>
         </div>}
-        {mine ? mine.files.map((entry) => (
-          <FileRow key={entry.file.display_path} file={entry.file} path open={() => void openRoleFile(view, mine.role, entry, select)} />
-        )) : (
+        {mine ? <RoleFiles key={mine.role.id} view={view} changes={mine} select={select} /> : (
           <>
             {changes && !changes.baseline_available ? <div class="changes-note">No saved starting point to compare against.</div> : null}
             {changes && changes.files.length === 0 ? <div class="changes-note">No changed files</div> : null}
@@ -94,13 +92,36 @@ export function ChangedBy({ view, changedBy, total }: { view: TaskView; changedB
 }
 
 // The file as the role's latest call changed it, read again for its patch.
-async function openRoleFile(view: TaskView, role: TeamRole, entry: RoleFile, select: (file: PanelFile) => void): Promise<void> {
-  const session = view.store.state.control?.session;
-  if (!session) return;
-  const read = await loadAttemptFiles(view.id, session, entry.attempt);
-  const file = read.diff?.files.find((f) => f.display_path === entry.file.display_path);
-  if (!file) return;
-  select({ call: file, basis: { kind: "call", attempt: entry.attempt, role: role.name, start: entry.start, end: entry.end } });
+function RoleFiles({ view, changes, select }: {
+  view: TaskView; changes: RoleChanges; select: (file: PanelFile) => void;
+}) {
+  const session = useSession(view);
+  const request = useRef(0);
+  const [failure, fail] = useState<{ entry: RoleFile; reason: string } | null>(null);
+  useLayoutEffect(() => {
+    fail(null);
+    return () => { request.current++; };
+  }, [view, session]);
+  async function open(entry: RoleFile) {
+    const id = ++request.current;
+    const current = () => id === request.current;
+    fail(null);
+    if (!session) return fail({ entry, reason: "Task disconnected." });
+    const read = await loadAttemptFiles(view.id, session, entry.attempt, undefined, undefined, current);
+    if (!current()) return;
+    const file = read.diff?.files.find(f => f.display_path === entry.file.display_path);
+    if (!file) return fail({ entry, reason: read.error ?? missingReason(read) ?? "No changes found for this file." });
+    select({ call: file, basis: { kind: "call", attempt: entry.attempt, role: changes.role.name, start: entry.start, end: entry.end } });
+  }
+  return <>
+    {failure && <div class="changes-note" role="alert">
+      {failure.entry.file.display_path} — {failure.reason}
+      <Button tactile="ghost" onClick={() => void open(failure.entry)}>Retry</Button>
+    </div>}
+    {changes.files.map(entry => (
+      <FileRow key={entry.file.display_path} file={entry.file} path open={() => void open(entry)} />
+    ))}
+  </>;
 }
 
 // Ended calls' files never change. null: the call recorded no changes. Files

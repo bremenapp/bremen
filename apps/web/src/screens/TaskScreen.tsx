@@ -160,9 +160,7 @@ function useCallLinks(task: TaskView): Store<{ links: CallLinks | null }> {
   const links = useMemo(() => new Store<{ links: CallLinks | null }>({ links: null }), []);
   useEffect(() => {
     let version = -1;
-    const open = (attempt: number) => void task.callEntry(attempt).then((entry) => {
-      if (entry !== null) task.openRole(entry);
-    });
+    const open = (attempt: number) => task.openCall(attempt);
     const publish = () => {
       if (task.store.state.threadVersion === version) return;
       version = task.store.state.threadVersion;
