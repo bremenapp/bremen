@@ -173,7 +173,9 @@ def metadata(method, i):
             reply(i, {'account':{'type':'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
     elif method == 'account/rateLimits/read':
         with (root/'quota-reads').open('a') as log: log.write('read\n')
-        if mode() == 'cancel-before-submit':
+        usage_mode = mode()
+        retry_probe = usage_mode == 'thread-start-stall' and (root/'stalled-starts').exists()
+        if usage_mode == 'cancel-before-submit' or retry_probe:
             (root/'quota-ready').touch()
             while not (root/'quota-release').exists(): time.sleep(.001)
         bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
