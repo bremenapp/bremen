@@ -250,6 +250,21 @@ def read_times(path):
     return times
 
 
+def save_times(path, results):
+    # The core and offline CLI pools can finish in either order. Merge each
+    # pool's measurements with the latest file while holding the writer lock.
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        times = read_times(path)
+        for key, seconds, _ in results:
+            times[key] = seconds
+        with open(path + ".new", "w") as file:
+            for key, seconds in sorted(times.items()):
+                file.write(f"{seconds:.2f}\t{key}\n")
+        os.replace(path + ".new", path)
+
+
 def order_cases(cases, times):
     # Start the long journey even on a cold runner. New tests may also be slow.
     cases.sort(key=lambda case: (case[0] != JOURNEY, -times.get(case[0], float("inf"))))
@@ -402,13 +417,7 @@ def main():
         lines = output.rstrip("\n").split("\n")
         print(f"---- {key}")
         print("\n".join(lines[-TAIL:]))
-    for key, took, _ in results:
-        times[key] = took
-    os.makedirs(os.path.dirname(TIMES), exist_ok=True)
-    with open(TIMES + ".new", "w") as file:
-        for key, seconds in sorted(times.items()):
-            file.write(f"{seconds:.2f}\t{key}\n")
-    os.replace(TIMES + ".new", TIMES)
+    save_times(TIMES, results)
     slowest = sorted(results, key=lambda r: -r[1])[:3]
     print(f"{len(results) - len(failed)} passed, {len(failed)} failed in "
           f"{time.monotonic() - started:.0f}s with {jobs} at once; prior times for {known}/{len(cases)}; slowest: "

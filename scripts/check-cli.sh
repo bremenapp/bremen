@@ -15,7 +15,8 @@ set -eu
 # Review the diff, check the Codex schema and review the captured versions
 # before running the full suite. CI only compares, never rewrites the snapshots.
 # --prepare only installs and prints versions; --tests only runs the
-# tests. check.sh --all runs --prepare before its other tests and --tests after.
+# tests. The dedicated core job runs both alongside ordinary tests. Local
+# full checks install the CLIs early and run their tests after the other tests.
 
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Run CLI sandbox checks on macOS.' >&2; exit 1; }
