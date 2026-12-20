@@ -104,6 +104,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       return;
     }
     const path = folder!;
+    const previous = latest.current;
     // Product decision: wait 150 ms from the last input before searching Git,
     // including time spent loading the first page.
     const searchAt = performance.now() + 150;
@@ -113,14 +114,12 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       let result = initial;
       let complete: Shown["complete"];
       if (initial.truncated && mention.query) {
-        const previous = latest.current;
         const query = mention.query.toLowerCase();
         if (previous?.mention.start === mention.start && previous.complete?.initial === initial
           && query.includes(previous.complete.query)) {
           complete = previous.complete;
           result = complete.result;
         } else {
-          setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
           const remaining = searchAt - performance.now();
           if (remaining > 0) {
             await new Promise((resolve) => setTimeout(resolve, remaining));
@@ -136,6 +135,9 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     }).catch(() => {
       if (ask === asked.current) setShown({ mention, rows: [], active: 0, hint: "Couldn’t search this folder" });
     });
+    // Return and Escape belong to the list even while the first page loads.
+    // A cached reply can replace this state before the next render.
+    setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
   };
   const close = () => {
     asked.current++;
