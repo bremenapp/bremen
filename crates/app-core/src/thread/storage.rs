@@ -96,7 +96,7 @@ pub struct ThreadMatches {
     pub next: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ContextFacts {
     task: TimelineTask,
     lead_role: Option<String>,
@@ -169,17 +169,14 @@ fn context(db: &Connection, task_id: i64) -> Result<ContextFacts> {
 }
 
 fn saved_context(db: &Connection, task: i64) -> Result<Option<ContextFacts>> {
-    db.query_row(
-        "SELECT context FROM thread_heads WHERE task_id=?1",
-        [task],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()?
-    .map(store::decode)
-    .transpose()
+    db.prepare_cached("SELECT context FROM thread_heads WHERE task_id=?1")?
+        .query_row([task], |r| r.get::<_, String>(0))
+        .optional()?
+        .map(store::decode)
+        .transpose()
 }
 fn facts<T: DeserializeOwned>(db: &Connection, task: i64, kind: &str) -> Result<BTreeMap<i64, T>> {
-    db.prepare("SELECT id,data FROM thread_facts WHERE task_id=?1 AND kind=?2 ORDER BY id")?
+    db.prepare_cached("SELECT id,data FROM thread_facts WHERE task_id=?1 AND kind=?2 ORDER BY id")?
         .query_map(params![task, kind], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?
@@ -318,11 +315,9 @@ struct Update<'a> {
 }
 impl<'a> Update<'a> {
     fn try_new(db: &'a Connection, task: i64) -> Result<Self> {
-        let revision: i64 = db.query_row(
-            "SELECT revision FROM thread_heads WHERE task_id=?1",
-            [task],
-            |r| r.get(0),
-        )?;
+        let revision: i64 = db
+            .prepare_cached("SELECT revision FROM thread_heads WHERE task_id=?1")?
+            .query_row([task], |r| r.get(0))?;
         Ok(Self {
             db,
             task,
@@ -334,7 +329,7 @@ impl<'a> Update<'a> {
         })
     }
     fn unit(&mut self, unit: &str, values: Vec<(i64, Item)>) -> Result<()> {
-        let old = self.db.prepare("SELECT id,ordinal,data FROM thread_items INDEXED BY thread_items_unit WHERE task_id=?1 AND unit=?2 AND data IS NOT NULL")?
+        let old = self.db.prepare_cached("SELECT id,ordinal,data FROM thread_items INDEXED BY thread_items_unit WHERE task_id=?1 AND unit=?2 AND data IS NOT NULL")?
             .query_map(params![self.task,unit], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, String>(2)?))))?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         let role = if let Some(attempt) = unit.strip_prefix("chapter-") {
@@ -386,7 +381,7 @@ impl<'a> Update<'a> {
             if !old.contains_key(&id) {
                 self.count_delta += 1;
             }
-            self.db.execute("INSERT INTO thread_items(task_id,id,ordinal,revision,unit,data) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(task_id,id) DO UPDATE SET ordinal=excluded.ordinal,revision=excluded.revision,unit=excluded.unit,data=excluded.data", params![self.task,id,ordinal,self.revision,unit,data])?;
+            self.db.prepare_cached("INSERT INTO thread_items(task_id,id,ordinal,revision,unit,data) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(task_id,id) DO UPDATE SET ordinal=excluded.ordinal,revision=excluded.revision,unit=excluded.unit,data=excluded.data")?.execute(params![self.task,id,ordinal,self.revision,unit,data])?;
             self.changed = true;
         }
         let removed_items = old.keys().filter(|id| !keep.contains(*id));
@@ -669,9 +664,7 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
     let refresh_opening = fresh
         || refreshed.messages_changed
         || matches!(entry.payload, Some(TimelinePayload::MessageDelivery { .. }))
-        || before
-            .as_ref()
-            .is_some_and(|c| store::encode(&c.task).ok() != store::encode(&next.task).ok());
+        || before.as_ref().is_some_and(|c| c.task != next.task);
     if refresh_opening || entry.source.is_none() {
         let roots = if refresh_opening {
             rows(db, task, None, i64::MAX as usize)?
@@ -710,9 +703,7 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
     project_question(&mut update, &mut input)?;
     // Queue receipts may change without producing a visible item.
     let metadata_changed = fresh
-        || before
-            .as_ref()
-            .is_some_and(|c| store::encode(c).ok() != store::encode(&next).ok())
+        || before.as_ref().is_some_and(|c| c != &next)
         || matches!(entry.payload, Some(TimelinePayload::MessageDelivery { .. }))
         || matches!(entry.reference, Some(TimelineReference::Message(_)));
     update.finish(&next, metadata_changed)
@@ -726,7 +717,7 @@ pub(crate) fn refresh(db: &Connection, task: i64) -> Result<()> {
     };
     let mut next = context(db, task)?;
     next.changes_revision = before.changes_revision;
-    if store::encode(&before)? == store::encode(&next)? {
+    if before == next {
         return Ok(());
     }
     recontext(db, task, next)
