@@ -982,6 +982,26 @@ fn overloaded_lead_turn_shows_its_retry_then_runs_in_the_same_attempt() -> Resul
     Ok(())
 }
 
+// The first retry probes usage immediately. Hold the fixture's reply until
+// the host sees the stop reason, before a new turn can clear it.
+fn release_retry_probe(host: &AppHost, root: &Path) -> Result<()> {
+    let ready = root.join("quota-ready");
+    let turns = root.join("account-turns");
+    let waiting = wait(host, |s| {
+        (s.retrying_connection && ready.exists()) || turns.exists()
+    })?;
+    assert!(
+        !turns.exists(),
+        "a turn started before the retry probe was released"
+    );
+    assert_eq!(
+        waiting.lead_stop_reason,
+        Some(app_core::LeadStopReason::Unresponsive)
+    );
+    fs::write(root.join("quota-release"), "")?;
+    Ok(())
+}
+
 #[test]
 fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<()> {
     let (p, mut host) = fixture()?;
@@ -995,11 +1015,7 @@ fn lead_start_without_an_answer_retries_after_its_stop_is_released() -> Result<(
     run(&mut host)?;
     // The unanswered thread/start ends the first Lead after the RPC wait. The
     // CLI stalled before any model request, so the stop names it, not the network.
-    let waiting = wait(&host, |s| s.retrying_connection)?;
-    assert_eq!(
-        waiting.lead_stop_reason,
-        Some(app_core::LeadStopReason::Unresponsive)
-    );
+    release_retry_probe(&host, &p.root.path().join("codex"))?;
     wait(&host, |s| !s.running)?;
     assert_eq!(
         fs::read_to_string(p.root.path().join("codex/stalled-starts"))?
@@ -1050,11 +1066,7 @@ fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Resul
     run(&mut host)?;
     // The Lead took its input but never reported system/init, before any
     // model request, so the stop names the CLI, not the network.
-    let waiting = wait(&host, |s| s.retrying_connection)?;
-    assert_eq!(
-        waiting.lead_stop_reason,
-        Some(app_core::LeadStopReason::Unresponsive)
-    );
+    release_retry_probe(&host, &p.root.path().join("claude"))?;
     let turns = p.root.path().join("claude/account-turns");
     // The fixture appends each line after creating the file.
     wait(&host, |_| {
