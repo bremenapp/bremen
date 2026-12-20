@@ -1081,24 +1081,65 @@ test("an attachment started before Trash cannot return after Undo or replace a n
   assert.deepEqual(model.store.state.importing, []);
 });
 
+function trashRow(id: number) {
+  return {
+    task: { id, request: "Task" }, project: "/demo", no_folder: false, deleted_ms: 1, expires_ms: 2, purging: false,
+  };
+}
+
 test("restoring from Trash preserves older rows through the next refresh", async () => {
   const host = quiet(setup());
   const model = await opened(host);
   model.openSettings("archive");
-  const row = (id: number) => ({
-    task: { id, request: "Task" }, project: "/demo", no_folder: false, deleted_ms: 1, expires_ms: 2, purging: false,
-  });
   const ids = () => model.store.state.trash?.tasks.map(row => row.task.id);
   model.refreshTrash();
-  await host.reply("trash", { tasks: [row(4), row(3)], next_before: 3 });
+  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: 3 });
   model.refreshTrash(3);
-  await host.reply("trash", { tasks: [row(2), row(1)], next_before: null });
+  await host.reply("trash", { tasks: [trashRow(2), trashRow(1)], next_before: null });
   model.restoreTask(2);
   await host.reply("restore_task", home({ tasks: [task(2)] }));
   assert.deepEqual(ids(), [4, 3, 1]);
-  await host.reply("trash", { tasks: [row(4), row(3)], next_before: 3 });
+  assert.equal(host.sentCount("trash"), 2, "restore does not reread all pages");
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: 3 });
   assert.deepEqual(ids(), [4, 3, 1]);
   assert.equal(host.request("trash").before, 3);
-  await host.reply("trash", { tasks: [row(1)], next_before: null });
+  await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
   assert.deepEqual(ids(), [4, 3, 1]);
+});
+
+test("permanent deletion keeps older Trash rows and reuses the returned first page", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openSettings("archive");
+  const ids = () => model.store.state.trash?.tasks.map(row => row.task.id);
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: 3 });
+  model.refreshTrash(3);
+  await host.reply("trash", { tasks: [trashRow(2), trashRow(1)], next_before: null });
+  model.deleteTrashed(2);
+  await host.reply("delete_trashed", { tasks: [trashRow(4), trashRow(3)], next_before: 3 });
+  assert.deepEqual(ids(), [4, 3, 2, 1]);
+  assert.equal(host.request("trash").before, 3);
+  await host.reply("trash", { tasks: [{ ...trashRow(2), purging: true }, trashRow(1)], next_before: null });
+  assert.equal(model.store.state.trash?.tasks[2]?.purging, true);
+  assert.deepEqual(ids(), [4, 3, 2, 1]);
+  model.deleteTrashed();
+  await host.reply("delete_trashed", { tasks: [], next_before: null });
+  assert.deepEqual(ids(), []);
+});
+
+test("a pending Trash refresh cannot return a restored row, and an empty page fills again", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openSettings("archive");
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [trashRow(2)], next_before: 2 });
+  model.refreshTrash();
+  model.restoreTask(2);
+  await host.reply("restore_task", home({ tasks: [task(2)] }));
+  await host.reply("trash", { tasks: [trashRow(2)], next_before: 2 });
+  assert.equal(model.store.state.trash?.tasks.length, 0);
+  await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
+  assert.equal(model.store.state.trash?.tasks[0]?.task.id, 1);
 });

@@ -249,12 +249,13 @@ export class TaskView {
     if (this.closed || this.s.busy) return;
     const epoch = ++this.generation;
     this.set({ busy: true });
+    const order = this.app.beginRead();
     const request = prepare ? requests.prepareTask(this.id) : requests.openTask(this.id);
     call(request).then(
       (value) => {
         this.finished();
         if (this.generation !== epoch || !this.live) return;
-        this.applyView(value);
+        this.applyView(value, order);
       },
       (error) => {
         this.finished();
@@ -273,7 +274,7 @@ export class TaskView {
   // A task the core opened while creating it, or after a chat was handed to a team.
   adopt(view: TaskViewReply): void {
     this.generation++;
-    this.applyView(view);
+    this.applyView(view, this.app.beginRead());
     if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
   // The window hid: the core drops every view, so this one reattaches when shown.
@@ -330,10 +331,10 @@ export class TaskView {
     });
   }
 
-  private applyState(value: ControlSnapshot, storage: StorageStatus): void {
+  private applyState(value: ControlSnapshot, storage: StorageStatus, order: number): void {
     this.applyControl(value);
     this.set({ connected: true });
-    this.app.applyStorage(storage);
+    this.app.applyStorage(storage, order);
   }
   // Every control snapshot the core returns, from a read or an action, passes
   // here, so a run that ends is seen whichever reply says so first. An
@@ -508,8 +509,8 @@ export class TaskView {
       },
     ).finally(() => this.scheduleRefresh());
   }
-  private applyView(value: TaskViewReply, fresh = false): void {
-    this.applyState(value.control, value.storage);
+  private applyView(value: TaskViewReply, order: number, fresh = false): void {
+    this.applyState(value.control, value.storage, order);
     this.applyReport(value.report, value.report_revision);
     this.applyThread(value.thread, fresh);
     this.loadExecution(value.control.session);
@@ -550,12 +551,13 @@ export class TaskView {
       : requests.poll(this.id, control.session, this.thread.headRevision, this.reportRevision ?? undefined);
     const epoch = this.generation;
     this.taskRefresh.begin();
+    const order = this.app.beginRead();
     call(request).then(
       (value) => {
         this.taskRefresh.inFlight = false;
         if (this.generation !== epoch || !this.live) return;
         this.taskRefresh.finish(true);
-        if (!reconnect) return this.applyView(value);
+        if (!reconnect) return this.applyView(value, order);
         // A reader away from the end keeps their items and catches up from
         // the last applied revision. After the window was hidden, one
         // following the end takes the latest items as an opened task does, so
@@ -564,11 +566,11 @@ export class TaskView {
         this.reshown = false;
         const place = this.readPlace();
         if (this.thread.opened && !(reshown && place.following && !this.thread.hasLater)) {
-          this.applyState(value.control, value.storage);
+          this.applyState(value.control, value.storage, order);
           this.applyReport(value.report, value.report_revision);
           this.taskRefresh.needed = true;
         } else {
-          this.applyView(value, true);
+          this.applyView(value, order, true);
         }
       },
       (error) => {

@@ -68,13 +68,14 @@ def rust_details(log):
     build = re.search(r"Test build: ([0-9]+(?:[.][0-9]+)?s)", log)
     discovery = re.search(r"Test discovery: ([0-9]+(?:[.][0-9]+)?s)", log)
     tests = re.search(r"[0-9]+ passed, [0-9]+ failed in ([0-9]+s) with", log)
-    return cache, *(m[1] if m else "-" for m in (stage, build, discovery, tests))
+    bundle = re.search(r"Debug bundle: ([0-9]+s)", log)
+    return cache, *(m[1] if m else "-" for m in (stage, build, discovery, tests, bundle))
 
 
 def report(run, jobs):
     elapsed = duration(run["created_at"], run["updated_at"])
-    rows = ["| macOS job | Wait | Run | Rust cache | Rust stage | Test build | Discovery | Test execution |",
-            "|---|---:|---:|---|---:|---:|---:|---:|"]
+    rows = ["| macOS job | Wait | Run | Rust cache | Rust stage | Test build | Discovery | Test execution | Debug bundle |",
+            "|---|---:|---:|---|---:|---:|---:|---:|---:|"]
     total = 0
     for job in jobs:
         if "macos-26" not in job["labels"]:
@@ -94,7 +95,7 @@ def report(run, jobs):
     attempt = run["run_attempt"]
     summary = [f"## [Core checks]({run['html_url']}) · {run['conclusion']}",
                f"Elapsed since creation: {elapsed}. macOS runner time in attempt {attempt}: {total}s.",
-               "", *rows, "", "The Rust stage includes the test build, test discovery, contract setup and execution. The app job also builds the debug bundle during the tests."]
+               "", *rows, "", "The Rust stage includes the test build, test discovery, contract setup and execution. The debug bundle overlaps test execution. Both are included in the app Rust stage."]
     for label, value, limit in [("Elapsed", elapsed, 480), ("macOS runner", f"{total}s", 630)]:
         if value != "-" and int(value[:-1]) > limit:
             warning = f"{label} time exceeded {limit}s ({value})."
