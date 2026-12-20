@@ -292,3 +292,96 @@ test("a notice that arrives during a read reads once more after it", async () =>
   link.stop();
   assert.equal(reads, 2);
 });
+
+test("a late open cannot replace a reattached shell", async () => {
+  let finish!: (value: ReturnType<typeof state>) => void;
+  const old = new Promise<ReturnType<typeof state>>(resolve => { finish = resolve; });
+  const { send } = fake(b => b.op === "terminal_open" ? (b.session === "old" ? old : state("b"))
+    : { state: state("b"), next_offset: 0, bytes: [] });
+  const view = screen();
+  const link = new TerminalLink(1, "old", view.value, { columns: 80, rows: 24 }, send);
+  const opening = link.start();
+  link.rejoin("new");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  finish(state("a"));
+  await opening;
+  link.stop();
+  assert.equal(view.resets(), 1);
+  assert.deepEqual(view.shown(), state("b"));
+});
+
+test("a failed read and resize from the old view leave the reattached screen reading", async () => {
+  let fail!: (error: Error) => void;
+  const old = new Promise<never>((_, reject) => { fail = reject; });
+  const { sent, send } = fake(b => {
+    if (b.op === "terminal_open") return state("a");
+    if (b.session === "old") return old;
+    return { state: state("a"), next_offset: 0, bytes: [] };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "old", view.value, { columns: 80, rows: 24 }, send);
+  await link.start();
+  const resizing = link.resize({ columns: 120, rows: 30 });
+  link.rejoin("new");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  fail(new Error("old view closed"));
+  await resizing;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  link.stop();
+  assert.deepEqual(sent.filter(b => b.op === "terminal_read").map(b => b.session), ["old", "new"]);
+  assert.deepEqual(view.shown(), state("a"));
+});
+
+test("a shell opening during a resize receives only the final size", async () => {
+  let finish!: (value: ReturnType<typeof state>) => void;
+  const opening = new Promise<ReturnType<typeof state>>(resolve => { finish = resolve; });
+  const { sent, send } = fake(b => {
+    if (b.op === "terminal_open") return opening;
+    if (b.op === "terminal_resize") return state("a");
+    return { state: state("a"), next_offset: 0, bytes: [] };
+  });
+  const link = new TerminalLink(1, "s", screen().value, { columns: 80, rows: 24 }, send);
+  const started = link.start();
+  await link.resize({ columns: 100, rows: 26 });
+  await link.resize({ columns: 120, rows: 30 });
+  finish(state("a"));
+  await started;
+  await link.resize({ columns: 120, rows: 30 });
+  link.stop();
+  assert.deepEqual(sent.filter(b => b.op === "terminal_resize").map(b => [b.terminal_id, b.columns, b.rows]), [["a", 120, 30]]);
+});
+
+test("terminal output refreshes only the affected panes unless the notice covers every task", async () => {
+  const { sent, send } = fake(b => b.op === "terminal_open" ? state("a") : { state: state("a"), next_offset: 0, bytes: [] });
+  const panes = [1, 2].map(id => new TerminalLink(id, "s", screen().value, { columns: 80, rows: 24 }, send, () => false));
+  await Promise.all(panes.map(link => link.start()));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  sent.length = 0;
+  terminalChanged([2]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  terminalChanged(null);
+  panes.forEach(link => link.stop());
+  assert.deepEqual(sent.map(b => b.task_id), [2, 1, 2]);
+});
+
+test("a rejected write from the old view cannot discard new input or replay old keys", async () => {
+  let fail!: (error: Error) => void;
+  const old = new Promise<never>((_, reject) => { fail = reject; });
+  const { sent, send } = fake(b => {
+    if (b.op === "terminal_open") return state("a");
+    if (b.op === "terminal_write") return b.session === "old" ? old : { written: 1 };
+    return { state: state("a"), next_offset: 0, bytes: [] };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "old", view.value, { columns: 80, rows: 24 }, send);
+  await link.start();
+  link.input([1]);
+  link.rejoin("new");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  link.input([2]);
+  fail(new Error("old view closed"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  link.stop();
+  assert.deepEqual(sent.filter(b => b.op === "terminal_write").map(b => [b.session, b.bytes]), [["old", [1]], ["new", [2]]]);
+  assert.deepEqual(view.shown(), state("a"));
+});

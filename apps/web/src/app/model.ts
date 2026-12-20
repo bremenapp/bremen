@@ -526,6 +526,8 @@ export class AppModel {
       this.finishedRequest();
       const drafted = this.drafts.open(boot.dataDirectory, resetDrafts, () => {
         this.set({ error: "Local storage unavailable. Drafts and review marks may be lost when you close this window.", errorOpensSettings: false });
+      }, () => {
+        this.set({ error: "Some saved drafts could only be partially restored. Check messages and attachments before sending.", errorOpensSettings: false });
       });
       const pending = readTaskState<unknown>("connecting");
       if (Array.isArray(pending)) {
@@ -616,7 +618,7 @@ export class AppModel {
   }
 
   changed(change: CoreChange): void {
-    if (change.scopes & Scope.terminal) terminalChanged();
+    if (change.scopes & Scope.terminal) terminalChanged(change.tasks);
     if (change.scopes & Scope.all) this.requestRefresh(change.scopes, change.tasks);
   }
   // Tasks null: every pane reads its task again.

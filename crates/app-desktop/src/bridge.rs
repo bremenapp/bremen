@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 static APP: OnceLock<Mutex<Option<AppHost>>> = OnceLock::new();
 
@@ -18,74 +18,63 @@ pub type ChangeCallback = Arc<dyn Fn(Notice) + Send + Sync>;
 pub struct Notice {
     /// Bits of TASK, HOME, STORAGE and TERMINAL.
     pub scopes: u32,
-    /// With TASK, the tasks whose views changed; None for every view.
+    /// With TASK or TERMINAL, the affected tasks. None covers all tasks.
     pub tasks: Option<Vec<i64>>,
 }
 
-// Task hints already sent since the last request.
+// A task refresh and a terminal read acknowledge different information.
 #[derive(Default)]
-enum PendingTasks {
-    #[default]
-    None,
-    Some(BTreeSet<i64>),
-    Every,
+struct PendingTasks {
+    every: bool,
+    ids: BTreeSet<i64>,
 }
 
 #[derive(Default)]
 struct Observer {
     callback: Option<ChangeCallback>,
-    // HOME, STORAGE and TERMINAL hints already sent since the last request.
     pending: u32,
-    pending_tasks: PendingTasks,
+    views: PendingTasks,
+    terminals: PendingTasks,
 }
 impl Observer {
     fn queue(&mut self, notice: Notice) -> Option<(ChangeCallback, Notice)> {
         let callback = self.callback.clone()?;
-        let mut fresh = Notice {
-            scopes: notice.scopes & !TASK & !self.pending,
-            tasks: None,
-        };
-        if notice.scopes & TASK != 0 {
-            let pending = std::mem::take(&mut self.pending_tasks);
-            self.pending_tasks = match (pending, notice.tasks) {
-                (PendingTasks::Every, _) => PendingTasks::Every,
-                (_, None) => {
-                    fresh.scopes |= TASK;
-                    PendingTasks::Every
-                }
-                (pending, Some(tasks)) => {
-                    let mut pending = match pending {
-                        PendingTasks::Some(pending) => pending,
-                        _ => BTreeSet::new(),
-                    };
-                    let tasks = tasks
-                        .into_iter()
-                        .filter(|task| pending.insert(*task))
-                        .collect::<Vec<_>>();
-                    if !tasks.is_empty() {
-                        fresh.scopes |= TASK;
-                        fresh.tasks = Some(tasks);
+        let mut scopes = notice.scopes & !(TASK | TERMINAL) & !self.pending;
+        self.pending |= scopes;
+        let mut tasks = Vec::new();
+        for (bit, pending) in [(TASK, &mut self.views), (TERMINAL, &mut self.terminals)] {
+            if notice.scopes & bit == 0 || pending.every {
+                continue;
+            }
+            if let Some(ids) = &notice.tasks {
+                for &id in ids {
+                    if pending.ids.insert(id) {
+                        scopes |= bit;
+                        tasks.push(id);
                     }
-                    PendingTasks::Some(pending)
                 }
-            };
+            } else {
+                pending.every = true;
+                scopes |= bit;
+            }
         }
-        if fresh.scopes == 0 {
+        if scopes == 0 {
             return None;
         }
-        self.pending |= fresh.scopes & !TASK;
-        Some((callback, fresh))
+        if scopes & (TASK | TERMINAL) == (TASK | TERMINAL) {
+            tasks.sort_unstable();
+            tasks.dedup();
+        }
+        let tasks = (!tasks.is_empty()).then_some(tasks);
+        Some((callback, Notice { scopes, tasks }))
     }
     fn clear(&mut self) {
         self.pending = 0;
-        self.pending_tasks = PendingTasks::None;
+        self.views = PendingTasks::default();
+        self.terminals = PendingTasks::default();
     }
 }
-static OBSERVER: Mutex<Observer> = Mutex::new(Observer {
-    callback: None,
-    pending: 0,
-    pending_tasks: PendingTasks::None,
-});
+static OBSERVER: LazyLock<Mutex<Observer>> = LazyLock::new(Mutex::default);
 
 pub(crate) const TASK: u32 = 1;
 pub(crate) const HOME: u32 = 2;
@@ -115,9 +104,7 @@ pub(crate) fn store_changed(change: &app_core::changes::Change) {
     let (scopes, tasks) = match change.kind {
         app_core::changes::ChangeKind::Task => (TASK, change.tasks.clone()),
         app_core::changes::ChangeKind::Overview => (TASK | HOME, change.tasks.clone()),
-        // Each open terminal reads its own shell. Pending hints are kept per
-        // bit outside TASK, so a task list would drop another task's notice.
-        app_core::changes::ChangeKind::Terminal => (TERMINAL, None),
+        app_core::changes::ChangeKind::Terminal => (TERMINAL, change.tasks.clone()),
     };
     notify(scopes, tasks);
 }
@@ -312,6 +299,21 @@ mod tests {
             Some(notice(TASK, Some(&[3])))
         );
         assert_eq!(queue(&mut observer, TASK, Some(&[3])), None);
+        // The same task can also have terminal output before the next request.
+        assert_eq!(
+            queue(&mut observer, TERMINAL, Some(&[3])),
+            Some(notice(TERMINAL, Some(&[3])))
+        );
+        assert_eq!(queue(&mut observer, TERMINAL, Some(&[3])), None);
+        assert_eq!(
+            queue(&mut observer, TERMINAL, Some(&[3, 4])),
+            Some(notice(TERMINAL, Some(&[4])))
+        );
+        assert_eq!(
+            queue(&mut observer, TERMINAL, None),
+            Some(notice(TERMINAL, None))
+        );
+        assert_eq!(queue(&mut observer, TERMINAL, Some(&[5])), None);
         // Another task is news while the first one's hint waits.
         assert_eq!(
             queue(&mut observer, TASK, Some(&[3, 4])),
@@ -331,6 +333,10 @@ mod tests {
         assert_eq!(queue(&mut observer, TASK | HOME | STORAGE, None), None);
         // A request starts; queued callback payloads remain valid.
         observer.clear();
+        assert_eq!(
+            queue(&mut observer, TERMINAL, Some(&[3])),
+            Some(notice(TERMINAL, Some(&[3])))
+        );
         // A change no task view shows reaches Home only.
         assert_eq!(
             queue(&mut observer, TASK | HOME, Some(&[])),

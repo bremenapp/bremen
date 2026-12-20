@@ -123,3 +123,30 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
+
+test("one damaged draft does not block startup or hide valid messages and receipts", async t => {
+  const entries = new Map([
+    ['task:"/data":draft:1', JSON.stringify({ text: "kept", attachments: [null], roles: { first: null, second: "ok" },
+      pending: [null, { id: "saved", text: "sent", reply: null, to: null, queue: true }] })],
+    ['task:"/data":draft:2', JSON.stringify({ text: "", attachments: [], pending: {}, roles: [1] })],
+    ['task:"/data":draft:3', JSON.stringify({ text: "unaffected", attachments: [] })],
+  ]);
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const before = new Map(entries);
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    length: entries.size, key: (i: number) => [...entries.keys()][i], getItem: (k: string) => entries.get(k),
+    setItem: (k: string, v: string) => entries.set(k, v), removeItem: (k: string) => entries.delete(k),
+  } });
+  const model = await opened(quiet(setup()));
+  assert.equal(model.store.state.opened, true);
+  assert.match(model.store.state.error ?? "", /drafts/);
+  assert.deepEqual([...model.store.state.drafted].sort(), [1, 3]);
+  assert.equal(model.drafts.text(1), "kept");
+  assert.equal(model.drafts.role(1, "second"), "ok");
+  assert.equal(model.drafts.retry(1)?.id, "saved");
+  assert.deepEqual(entries, before);
+});

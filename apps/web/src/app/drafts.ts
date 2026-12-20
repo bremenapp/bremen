@@ -28,16 +28,53 @@ interface Draft {
   roles?: Record<string, string>;
 }
 
+function attachment(a: TaskAttachment): boolean {
+  return typeof a?.id === "string" && typeof a.name === "string" && typeof a.path === "string";
+}
+
+function receipt(r: Receipt): boolean {
+  return typeof r?.id === "string" && !!r.id && typeof r.text === "string"
+    && (r.reply === null || Number.isSafeInteger(r.reply)) && (r.to === null || Number.isSafeInteger(r.to))
+    && (r.queue === undefined || typeof r.queue === "boolean")
+    && (r.input === undefined || (typeof r.input?.text === "string" && Array.isArray(r.input.attachments) && r.input.attachments.every(attachment)))
+    && (r.failure === undefined || (typeof r.failure?.error === "string" && typeof r.failure.uncertain === "boolean"));
+}
+
 export class TaskDrafts {
   private entries = new Map<number, Draft>();
 
-  open(directory: string, reset = false, onError?: () => void): number[] {
+  open(directory: string, reset = false, onError?: () => void, onDamage?: () => void): number[] {
     const ids = openTaskStorage(directory, reset, onError);
     this.entries.clear();
     this.sheetDrafts.clear();
+    let damaged = false;
+    function validItems<T>(items: T[], valid: (item: T) => boolean): T[] {
+      if (Array.isArray(items) && items.every(valid)) return items;
+      damaged = true;
+      return Array.isArray(items) ? items.filter(valid) : [];
+    }
     for (const id of ids) {
       const saved = readTaskState<Draft>(`draft:${id}`);
-      if (typeof saved?.text !== "string" || !Array.isArray(saved.attachments)) continue;
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+        damaged = true;
+        continue;
+      }
+      // Repair only the in-memory copy. One bad field must not hide other drafts.
+      if (typeof saved.text !== "string") { saved.text = ""; damaged = true; }
+      saved.attachments = validItems(saved.attachments, attachment);
+      if (saved.roles !== undefined) {
+        if (!saved.roles || typeof saved.roles !== "object" || Array.isArray(saved.roles)) {
+          delete saved.roles;
+          damaged = true;
+        } else {
+          for (const [key, value] of Object.entries(saved.roles)) {
+            if (typeof value !== "string") { delete saved.roles[key]; damaged = true; }
+          }
+        }
+      }
+      if (saved.pending !== undefined) saved.pending = validItems(saved.pending, receipt);
+      if (saved.direct !== undefined) saved.direct = validItems(saved.direct, receipt);
+      if (saved.receipt !== undefined && !receipt(saved.receipt)) { delete saved.receipt; damaged = true; }
       // Older versions kept the last send in the box until confirmation.
       if (!saved.separateInput && saved.pending?.some(p => p.text === saved.text)) saved.text = "";
       if (saved.receipt) {
@@ -46,6 +83,7 @@ export class TaskDrafts {
       }
       this.entries.set(id, saved);
     }
+    if (damaged) onDamage?.();
     restoreReviews();
     resetViewed();
     return ids.filter(id => this.hasInput(id));

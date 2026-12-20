@@ -142,8 +142,7 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
   }, []);
   useEffect(() => {
     const element = host.current;
-    const session = current.current;
-    if (session === null || !element) return;
+    if (!element || !has) return;
     let gone = false;
     let term: Terminal | null = null;
     let observer: ResizeObserver | null = null;
@@ -152,7 +151,8 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
       const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
       // xterm measures its cell once, so the font must be ready first.
       const [[{ Terminal }, { FitAddon }, { SearchAddon }]] = await Promise.all([loadXterm(), document.fonts.load(`12px ${mono}`).catch(() => [])]);
-      if (gone) return;
+      const session = current.current;
+      if (gone || session === null) return;
       term = new Terminal({
         // Shell prompts draw their icons from a Nerd Font. The user's own one
         // fills those glyphs before the Korean font, whose private-use glyphs
