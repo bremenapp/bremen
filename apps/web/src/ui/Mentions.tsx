@@ -16,6 +16,7 @@ import {
 } from "../app/mention";
 import { useStore } from "../app/store";
 import type { AppModel } from "../app/model";
+import type { WorkspaceFilesReply } from "../native/types";
 import { Glyph, Icon } from "./common";
 import { pillEditing } from "./pillEditing";
 import { composingKey } from "./sendsOnReturn";
@@ -29,6 +30,9 @@ interface Shown {
   readonly active: number;
   readonly hint?: string;
   readonly searching?: boolean;
+  // A complete search can answer narrower queries until the list closes
+  // or the model replaces the folder's initial page.
+  readonly complete?: { initial: WorkspaceFilesReply; query: string; result: WorkspaceFilesReply };
 }
 
 export interface Mentions {
@@ -104,15 +108,25 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       if (ask !== asked.current) return;
       setEntries(initial.entries);
       let result = initial;
+      let complete: Shown["complete"];
       if (initial.truncated && mention.query) {
-        // Product decision: wait for a pause before asking Git to search a large folder.
-        setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        if (ask !== asked.current) return;
-        result = await model.mentionFiles(path, mention.query);
-        if (ask !== asked.current) return;
+        const previous = latest.current;
+        const query = mention.query.toLowerCase();
+        if (previous?.mention.start === mention.start && previous.complete?.initial === initial
+          && query.includes(previous.complete.query)) {
+          complete = previous.complete;
+          result = complete.result;
+        } else {
+          // Product decision: wait for a pause before asking Git to search a large folder.
+          setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          if (ask !== asked.current) return;
+          result = await model.mentionFiles(path, mention.query);
+          if (ask !== asked.current) return;
+          if (!result.truncated) complete = { initial, query, result };
+        }
       }
-      setShown({ mention, rows: rankEntries(result.entries, mention.query), active: 0,
+      setShown({ mention, rows: rankEntries(result.entries, mention.query), active: 0, complete,
         hint: result.truncated ? "Showing some matches. Type more to narrow the list." : undefined });
     }).catch(() => {
       if (ask === asked.current) setShown({ mention, rows: [], active: 0, hint: "Couldn’t search this folder" });

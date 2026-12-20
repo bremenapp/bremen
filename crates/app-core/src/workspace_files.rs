@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Product decision: return at most 20,000 matching files per reply.
-/// A narrower query searches the entire repository again.
+/// The page must search the repository again to narrow a truncated reply.
 pub const WORKSPACE_FILES_LIMIT: usize = 20_000;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
