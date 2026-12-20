@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { arr, int, validate, type JSONValue } from "../src/native/schema";
 import { actions, requests } from "../src/native/requests";
 import {
-  AttemptDiffReply, AttemptSnapshotsReply, ChatSettingsReply, ControlSnapshot, HomeReply, LeadStopReason,
+  AttemptDiffReply, AttemptFileList, AttemptSnapshotsReply, ChatSettingsReply, ControlSnapshot, HomeReply, LeadStopReason,
   RoleRevision, StartupFailure, TaskPlanData, TaskServersReply, TaskUsageReport, WorkspaceChanges, WorkspaceRestoreStatus,
   WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
 } from "../src/native/types";
@@ -54,6 +54,13 @@ for (const row of rawHome.catalog as readonly Loose[]) {
 
 const snapshots = validate(AttemptSnapshotsReply, fixtures.call_snapshots);
 const callDiff = validate(AttemptDiffReply, fixtures.call_diff);
+const list = validate(AttemptFileList, fixtures.call_files);
+check(list.start_commit === callDiff.start_commit && list.end_commit === callDiff.end_commit, "same call boundaries");
+check(list.files.length === callDiff.files.length && list.files.every((file, i) => {
+  const full = callDiff.files[i]!;
+  return file.patch == null && file.display_path === full.display_path && file.status === full.status
+    && file.additions === full.additions && file.deletions === full.deletions;
+}), "the role list has the same files and counts without patches");
 const restore = validate(WorkspaceRestoreStatus, fixtures.workspace_restore);
 check(restore.checkpoint.id === snapshots.latest_restore?.id, "restore footer names the latest restore");
 check(restore.role === "Lead" && restore.later_calls === 0, "restore footer role and later calls");
@@ -160,5 +167,6 @@ const built = [
   requests.removeProject("/tmp/offline-contract"),
   requests.cancelConnection("codex"),
   requests.startEmpty("/tmp/offline-contract"),
+  requests.attemptFileList(taskID, running.session, snapshots.attempt_id),
 ];
 process.stdout.write(JSON.stringify(built.map((r) => r.body)));

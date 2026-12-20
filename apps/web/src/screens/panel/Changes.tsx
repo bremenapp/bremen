@@ -10,18 +10,18 @@
 // view, when Changes first shows, to know which roles changed what.
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { loadAttemptFiles, showsChanges } from "../../app/attemptFiles";
+import { loadAttemptFiles } from "../../app/attemptFiles";
 import { basename, dirname } from "../../app/format";
 import type { PanelFile } from "../../app/pane";
 import { previewKind } from "../../app/preview";
 import type { ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
-import { roleFiles, teamRoles, type CallFiles, type RoleFile, type TeamRole } from "../../app/teamRoles";
+import { roleFiles, teamRoles, type RoleFile, type TeamRole } from "../../app/teamRoles";
 import { isViewed, marksFor, setViewed, viewed } from "../../app/viewed";
 import { call, native } from "../../native/host";
 import { requests } from "../../native/requests";
-import type { FileChange, RoleSymbol } from "../../native/types";
+import type { AttemptFileList, FileChange, RoleSymbol } from "../../native/types";
 import { DiffView, type LineRole } from "../../ui/DiffView";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { FilePreview, PreviewFailure, usePreview } from "../../ui/FilePreview";
@@ -106,7 +106,7 @@ async function openRoleFile(view: TaskView, role: TeamRole, entry: RoleFile, sel
 // Ended calls' files never change. null: the call recorded no changes. Files
 // are kept without their patches; opening one reads its call's diff again.
 // failed holds reads that failed, tried again when Changes shows again.
-interface CallCache { readonly files: Map<number, CallFiles | null>; readonly reading: Set<number>; readonly failed: Set<number> }
+interface CallCache { readonly files: Map<number, AttemptFileList | null>; readonly reading: Set<number>; readonly failed: Set<number> }
 const caches = new WeakMap<TaskView, CallCache>();
 
 // Each role that changed files, in the team's order, with its files from the
@@ -127,15 +127,13 @@ export function useRoleChanges(view: TaskView, on: boolean): readonly RoleChange
     if (!session) return;
     for (const attempt of wanted) {
       cache.reading.add(attempt);
-      void loadAttemptFiles(view.id, session, attempt).then((read) => {
+      void call(requests.attemptFileList(view.id, session, attempt)).then((list) => {
         cache.reading.delete(attempt);
-        if (read.error !== null) { cache.failed.add(attempt); return; }
-        const diff = showsChanges(read) ? read.diff : null;
-        cache.files.set(attempt, diff && {
-          attempt_id: diff.attempt_id, start_commit: diff.start_commit, end_commit: diff.end_commit,
-          files: diff.files.map((file) => ({ ...file, patch: null })),
-        });
+        cache.files.set(attempt, list);
         setVersion((v) => v + 1);
+      }, () => {
+        cache.reading.delete(attempt);
+        cache.failed.add(attempt);
       });
     }
   }, [wanted.join(",")]);
@@ -143,7 +141,7 @@ export function useRoleChanges(view: TaskView, on: boolean): readonly RoleChange
   const calls = roles.map((role) => `${role.id}:${role.calls.map((call) => call.attempt).join(",")}`).join(" ");
   return useMemo(() => roles.map((role) => ({
     role,
-    files: roleFiles(role.calls.map((call) => cache.files.get(call.attempt)).filter((files): files is CallFiles => files != null)),
+    files: roleFiles(role.calls.map((call) => cache.files.get(call.attempt)).filter((files): files is AttemptFileList => files != null)),
   })).filter((entry) => entry.files.length > 0), [calls, version]);
 }
 

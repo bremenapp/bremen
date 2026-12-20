@@ -125,16 +125,7 @@ pub(super) fn outside_checkout(git_directory: &str, newer: &str) -> Vec<OsString
     ])
 }
 
-/// Both task previews and saved call comparisons use these exact flags and
-/// limits. The optional index/object storage belongs only to live previews.
-pub(super) fn diff_trees(
-    lock: &Lock,
-    root: &Path,
-    own: bool,
-    commits: (&str, &str),
-    storage: Option<GitFiles<'_>>,
-    overrides: &[OsString],
-) -> Result<(Vec<FileChange>, Capture)> {
+fn diff_flags(overrides: &[OsString]) -> Vec<OsString> {
     let mut flags = overrides.to_vec();
     flags.extend(args(&[
         "diff",
@@ -143,7 +134,20 @@ pub(super) fn diff_trees(
         "--no-textconv",
         "--no-renames",
     ]));
-    let mut summary = flags.clone();
+    flags
+}
+
+/// Both task previews and saved call comparisons use these exact flags and
+/// limits. The optional index/object storage belongs only to live previews.
+pub(super) fn changed_files(
+    lock: &Lock,
+    root: &Path,
+    own: bool,
+    commits: (&str, &str),
+    storage: Option<GitFiles<'_>>,
+    overrides: &[OsString],
+) -> Result<Vec<FileChange>> {
+    let mut summary = diff_flags(overrides);
     summary.extend(args(&[
         "--raw",
         "--no-abbrev",
@@ -158,7 +162,19 @@ pub(super) fn diff_trees(
         summary.total == summary.bytes.len() as u64,
         "The change list exceeds the display limit"
     );
-    let mut files = diff_files(&summary.bytes)?;
+    diff_files(&summary.bytes)
+}
+
+pub(super) fn diff_trees(
+    lock: &Lock,
+    root: &Path,
+    own: bool,
+    commits: (&str, &str),
+    storage: Option<GitFiles<'_>>,
+    overrides: &[OsString],
+) -> Result<(Vec<FileChange>, Capture)> {
+    let mut files = changed_files(lock, root, own, commits, storage, overrides)?;
+    let mut flags = diff_flags(overrides);
     flags.extend(args(&["--binary", commits.0, commits.1, "--"]));
     let patch = git(lock, root, own, &flags, None, storage, DIFF_LIMIT)?;
     attach_patches(

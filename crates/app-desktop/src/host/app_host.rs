@@ -1760,6 +1760,16 @@ impl AppHost {
                     self.store.attempt_snapshots(task_id, attempt_id)?,
                 )?)
             }
+            Request::AttemptFileList {
+                task_id,
+                session,
+                attempt_id,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.store.attempt_file_list(task_id, attempt_id)?,
+                )?)
+            }
             Request::AttemptDiff {
                 task_id,
                 session,

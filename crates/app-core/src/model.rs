@@ -371,6 +371,15 @@ pub struct WorkspaceRestoreStatus {
     pub execution_started: bool,
 }
 
+/// File counts for a completed writing call. Patches are read when a file opens.
+#[derive(Debug, Serialize)]
+pub struct AttemptFileList {
+    pub attempt_id: i64,
+    pub start_commit: String,
+    pub end_commit: String,
+    pub files: Vec<crate::FileChange>,
+}
+
 /// Uses the same file and patch limits as the task diff, but compares two commits.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AttemptDiff {
