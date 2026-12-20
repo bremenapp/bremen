@@ -104,6 +104,9 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       return;
     }
     const path = folder!;
+    // Product decision: wait 150 ms from the last input before searching Git,
+    // including time spent loading the first page.
+    const searchAt = performance.now() + 150;
     void model.mentionFiles(path).then(async (initial) => {
       if (ask !== asked.current) return;
       setEntries(initial.entries);
@@ -117,10 +120,12 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
           complete = previous.complete;
           result = complete.result;
         } else {
-          // Product decision: wait for a pause before asking Git to search a large folder.
           setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
-          await new Promise((resolve) => setTimeout(resolve, 150));
-          if (ask !== asked.current) return;
+          const remaining = searchAt - performance.now();
+          if (remaining > 0) {
+            await new Promise((resolve) => setTimeout(resolve, remaining));
+            if (ask !== asked.current) return;
+          }
           result = await model.mentionFiles(path, mention.query);
           if (ask !== asked.current) return;
           if (!result.truncated) complete = { initial, query, result };
