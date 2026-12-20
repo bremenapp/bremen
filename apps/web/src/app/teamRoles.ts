@@ -2,7 +2,7 @@
 // tokens each used, call by call, and how full its latest call's context is,
 // read from the task's usage report. A call is one attempt; the calls working
 // are the running role calls and the Lead's open call beside them.
-import type { AttemptDiffReply, ControlSnapshot, Effort, FileChange, ModelIdentity, RoleSymbol, TaskUsageReport } from "../native/types";
+import type { AttemptFileList, ControlSnapshot, Effort, FileChange, ModelIdentity, RoleSymbol, TaskUsageReport } from "../native/types";
 import type { TaskCrew } from "./model";
 
 export interface TeamCall {
@@ -105,14 +105,13 @@ export interface RoleFile {
   readonly start: string;
   readonly end: string;
 }
-export type CallFiles = Pick<AttemptDiffReply, "attempt_id" | "start_commit" | "end_commit" | "files">;
 
 const add = (a?: number | null, b?: number | null) => a == null && b == null ? null : (a ?? 0) + (b ?? 0);
 
 // A role's files across its calls, once per path: lines are the role's own,
 // summed over the calls that changed the path, and the status is the latest
 // call's. Calls listed oldest first.
-export function roleFiles(calls: readonly CallFiles[]): RoleFile[] {
+export function roleFiles(calls: readonly AttemptFileList[]): RoleFile[] {
   const files = new Map<string, RoleFile>();
   for (const call of calls) {
     for (const file of call.files) {

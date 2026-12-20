@@ -79,7 +79,7 @@ pub struct TimelineEntry {
     pub reference: Option<TimelineReference>,
     pub truncated: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineTask {
     /// The initial request is a task record, separate from follow-up message IDs.
     #[serde(default)]
@@ -142,15 +142,11 @@ pub(crate) fn source(db: &Connection, attempt_id: i64) -> Result<TimelineSource>
 /// Caller owns the transaction. The sequence and insertion move
 /// together, including when the surrounding state change rolls back.
 pub(crate) fn append(db: &Connection, task_id: i64, mut value: TimelineEntry) -> Result<()> {
-    db.execute(
-        "INSERT OR IGNORE INTO timeline_heads(task_id) VALUES(?1)",
-        [task_id],
-    )?;
-    let seq: i64 = db.query_row(
-        "SELECT seq FROM timeline_heads WHERE task_id=?1",
-        [task_id],
-        |r| r.get(0),
-    )?;
+    db.prepare_cached("INSERT OR IGNORE INTO timeline_heads(task_id) VALUES(?1)")?
+        .execute([task_id])?;
+    let seq: i64 = db
+        .prepare_cached("SELECT seq FROM timeline_heads WHERE task_id=?1")?
+        .query_row([task_id], |r| r.get(0))?;
     value.seq = seq.checked_add(1).context("timeline sequence overflow")?;
     value.at_ms = if value.at_ms == 0 {
         store::now()?
@@ -174,14 +170,15 @@ pub(crate) fn append(db: &Connection, task_id: i64, mut value: TimelineEntry) ->
         *field = text;
         value.truncated |= cut;
     }
-    db.execute(
-        "INSERT INTO timeline_entries(task_id,seq,at_ms,data) VALUES(?1,?2,?3,?4)",
-        params![task_id, value.seq, value.at_ms, store::encode(&value)?],
-    )?;
-    db.execute(
-        "UPDATE timeline_heads SET seq=?2 WHERE task_id=?1",
-        params![task_id, value.seq],
-    )?;
+    db.prepare_cached("INSERT INTO timeline_entries(task_id,seq,at_ms,data) VALUES(?1,?2,?3,?4)")?
+        .execute(params![
+            task_id,
+            value.seq,
+            value.at_ms,
+            store::encode(&value)?
+        ])?;
+    db.prepare_cached("UPDATE timeline_heads SET seq=?2 WHERE task_id=?1")?
+        .execute(params![task_id, value.seq])?;
     crate::thread::append(db, task_id, &value)?;
     Ok(())
 }

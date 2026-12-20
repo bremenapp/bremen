@@ -213,7 +213,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     setShownState(value);
   };
   const [query, setQuery] = useState("");
-  const [count, setCount] = useState({ current: -1, total: 0 });
+  const [status, setStatus] = useState("");
   const field = useRef<HTMLInputElement>(null);
   // One search runs at a time; text typed meanwhile is searched when it
   // returns, and replies to older searches no longer apply.
@@ -229,10 +229,16 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   const researching = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const show = (move: boolean) => {
-    setCount({ current: matches.at, total: matches.total });
+    setStatus(matches.total ? `${matches.at + 1} of ${matches.total}` : "No results");
     const current = matches.current;
     if (move && current) reveal(current);
     else repaint();
+  };
+  const reset = (message: string) => {
+    matches.set([]);
+    matches.at = -1;
+    setStatus(message);
+    repaint();
   };
   // A new query starts at the latest match, nearest the end; the same query
   // searched again keeps its place.
@@ -243,10 +249,9 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     matches.words = words;
     if (!words) {
       waiting.current = null;
-      matches.set([]);
-      matches.at = -1;
-      return show(false);
+      return reset("");
     }
+    if (!again) reset("Searching…");
     if (running.current) {
       waiting.current = queueSearch(waiting.current, runningAgain.current, text, again);
       return;
@@ -271,7 +276,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
         next();
       },
       () => {
-        if (serial === searches.current) show(false);
+        if (current()) reset("Search failed");
         next();
       },
     );
@@ -287,7 +292,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     searches.current++;
     waiting.current = null;
     matches.clear();
-    repaint();
+    reset("");
   };
 
   // New or changed items may hold the words; the count follows them.
@@ -357,7 +362,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
         }}
       />
       <span class="find-count" role="status">
-        {query.trim() ? (count.total ? `${count.current + 1} of ${count.total}` : "No results") : ""}
+        {status}
       </span>
     </div>
   );

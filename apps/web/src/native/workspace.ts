@@ -196,12 +196,20 @@ export const AttemptSnapshotsReply = obj({
 });
 export type AttemptSnapshotsReply = Infer<typeof AttemptSnapshotsReply>;
 
-export const AttemptDiffReply = obj({
-  terminal_overlap: bool,
+// Changed by reads only the paths and line counts for each finished call.
+// A null list means the call has no pair of snapshots to compare.
+const callFiles = {
   attempt_id: int,
   start_commit: str,
   end_commit: str,
   files: arr(FileChange),
+};
+export const AttemptFileList = obj(callFiles);
+export type AttemptFileList = Infer<typeof AttemptFileList>;
+
+export const AttemptDiffReply = obj({
+  ...callFiles,
+  terminal_overlap: bool,
   // Same limits and binary/omitted patch semantics as the task Git diff.
   patch: arr(int),
   total_bytes: int,

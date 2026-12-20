@@ -211,7 +211,7 @@ pub enum MessageDeliveryState {
     Handled,
     Cancelled,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageReceipt {
     pub state: Option<MessageDeliveryState>,
     pub delivered_ms: Option<i64>,

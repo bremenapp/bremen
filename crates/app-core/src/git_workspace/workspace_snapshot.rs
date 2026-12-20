@@ -1,15 +1,15 @@
 //! Per-call workspace snapshots: start and end trees, and a backup before each
 //! restore, pinned by hidden refs. They serve call diffs, restore, undo and ref
 //! cleanup.
-use super::diff::{diff_trees, outside_checkout};
+use super::diff::{changed_files, diff_trees, outside_checkout};
 use super::workspace::{
     args, entry, git, identity, load, metadata, oid, open_regular, paths, relative,
     source_repository_present, validate, validate_link, without_filters, GitFiles, Lock,
     PreviewPaths, METADATA_LIMIT, STAGE_PATHS,
 };
 use crate::{
-    store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
-    TaskState, WorkspaceRestore, WorkspaceRestoreStatus, WorkspaceSnapshot,
+    store, Attempt, AttemptDiff, AttemptFileList, AttemptSnapshots, Checkpoint, GitWorkspace,
+    SnapshotPhase, Store, TaskState, WorkspaceRestore, WorkspaceRestoreStatus, WorkspaceSnapshot,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -787,9 +787,46 @@ impl Store {
         commits(&self.db, task_id, attempt_id)
     }
 
+    /// The role filter needs paths and counts only. Missing snapshots are normal.
+    pub fn attempt_file_list(
+        &self,
+        task_id: i64,
+        attempt_id: i64,
+    ) -> Result<Option<AttemptFileList>> {
+        let snapshots = self.attempt_snapshots(task_id, attempt_id)?;
+        if snapshots.running || !snapshots.writes_workspace {
+            return Ok(None);
+        }
+        let (Some(start), Some(end)) = (&snapshots.start, &snapshots.end) else {
+            return Ok(None);
+        };
+        let (Ok(start), Ok(end)) = (snapshot_commit(start), snapshot_commit(end)) else {
+            return Ok(None);
+        };
+        let Some(workspace) = load(&self.db, task_id)? else {
+            return Ok(None);
+        };
+        let lock = Lock::acquire(self)?;
+        let root = repository(&workspace)?;
+        let directory = root.to_str().context("Invalid Git directory path")?;
+        let files = changed_files(
+            &lock,
+            root,
+            false,
+            (start, end),
+            None,
+            &outside_checkout(directory, end),
+        )?;
+        Ok(Some(AttemptFileList {
+            attempt_id,
+            start_commit: start.into(),
+            end_commit: end.into(),
+            files,
+        }))
+    }
+
     pub fn attempt_diff(&self, task_id: i64, attempt_id: i64) -> Result<AttemptDiff> {
-        self.task(task_id)?;
-        let snapshots = commits(&self.db, task_id, attempt_id)?;
+        let snapshots = self.attempt_snapshots(task_id, attempt_id)?;
         ensure!(snapshots.start.is_some(), "The call has no start snapshot");
         ensure!(snapshots.end.is_some(), "The call has no end snapshot");
         self.diff_between(task_id, &snapshots, &snapshots)?

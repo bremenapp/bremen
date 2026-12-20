@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { creationNews } from "../src/app/text";
 import type { TaskCreation } from "../src/native/types";
-import { home, sleep, task, waitFor } from "./support/shell";
+import { home, pageClock, sleep, task, waitFor } from "./support/shell";
 import { Scope, every, hidden, opened, quiet, setup, shutdownStatus, taskView, pane } from "./support/app";
 
 const stages: Record<string, string> = { preparing: "prepare", checking_out: "checkout", ready: "start_lead" };
@@ -122,7 +122,8 @@ test("Try again on a creation that kept its task never creates another", async (
   assert.equal(host.sentCount("new_task"), 1);
 });
 
-test("a failed creation read retries on its own, once, after a pause, even with the window hidden", async () => {
+test("a failed creation read retries on its own, once, after a pause, even with the window hidden", async t => {
+  const advance = pageClock(t);
   const host = quiet(setup());
   const model = await opened(host);
   model.setNewRequest("Keep preparing this task");
@@ -133,16 +134,17 @@ test("a failed creation read retries on its own, once, after a pause, even with 
   assert.equal(host.count("poll_task_creation"), 1);
   await host.fail("poll_task_creation", "Temporary creation status failure");
   for (let i = 0; i < 1000; i++) model.changed(every(Scope.task));
-  await sleep(150);
+  await advance(999);
   assert.equal(host.count("poll_task_creation"), 0);
   assert.equal(model.store.state.creation?.state, "creating");
-  await waitFor(() => host.count("poll_task_creation") === 1, "the retried creation read");
+  await advance(1);
+  assert.equal(host.count("poll_task_creation"), 1);
   assert.equal(host.request("poll_task_creation").operation_id, "retry-creation");
   await host.reply("poll_task_creation", { operation_id: "retry-creation", state: "cancelled" });
   assert.equal(model.store.state.creation, null);
   assert.equal(model.store.state.newRequest, "Keep preparing this task");
   const reads = host.sentCount("poll_task_creation");
-  await sleep(1100);
+  await advance(1100);
   assert.equal(host.sentCount("poll_task_creation"), reads);
   assert.equal(host.sentCount("new_task"), 1);
   assert.equal(host.sentCount("action"), 0);

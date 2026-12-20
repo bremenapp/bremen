@@ -428,6 +428,11 @@ pub(crate) enum Request {
         session: String,
         attempt_id: i64,
     },
+    AttemptFileList {
+        task_id: i64,
+        session: String,
+        attempt_id: i64,
+    },
     AttemptDiff {
         task_id: i64,
         session: String,

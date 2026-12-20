@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { TaskCrew } from "../src/app/model";
 import { lineCounts } from "../src/app/diff";
 import { roleFiles, teamRoles, workingAttempts } from "../src/app/teamRoles";
-import type { AttemptDiffReply, ControlSnapshot, TaskUsageReport } from "../src/native/types";
+import type { AttemptFileList, ControlSnapshot, TaskUsageReport } from "../src/native/types";
 
 const model = (provider: string) => ({ provider, account: "a", product: "p", model: "m" });
 const attempt = (id: number, role: string, tokens: [number, number], ended: number | null, parent: number | null = null, writes = false) => ({
@@ -52,9 +52,9 @@ test("a role's context is its latest call's last reported prompt and window", ()
 
 test("a path changed by several calls shows once with the role's lines summed and opens the latest call", () => {
   const diff = (id: number, additions: number) => ({
-    attempt_id: id, start_commit: `s${id}`, end_commit: `e${id}`, terminal_overlap: false, patch: [], total_bytes: 0, truncated: false,
-    files: [{ path: [], display_path: "a.ts", status: "modified", additions, deletions: 1, patch: null, patch_omitted: false }],
-  }) as AttemptDiffReply;
+    attempt_id: id, start_commit: `s${id}`, end_commit: `e${id}`,
+    files: [{ path: [], display_path: "a.ts", status: "modified", additions, deletions: 1, patch: null, patch_omitted: true }],
+  }) as AttemptFileList;
   const files = roleFiles([diff(2, 3), diff(5, 4)]);
   assert.equal(files.length, 1);
   assert.equal(files[0]!.attempt, 5);

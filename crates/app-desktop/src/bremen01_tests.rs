@@ -489,7 +489,7 @@ fn removed_screen_requests_are_rejected_at_the_host_boundary() {
 #[test]
 #[ignore = "requires APP_NATIVE_CONTRACT_CHECK; offline Native DTO contract only"]
 fn native_contract_matches_the_page() -> Result<()> {
-    let (call_snapshots, call_diff, workspace_restore) = snapshot_native_replies()?;
+    let (call_snapshots, call_diff, call_files, workspace_restore) = snapshot_native_replies()?;
     let checker =
         std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Native contract checker")?;
     // Use the standalone role for the server. The fake team Lead wraps every
@@ -577,7 +577,7 @@ fn native_contract_matches_the_page() -> Result<()> {
             "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
             "trash":host.dispatch(Request::Trash { before: None })?,
             "isolated_home":isolated_home,
-            "changes":changes, "call_snapshots":call_snapshots, "call_diff":call_diff, "workspace_restore":workspace_restore,
+            "changes":changes, "call_snapshots":call_snapshots, "call_diff":call_diff, "call_files":call_files, "workspace_restore":workspace_restore,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
             "reconnecting":reconnecting,"pushed":pushed,"workspace_retry":workspace_retry,
             "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,
@@ -595,7 +595,8 @@ fn native_contract_matches_the_page() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 27);
+    assert_eq!(requests.len(), 28);
+    assert!(matches!(&requests[27], Request::AttemptFileList { .. }));
     assert!(matches!(
         &requests[25],
         Request::CancelConnection {
@@ -1612,6 +1613,13 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
         session: pending.session.clone(),
         attempt_id: attempt.id,
     })?;
+    assert!(host
+        .dispatch(Request::AttemptFileList {
+            task_id: task.id,
+            session: pending.session.clone(),
+            attempt_id: attempt.id,
+        })?
+        .is_null());
     assert!(snapshots["start"]["workspace_snapshot"]["commit"].is_string());
     assert!(snapshots["end"].is_null());
     assert_eq!(snapshots["running"], true);
@@ -1743,7 +1751,7 @@ fn retain_fixture(variable: &str, p: Project, note: &str) -> Result<()> {
     Ok(())
 }
 
-fn snapshot_native_replies() -> Result<(Value, Value, Value)> {
+fn snapshot_native_replies() -> Result<(Value, Value, Value, Value)> {
     let (_p, mut host, task) = managed_snapshot_chat()?;
     run(&mut host)?;
     approve_fixture_file(&mut host)?;
@@ -1756,6 +1764,11 @@ fn snapshot_native_replies() -> Result<(Value, Value, Value)> {
         .unwrap()
         .attempt
         .id;
+    let files = host.dispatch(Request::AttemptFileList {
+        task_id: task.id,
+        session: idle.session.clone(),
+        attempt_id: attempt,
+    })?;
     let diff = host.dispatch(Request::AttemptDiff {
         task_id: task.id,
         session: idle.session.clone(),
@@ -1786,6 +1799,7 @@ fn snapshot_native_replies() -> Result<(Value, Value, Value)> {
     Ok((
         snapshots,
         diff,
+        files,
         serde_json::to_value(host.store.workspace_restore_status(task.id)?)?,
     ))
 }

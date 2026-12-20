@@ -4,7 +4,7 @@
 import { arr, bool, int, json, nullable, obj, oneOf, record, str, type JSONValue, type Schema } from "./schema";
 import {
   MissingModelChoice, AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
-  AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
+  AttemptFileList, AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, FolderHead, HomeReply, MergeOutcome, MergePlan, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
   StartEmptyReply, StorageStatus, TaskCreation, TaskRecap, TaskRow, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
@@ -258,6 +258,8 @@ export const requests = {
     request("reference", str, { task_id: taskID, session, reference }),
   attemptSnapshots: (taskID: number, session: string, attemptID: number) =>
     request("attempt_snapshots", AttemptSnapshotsReply, { task_id: taskID, session, attempt_id: attemptID }),
+  attemptFileList: (taskID: number, session: string, attemptID: number) =>
+    request("attempt_file_list", nullable(AttemptFileList), { task_id: taskID, session, attempt_id: attemptID }),
   attemptDiff: (taskID: number, session: string, attemptID: number) =>
     request("attempt_diff", AttemptDiffReply, { task_id: taskID, session, attempt_id: attemptID }),
   // The role call (attempt ID) that wrote each line of a task file as it is

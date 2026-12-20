@@ -2,6 +2,7 @@
 // role wrote shows that role, a hunk mixing roles or others' lines shows none,
 // and the comment box on a role's line says the role wrote it.
 import { all, click, draw, text, update } from "./support/dom";
+import { pageClock } from "./support/shell";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DiffView, type LineRole } from "../src/ui/DiffView";
@@ -39,13 +40,13 @@ test("the comment box on a role's line says the role wrote it", async () => {
 // While the task works, Changes refreshes every second; the writers of an open
 // file are read when it opens and again only once its patch settles. An idle
 // task reads a new patch at once.
-async function probe(running: boolean) {
-  const { opened, pane, quiet, setup, taskView } = await import("./support/app");
+async function probe(running: boolean, autoReply = true) {
+  const { hidden, opened, pane, quiet, setup, shown, taskView } = await import("./support/app");
   const { waitFor } = await import("./support/shell");
   const { useLineOwners } = await import("../src/screens/panel/Changes");
   const { useState } = await import("preact/hooks");
   const host = quiet(setup());
-  host.auto.line_owners = () => [];
+  if (autoReply) host.auto.line_owners = () => [];
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", taskView("one", { running }));
@@ -59,17 +60,24 @@ async function probe(running: boolean) {
     return null;
   }
   await draw(<Probe />);
-  return { host, change: (patch: string) => update(() => setPatch(patch)) };
+  const reconnect = async () => {
+    await update(() => hidden(model));
+    await update(() => shown(model));
+    await update(async () => { await host.reply("open_task", taskView("two", { running })); });
+  };
+  return { host, reconnect, change: (patch: string) => update(() => setPatch(patch)) };
 }
 
-test("a working task reads an open file's writers again only once its patch settles", async () => {
+test("a working task reads an open file's writers again only once its patch settles", async t => {
+  const advance = pageClock(t);
   const { host, change } = await probe(true);
   assert.equal(host.sentCount("line_owners"), 1);
   await change("two");
+  await advance(1000);
   await change("three");
-  await new Promise((r) => setTimeout(r, 1000));
+  await advance(4999);
   assert.equal(host.sentCount("line_owners"), 1);
-  await new Promise((r) => setTimeout(r, 4500));
+  await advance(1);
   assert.equal(host.sentCount("line_owners"), 2);
 });
 
@@ -77,4 +85,49 @@ test("an idle task reads a new patch's writers at once", async () => {
   const { host, change } = await probe(false);
   await change("two");
   assert.equal(host.sentCount("line_owners"), 2);
+});
+
+test("an unchanged patch reads its writers again after a failed read and reattachment", async () => {
+  const { host, reconnect } = await probe(true, false);
+  await host.fail("line_owners", "View closed");
+  await reconnect();
+  assert.equal(host.sentCount("line_owners"), 2);
+  assert.equal(host.request("line_owners").session, "two");
+  await host.reply("line_owners", []);
+});
+
+test("Changed by retries a failed file list after reattach and keeps the other completed calls", async () => {
+  const { hidden, opened, pane, quiet, setup, shown, taskView } = await import("./support/app");
+  const { useRoleChanges } = await import("../src/screens/panel/Changes");
+  const host = quiet(setup());
+  const model = await opened(host);
+  const report = { tokens: [], attempts: [1, 2].map(id => ({
+    attempt: { id, started_ms: id, ended_ms: id + 1, outcome: "Succeeded", stop: null,
+      assignment: { role: "coding", model: { provider: "openai", account: "a", product: "p", model: "m" },
+        billing: "Subscription", selection: null, writes_workspace: true } },
+    usage: [], submitted_turns: 1,
+  })) };
+  model.openTask(1);
+  await host.reply("open_task", taskView("one", {}, { report }));
+  function Probe() {
+    const changes = useRoleChanges(pane(model), true);
+    return <span>{changes.flatMap(c => c.files.map(f => f.file.display_path)).join(",")}</span>;
+  }
+  const screen = await draw(<Probe />);
+  const files = (id: number) => ({
+    attempt_id: id, start_commit: "a", end_commit: "b",
+    files: [{ path: [id], display_path: id + ".ts", status: "added", additions: 1, deletions: 0, patch_omitted: true }],
+  });
+  await update(async () => { await host.reply("attempt_file_list", files(1)); });
+  await host.fail("attempt_file_list", "View closed");
+  assert.equal(text(screen), "1.ts");
+  await update(() => hidden(model));
+  await update(() => shown(model));
+  await update(async () => { await host.reply("open_task", taskView("two", {}, { report })); });
+  assert.equal(host.sentCount("attempt_file_list"), 3);
+  assert.equal(host.request("attempt_file_list").attempt_id, 2);
+  await update(async () => { await host.reply("attempt_file_list", files(2)); });
+  assert.equal(text(screen), "1.ts,2.ts");
+  assert.equal(host.sentCount("attempt_snapshots"), 0);
+  assert.equal(host.sentCount("attempt_diff"), 0);
 });

@@ -540,6 +540,12 @@ fn a_calls_changes_follow_the_projects_attributes_like_the_task_diff() {
         shown(&p.store.attempt_diff(task.id, call.id).unwrap().files),
         expected
     );
+    let list = p
+        .store
+        .attempt_file_list(task.id, call.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(shown(&list.files), expected);
     git(&p, &task, &["commit", "-qam", "task change"]);
     assert!(p.store.retire_git_workspace(task.id).unwrap());
     assert_eq!(shown(&p.store.git_diff(task.id).unwrap().files), expected);
