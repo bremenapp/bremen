@@ -1054,12 +1054,16 @@ fn read_page(db: &Connection, task: i64, reach: Reach, count: usize) -> Result<T
 // page. Formatting can interrupt a word but cannot reorder its characters.
 // Entities and URLs can introduce characters, so keep them for the parser.
 fn may_show(source: &str, letters: &[char]) -> bool {
-    let mut rest = source;
+    let mut rest = source.chars();
     for &letter in letters {
-        let Some((_, next)) = rest.split_once(letter) else {
-            return source.contains('&') || source.contains('%') || source.contains("xn--");
-        };
-        rest = next;
+        if !rest.any(|c| {
+            c.eq_ignore_ascii_case(&letter)
+                || (!c.is_ascii() && c.to_lowercase().any(|l| l == letter))
+        }) {
+            return source.contains('&')
+                || source.contains('%')
+                || (source.contains("--") && source.to_ascii_lowercase().contains("xn--"));
+        }
     }
     true
 }
@@ -1088,7 +1092,7 @@ fn find(db: &Connection, task: i64, query: &str, after: Option<&str>) -> Result<
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
         let raw = row.get_ref(2)?.as_str()?;
-        if !may_show(&raw.to_lowercase(), &letters) {
+        if !may_show(raw, &letters) {
             continue;
         }
         let item = serde_json::from_str::<Words>(raw)?;
@@ -1100,7 +1104,7 @@ fn find(db: &Connection, task: i64, query: &str, after: Option<&str>) -> Result<
             .sum();
         let mut markdown = Vec::new();
         for text in shown.markdown {
-            if may_show(&text.to_lowercase(), &letters) {
+            if may_show(text, &letters) {
                 bytes += text.len();
                 markdown.push(text.to_owned());
             }

@@ -339,6 +339,24 @@ fn find_keeps_complete_markdown_across_pages_and_never_rewrites_the_users_words(
 }
 
 #[test]
+fn find_keeps_markdown_with_uppercase_punycode_for_display_text_matching() {
+    let (_root, store, task) = project();
+    store.thread_open(task, 40).unwrap();
+    let source = "https://XN--BCHER-KVA.example";
+    let content = Content::new(Item::Question {
+        id: "url".into(),
+        text: source.into(),
+        author: None,
+    });
+    store.db.execute(
+        "INSERT INTO thread_items(task_id,id,ordinal,revision,unit,data) VALUES(?1,'url',500,1,'url',?2)",
+        rusqlite::params![task,crate::store::encode(&content).unwrap()],
+    ).unwrap();
+    let page = store.thread_find(task, "bücher", None).unwrap();
+    assert_eq!(page.matches[0].markdown, [source]);
+}
+
+#[test]
 fn the_whole_conversation_copies_as_markdown_with_one_name_per_run_of_lead_words() {
     let words = |json: serde_json::Value| -> Words { serde_json::from_value(json).unwrap() };
     let lead = |id: &str, text: &str| {

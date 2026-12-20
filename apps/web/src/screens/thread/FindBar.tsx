@@ -310,15 +310,13 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     const entry = { focused: () => owner.current(), act: (action: Action) => {
       if (action === "selection") {
         const selected = getSelection()?.toString().trim();
-        if (selected) {
-          setQuery(selected);
-          if (shown) search(selected);
-        }
+        if (selected) setQuery(selected);
         action = "show";
       }
       if (action === "show" || !shown) {
         setShown(true);
         requestAnimationFrame(() => {
+          if (!matches.open) return;
           field.current?.focus();
           field.current?.select();
           search(field.current?.value ?? "");
