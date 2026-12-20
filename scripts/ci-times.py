@@ -65,20 +65,22 @@ def rust_details(log):
     elif "No cache found." in log:
         cache = "miss"
     stage = re.search(r"ok +([0-9]+s) +rust-tests", log)
+    build = re.search(r"Test build: ([0-9]+(?:[.][0-9]+)?s)", log)
+    discovery = re.search(r"Test discovery: ([0-9]+(?:[.][0-9]+)?s)", log)
     tests = re.search(r"[0-9]+ passed, [0-9]+ failed in ([0-9]+s) with", log)
-    return cache, stage[1] if stage else "-", tests[1] if tests else "-"
+    return cache, *(m[1] if m else "-" for m in (stage, build, discovery, tests))
 
 
 def report(run, jobs):
     elapsed = duration(run["created_at"], run["updated_at"])
-    rows = ["| macOS job | Wait | Run | Rust cache | Rust stage | Test execution |",
-            "|---|---:|---:|---|---:|---:|"]
+    rows = ["| macOS job | Wait | Run | Rust cache | Rust stage | Test build | Discovery | Test execution |",
+            "|---|---:|---:|---|---:|---:|---:|---:|"]
     total = 0
     for job in jobs:
         if "macos-26" not in job["labels"]:
             continue
         wait, ran = timings(job)
-        details = ("-", "-", "-")
+        details = rust_details("")
         if ran != "-":
             total += int(ran[:-1])
             try:
@@ -92,7 +94,7 @@ def report(run, jobs):
     attempt = run["run_attempt"]
     summary = [f"## [Core checks]({run['html_url']}) · {run['conclusion']}",
                f"Elapsed since creation: {elapsed}. macOS runner time in attempt {attempt}: {total}s.",
-               "", *rows, "", "The Rust stage includes compilation, contract setup and tests. The app job also builds the debug bundle during the tests."]
+               "", *rows, "", "The Rust stage includes the test build, test discovery, contract setup and execution. The app job also builds the debug bundle during the tests."]
     for label, value, limit in [("Elapsed", elapsed, 480), ("macOS runner", f"{total}s", 630)]:
         if value != "-" and int(value[:-1]) > limit:
             warning = f"{label} time exceeded {limit}s ({value})."
