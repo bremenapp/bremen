@@ -1170,9 +1170,21 @@ mod tests {
         store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
         assert_eq!(free(&store), remaining);
         assert!(pending(&store) > 0);
-        // One uninterrupted pass returns these few megabytes within its budget.
-        assert!(store.purge_expired_tasks().unwrap().is_empty());
-        assert_eq!(free(&store), 0);
+        // Slow disks can exhaust the budget before the last step.
+        let mut before = remaining;
+        loop {
+            let started = Instant::now();
+            assert!(store.purge_expired_tasks().unwrap().is_empty());
+            let elapsed = started.elapsed();
+            let after = free(&store);
+            if after == 0 {
+                break;
+            }
+            assert!(after < before);
+            assert!(elapsed >= RECLAIM_BUDGET);
+            assert!(pending(&store) > 0);
+            before = after;
+        }
         assert_eq!(pending(&store), 0);
         assert_eq!(
             store
