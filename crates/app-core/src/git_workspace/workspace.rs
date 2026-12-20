@@ -2306,17 +2306,25 @@ impl Store {
     /// Remove the task's checkouts for a purge: the current one and those that
     /// Try again or a continuation left behind. An earlier checkout that cannot
     /// be verified stays, like any unverified folder, and does not stop the
-    /// purge.
-    pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<()> {
+    /// purge. Return the paths the user may still need after the task is gone.
+    pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<Vec<PathBuf>> {
+        let mut kept = Vec::new();
         for (row, value) in super::workspace_retry::previous(&self.db, id)? {
-            if let Err(error) =
-                self.remove_owned_checkout(value, Removal::Purge, CheckoutRecord::Previous(row))
-            {
-                audit_kept(&self.db, id, &error)?;
+            let path = value.directory.clone();
+            match self.remove_owned_checkout(value, Removal::Purge, CheckoutRecord::Previous(row)) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => audit_kept(&self.db, id, &error)?,
+            }
+            kept.push(path);
+        }
+        if let Some(value) = load(&self.db, id)? {
+            let path = value.directory.clone();
+            if !self.remove_owned_checkout(value, Removal::Purge, CheckoutRecord::Current)? {
+                kept.push(path);
             }
         }
-        self.remove_owned_git_workspace(id, Removal::Purge)
-            .map(|_| ())
+        Ok(kept)
     }
 
     /// Remove a stopped, clean managed checkout. Branches and records survive.

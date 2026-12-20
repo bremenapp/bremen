@@ -753,8 +753,15 @@ fn post_merge_continuation_starts_from_the_remote_and_lists_the_checkout_it_left
     );
     assert_eq!(
         p.store.workspace_retry_info(task.id)?.preserved_paths,
-        [task.workspace]
+        std::slice::from_ref(&task.workspace)
     );
+    // Only the earlier checkout holds work. The new, clean one is removed.
+    p.store.trash_task(task.id)?;
+    p.store.expire_trashed(Some(task.id))?;
+    let purge = p.store.purge_expired_tasks_while(&[], || true)?;
+    assert!(purge.errors.is_empty(), "{:?}", purge.errors);
+    assert_eq!(purge.kept_worktrees, [task.workspace]);
+    assert!(!next.directory.exists());
     Ok(())
 }
 

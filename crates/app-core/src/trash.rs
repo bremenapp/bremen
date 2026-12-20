@@ -2,8 +2,8 @@
 //! host removes a clean managed worktree at once, and continuing a restored task
 //! recreates it. Other files remain at their original paths.
 //! Expiry, or deleting from Trash, purges a task. Provider conversations,
-//! snapshots and the managed workspace go before the records; the record book
-//! keeps the task's call numbers.
+//! snapshots and removable worktrees go before the records. The record book
+//! keeps the task's call numbers. Purge reports the worktrees left behind.
 use crate::store;
 use crate::store::Store;
 use crate::Task;
@@ -34,6 +34,8 @@ pub struct Purge {
     /// Whether the pass removed any trashed task. A pass that returns an
     /// error removed none.
     pub purged: bool,
+    /// Checkouts left behind by tasks whose records were permanently deleted.
+    pub kept_worktrees: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -238,7 +240,11 @@ impl Store {
                 return Ok(purge);
             }
             match self.purge_task_with_clients(id, clients) {
-                Ok(()) => purge.purged = true,
+                Ok(Some(kept)) => {
+                    purge.purged = true;
+                    purge.kept_worktrees.extend(kept);
+                }
+                Ok(None) => {}
                 Err(e) => purge.errors.push(format!("Task {id} cleanup: {e:#}")),
             }
         }
@@ -318,7 +324,7 @@ impl Store {
         &mut self,
         id: i64,
         clients: &[crate::providers::Client],
-    ) -> Result<()> {
+    ) -> Result<Option<Vec<PathBuf>>> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -343,7 +349,7 @@ impl Store {
         )?;
         // A concurrent restore won before we acquired the write transaction.
         if changed == 0 {
-            return Ok(());
+            return Ok(None);
         }
         tx.commit()?;
         // Keep connection records and the workspace until the official
@@ -351,7 +357,7 @@ impl Store {
         crate::providers::conversations::purge(self, id, &task.workspace, clients)?;
         self.purge_task_attachments(id)?;
         self.remove_workspace_snapshots(id)?;
-        self.remove_trashed_git_workspace(id)?;
+        let kept = self.remove_trashed_git_workspace(id)?;
         self.remove_trashed_chat_workspace(id)?;
         crate::providers::conversations::remove_profiles(self, id)?;
         let tx = self
@@ -446,7 +452,7 @@ impl Store {
         )?;
         tx.commit()?;
         crate::supervisor::Claim::forget(self, &attempts);
-        Ok(())
+        Ok(Some(kept))
     }
 }
 

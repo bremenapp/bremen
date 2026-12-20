@@ -25,8 +25,7 @@ import { tipped } from "../ui/tips";
 import { SETTINGS_SECTIONS, SETTINGS_SECTION_INFO } from "../app/settingsSections";
 import { Domino } from "./Sidebar";
 
-const REMOVED = "Bremen's history, worktrees and linked Codex conversations are permanently removed. Claude Code transcripts remain.";
-const KEPT = "Your project folders and branches stay. This can't be undone.";
+const PERMANENT_DELETION = "Bremen deletes task history, linked Codex conversations and clean worktrees. It may also remove unfinished checkouts and their unused branches. Bremen keeps your project folders, Claude Code transcripts and worktrees with changes or files it can't verify. You can't undo this.";
 
 export function SettingsScreen({ model }: { model: AppModel }) {
   const section = useStore(model.store, (s) => s.settingsSection);
@@ -521,6 +520,7 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
 // when it expires and whether cleanup is running.
 function Trash({ model, matches, trash }: { model: AppModel; matches: Matches; trash: TrashReply | null }) {
   const next = trash?.next_before;
+  const kept = trash?.kept_worktrees ?? [];
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
   const rows = trash?.tasks ?? [];
@@ -543,7 +543,7 @@ function Trash({ model, matches, trash }: { model: AppModel; matches: Matches; t
         <span class="spacer" />
         {rows.length > 0 ? (
           <Button tactile="ghost" class="archive-empty-trash" disabled={blocked}
-            onClick={() => confirm("Empty Trash?", `${REMOVED} ${KEPT}`, "Empty Trash", () => model.deleteTrashed())}>Empty Trash…</Button>
+            onClick={() => confirm("Empty Trash?", PERMANENT_DELETION, "Empty Trash", () => model.deleteTrashed())}>Empty Trash…</Button>
         ) : null}
       </div>
       {body}
@@ -553,6 +553,17 @@ function Trash({ model, matches, trash }: { model: AppModel; matches: Matches; t
       {storageError ? <div class="settings-storage-error"><MarkLine title="Couldn't clear all of Trash" text={storageError}>
         <CopyButton text={() => storageError} tip="Copy error" reveal />
       </MarkLine></div> : null}
+      {kept.length > 0 ? <>
+        <h2 class="settings-heading">Worktrees kept since you opened Bremen</h2>
+        <div class="settings-box">
+          {kept.map((path) => (
+            <div key={path} class="settings-line">
+              <code class="archive-path">{path}</code>
+              <CopyButton text={() => path} tip="Copy path" />
+            </div>
+          ))}
+        </div>
+      </> : null}
     </>
   );
 }
@@ -575,7 +586,7 @@ function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks
       </span>
       <IconAction icon="refresh" title="Restore" disabled={blocked || removing} onClick={() => model.restoreTask(row.task.id)} />
       <Button tactile="ghost" class="settings-quiet-action" disabled={blocked || removing}
-        onClick={() => confirm("Delete the task permanently?", `${REMOVED} ${KEPT}`, "Delete", () => model.deleteTrashed(row.task.id))}>Delete…</Button>
+        onClick={() => confirm("Delete the task permanently?", PERMANENT_DELETION, "Delete", () => model.deleteTrashed(row.task.id))}>Delete…</Button>
     </div>
   );
 }

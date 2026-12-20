@@ -650,6 +650,9 @@ export type HomeReply = Infer<typeof HomeReply>;
 export const AccountRemovalReply = obj({ removed: bool, uses: arr(AccountUse), home: HomeReply });
 
 export const TrashReply = obj({
+  // Worktrees that permanent deletion left in place since the app started.
+  // These are the paths at deletion time, not a fresh scan of the folders.
+  kept_worktrees: optional(arr(str)),
   // As on Home, only a non-null cursor means there are older tasks.
   next_before: nullable(int),
   tasks: arr(obj({

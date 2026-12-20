@@ -658,14 +658,11 @@ export class AppModel {
         this.storageRefresh.finish(true);
         if (this.s.closing) return;
         this.applyStorage(value);
-        this.refreshRemovingTasks();
+        // Cleanup can leave worktrees even after the last row disappeared.
+        this.refreshTrash();
       },
       () => this.storageRefresh.finish(false),
     ).finally(() => this.scheduleRefresh());
-  }
-  private refreshRemovingTasks(): void {
-    // A storage pass may have finished deleting a task in the trash.
-    if (this.s.trash?.tasks.some((row) => trashRemoving(row))) this.refreshTrash();
   }
   private updateHome(home: HomeReply): void {
     const wasMissing = this.folderMissing(this.s.project);
@@ -735,7 +732,7 @@ export class AppModel {
         if (this.s.closing) return;
         this.updateHome(home);
         if (reload) this.reloadOlderTasks();
-        if (storage) this.refreshRemovingTasks();
+        if (storage) this.refreshTrash();
       },
       (error) => {
         this.reloadPages ||= reload;
@@ -1792,10 +1789,6 @@ export function connectionProblem(
     return { failure: { kind: "signed_out", command: providers.info(provider)?.login_command }, text: "" };
   }
   return client?.connection_error ? { failure: client.connection_failure ?? null, text: client.connection_error } : null;
-}
-// Deleted or expired; the next maintenance pass removes it.
-export function trashRemoving(row: TrashReply["tasks"][number]): boolean {
-  return row.purging || row.expires_ms <= Date.now();
 }
 export function restoreFailed(status: WorkspaceRestoreStatus): boolean {
   return status.checkpoint.workspace_snapshot?.restore?.applied !== true;

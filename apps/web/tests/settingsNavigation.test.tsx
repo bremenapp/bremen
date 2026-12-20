@@ -2,9 +2,10 @@
 import { all, click, draw, text, type } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { opened, quiet, setup } from "./support/app";
+import { every, opened, quiet, Scope, setup, shell } from "./support/app";
 import { task, waitFor } from "./support/shell";
 import { SettingsScreen } from "../src/screens/Settings";
+import { ModalHost } from "../src/ui/Modal";
 
 test("each settings section opens under the name shown in navigation", async () => {
   const model = await opened(quiet(setup()));
@@ -34,6 +35,43 @@ test("Archive and Trash both match the displayed folder", async () => {
   await type(screen.querySelector(".settings-search input"), "DEMO");
   assert.equal(rows().length, 2);
   assert.ok(rows().every((row) => row.includes("demo")));
+});
+
+test("both deletion prompts explain cleanup and Trash shows paths even when the last row disappeared first", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
+  host.auto.trash = () => ({ next_before: null, tasks: [{
+    task: { id: 3, request: "Notes" }, project: "/projects/demo", no_folder: false,
+    deleted_ms: 1, expires_ms: Date.now() + 86400000, purging: false,
+  }] });
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<><SettingsScreen model={model} /><ModalHost /></>);
+  await waitFor(() => !!screen.querySelector(".archive-row"));
+  const button = (label: string) => all(screen, "button").find((b) => text(b) === label);
+  for (const action of ["Empty Trash…", "Delete…"]) {
+    await click(button(action));
+    const message = text(screen.querySelector(".dialog"));
+    assert.match(message, /clean worktrees/);
+    assert.match(message, /unfinished checkouts/);
+    assert.match(message, /files it can't verify/);
+    assert.equal(host.count("delete_trashed"), 0);
+    await click(button(action === "Delete…" ? "Delete" : "Cancel"));
+  }
+  assert.equal(host.request("delete_trashed").task_id, 3);
+  await host.reply("delete_trashed", { next_before: null, tasks: [] });
+  await waitFor(() => text(screen).includes("Trash is empty"));
+  const paths = ["/data/tasks.workspaces/이전 폴더", "/data/tasks.workspaces/current"];
+  host.auto.trash = () => ({ next_before: null, tasks: [], kept_worktrees: paths });
+  model.changed(every(Scope.storage));
+  await waitFor(() => all(screen, ".archive-path").length === 2);
+  assert.deepEqual(all(screen, ".archive-path").map(text), paths);
+  assert.equal(screen.querySelector(".settings-storage-error"), null);
+  const copied: unknown[] = [];
+  shell.commands.copy_text = (args: unknown) => { copied.push(args); return null; };
+  await click(screen.querySelector('[aria-label="Copy path"]'));
+  await waitFor(() => copied.length === 1);
+  assert.deepEqual(copied, [{ text: paths[0] }]);
 });
 
 test("Trash keeps loaded rows and offers older matches only when the host has another page", async () => {
