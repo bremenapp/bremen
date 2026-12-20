@@ -1067,13 +1067,38 @@ test("an attachment started before Trash cannot return after Undo or replace a n
   await host.reply("trash_task", home());
   model.restoreTask(1);
   await host.reply("restore_task", home({ tasks: [task(1)] }));
+  assert.equal(model.store.state.importing.includes(1), false);
+  assert.equal(model.store.state.importing.length, 1, "shutdown still waits for cleanup");
   model.attach("/new", 1);
   const file = (id: string) => ({ id, task_id: 1, name: id, path: "/" + id, bytes: 1, sha256: "0" });
   await host.reply("import_attachment", file("old"));
   assert.equal(cleaned, true);
+  assert.deepEqual(model.store.state.importing, [1]);
   assert.deepEqual(model.drafts.attachments(1), []);
   assert.deepEqual(model.store.state.drafted, []);
   await host.reply("import_attachment", file("new"));
   assert.deepEqual(model.drafts.attachments(1).map(a => a.id), ["new"]);
   assert.deepEqual(model.store.state.importing, []);
+});
+
+test("restoring from Trash preserves older rows through the next refresh", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openSettings("archive");
+  const row = (id: number) => ({
+    task: { id, request: "Task" }, project: "/demo", no_folder: false, deleted_ms: 1, expires_ms: 2, purging: false,
+  });
+  const ids = () => model.store.state.trash?.tasks.map(row => row.task.id);
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [row(4), row(3)], next_before: 3 });
+  model.refreshTrash(3);
+  await host.reply("trash", { tasks: [row(2), row(1)], next_before: null });
+  model.restoreTask(2);
+  await host.reply("restore_task", home({ tasks: [task(2)] }));
+  assert.deepEqual(ids(), [4, 3, 1]);
+  await host.reply("trash", { tasks: [row(4), row(3)], next_before: 3 });
+  assert.deepEqual(ids(), [4, 3, 1]);
+  assert.equal(host.request("trash").before, 3);
+  await host.reply("trash", { tasks: [row(1)], next_before: null });
+  assert.deepEqual(ids(), [4, 3, 1]);
 });

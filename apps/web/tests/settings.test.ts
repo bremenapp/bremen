@@ -142,6 +142,7 @@ test("older Home pages join below the first, and survive refreshing the first pa
   const row = (id: number, alone = false) => task(id, alone ? { alone: lead, no_folder: true } : {});
   const page = (from: number, to: number, next: number | null, alone: number[] = []) => home({
     tasks: Array.from({ length: to - from + 1 }, (_, i) => row(to - i, alone.includes(to - i))), next_before: next,
+    notification_tasks: Array.from({ length: to }, (_, i) => ({ id: to - i, request: "Task" })),
   });
   const first = page(51, 100, 51);
   host.auto.home = () => first;
@@ -739,9 +740,39 @@ test("when every first-page row moves, load the gap before continuing the old cu
   await host.reply("older_tasks", { tasks: [task(2), task(1)], next_before: null });
   delete host.auto.home;
   model.refreshHome();
-  await host.reply("home", home({ tasks: [task(7), task(6)], next_before: 6 }));
+  await host.reply("home", home({ tasks: [task(7), task(6)], next_before: 6,
+    notification_tasks: [7, 6, 5, 4, 3, 2, 1].map(id => ({ id, request: "Task " + id })) }));
   model.loadOlderTasks();
   assert.equal(host.request("older_tasks").before, 6);
   await host.reply("older_tasks", { tasks: [task(5), task(4)], next_before: 4 });
   assert.deepEqual(model.taskRows().map(row => row.id), [7, 6, 5, 4, 3, 2, 1]);
+});
+
+test("a Home read started before a rename cannot undo the saved title", async () => {
+  const host = quiet(setup());
+  const first = home({ tasks: [task(1)] });
+  host.auto.home = () => first;
+  const model = await opened(host, first);
+  delete host.auto.home;
+  model.refreshHome();
+  model.renameTask(1, "Saved");
+  await host.reply("rename_task", home({ tasks: [task(1, { title: "Saved" })] }));
+  await host.reply("home", first);
+  assert.equal(model.taskRow(1)?.title, "Saved");
+});
+
+test("older pages drop removed tasks even when an earlier page request returns late", async () => {
+  const host = quiet(setup());
+  const first = home({ tasks: [task(4)], next_before: 4 });
+  host.auto.home = () => first;
+  const model = await opened(host, first);
+  model.loadOlderTasks();
+  await host.reply("older_tasks", { tasks: [task(3)], next_before: 3 });
+  model.loadOlderTasks();
+  delete host.auto.home;
+  model.refreshHome();
+  await host.reply("home", { ...first, notification_tasks: [4, 1].map(id => ({ id, request: "Task " + id })) });
+  assert.equal(model.taskRow(3), undefined);
+  await host.reply("older_tasks", { tasks: [task(2), task(1)], next_before: null });
+  assert.deepEqual(model.taskRows().map(row => row.id), [4, 1]);
 });
