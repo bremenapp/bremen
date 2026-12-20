@@ -51,3 +51,45 @@ test("a truncated @ list searches beyond the first page and ignores a late resul
   await waitFor(() => host.count("workspace_files") === 1);
   await host.reply("workspace_files", { entries: [], truncated: false });
 });
+
+test("narrowing @ reuses a complete search, including matches below the visible rows", async () => {
+  const { host, screen, field } = await openMentions();
+  await host.reply("workspace_files", { entries: [], truncated: true });
+  const files = Array.from({ length: 20 }, (_, i) => ({ path: `zoom-${i}.rs`, folder: false }));
+  host.auto.workspace_files = ({ query }) => ({
+    entries: query === "z" ? files.slice(0, 1) : files.filter((f) => f.path.includes(String(query).toLowerCase())),
+    truncated: query === "z",
+  });
+  await enterText(field, "@z");
+  await waitFor(() => text(screen).includes("Showing some matches"));
+  await enterText(field, "@Zo");
+  await waitFor(() => text(screen).includes("zoom-1.rs"));
+  assert.doesNotMatch(text(screen), /zoom-19\.rs/);
+  await enterText(field, "@zoom-19");
+  await waitFor(() => text(screen).includes("zoom-19.rs"));
+  await enterText(field, "@zoom-1");
+  await waitFor(() => text(screen).includes("zoom-10.rs"));
+  assert.equal(host.sentCount("workspace_files"), 3);
+  await enterText(field, "@om-5");
+  await waitFor(() => text(screen).includes("zoom-5.rs"));
+  assert.equal(host.sentCount("workspace_files"), 4);
+});
+
+test("closing @ or refreshing the folder drops the previous search", async (t) => {
+  const { host, screen, field } = await openMentions();
+  await host.reply("workspace_files", { entries: [], truncated: true });
+  let path = "old.rs";
+  host.auto.workspace_files = ({ query }) => ({ entries: query ? [{ path, folder: false }] : [], truncated: !query });
+  await enterText(field, "@o");
+  await waitFor(() => text(screen).includes("old.rs"));
+  await enterText(field, "");
+  path = "one.rs";
+  await enterText(field, "@on");
+  await waitFor(() => text(screen).includes("one.rs"));
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + 20_000);
+  path = "only.rs";
+  await enterText(field, "@onl");
+  await waitFor(() => text(screen).includes("only.rs"));
+  assert.equal(host.sentCount("workspace_files"), 5);
+});
