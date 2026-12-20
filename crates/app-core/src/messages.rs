@@ -202,12 +202,6 @@ impl Store {
         expected_text: &str,
         text: Option<&str>,
     ) -> Result<()> {
-        if let Some(text) = text {
-            ensure!(
-                !text.trim().is_empty() && text.len() <= MESSAGE_LIMIT,
-                "Message is empty or exceeds 16 KiB"
-            );
-        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -224,6 +218,18 @@ impl Store {
             !crate::orchestration::is_approval_receipt(&client_id),
             "A team approval cannot be edited or deleted"
         );
+        // Preserve the original file metadata byte for byte, including hashes.
+        let edited = text.map(|body| {
+            let (previous, _) = crate::thread::message_parts(&old);
+            format!("{body}{}", &old[previous.len()..])
+        });
+        let text = edited.as_deref();
+        if let Some(text) = text {
+            ensure!(
+                !text.trim().is_empty() && text.len() <= MESSAGE_LIMIT,
+                "Message is empty or exceeds 16 KiB"
+            );
+        }
         if status == "applied" {
             let current = store::task(&tx, task_id)?;
             ensure!(

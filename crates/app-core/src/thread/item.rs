@@ -218,18 +218,19 @@ impl From<StoredUser> for UserMessage {
     }
 }
 
+pub(crate) fn message_parts(text: &str) -> (&str, Vec<MessageFile>) {
+    if let Some((body, raw)) = text.rsplit_once(ATTACHED_FILES) {
+        if let Ok(files) = serde_json::from_str(raw) {
+            return (body, files);
+        }
+    }
+    (text, Vec::new())
+}
+
 impl UserMessage {
     pub(super) fn new(id: String, mut text: String, delivery: Option<UserDelivery>) -> Self {
-        let files = text
-            .rfind(ATTACHED_FILES)
-            .and_then(|at| {
-                let files =
-                    serde_json::from_str::<Vec<MessageFile>>(&text[at + ATTACHED_FILES.len()..])
-                        .ok()?;
-                text.truncate(at);
-                Some(files)
-            })
-            .unwrap_or_default();
+        let (body, files) = message_parts(&text);
+        text.truncate(body.len());
         Self {
             id,
             text,

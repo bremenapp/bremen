@@ -8,7 +8,7 @@ import { archiveNote } from "../src/app/text";
 import type { ClientConfiguration, TaskRow, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
 import { AppModel, hidden, shutdownStatus, opened, providers, quiet, setup, shell, track, pane, taskView } from "./support/app";
-import { savedTeam, field, home, sleep, task, waitFor } from "./support/shell";
+import { execution, savedTeam, field, home, sleep, task, waitFor } from "./support/shell";
 
 const team = (id: number, revision: number) => {
   const snapshot = savedTeam(`T${id}`);
@@ -693,8 +693,9 @@ test("a new task cannot push a row into the gap between Home and an older page",
   assert.equal(host.sentCount("older_tasks"), 2);
 });
 
-test("an initial chat settings read cannot replace a model saved while it was pending", async () => {
+test("a chat model change supersedes the initial execution read", async () => {
   const host = quiet(setup());
+  delete host.auto.task_execution;
   const alone = { id: "role-1", name: "Coding", symbol: "code" };
   const data = home({ tasks: [task(1, { alone, no_folder: true })] });
   host.auto.home = () => data;
@@ -707,8 +708,13 @@ test("an initial chat settings read cannot replace a model saved while it was pe
   const saved = reply("new", 2);
   pane(model).setChatModel(saved.model, "medium");
   await host.reply("set_chat_model", saved);
-  await host.reply("chat_settings", reply("old", 1));
-  assert.deepEqual(pane(model).store.state.chatSettings, saved);
+  await host.reply("poll", taskView("one", { model_change: 1, workflow_revision: 4 }));
+  const snapshot = (model: unknown) => execution(null, [{ id: "lead", name: "Coding", model, effort: "medium" }]);
+  await host.reply("task_execution", snapshot(reply("old", 1).model));
+  assert.equal(pane(model).store.state.taskCrew, null);
+  await waitFor(() => host.count("task_execution") > 0, "refresh chat model");
+  await host.reply("task_execution", snapshot(saved.model));
+  assert.deepEqual(pane(model).store.state.taskCrew?.lead, saved.model);
 });
 
 test("Home updates titles and statuses even when an older page arrives late", async () => {
@@ -894,21 +900,23 @@ test("a new default refreshes an open chat and supersedes an older read", async 
     default_accounts: { openai: account },
     tasks: [task(1, { alone: { id: "lead", name: "Lead", symbol: "compass" }, no_folder: true })],
   });
+  delete host.auto.task_execution;
   const model = await opened(host, data("a"));
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
   delete host.auto.home;
   model.refreshHome();
   await host.reply("home", data("b"));
-  assert.equal(host.sentCount("chat_settings"), 2);
-  const reply = (account: string) => ({
-    task_id: 1, revision: 1, model: { provider: "openai", account, product: "p", model: account }, effort: "medium",
-  });
-  await host.reply("chat_settings", reply("a"));
-  assert.equal(pane(model).store.state.chatSettings, null);
-  await host.reply("chat_settings", reply("b"));
-  assert.deepEqual(pane(model).store.state.chatSettings, reply("b"));
+  const reply = (account: string) => execution(null, [{
+    id: "lead", name: "Lead", model: { provider: "openai", account, product: "p", model: account }, effort: "medium",
+  }]);
+  await host.reply("task_execution", reply("a"));
+  assert.equal(pane(model).store.state.taskCrew, null);
+  await waitFor(() => host.count("task_execution") > 0, "refresh default account");
+  await host.reply("task_execution", reply("b"));
+  assert.deepEqual(pane(model).store.state.taskCrew?.lead, reply("b").members[0]?.model);
   model.refreshHome();
   await host.reply("home", data("b"));
-  assert.equal(host.sentCount("chat_settings"), 2);
+  assert.equal(host.sentCount("task_execution"), 2);
+  assert.equal(host.sentCount("chat_settings"), 0);
 });

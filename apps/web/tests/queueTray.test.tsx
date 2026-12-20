@@ -1,6 +1,6 @@
 // The queue above the message box, drawn from what the host sends: a message
 // held for the Lead's next wake offers ↑ (send now) beside edit and remove.
-import { all, click, draw } from "./support/dom";
+import { all, click, draw, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
@@ -28,4 +28,38 @@ test("a held queued message shows Send now; one already on its way does not", as
   await click(lines[0]!.querySelector("[aria-label='Send queued message now']"));
   const action = field(host.request("action"), "action") as Record<string, unknown>;
   assert.deepEqual([action.action, action.message_id, action.expected_text], ["send_queued_now", 7, "Also check the prices"]);
+});
+
+test("queue edits keep files out of the field and survive failure and delivery", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const message = { ...queued(7, "Review", true), files: [{ name: "note", path: "/private/note" }], expected_text: "original input" };
+  const batch = (head: number, rows: typeof message[]) => view([], {
+    thread: { items: [], deleted: [], total: 0, head_revision: head, has_earlier: false, changes_revision: 0, queued: rows },
+  });
+  await host.reply("open_task", batch(1, [message]));
+  const task = pane(model);
+  const screen = await draw(<Composer task={task} openCall={() => {}} back={() => {}} />);
+  await click(screen.querySelector("[aria-label='Edit queued message']"));
+  const input = () => screen.querySelector<HTMLTextAreaElement>(".queue-edit textarea");
+  assert.equal(input()?.value, "Review");
+  assert.match(screen.textContent ?? "", /note/);
+  await type(input(), "Updated");
+  await click(screen.querySelector(".queue-save"));
+  const action = field(host.request("action"), "action") as Record<string, unknown>;
+  assert.deepEqual([action.expected_text, action.text], ["original input", "Updated"]);
+  await update(async () => { await host.fail("action", "Database is locked"); });
+  assert.equal(input()?.value, "Updated");
+  await update(() => { input()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true })); });
+  assert.deepEqual(field(host.request("action"), "action"), action);
+  await update(async () => { await host.fail("action", "The message changed"); });
+  task.poll();
+  await update(async () => { await host.reply("poll", batch(2, [{ ...message, text: "Other", expected_text: "other input" }])); });
+  assert.equal(screen.querySelector(".queue-save"), null);
+  task.saveQueued();
+  task.poll();
+  await update(async () => { await host.reply("poll", batch(3, [])); });
+  assert.equal(screen.querySelector<HTMLTextAreaElement>("[aria-label='Unsaved edit']")?.value, "Updated");
+  assert.equal(host.sentCount("action"), 2);
 });
