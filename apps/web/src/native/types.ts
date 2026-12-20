@@ -1054,8 +1054,7 @@ export interface CoreChange {
   // tasks, accounts, usage and teams. Storage: the storage status. Terminal:
   // an open terminal's output or state.
   readonly scopes: number;
-  // With the task bit, the tasks whose views changed; null for every view, as
-  // when rows of teams or accounts changed.
+  // With the task or terminal bit, the affected task IDs. Null covers every task.
   readonly tasks: readonly number[] | null;
 }
 

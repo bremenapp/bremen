@@ -28,10 +28,10 @@ const RETRY_MS = 16;
 // The core accepts at most 64 KiB per write.
 const WRITE_LIMIT = 65536;
 
-// Open links; the core's terminal notice asks each to read its shell.
+// Only the terminals named by the notice need to read. Null covers every task.
 const links = new Set<TerminalLink>();
-export function terminalChanged(): void {
-  for (const link of links) link.changed();
+export function terminalChanged(tasks: readonly number[] | null = null): void {
+  for (const link of links) if (tasks === null || tasks.includes(link.task)) link.changed();
 }
 
 function decode(base64: string): Uint8Array {
@@ -50,12 +50,14 @@ export class TerminalLink {
   private writing = false;
   private reopened = false;
   private queued: number[] = [];
+  // If an old write fails, keep keys typed after the view rejoined.
+  private beforeRejoin = 0;
   // A notice arrived during a read; read once more after it.
   private noticed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
-    private readonly task: number,
+    readonly task: number,
     private session: string,
     private readonly screen: TerminalScreen,
     private size: TerminalSize,
@@ -65,13 +67,30 @@ export class TerminalLink {
     private readonly attached: (session: string) => boolean = () => true,
   ) {}
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
     links.add(this);
+    return this.open(null);
+  }
+
+  restart(): Promise<void> {
+    return this.open(this.id);
+  }
+
+  private async open(id: string | null): Promise<void> {
+    const session = this.session;
+    const { columns, rows } = this.size;
     try {
-      this.adopt(await this.send(requests.terminalOpen(this.task, this.session, this.size.columns, this.size.rows)));
-      void this.read();
+      const state = await this.send(id === null
+        ? requests.terminalOpen(this.task, session, columns, rows)
+        : requests.terminalRestart(this.task, session, id, columns, rows));
+      if (this.stopped || session !== this.session) return;
+      this.adopt(state);
+      // The pane may have changed size before the shell had an id.
+      if (columns !== this.size.columns || rows !== this.size.rows) void this.sendSize();
+      if (this.reading) this.noticed = true;
+      else void this.read();
     } catch (error) {
-      this.fail(error);
+      if (session === this.session) this.fail(error);
     }
   }
 
@@ -95,6 +114,7 @@ export class TerminalLink {
   // offset; the screen keeps what it drew.
   rejoin(session: string): void {
     if (session === this.session) return;
+    this.beforeRejoin = this.queued.length;
     this.session = session;
     if (this.stopped) return;
     this.reopened = false;
@@ -110,24 +130,20 @@ export class TerminalLink {
   async resize(size: TerminalSize): Promise<void> {
     if (size.columns === this.size.columns && size.rows === this.size.rows) return;
     this.size = size;
-    const id = this.id;
-    if (id === null || !this.running) return;
-    try {
-      const state = await this.send(requests.terminalResize(this.task, this.session, id, size.columns, size.rows));
-      if (id === this.id) this.adopt(state);
-    } catch (error) {
-      if (id === this.id) this.fail(error);
-    }
+    return this.sendSize();
   }
 
-  async restart(): Promise<void> {
+  private async sendSize(): Promise<void> {
+    const size = this.size;
     const id = this.id;
-    if (id === null) return this.start();
+    if (id === null || !this.running) return;
+    const session = this.session;
+    const current = () => !this.stopped && session === this.session && id === this.id && size === this.size;
     try {
-      this.adopt(await this.send(requests.terminalRestart(this.task, this.session, id, this.size.columns, this.size.rows)));
-      void this.read();
+      const state = await this.send(requests.terminalResize(this.task, session, id, size.columns, size.rows));
+      if (current()) this.adopt(state);
     } catch (error) {
-      this.fail(error);
+      if (current()) this.fail(error);
     }
   }
 
@@ -162,7 +178,7 @@ export class TerminalLink {
     let drawing = false;
     try {
       const reply = await this.send(requests.terminalRead(this.task, session, id, this.offset));
-      if (this.stopped || id !== this.id) return;
+      if (this.stopped || id !== this.id || session !== this.session) return;
       this.running = reply.state.running;
       this.screen.show(reply.state, null);
       if (reply.truncated) this.screen.reset();
@@ -193,16 +209,21 @@ export class TerminalLink {
     const id = this.id;
     const queue = this.queued;
     if (this.stopped || this.writing || queue.length === 0 || id === null) return;
+    const session = this.session;
     this.writing = true;
-    let written = 0;
+    let written: number | undefined;
     try {
-      written = (await this.send(requests.terminalWrite(this.task, this.session, id, queue.slice(0, WRITE_LIMIT)))).written;
+      written = (await this.send(requests.terminalWrite(this.task, session, id, queue.slice(0, WRITE_LIMIT)))).written;
       if (queue !== this.queued) return;
       queue.splice(0, written);
     } catch (error) {
       if (queue !== this.queued) return;
-      this.queued = [];
-      this.fail(error);
+      if (session === this.session) {
+        this.queued = [];
+        this.fail(error);
+      } else {
+        queue.splice(0, this.beforeRejoin);
+      }
     }
     this.writing = false;
     if (this.queued.length > 0 && !this.stopped) {
