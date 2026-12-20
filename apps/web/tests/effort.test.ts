@@ -49,6 +49,7 @@ test("the limit card answers with the wire choices", () => {
   assert.equal(limitAnswer(facts({ waitingNow: true }), { kind: "wait" }, null), null);
   const withModels = facts({ question: question({ models: [levels(["low"]), { model: { ...gpt, model: "o" }, effort: { kind: "model_defined" }, speeds: [] }] }) });
   assert.equal(limitAnswer(withModels, { kind: "other", model: gpt }, null), null);
+  assert.equal(limitAnswer(withModels, { kind: "other", model: gpt }, "high"), null);
   assert.deepEqual(limitAnswer(withModels, { kind: "other", model: gpt }, { kind: "level", value: "low" }),
     { choice: "switch", model: gpt, effort: { kind: "level", value: "low" } });
   assert.deepEqual(limitAnswer(withModels, { kind: "other", model: { ...gpt, model: "o" } }, null),
@@ -79,4 +80,9 @@ test("the same-cause line says which other tasks switch and which wait", () => {
   // A question that does not offer the model waits; one already waiting is not counted.
   assert.match(preview([other(1, sol, { models: [] }), other(2, astra, { waiting: true })]), /^1 task waits until/);
   assert.match(preview([other(1, sol)]), /^1 task switches to /);
+});
+
+test("switching from a level to model-defined effort keeps the selected model usable", () => {
+  assert.deepEqual(effortForModel({ model: gpt, effort: { kind: "model_defined" }, speeds: [] }, "high"),
+    { kind: "model_defined" });
 });

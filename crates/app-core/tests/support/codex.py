@@ -753,6 +753,7 @@ for line in sys.stdin:
                 late.unlink()
                 send({'id':'child-approval','method':'item/commandExecution/requestApproval','params':{'threadId':p['threadId'],'turnId':'child-turn','itemId':'child-command','command':'touch late.txt'}})
             thread = {'id':p['threadId'],'status':{'type':child_status[p['threadId']]}}
+            if (root/'wrong-child-id').exists(): thread['id'] = 'different-child'
             # `child_history_bytes` of earlier turn text can exceed the frame limit.
             if p.get('includeTurns'): thread['turns'] = [{'id':'old-turn','items':[{'type':'agentMessage','text':'x'*child_history[0]}]}, {'id':'child-turn'}]
             reply(i, {'thread':thread})

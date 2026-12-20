@@ -83,6 +83,27 @@ fn saved_team(db: &Connection, task_id: i64) -> Result<Option<CrewRef>> {
         .map(|revision| CrewRef { id: team, revision }))
 }
 
+/// The next call of each role, including incomplete configurations.
+#[derive(Debug, serde::Serialize)]
+pub struct TaskExecution {
+    pub reference: CrewRef,
+    pub name: Option<String>,
+    pub changed: bool,
+    pub saved_as: Option<SavedTaskTeam>,
+    pub members: Vec<TaskMember>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct TaskMember {
+    pub id: String,
+    pub name: String,
+    pub symbol: crate::RoleSymbol,
+    pub lead: bool,
+    pub model: Option<ModelId>,
+    pub effort: Option<Effort>,
+    pub source: ModelSource,
+}
+
 /// Where the model a role runs in a task comes from, as the Team tab names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -213,14 +234,8 @@ impl Store {
         Ok(())
     }
 
-    /// Where each role's model in the task's team comes from, by role id.
-    /// A model given in the team's own copy for this task counts as this
-    /// task's unless the saved team it was copied from gives the role the
-    /// same model.
-    pub fn task_model_sources(
-        &self,
-        task_id: i64,
-    ) -> Result<std::collections::BTreeMap<String, ModelSource>> {
+    /// Read the pinned team and task overrides once for both the Team tab and Save team.
+    pub fn task_execution(&self, task_id: i64) -> Result<TaskExecution> {
         let crew = crate::limits::effective_execution(&self.db, task_id)?;
         let origin = match crew.config.origin {
             Some(id) => crate::crews::choose(&self.db, id)
@@ -229,29 +244,46 @@ impl Store {
             None => None,
         };
         let shared = crew.config.is_shared_saved();
-        Ok(crew
-            .config
-            .roles
-            .iter()
-            .map(|role| {
-                let source = if crew.config.runtime_models.contains_key(&role.id) {
-                    ModelSource::Task
-                } else if role.custom.run.is_none() {
-                    ModelSource::Role
-                } else if shared
-                    || origin.as_ref().is_some_and(|o| {
-                        o.config
-                            .role(&role.id)
-                            .is_ok_and(|r| r.custom.run == role.custom.run)
-                    })
-                {
-                    ModelSource::Team
-                } else {
-                    ModelSource::Task
-                };
-                (role.id.clone(), source)
-            })
-            .collect())
+        let mut changed = false;
+        let mut members = Vec::new();
+        for role in &crew.config.roles {
+            let source = if crew.config.runtime_models.contains_key(&role.id) {
+                ModelSource::Task
+            } else if role.custom.run.is_none() {
+                ModelSource::Role
+            } else if shared
+                || origin.as_ref().is_some_and(|o| {
+                    o.config
+                        .role(&role.id)
+                        .is_ok_and(|r| r.custom.run == role.custom.run)
+                })
+            {
+                ModelSource::Team
+            } else {
+                ModelSource::Task
+            };
+            let team = crew.config.team_preferences(role);
+            let selected = role.selected(crew.config.task_preferences(role, team.clone()));
+            changed |= selected != role.selected(team);
+            let (model, effort) = selected;
+            members.push(TaskMember {
+                id: role.id.clone(),
+                name: role.name.clone(),
+                symbol: role.symbol,
+                lead: crew.config.orchestrator.as_ref() == Some(&role.id),
+                model,
+                effort,
+                source,
+            });
+        }
+        Ok(TaskExecution {
+            reference: crew.reference,
+            name: (crew.config.composition == crate::CompositionKind::Saved)
+                .then_some(crew.config.name),
+            changed,
+            saved_as: self.task_saved_team(task_id)?,
+            members,
+        })
     }
 
     /// Save the task's team as a new saved team named `name`, with the models
@@ -638,8 +670,12 @@ mod tests {
     fn each_role_says_whether_its_model_is_the_roles_the_teams_or_this_tasks() -> Result<()> {
         let mut f = fixture()?;
         let lead = lead(&f);
-        let sources = f.store.task_model_sources(f.task)?;
-        assert!(sources.values().all(|s| *s == ModelSource::Role));
+        let snapshot = f.store.task_execution(f.task)?;
+        assert!(!snapshot.changed);
+        assert!(snapshot
+            .members
+            .iter()
+            .all(|m| m.source == ModelSource::Role));
         f.store.set_task_role_model(
             f.task,
             &lead,
@@ -647,29 +683,35 @@ mod tests {
             Effort::ModelDefined,
             &catalog(),
         )?;
-        let sources = f.store.task_model_sources(f.task)?;
-        assert_eq!(sources[&lead], ModelSource::Task);
+        let snapshot = f.store.task_execution(f.task)?;
+        assert!(snapshot.changed);
+        let member = snapshot.members.iter().find(|m| m.lead).unwrap();
+        assert_eq!(member.id, lead);
+        assert_eq!(member.source, ModelSource::Task);
+        assert_eq!(member.model, Some(model("three")));
+        assert_eq!(member.effort, Some(Effort::ModelDefined));
         assert_eq!(
-            sources
-                .values()
-                .filter(|s| **s == ModelSource::Role)
+            snapshot
+                .members
+                .iter()
+                .filter(|m| m.source == ModelSource::Role)
                 .count(),
             f.first.config.roles.len() - 1
         );
         // Saved, the task's model becomes that team's own for the role.
         let saved = f.store.save_task_team(f.task, "Inspect team".into())?;
         f.store.switch_task_team(f.task, saved.reference, true)?;
-        let sources = f.store.task_model_sources(f.task)?;
-        let own = |name: &str| -> Result<ModelSource> {
-            let role = saved.config.roles.iter().find(|r| r.name == name);
-            Ok(sources[&role.context("the saved team has the role")?.id])
-        };
-        let lead_name = f.first.config.role(&lead)?.name.clone();
-        assert_eq!(own(&lead_name)?, ModelSource::Team);
+        let snapshot = f.store.task_execution(f.task)?;
+        assert!(!snapshot.changed);
+        let member = snapshot.members.iter().find(|m| m.lead).unwrap();
+        assert_eq!(member.name, f.first.config.role(&lead)?.name);
+        assert_eq!(member.source, ModelSource::Team);
+        assert_eq!(member.model, Some(model("three")));
         assert_eq!(
-            sources
-                .values()
-                .filter(|s| **s == ModelSource::Role)
+            snapshot
+                .members
+                .iter()
+                .filter(|m| m.source == ModelSource::Role)
                 .count(),
             saved.config.roles.len() - 1
         );

@@ -1692,10 +1692,7 @@ impl AppHost {
             }
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
-                let mut value = self.store.task_crew_revision(task_id)?.display_value()?;
-                value["saved_as"] = json!(self.store.task_saved_team(task_id)?);
-                value["model_sources"] = json!(self.store.task_model_sources(task_id)?);
-                Ok(value)
+                Ok(serde_json::to_value(self.store.task_execution(task_id)?)?)
             }
             Request::CopyCrew { source, name } => {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");

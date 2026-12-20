@@ -1,7 +1,7 @@
 // The open task, its messages and actions.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, execution, field, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
+import { control, execution, savedTeam, field, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
 import { sheetKey } from "../src/app/sheet";
 import { AppModel, Scope, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport, pane } from "./support/app";
 
@@ -541,7 +541,7 @@ test("a notification click waits for the window, a running request and chained w
   assert.equal(model.store.state.screen, "work");
   await host.reply("open_task", taskView("hundred-again"));
   // A click waits for chained writes, such as adding a new role to a team.
-  const team = execution();
+  const team = savedTeam();
   const definition = { name: "New role", instructions: "", speed: "standard", symbol: "sparkles", functions: [] } as const;
   let created = false;
   model.createRole({ ...definition, functions: [] }, [team as never], undefined, () => { created = true; });

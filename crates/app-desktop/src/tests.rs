@@ -2393,11 +2393,15 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
         .is_err());
     host.dispatch(Request::PrepareTask { task_id: task.id })?;
     let session = snapshot(&host)?.session;
-    let pinned: CrewRevision = serde_json::from_value(host.dispatch(Request::TaskExecution {
+    let pinned = host.dispatch(Request::TaskExecution {
         task_id: task.id,
         session,
-    })?)?;
-    assert_eq!(pinned, host.store.crew_revision(crew.reference)?);
+    })?;
+    assert_eq!(pinned["reference"], json!(crew.reference));
+    assert_eq!(
+        host.store.task_crew_revision(task.id)?,
+        host.store.crew_revision(crew.reference)?
+    );
     // A role may start unconfigured, like the default roles before a
     // subscription; it cannot run until a model is chosen.
     let mut unset = updated.definition;
@@ -3130,7 +3134,9 @@ fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result
         projected["config"]["roles"],
         saved["value"]["config"]["roles"]
     );
-    assert!(task_reply["config"]["roles"][0].get("execution").is_some());
+    assert!(task_reply["members"][0].get("model").is_some());
+    assert!(task_reply["members"][0].get("effort").is_some());
+    assert!(task_reply.get("config").is_none());
     assert!(host.store.report(task.id)?.attempts.is_empty());
     Ok(())
 }

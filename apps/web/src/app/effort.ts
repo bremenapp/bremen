@@ -16,11 +16,6 @@ export function effortLevel(effort: Effort | null | undefined): string | null {
 export function level(value: string): Effort {
   return { kind: "level", value };
 }
-function supportsEffort(support: EffortSupport, effort: Effort): boolean {
-  if (support.kind === "model_defined") return typeof effort !== "string" && effort.kind === "model_defined";
-  const value = effortLevel(effort);
-  return value !== null && support.values.includes(value);
-}
 export function effortLevels(support: EffortSupport | undefined): readonly string[] {
   return support?.kind === "levels" ? support.values : [];
 }
@@ -28,7 +23,7 @@ export function effortLevels(support: EffortSupport | undefined): readonly strin
 // A model picked for a role: the CLI's default effort, or the current one when
 // the new model also supports it. A CLI may omit its default.
 export function effortForModel(chosen: ModelCapability, current: Effort | null | undefined): Effort | null {
-  return chosen.default_effort ?? (current != null && supportsEffort(chosen.effort, current) ? current : null);
+  return compatibleEffort(chosen.default_effort, chosen) ?? compatibleEffort(current, chosen);
 }
 
 // The usage windows that limit one model: its product, and its family when a
@@ -71,11 +66,16 @@ export function usageBelowLimit(facts: LimitFacts): boolean {
   return facts.used < (facts.question.can_continue ? (facts.cap ?? 100) : 100);
 }
 
-// The effort carries over only when the new model offers it.
-export function keepEffort(effort: Effort | null | undefined, capability: ModelCapability): Effort | null {
+function compatibleEffort(effort: Effort | null | undefined, capability: ModelCapability): Effort | null {
   if (capability.effort.kind === "model_defined") return { kind: "model_defined" };
   const value = effortLevel(effort);
-  return value !== null && capability.effort.values.includes(value) ? level(value) : null;
+  return value !== null && capability.effort.values.includes(value) ? effort ?? null : null;
+}
+
+// The effort carries over only when the new model offers it.
+export function keepEffort(effort: Effort | null | undefined, capability: ModelCapability): Effort | null {
+  const matching = compatibleEffort(effort, capability);
+  return typeof matching === "string" ? level(matching) : matching;
 }
 
 export function limitActionTitle(pick: LimitPick | null, below: boolean): string {
@@ -99,9 +99,8 @@ export function limitAnswer(facts: LimitFacts, pick: LimitPick | null, effort: E
     case "wait": return facts.waitingNow ? null : { choice: "wait" };
     case "other": {
       const chosen = limitChosen(facts.question, pick);
-      if (chosen?.effort.kind === "model_defined") return { choice: "switch", model: pick.model, effort: { kind: "model_defined" } };
-      if (chosen?.effort.kind === "levels" && effort === null) return null;
-      return effort === null ? { choice: "switch", model: pick.model } : { choice: "switch", model: pick.model, effort };
+      const matching = chosen && keepEffort(effort, chosen);
+      return matching ? { choice: "switch", model: pick.model, effort: matching } : null;
     }
     default: return usageBelowLimit(facts) ? { choice: "retry" } : null;
   }

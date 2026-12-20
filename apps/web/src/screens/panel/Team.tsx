@@ -9,7 +9,7 @@
 // The tab reads the report and crew the task view already keeps, and the
 // model list Teams reads.
 import { useEffect, useMemo, useRef } from "preact/hooks";
-import { effortForModel, effortLevel, level } from "../../app/effort";
+import { effortLevel, level } from "../../app/effort";
 import { effortTitle, modelTitle, tokenCount } from "../../app/format";
 import { useStore, useStoreKeys } from "../../app/store";
 import { sameAttempts, teamRoles, workingAttempts, type TeamRole } from "../../app/teamRoles";
@@ -17,7 +17,7 @@ import type { TaskView } from "../../app/taskView";
 import { rowTitle } from "../../app/text";
 import type { AccountLabel } from "../../native/types";
 import { modelSections, openUnder } from "../../ui/Chooser";
-import { EffortRow, effortLevelsFor } from "../../ui/RoleSettings";
+import { EffortRow, effortLevelsFor, pickModel } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
 import { Glyph, Icon, providerLetter } from "../../ui/common";
 import { SaveTeam, saveState } from "../thread/Result";
@@ -117,7 +117,7 @@ function ModelChip({ view, role }: { view: TaskView; role: TeamRole }) {
     openUnder(button.current, {
       width: 260, filterPrompt: "Search models",
       sections: modelSections(view.app.modelChoices(), role.model,
-        (chosen) => view.setRoleModel(role.id, chosen.model, effortForModel(chosen, role.effort) ?? undefined),
+        (chosen) => pickModel(chosen, role.effort, (model, effort) => view.setRoleModel(role.id, model, effort)),
         view.app.accountProblemTitle, view.app.waitingModels()),
       footer: <ChipEffort view={view} role={role.id} />,
     });

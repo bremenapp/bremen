@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ChooserHost, modelSections, openChooser, openNext, popover } from "../src/ui/Chooser";
 
+import { EffortRow, ModelEffortChip } from "../src/ui/RoleSettings";
+
 const teams = [{ choices: [
   { id: "builders", title: "Builders", pick: () => {} },
   { id: "helpers", title: "Helpers", pick: () => {} },
@@ -107,4 +109,25 @@ test("retry an older task search without losing the current query", async () => 
   assert.equal(search(screen)?.value, "second");
   assert.deepEqual(rows(screen), ["second"]);
   assert.equal(reads, 2);
+});
+
+test("a model with no compatible effort waits for an explicit selection", async () => {
+  const model = { provider: "openai", account: "a", product: "codex", model: "next" };
+  const saved: unknown[] = [];
+  const screen = await draw(<><ModelEffortChip label="Change model" model={{ ...model, model: "old" }} effort="high"
+    capabilities={[{ model, effort: { kind: "levels", values: ["low", "medium"] }, speeds: [] }]}
+    choose={(chosen, effort) => saved.push({ chosen, effort })} /><ChooserHost /></>);
+  await click(screen.querySelector(".model-chip"));
+  await click(screen.querySelector("[role=option]"));
+  assert.deepEqual(saved, []);
+  assert.equal(rows(screen).length, 2);
+  await click(screen.querySelector("[role=option]"));
+  assert.deepEqual(saved, [{ chosen: model, effort: { kind: "level", value: "low" } }]);
+});
+
+test("a limit switch can select the only supported level when the old effort does not fit", async () => {
+  const picks: string[] = [];
+  const screen = await draw(<EffortRow levels={["low"]} value={null} choose={e => picks.push(e)} />);
+  await click(screen.querySelector("[role=radio]"));
+  assert.deepEqual(picks, ["low"]);
 });

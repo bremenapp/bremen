@@ -798,10 +798,7 @@ export class AppModel {
       this.projectReadFailed = null;
       this.dismissError();
     }
-    for (const pane of this.s.panes) {
-      if (defaultsChanged) pane.refreshTeam();
-      pane.homeChanged();
-    }
+    for (const pane of this.s.panes) pane.homeChanged(defaultsChanged);
     // The Dock badge and the menu bar item count tasks waiting for the user;
     // running work keeps the Mac awake and shows in the menu bar item.
     void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home, Date.now()), this.menuBarUsage(home));

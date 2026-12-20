@@ -202,19 +202,16 @@ export function field(value: unknown, ...path: string[]): unknown {
   return current;
 }
 
-// A task's execution snapshot naming its roles.
-export function execution(name = "T", roles: { id: string; name: string }[] = []): Record<string, unknown> {
+export function execution(name: string | null = "T", roles: { id: string; name: string; model?: unknown; effort?: string; source?: string }[] = []) {
   return {
-    reference: { id: 1, revision: 1 },
-    config: {
-      name, instructions: "", orchestrator: "lead", preferences: { model: { mode: "auto" }, effort: { mode: "auto" } },
-      roles: roles.map((role) => ({
-        id: role.id, definition: null, name: role.name, instructions: "", symbol: "sparkles", required: false,
-        effort_requires_selection: false, execution: { model: null, effort: null },
-      })),
-      composition: "saved_team", runtime_models: null,
-    },
+    reference: { id: 1, revision: 1 }, name, changed: false, saved_as: null,
+    members: roles.map(role => ({ symbol: "sparkles", lead: role.id === "lead", model: null, effort: null, source: "role", ...role })),
   };
+}
+export function savedTeam(name = "T") {
+  return { reference: { id: 1, revision: 1 }, config: {
+    name, instructions: "", orchestrator: "lead", roles: [], composition: "saved_team",
+  } };
 }
 export function storage(): Record<string, unknown> {
   return { error: null };

@@ -8,10 +8,10 @@ import { archiveNote } from "../src/app/text";
 import type { ClientConfiguration, TaskRow, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
 import { AppModel, hidden, shutdownStatus, opened, providers, quiet, setup, shell, track, pane, taskView } from "./support/app";
-import { execution, field, home, sleep, task, waitFor } from "./support/shell";
+import { savedTeam, field, home, sleep, task, waitFor } from "./support/shell";
 
 const team = (id: number, revision: number) => {
-  const snapshot = execution(`T${id}`);
+  const snapshot = savedTeam(`T${id}`);
   return { kind: "team", value: { ...snapshot, reference: { id, revision } } };
 };
 const role = (id: number, name: string) => ({
@@ -70,7 +70,7 @@ test("a chosen crew stays chosen when its revision changes; a saved crew is hand
   let saved: number | undefined;
   model.createCrew("Docs", [], (created) => { saved = created.reference.id; });
   assert.equal(host.request("create_role_team").name, "Docs");
-  await host.reply("create_role_team", { ...execution("Docs"), reference: { id: 7, revision: 1 } });
+  await host.reply("create_role_team", { ...savedTeam("Docs"), reference: { id: 7, revision: 1 } });
   assert.equal(saved, 7);
 });
 
@@ -705,7 +705,7 @@ test("an initial chat settings read cannot replace a model saved while it was pe
     task_id: 1, revision, model: { provider: "openai", account: "a", product: "p", model }, effort: "medium",
   });
   const saved = reply("new", 2);
-  pane(model).setChatModel({ model: saved.model, default_effort: "medium", effort: { kind: "levels", values: ["medium"] }, speeds: [] });
+  pane(model).setChatModel(saved.model, "medium");
   await host.reply("set_chat_model", saved);
   await host.reply("chat_settings", reply("old", 1));
   assert.deepEqual(pane(model).store.state.chatSettings, saved);
@@ -886,4 +886,29 @@ test("an unnamed role survives a cancelled quit without sending an invalid save"
   model.crewDrafts.flush("role:3");
   assert.equal(field(host.request("update_role").definition, "instructions"), "Not finished");
   await host.reply("update_role", { ...role, definition: { ...definition, name: "Writer", instructions: "Not finished" } });
+});
+
+test("a new default refreshes an open chat and supersedes an older read", async () => {
+  const host = quiet(setup());
+  const data = (account: string) => home({
+    default_accounts: { openai: account },
+    tasks: [task(1, { alone: { id: "lead", name: "Lead", symbol: "compass" }, no_folder: true })],
+  });
+  const model = await opened(host, data("a"));
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  delete host.auto.home;
+  model.refreshHome();
+  await host.reply("home", data("b"));
+  assert.equal(host.sentCount("chat_settings"), 2);
+  const reply = (account: string) => ({
+    task_id: 1, revision: 1, model: { provider: "openai", account, product: "p", model: account }, effort: "medium",
+  });
+  await host.reply("chat_settings", reply("a"));
+  assert.equal(pane(model).store.state.chatSettings, null);
+  await host.reply("chat_settings", reply("b"));
+  assert.deepEqual(pane(model).store.state.chatSettings, reply("b"));
+  model.refreshHome();
+  await host.reply("home", data("b"));
+  assert.equal(host.sentCount("chat_settings"), 2);
 });

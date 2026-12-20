@@ -172,9 +172,7 @@ function LeadRun({ model, lead, capabilities }: { model: AppModel; lead: RoleRev
   return (
     <>
       <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={current.model ?? null} effort={current.effort ?? null}
-        choose={change => model.crewDrafts.editRole(lead, {
-          model: change.model ?? current.model, effort: change.effort ?? undefined,
-        })} />
+        choose={run => model.crewDrafts.editRole(lead, run)} />
       <SaveError model={model} draftKey={key} />
     </>
   );
@@ -262,13 +260,7 @@ function TeamRow({ model, team, custom: saved, role, capabilities, on, open }: {
           ) : null}
         </Button>
         <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={run.model} effort={run.effort}
-          choose={(change) => {
-            const nextModel = change.model ?? run.model;
-            const nextEffort = change.effort ?? (change.model ? null : run.effort);
-            model.crewDrafts.editMember(team, role.reference.id, {
-              run: nextModel && nextEffort ? { model: nextModel, effort: nextEffort } : undefined,
-            });
-          }} />
+          choose={run => model.crewDrafts.editMember(team, role.reference.id, { run })} />
       </div>
       {!on && <SaveError model={model} draftKey={key} />}
     </>
@@ -284,7 +276,7 @@ function described(role: RoleRevision) {
 // The model chip of one table row.
 function RunCells({ capabilities, waiting, model, effort, choose }: {
   capabilities: readonly ModelCapability[]; waiting: readonly WaitingModel[]; model: ModelIdentity | null; effort: Effort | null;
-  choose: (change: { model?: ModelIdentity; effort: Effort | null }) => void;
+  choose: (change: { model: ModelIdentity; effort: Effort }) => void;
 }) {
   return (
     <span class="team-cell-model">
@@ -522,7 +514,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
           <span class="role-label">Model</span>
           <ModelEffortChip capabilities={capabilities} waiting={model.waitingModels()} model={draft.model ?? null} effort={draft.effort ?? null}
             label={`Model and effort, ${draft.model ? modelTitle(draft.model.model) : "none"}`}
-            choose={(model, effort) => edit({ model, effort: effort ?? undefined })} />
+            choose={(model, effort) => edit({ model, effort })} />
         </div>
       </div>
       {usedIn.length > 0 ? (
