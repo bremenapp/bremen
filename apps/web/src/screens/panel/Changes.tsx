@@ -105,9 +105,11 @@ async function openRoleFile(view: TaskView, role: TeamRole, entry: RoleFile, sel
 
 // Ended calls' files never change. null: the call recorded no changes. Files
 // are kept without their patches; opening one reads its call's diff again.
-// failed holds reads that failed, tried again when Changes shows again.
-interface CallCache { readonly files: Map<number, AttemptFileList | null>; readonly reading: Set<number>; readonly failed: Set<number> }
-const caches = new WeakMap<TaskView, CallCache>();
+const caches = new WeakMap<TaskView, Map<number, AttemptFileList | null>>();
+
+function useSession(view: TaskView) {
+  return useStore(view.store, (s) => s.connected ? s.control?.session : undefined);
+}
 
 // Each role that changed files, in the team's order, with its files from the
 // ended writing calls read so far. Reads the ones not yet known, together,
@@ -116,32 +118,30 @@ export function useRoleChanges(view: TaskView, on: boolean): readonly RoleChange
   const report = useStore(view.store, (s) => s.report);
   const crew = useStore(view.store, (s) => s.taskCrew);
   const roles = useMemo(() => teamRoles(report, crew, [], (id) => view.roleLabel(id)), [report, crew]);
+  const session = useSession(view);
   let cache = caches.get(view);
-  if (!cache) caches.set(view, cache = { files: new Map(), reading: new Set(), failed: new Set() });
+  if (!cache) caches.set(view, cache = new Map());
   const [version, setVersion] = useState(0);
-  useEffect(() => () => cache.failed.clear(), [on]);
-  const wanted = on ? roles.flatMap((role) => role.calls).filter((call) => call.writes && call.ended !== null
-    && !cache.files.has(call.attempt) && !cache.reading.has(call.attempt) && !cache.failed.has(call.attempt)).map((call) => call.attempt) : [];
+  // Retry failed or unfinished reads when Changes reopens or the view reattaches.
+  const requested = useMemo(() => new Set<number>(), [view, session, on]);
   useEffect(() => {
-    const session = view.store.state.control?.session;
-    if (!session) return;
-    for (const attempt of wanted) {
-      cache.reading.add(attempt);
-      void call(requests.attemptFileList(view.id, session, attempt)).then((list) => {
-        cache.reading.delete(attempt);
-        cache.files.set(attempt, list);
-        setVersion((v) => v + 1);
-      }, () => {
-        cache.reading.delete(attempt);
-        cache.failed.add(attempt);
-      });
+    if (!on || !session) return;
+    for (const role of roles) {
+      for (const { attempt, writes, ended } of role.calls) {
+        if (!writes || ended === null || cache.has(attempt) || requested.has(attempt)) continue;
+        requested.add(attempt);
+        void call(requests.attemptFileList(view.id, session, attempt)).then((list) => {
+          cache.set(attempt, list);
+          setVersion((v) => v + 1);
+        }, () => {});
+      }
     }
-  }, [wanted.join(",")]);
+  }, [roles, requested, on, session]);
   // The lists change only when a read lands or a call is added, not on every report.
   const calls = roles.map((role) => `${role.id}:${role.calls.map((call) => call.attempt).join(",")}`).join(" ");
   return useMemo(() => roles.map((role) => ({
     role,
-    files: roleFiles(role.calls.map((call) => cache.files.get(call.attempt)).filter((files): files is AttemptFileList => files != null)),
+    files: roleFiles(role.calls.map((call) => cache.get(call.attempt)).filter((files): files is AttemptFileList => files != null)),
   })).filter((entry) => entry.files.length > 0), [calls, version]);
 }
 
@@ -163,21 +163,24 @@ export function useLineOwners(view: TaskView, file: FileChange | undefined): Rea
   const [attempts, setAttempts] = useState<readonly (number | null)[] | null>(null);
   const path = file?.display_path;
   const patch = file?.patch;
-  const opened = useRef<string | undefined>(undefined);
+  const session = useSession(view);
+  const opened = useRef<{ path: string; session: string } | null>(null);
   useEffect(() => {
     setAttempts(null);
-    const session = view.store.state.control?.session;
-    if (!path || !session || patch == null) return;
+    if (!path || !session || patch == null) {
+      opened.current = null;
+      return;
+    }
     let live = true;
     const read = () => call(requests.lineOwners(view.id, session, path)).then((got) => { if (live) setAttempts(got); }, () => {});
     // A file just opened reads at once; a working task's later patches wait.
-    const first = opened.current !== path;
-    opened.current = path;
+    const first = opened.current?.path !== path || opened.current.session !== session;
+    opened.current = { path, session };
     const working = view.store.state.control?.running === true;
     const timer = first || !working ? null : setTimeout(read, OWNERS_SETTLE_MS);
     if (timer === null) void read();
     return () => { live = false; if (timer !== null) clearTimeout(timer); };
-  }, [path, patch]);
+  }, [path, patch, session]);
   return useMemo(() => {
     if (!attempts) return undefined;
     const roles = teamRoles(report, crew, [], (id) => view.roleLabel(id));
