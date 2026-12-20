@@ -54,17 +54,22 @@ export function pasteAttachments(event: ClipboardEvent, model: AppModel, owner: 
 }
 
 // Attached files waiting to go with the message.
-export function AttachmentChips({ items, remove }: { items: readonly TaskAttachment[]; remove: (id: string) => void }) {
+export function AttachmentChips({ items, remove }: {
+  items: readonly (Pick<TaskAttachment, "name" | "path"> & { id?: string })[];
+  remove?: (id: string) => void;
+}) {
   if (items.length === 0) return null;
   return (
     <div class="attachment-chips">
-      {items.map((item) => (
-        <div key={item.id} class="attachment-chip">
-          <AttachmentThumb path={item.path} />
-          <span class="attachment-name">{item.name}</span>
-          <button type="button" class="attachment-remove" aria-label={`Remove ${item.name}`} onClick={() => remove(item.id)}>
-            <Icon name="xmark" size={9} />
-          </button>
+      {items.map(({ id, name, path }) => (
+        <div key={id ?? path} class="attachment-chip">
+          <AttachmentThumb path={path} />
+          <span class="attachment-name">{name}</span>
+          {remove && id !== undefined && (
+            <button type="button" class="attachment-remove" aria-label={`Remove ${name}`} onClick={() => remove(id)}>
+              <Icon name="xmark" size={9} />
+            </button>
+          )}
         </div>
       ))}
     </div>

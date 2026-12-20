@@ -1355,6 +1355,32 @@ fn messages_behind_an_accepted_direct_turn_wait_for_it_in_order() -> Result<()> 
 }
 
 #[test]
+fn queued_edits_keep_the_saved_files() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let task = f.flow.task_id;
+    let suffix = format!(
+        r#"{}[{{"name":"a","path":"/tmp/a","sha256":"hash"}}]"#,
+        crate::attachment::ATTACHED_FILES
+    );
+    let original = format!("hello{suffix}");
+    f.store.send_message(task, "lead", &original)?;
+    let queued = f.store.thread_changes(task, 0)?.queued;
+    let row = &queued[0];
+    assert_eq!(row.receipt.text.as_deref(), Some("hello"));
+    assert_eq!(row.files[0].name, "a");
+    let id = row.receipt.message_id;
+    f.store
+        .change_pending_message(task, id, &original, Some(""))?;
+    assert!(f
+        .store
+        .change_pending_message(task, id, &original, Some("stale"))
+        .is_err());
+    let queued = f.store.thread_changes(task, 0)?.queued;
+    assert_eq!(queued[0].expected_text.as_ref(), Some(&suffix));
+    Ok(())
+}
+
+#[test]
 fn a_message_waiting_for_its_running_call_does_not_compare_the_files() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let task = f.flow.task_id;
@@ -2640,7 +2666,7 @@ fn a_queued_message_shows_send_now_on_the_queued_line() -> Result<()> {
             .thread_open(task, 100)?
             .queued
             .iter()
-            .map(|m| m.held)
+            .map(|m| m.receipt.held)
             .collect())
     };
     assert_eq!(held(&f)?, [true], "the queued message waits for the Lead");

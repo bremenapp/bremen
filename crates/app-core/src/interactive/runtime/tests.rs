@@ -818,7 +818,10 @@ fn assert_quit_kept(store: &Store, task: i64, child: i64) -> Result<()> {
     );
     let queued = store.thread_open(task, 100)?.queued;
     assert_eq!(
-        queued.iter().map(|m| m.text.as_deref()).collect::<Vec<_>>(),
+        queued
+            .iter()
+            .map(|m| m.receipt.text.as_deref())
+            .collect::<Vec<_>>(),
         [Some("Also check the prices")],
         "the quit keeps the queued message"
     );

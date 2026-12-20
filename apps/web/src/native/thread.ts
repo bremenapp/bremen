@@ -272,7 +272,10 @@ export type ThreadItem = Infer<typeof ThreadItem>;
 // The reply carries queued follow-ups independently of its display-item page.
 // Delivered messages appear through item revisions; queue rows never project prose.
 export const MessageDelivery = obj({
-  // Authoritative current text for a follow-up; nil in historical snapshots.
+  // Only the body is editable. With files, expected_text holds the original
+  // CLI input for the atomic comparison on edit, removal and immediate send.
+  expected_text: optional(str),
+  files: optional(arr(obj({ name: str, path: str }))),
   // An edit receipt refreshes the original message. Deleted messages have empty text.
   text: optional(str),
   // Undelivered messages can request edits; admitted execution may temporarily

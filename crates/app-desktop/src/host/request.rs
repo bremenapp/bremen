@@ -67,9 +67,6 @@ pub(crate) enum Request {
     Trash {
         before: Option<i64>,
     },
-    ChatSettings {
-        task_id: i64,
-    },
     SetChatModel {
         task_id: i64,
         session: String,

@@ -293,8 +293,9 @@ test("queued messages are edited and removed by ID and the text the user saw", a
       queued: deleted ? [] : [{ message_id: 7, state: "pending", text, deleted: false, editable: true, delivered_ms: null, attempt_id: null }] },
   });
   await host.reply("open_task", received("original", 1));
-  assert.deepEqual(pane(model).store.state.queued, [{ id: 7, text: "original", editable: true, to: null, held: false }]);
+  assert.deepEqual(pane(model).store.state.queued, [{ id: 7, expectedText: "original", files: [], text: "original", editable: true, to: null, held: false }]);
   pane(model).editQueued(pane(model).store.state.queued[0]!, "edited");
+  pane(model).saveQueued();
   const edit = actionOf(host.request("action"));
   assert.deepEqual([edit.action, edit.message_id, edit.expected_text, edit.text], ["edit_pending_message", 7, "original", "edited"]);
   await host.reply("action", { control: control() });

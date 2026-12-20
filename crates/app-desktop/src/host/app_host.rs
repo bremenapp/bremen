@@ -1089,9 +1089,6 @@ impl AppHost {
             }
             Request::Storage {} => self.storage_value(),
             Request::Trash { before } => self.trash_page(before),
-            Request::ChatSettings { task_id } => {
-                Ok(serde_json::to_value(self.store.chat_settings(task_id)?)?)
-            }
             Request::SetChatModel {
                 task_id,
                 session,

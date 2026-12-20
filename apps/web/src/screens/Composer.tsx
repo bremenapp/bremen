@@ -9,7 +9,7 @@ import { pickModel } from "../ui/RoleSettings";
 import { effortForModel, limitWindow } from "../app/effort";
 import { recall, startAction, STATUS_LABEL } from "../app/text";
 import { creationActive } from "../app/creation";
-import { signInFor, type QueuedMessage } from "../app/model";
+import { canEditQueued, signInFor, type QueuedMessage } from "../app/model";
 import { providers } from "../app/usage";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
@@ -35,14 +35,14 @@ import { ContextMeter } from "./ContextMeter";
 export function Composer({ task, to = null, openCall, back }: {
   task: TaskView; to?: RoleCallEntry | null; openCall: (entry: string) => void; back: () => void;
 }) {
-  const queued = useStore(task.store, (s) => s.queued);
+  const { queued, queueEdit } = useStoreKeys(task.store, ["queued", "queueEdit"]);
   const recovering = useStore(task.store, (s) => s.control?.recovering);
   // While the task runs, a message on its way joins the queue it is headed for.
   const outgoing = useStore(task.store, (s) => s.control?.running ? s.outgoing : null);
   if (recovering) return <div class="composer" role="status">Checking whether the last run stopped…</div>;
   return (
     <div class="composer">
-      {queued.length > 0 || (outgoing && !to) ? <QueueTray task={task} queued={queued} outgoing={to ? null : outgoing} /> : null}
+      {queueEdit || queued.length > 0 || (outgoing && !to) ? <QueueTray task={task} queued={queued} outgoing={to ? null : outgoing} /> : null}
       <HandBack task={task} to={to} back={back} />
       <MessageField task={task} to={to} openCall={openCall} />
     </div>
@@ -281,21 +281,28 @@ function QueueTray({ task, queued, outgoing }: {
   task: TaskView; queued: readonly QueuedMessage[]; outgoing: TaskView["store"]["state"]["outgoing"];
 }) {
   const busy = useStore(task.store, (s) => s.busy);
-  const [editing, setEditing] = useState<number | null>(null);
-  // A message delivered while being edited leaves the queue; so does its field.
-  useEffect(() => {
-    if (editing !== null && !queued.some((q) => q.id === editing && q.editable)) setEditing(null);
-  }, [queued]);
+  const edit = useStore(task.store, s => s.queueEdit);
+  const original = edit?.item;
+  const current = queued.find(q => q.id === original?.id);
+  const stale = original && !canEditQueued(original, current);
   return (
     <div class="queue-tray" aria-busy={busy}>
+      {stale && edit ? (
+        <div role="status">
+          <div>This message changed or left the queue. Copy your edit before dismissing it.</div>
+          <div class="queue-edit">
+            <textarea aria-label="Unsaved edit" readOnly value={edit.text} />
+            <CopyButton text={() => edit.text} tip="Copy edit" />
+            <Button tactile="ghost" disabled={busy} onClick={() => task.editQueued(null)}>Dismiss</Button>
+          </div>
+        </div>
+      ) : null}
       {queued.map((item, index) => (
         // The next message to go carries the name of the reply it becomes.
         <div key={item.id} class="queue-item" style={index === 0 ? replyFlight(item.text) : undefined}>
-          {editing === item.id ? (
-            <QueueEdit item={item} close={() => setEditing(null)} save={(text) => {
-              setEditing(null);
-              task.editQueued(item, text);
-            }} />
+          <AttachmentChips items={item.files} />
+          {edit && !stale && current === item ? (
+            <QueueEdit task={task} item={edit.item} text={edit.text} busy={busy} />
           ) : (
             <div class="queue-line">
               <QueueRecipient task={task} to={item.to} />
@@ -307,8 +314,8 @@ function QueueTray({ task, queued, outgoing }: {
                     <Button tactile="ghost" tip="Send now" aria-label="Send queued message now" disabled={busy}
                       onClick={() => task.sendQueuedNow(item)}><Icon name="arrowUp" size={11} /></Button>
                   ) : null}
-                  <Button tactile="ghost" tip="Edit" aria-label="Edit queued message" disabled={busy}
-                    onClick={() => setEditing(item.id)}><Icon name="pencil" size={11} /></Button>
+                  <Button tactile="ghost" tip="Edit" aria-label="Edit queued message" disabled={busy || !!edit}
+                    onClick={() => task.editQueued(item)}><Icon name="pencil" size={11} /></Button>
                   <Button tactile="ghost" tip="Remove from queue" aria-label="Remove queued message" disabled={busy}
                     onClick={() => task.deleteQueued(item)}><Icon name="xmark" size={10} /></Button>
                 </span>
@@ -354,8 +361,7 @@ function QueueRecipient({ task, to }: { task: TaskView; to: number | null }) {
   );
 }
 
-function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => void; save: (text: string) => void }) {
-  const [text, setText] = useState(item.text);
+function QueueEdit({ task, item, text, busy }: { task: TaskView; item: QueuedMessage; text: string; busy: boolean }) {
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const element = field.current;
@@ -364,15 +370,15 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
     element.focus();
     element.setSelectionRange(element.value.length, element.value.length);
     autosize(element, 120);
-    return sendsOnReturn(element, () => { if (element.value.trim()) save(element.value); });
+    return sendsOnReturn(element, () => task.saveQueued());
   }, []);
   return (
     <div class="queue-edit">
-      <textarea ref={field} rows={1} aria-label="Queued message" value={text}
-        onInput={(event) => { setText(event.currentTarget.value); autosize(event.currentTarget, 120); }}
-        onKeyDown={(event) => { if (event.key === "Escape") close(); }} />
-      <Button tactile="ghost" class="queue-cancel" onClick={close}>Cancel</Button>
-      <Button tactile="ghost" class="queue-save" disabled={text.trim() === ""} onClick={() => save(text)}>Save</Button>
+      <textarea ref={field} rows={1} aria-label="Queued message" value={text} readOnly={busy}
+        onInput={(event) => { task.editQueued(item, event.currentTarget.value); autosize(event.currentTarget, 120); }}
+        onKeyDown={(event) => { if (!busy && event.key === "Escape") task.editQueued(null); }} />
+      <Button tactile="ghost" class="queue-cancel" disabled={busy} onClick={() => task.editQueued(null)}>Cancel</Button>
+      <Button tactile="ghost" class="queue-save" disabled={busy || (!item.files.length && !text.trim())} onClick={() => task.saveQueued()}>Save</Button>
     </div>
   );
 }
@@ -433,13 +439,14 @@ function AloneActions({ task, role }: { task: TaskView; role: RoleIdentity }) {
   const app = useStoreKeys(model.store, ["crews"]);
   const s = useStore(task.store, (state) => state);
   const capabilities = model.modelChoices(app);
-  const chosen = s.chatSettings?.task_id === task.id ? s.chatSettings.model : null;
+  const lead = s.taskCrew?.members.find(member => member.lead);
+  const chosen = lead?.model ?? null;
   const idle = s.control?.running !== true;
   return (
     <>
       <Chooser width={260} filterPrompt="Search models" disabled={!idle} tactile="plain"
         label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
-        sections={() => modelSections(capabilities, chosen, (c) => pickModel(c, s.chatSettings?.effort, (model, effort) => task.setChatModel(model, effort)), model.accountProblemTitle, model.waitingModels())}>
+        sections={() => modelSections(capabilities, chosen, (c) => pickModel(c, lead?.effort ?? undefined, (model, effort) => task.setChatModel(model, effort)), model.accountProblemTitle, model.waitingModels())}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
       {/* Product decision: Add a team hands the chat straight to an Auto team, no menu. */}
@@ -780,12 +787,16 @@ export function ServerStrip({ task }: { task: TaskView }) {
   const terminal = useStore(task.panel, (s) => s.terminal);
   const running = useStore(task.store, (s) => s.control?.running);
   const session = useStore(task.store, (s) => s.connected ? s.control?.session : null);
-  const watch = shown && (running || terminal || servers.length > 0);
+  // A hidden terminal keeps running. Check once on return and on the
+  // transition to idle, even when the last poll found no listeners.
+  const active = running || terminal;
+  useEffect(() => {
+    if (shown && session) task.loadServers(session, true);
+  }, [task, session, shown, active]);
+  const watch = shown && (active || servers.length > 0);
   useEffect(() => {
     if (!watch || !session) return;
-    const read = () => task.loadServers(session);
-    read();
-    const timer = setInterval(read, 5000);
+    const timer = setInterval(() => task.loadServers(session), 5000);
     return () => clearInterval(timer);
   }, [task, session, watch]);
   if (servers.length === 0) return null;

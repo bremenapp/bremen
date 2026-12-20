@@ -86,6 +86,43 @@ fn project() -> (tempfile::TempDir, Store, i64) {
 }
 
 #[test]
+fn queue_keeps_pending_receipts_in_order_even_before_deleted_was_recorded() {
+    let (_root, store, task) = project();
+    let head = store.thread_open(task, 40).unwrap().head_revision;
+    for (id, state, deleted) in [
+        (5, "pending", Some(false)),
+        (4, "pending", Some(true)),
+        (3, "cancelled", None),
+        (2, "delivered", None),
+        (1, "pending", None),
+    ] {
+        let mut data = serde_json::json!({"message_id": id, "state": state, "text": "message"});
+        if let Some(deleted) = deleted {
+            data["deleted"] = deleted.into();
+        }
+        store
+            .db
+            .execute(
+                "INSERT INTO thread_facts(task_id,kind,id,data) VALUES(?1,'message',?2,?3)",
+                rusqlite::params![task, id, data.to_string()],
+            )
+            .unwrap();
+    }
+    for queue in [
+        store.thread_open(task, 40).unwrap().queued,
+        store.thread_changes(task, head).unwrap().queued,
+    ] {
+        assert_eq!(
+            queue
+                .iter()
+                .map(|row| row.receipt.message_id)
+                .collect::<Vec<_>>(),
+            [1, 5]
+        );
+    }
+}
+
+#[test]
 fn a_long_first_request_shows_past_the_journal_detail_limit() {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");

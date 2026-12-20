@@ -41,6 +41,8 @@ export interface WaitingModel {
 }
 
 export interface QueuedMessage {
+  readonly expectedText: string;
+  readonly files: readonly { name: string; path: string }[];
   readonly id: number;
   readonly text: string;
   // The role call it goes to directly; null is the Lead.
@@ -49,6 +51,9 @@ export interface QueuedMessage {
   readonly editable: boolean;
   // Waiting for the Lead to wake; it can be sent now instead.
   readonly held: boolean;
+}
+export function canEditQueued(original: QueuedMessage, current: QueuedMessage | undefined): boolean {
+  return !!current?.editable && current.id === original.id && current.expectedText === original.expectedText;
 }
 export interface TaskAttachment {
   readonly id: string;
@@ -798,7 +803,7 @@ export class AppModel {
       this.projectReadFailed = null;
       this.dismissError();
     }
-    for (const pane of this.s.panes) pane.homeChanged(defaultsChanged);
+    if (defaultsChanged) for (const pane of this.s.panes) pane.refreshTeam();
     // The Dock badge and the menu bar item count tasks waiting for the user;
     // running work keeps the Mac awake and shows in the menu bar item.
     void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home, Date.now()), this.menuBarUsage(home));

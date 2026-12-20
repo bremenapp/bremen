@@ -11,14 +11,14 @@ import { fly } from "./flight";
 import { call, NativeFailure } from "../native/host";
 import { actions, requests, type NativeRequest, type TaskAction } from "../native/requests";
 import type {
-  ChatSettingsReply, ControlSnapshot, Effort, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
+  ControlSnapshot, Effort, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
   BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
   MergeOutcome, MergePlan, PullRequestPlan, ResultChecks, WorkspaceRestoreStatus,
 } from "../native/types";
 import { sameModel } from "./format";
 import {
   message, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
-  type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
+  canEditQueued, type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
 import { providers } from "./usage";
 import { browsers } from "./browser";
@@ -41,6 +41,7 @@ export interface TaskState {
   // arrives and when the thread is replaced.
   readonly threadVersion: number;
   readonly historyLoading: boolean;
+  readonly queueEdit: { item: QueuedMessage; text: string } | null;
   readonly queued: readonly QueuedMessage[];
   // Where the task works and what it changed. Changes reload only when a
   // chapter ends or the task opens, not on every poll.
@@ -66,7 +67,6 @@ export interface TaskState {
   readonly roleDraftEntries: readonly string[];
   // A retry carries the original id, queue choice and question revision.
   readonly outgoing: (Receipt & { error: string | null; uncertain: boolean }) | null;
-  readonly chatSettings: ChatSettingsReply | null;
   readonly servers: TaskServersReply["servers"];
   // Open PR's card above the box: what the push sends, and once allowed the
   // job Home reports. Closed by Keep local, Close, an Ask or the PR showing.
@@ -112,7 +112,6 @@ export class TaskView {
   private executionVersion = 0;
   private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
   private rewindFailureCheckpoint: number | null = null;
-  private chatSettingsRead: Promise<ChatSettingsReply> | null = null;
   // Counts thread updates, so a move that waits for its first frame never
   // publishes over a newer update.
   private flights = 0;
@@ -136,9 +135,9 @@ export class TaskView {
       if (this.panel.state.terminal) app.rememberTerminal(id);
     });
     this.store = new Store<TaskState>({
-      connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
+      connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queueEdit: null, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", roleDraftEntries: app.drafts.roleEntries(id), outgoing: app.drafts.retry(id), chatSettings: null, servers: [], pullRequest: null, gitError: null, merge: null, resultChecks: null,
+      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", roleDraftEntries: app.drafts.roleEntries(id), outgoing: app.drafts.retry(id), servers: [], pullRequest: null, gitError: null, merge: null, resultChecks: null,
     });
   }
   private get s(): TaskState {
@@ -264,8 +263,6 @@ export class TaskView {
         this.taskRefresh.finish(false);
       },
     ).finally(() => this.scheduleRefresh());
-    // The plan is read once the task's state arrives (applyState).
-    if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
   // A request of this pane ended.
   private finished(): void {
@@ -275,7 +272,6 @@ export class TaskView {
   adopt(view: TaskViewReply): void {
     this.generation++;
     this.applyView(view, this.app.beginRead());
-    if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
   // The window hid: the core drops every view, so this one reattaches when shown.
   // A page on its way no longer applies, so the history spinner goes with it.
@@ -370,12 +366,13 @@ export class TaskView {
   // `fresh`: the batch replaces the loaded items, as for an opened task.
   private applyThread(batch: ThreadBatch, fresh = false): void {
     const next = batch.queued.map((q) => ({
+      expectedText: q.expected_text ?? q.text ?? "", files: q.files ?? [],
       id: q.message_id, text: q.text ?? "", editable: q.editable === true, to: q.to_attempt ?? null,
       held: q.held === true,
     }));
     const same = next.length === this.s.queued.length && next.every((q, i) => {
       const old = this.s.queued[i]!;
-      return q.id === old.id && q.text === old.text && q.editable === old.editable && q.to === old.to
+      return q.id === old.id && q.expectedText === old.expectedText && q.editable === old.editable && q.to === old.to
         && q.held === old.held;
     });
     // A delivered message moves from the queue into the thread.
@@ -807,26 +804,36 @@ export class TaskView {
     this.submit(requests.action(this.id, action), {}, (value) => this.afterAction(value.control, true));
   }
   // expected_text makes the core refuse a change to text that moved on meanwhile.
-  editQueued(item: QueuedMessage, text: string): void {
-    const control = this.s.control;
-    if (!control || !item.editable || text === item.text || text.trim() === "") return;
+  editQueued(item: QueuedMessage | null, text = item?.text ?? ""): void {
+    this.set({ queueEdit: item && { item, text } });
+  }
+  saveQueued(): void {
+    const { control, queueEdit, queued } = this.s;
+    if (!control || !queueEdit) return;
+    const { item, text } = queueEdit;
+    if (!queued.some(q => canEditQueued(item, q))
+      || (!item.files.length && !text.trim())) return;
+    if (text === item.text) return this.editQueued(null);
     this.submit(requests.action(this.id, actions.editPendingMessage({
-      session: control.session, id: item.id, expectedText: item.text, text,
-    })), {}, (value) => this.afterAction(value.control, false));
+      session: control.session, id: item.id, expectedText: item.expectedText, text,
+    })), {}, (value) => {
+      if (this.s.queueEdit === queueEdit) this.editQueued(null);
+      this.afterAction(value.control, false);
+    });
   }
   // A queued message goes now, as ⌥↩ sends: the Lead reads it at its next safe point.
   sendQueuedNow(item: QueuedMessage): void {
     const control = this.s.control;
     if (!control || !item.held) return;
     this.submit(requests.action(this.id, actions.sendQueuedNow({
-      session: control.session, id: item.id, expectedText: item.text,
+      session: control.session, id: item.id, expectedText: item.expectedText,
     })), {}, (value) => this.afterAction(value.control, false));
   }
   deleteQueued(item: QueuedMessage): void {
     const control = this.s.control;
     if (!control || !item.editable) return;
     this.submit(requests.action(this.id, actions.deletePendingMessage({
-      session: control.session, id: item.id, expectedText: item.text,
+      session: control.session, id: item.id, expectedText: item.expectedText,
     })), {}, (value) => this.afterAction(value.control, false));
   }
   // The draft is kept with the task too, so it outlives the pane.
@@ -1182,33 +1189,8 @@ export class TaskView {
     });
   }
 
-  // ---- One role alone ----------------------------------------------------------
+  // ---- Team and chat models -----------------------------------------------------
 
-  // The model of a role working alone, and handing its task to a team. The
-  // conversation and its history stay.
-  loadChatSettings(): void {
-    if (!this.app.isAlone(this.id)) {
-      this.applyChatSettings(null);
-      return;
-    }
-    if (this.chatSettingsRead) return;
-    const read = call(requests.chatSettings(this.id));
-    this.chatSettingsRead = read;
-    const current = () => !this.closed && this.chatSettingsRead === read;
-    void read.then(
-      value => { if (current()) this.applyChatSettings(value); },
-      error => {
-        if (!current()) return;
-        this.chatSettingsRead = null;
-        this.failed(error);
-      },
-    );
-  }
-  private applyChatSettings(chatSettings: ChatSettingsReply | null): void {
-    this.chatSettingsRead = null;
-    this.set({ chatSettings });
-  }
-  // Home lists a new task only after it opens; its role's model is read once it does.
   // Saving a team and changing default accounts can change the resolved
   // members without changing the task's pinned revision.
   refreshTeam(): void {
@@ -1216,20 +1198,12 @@ export class TaskView {
     this.executionVersion++;
     if (session) this.loadExecution(session);
   }
-  homeChanged(defaultsChanged: boolean): void {
-    if (defaultsChanged) {
-      this.refreshTeam();
-      // Invalidate the old account's pending read as well as its displayed choice.
-      this.applyChatSettings(null);
-    }
-    if (this.app.isAlone(this.id) && !this.s.chatSettings) this.loadChatSettings();
-  }
   setChatModel(model: ModelIdentity, effort: Effort): void {
     // The live snapshot's workflow revision; settings read earlier may be a turn old.
     const control = this.s.control;
     if (!control) return;
     this.submit(requests.setChatModel({ taskID: this.id, session: control.session, revision: control.workflow_revision, model, effort }), {},
-      (value) => this.applyChatSettings(value));
+      () => this.poll());
   }
   // From the role's next call, in this task only; the saved team keeps its models.
   setRoleModel(role: string, model: ModelIdentity, effort?: Effort): void {
@@ -1259,7 +1233,6 @@ export class TaskView {
     if (!control) return;
     this.submit(requests.promoteChat({ taskID: this.id, session: control.session, revision: control.workflow_revision, project }), {},
       (value) => {
-        this.applyChatSettings(null);
         this.app.adoptCreated(value, null, () => {}, { from: this });
       });
   }
@@ -1267,11 +1240,16 @@ export class TaskView {
   // ---- Servers ---------------------------------------------------------------
 
   private serverRead: number | null = null;
+  private serverRefreshNeeded = false;
   // Servers a role left running. They outlive the role, so the list has its own read.
-  loadServers(session: string): void {
+  loadServers(session: string, transition = false): void {
     if (!this.live || !this.s.connected || this.s.control?.session !== session) return;
     const epoch = this.generation;
-    if (this.serverRead === epoch) return;
+    if (this.serverRead === epoch) {
+      this.serverRefreshNeeded ||= transition;
+      return;
+    }
+    this.serverRefreshNeeded = false;
     this.serverRead = epoch;
     const previous = this.s.servers;
     call(requests.taskServers(this.id, session)).then(
@@ -1282,7 +1260,9 @@ export class TaskView {
       },
       () => {},
     ).finally(() => {
-      if (this.serverRead === epoch) this.serverRead = null;
+      if (this.serverRead !== epoch) return;
+      this.serverRead = null;
+      if (this.serverRefreshNeeded && this.app.store.state.visible) this.loadServers(session);
     });
   }
   stopServer(server: TaskServersReply["servers"][number]): void {

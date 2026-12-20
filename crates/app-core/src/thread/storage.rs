@@ -1,8 +1,7 @@
 use super::projection::{ChapterSummary, Input, Row, PROGRESS_ROWS};
 use super::{
-    AttemptChapter, BTreeMap, BTreeSet, Content, Deserialize, Item, MessageDelivery,
-    MessageDeliveryState, Serialize, ThreadItem, ThreadRole, TimelineEntry, TimelinePayload,
-    TimelineReference, TimelineTask, Words,
+    AttemptChapter, BTreeMap, BTreeSet, Content, Deserialize, Item, MessageDelivery, Serialize,
+    ThreadItem, ThreadRole, TimelineEntry, TimelinePayload, TimelineReference, TimelineTask, Words,
 };
 use crate::store::{self};
 #[cfg(test)]
@@ -11,6 +10,10 @@ use crate::{Store, TaskState};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
+
+// Older receipts omitted deleted. Keep the predicate identical in the partial
+// index and its query so SQLite can use it without scanning delivered messages.
+const PENDING_MESSAGE: &str = "kind='message' AND json_extract(data,'$.state')='pending' AND coalesce(json_extract(data,'$.deleted'),0)=0";
 
 // Derived tables have no independent schema version or data migration. A task
 // without a head is populated once from its preserved journal when opened.
@@ -35,6 +38,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS thread_items_unit ON thread_items(task_id,unit);
         DROP INDEX IF EXISTS thread_check_attempts;
     ")?;
+    db.execute_batch(&format!("CREATE INDEX IF NOT EXISTS thread_pending_messages ON thread_facts(task_id,id) WHERE {PENDING_MESSAGE}"))?;
     Ok(())
 }
 
@@ -65,7 +69,7 @@ pub struct ThreadPage {
     pub has_later: Option<bool>,
     // Queue and pane invalidation are facts of the whole task, independent of
     // which display items happened to fit in the requested page.
-    pub queued: Vec<MessageDelivery>,
+    pub queued: Vec<QueuedMessage>,
     pub changes_revision: i64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,7 +79,7 @@ pub struct ThreadChanges {
     pub total: usize,
     pub head_revision: i64,
     pub has_earlier: Option<bool>,
-    pub queued: Vec<MessageDelivery>,
+    pub queued: Vec<QueuedMessage>,
     pub changes_revision: i64,
 }
 
@@ -926,11 +930,34 @@ pub(super) fn replay_fixture(
     recontext(db, task, context)
 }
 
-fn queued(db: &Connection, task: i64) -> Result<Vec<MessageDelivery>> {
-    Ok(facts::<MessageDelivery>(db, task, "message")?
-        .into_values()
-        .filter(|m| m.state == Some(MessageDeliveryState::Pending) && !m.deleted)
-        .collect())
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueuedMessage {
+    #[serde(flatten)]
+    pub receipt: MessageDelivery,
+    pub files: Vec<super::MessageFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_text: Option<String>,
+}
+
+fn queued(db: &Connection, task: i64) -> Result<Vec<QueuedMessage>> {
+    let mut query = db.prepare_cached(&format!(
+        "SELECT data FROM thread_facts INDEXED BY thread_pending_messages WHERE task_id=?1 AND {PENDING_MESSAGE} ORDER BY id"
+    ))?;
+    let rows = query.query_map([task], |row| row.get::<_, String>(0))?;
+    rows.map(|raw| {
+        let mut receipt: MessageDelivery = store::decode(raw?)?;
+        let text = receipt.text.as_deref().unwrap_or_default();
+        let (body, files) = super::message_parts(text);
+        let expected_text = (body != text)
+            .then(|| body.to_owned())
+            .and_then(|body| receipt.text.replace(body));
+        Ok(QueuedMessage {
+            receipt,
+            files,
+            expected_text,
+        })
+    })
+    .collect()
 }
 fn head(db: &Connection, task: i64) -> Result<(i64, usize)> {
     db.query_row(

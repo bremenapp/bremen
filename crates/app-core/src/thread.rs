@@ -15,10 +15,11 @@ mod render;
 mod storage;
 pub use render::*;
 pub(crate) use storage::{append, discard, install, refresh};
-pub use storage::{ThreadChanges, ThreadMatch, ThreadMatches, ThreadPage};
+pub use storage::{QueuedMessage, ThreadChanges, ThreadMatch, ThreadMatches, ThreadPage};
 mod item;
 #[cfg(test)]
 mod tests;
+pub(crate) use item::message_parts;
 pub use item::{
     Block, Branch, BranchState, CommandRecord, Item, Lead, LeadKind, MessageFile, ProseAuthor,
     RoleReply, ThreadItem, ToolTally, UserDelivery, UserMessage,
