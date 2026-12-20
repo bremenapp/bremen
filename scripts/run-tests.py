@@ -77,7 +77,9 @@ def parse(argv):
         # The dedicated core job has no desktop tests competing for resources.
         if (os.environ.get("GITHUB_ACTIONS") == "true" and not ignored
                 and (not specs or any(package == "app-core" for package, _, _ in specs))):
-            jobs = max(12 if os.environ.get("BREMEN_WORKSPACE_TESTS") == "core" else 8, jobs)
+            workspace = os.environ.get("BREMEN_WORKSPACE_TESTS")
+            # The app pool shares its runner with the debug bundle build.
+            jobs = 4 if workspace == "app" else max(12 if workspace == "core" else 8, jobs)
     return ignored, exact, jobs, specs
 
 
