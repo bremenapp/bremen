@@ -1,7 +1,7 @@
 // Find in the conversation, from Edit › Find (⌘F, ⌘G, ⇧⌘G, ⌘E). The core
-// searches the task's whole saved thread, so the count covers history that
-// is not loaded or drawn. The matches in drawn rows are lit, the current one
-// stronger; stepping to a match far away loads and draws the rows around it.
+// scans the saved thread, including history outside the loaded window. The
+// page counts the visible Markdown and lights the current match more strongly.
+// Stepping to a match far away loads and draws the rows around it.
 // Return moves on, Escape closes. The web view does not answer the system
 // Find menu, so the shell sends its items here.
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -9,7 +9,8 @@ import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
 import { call } from "../../native/host";
 import { requests } from "../../native/requests";
-import type { ThreadMatch } from "../../native/types";
+import type { ThreadMatch, ThreadMatches } from "../../native/types";
+import { markdownText } from "../../ui/Markdown";
 import { composingKey } from "../../ui/sendsOnReturn";
 
 export type FindAction = "show" | "next" | "previous" | "selection";
@@ -75,8 +76,7 @@ export class FindMatches {
   }
 
   // Lights the matches in the drawn rows. Returns the current match's text,
-  // its row when the row shows fewer matches than its saved words hold (a
-  // Markdown mark splits the words), or null when its row is not drawn.
+  // its row if that text changed since the search, or null if not drawn.
   // `rowOf` names the row that shows an item's words.
   paint(column: HTMLElement, rowOf: (id: string) => string = (id) => id): Range | HTMLElement | null {
     const found: Range[] = [];
@@ -90,7 +90,7 @@ export class FindMatches {
         if (!rows.has(id)) continue;
         const ranges = textRanges(row, this.words);
         found.push(...ranges);
-        if (current && currentRow === id) now = ranges[Math.min(current.nth, ranges.length - 1)] ?? row;
+        if (current && currentRow === id) now = ranges[current.nth] ?? row;
       }
     }
     this.light(found, now instanceof Range ? now : null);
@@ -116,8 +116,34 @@ export function queueSearch(waiting: { text: string; again: boolean } | null, ru
   return { text, again: again && (waiting?.again ?? runningAgain) };
 }
 
+// Count and paint the same non-overlapping occurrences, ignoring case.
+function* positions(text: string, words: string) {
+  if (!words) return;
+  for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + words.length)) yield at;
+}
+
+// Keep only the counts as each page arrives. Stop before parsing another
+// page if the query changes or the bar closes.
+export async function findThread(task: number, words: string, current: () => boolean): Promise<ThreadMatch[]> {
+  const matches: ThreadMatch[] = [];
+  let after: string | null = null;
+  do {
+    const page: ThreadMatches = await call(requests.threadFind(task, words, after));
+    if (!current()) return [];
+    for (const item of page.matches) {
+      let count = item.count;
+      for (const source of item.markdown ?? []) {
+        for (const _ of positions(markdownText(source).toLowerCase(), words)) count++;
+      }
+      if (count) matches.push({ id: item.id, ordinal: item.ordinal, count });
+    }
+    after = page.next;
+  } while (after !== null);
+  return matches.sort((a, b) => a.ordinal - b.ordinal);
+}
+
 // Lowercasing can expand a character (İ becomes i plus a combining dot).
-// Map both ends of each match back to whole characters in the original node.
+// Map both ends of each match back to whole characters in the original text.
 // Ordinary text needs no map.
 function originalOffsets(text: string): number[] {
   const offsets: number[] = [];
@@ -133,20 +159,46 @@ function originalOffsets(text: string): number[] {
 
 function textRanges(row: HTMLElement, words: string): Range[] {
   const found: Range[] = [];
-  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    if (node.parentElement?.closest("svg, button.tactile.ghost")) continue;
-    const data = node.data.toLowerCase();
-    const offsets = data.length === node.data.length ? null : originalOffsets(node.data);
-    for (let at = data.indexOf(words); at >= 0; at = data.indexOf(words, at + words.length)) {
+  // Search each run of inline text as a whole. Keep its original nodes so
+  // one range can start in bold text and end outside it.
+  const nodes: Text[] = [];
+  const flush = () => {
+    if (!nodes.length) return;
+    const text = nodes.map((node) => node.data).join("");
+    const data = text.toLowerCase();
+    const offsets = data.length === text.length ? null : originalOffsets(text);
+    let index = 0;
+    let start = 0;
+    // The matches arrive in order, so we walk the nodes only once.
+    const point = (at: number): [Text, number] => {
+      while (at - start >= nodes[index]!.length) {
+        start += nodes[index++]!.length;
+      }
+      return [nodes[index]!, at - start];
+    };
+    for (const at of positions(data, words)) {
       const range = new Range();
       let end = at + words.length;
       while (offsets && offsets[end] === offsets[end - 1]) end++;
-      range.setStart(node, offsets ? offsets[at]! : at);
-      range.setEnd(node, offsets ? offsets[end]! : end);
+      range.setStart(...point(offsets ? offsets[at]! : at));
+      const [last, offset] = point((offsets ? offsets[end]! : end) - 1);
+      range.setEnd(last, offset + 1);
       found.push(range);
     }
-  }
+    nodes.length = 0;
+  };
+  const visit = (node: Node) => {
+    if (node instanceof Text) {
+      if (node.length) nodes.push(node);
+      return;
+    }
+    if (!(node instanceof HTMLElement) || node.matches("button.tactile.ghost, .author-head, .relay-model, .relay-time")) return;
+    const inline = node.matches("a, strong, em, s, code, br, img, .md span");
+    if (!inline) flush();
+    for (const child of node.childNodes) visit(child);
+    if (!inline) flush();
+  };
+  visit(row);
   return found;
 }
 
@@ -190,6 +242,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     const kept = again ? matches.current : null;
     matches.words = words;
     if (!words) {
+      waiting.current = null;
       matches.set([]);
       matches.at = -1;
       return show(false);
@@ -206,11 +259,11 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
       waiting.current = null;
       if (queued) search(queued.text, queued.again);
     };
-    call(requests.threadFind(task.id, words)).then(
-      (reply) => {
-        const current = serial === searches.current && matches.open && !waiting.current;
-        if (current) {
-          matches.set(reply.matches, task.questionInSheet());
+    const current = () => serial === searches.current && matches.open && !waiting.current;
+    findThread(task.id, words, current).then(
+      (found) => {
+        if (current()) {
+          matches.set(found, task.questionInSheet());
           const place = kept ? matches.indexOf(kept.id, kept.nth) : -1;
           matches.at = place >= 0 ? place : matches.total - 1;
           show(!again);
@@ -232,6 +285,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   const close = () => {
     setShown(false);
     searches.current++;
+    waiting.current = null;
     matches.clear();
     repaint();
   };
@@ -244,7 +298,11 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
       if (matches.open && matches.words) search(matches.words, true);
     }, RESEARCH_MS);
   }, [head, questionInSheet]);
-  useEffect(() => () => { if (researching.current) clearTimeout(researching.current); }, []);
+  useEffect(() => () => {
+    searches.current++;
+    waiting.current = null;
+    if (researching.current) clearTimeout(researching.current);
+  }, []);
 
   const owner = useRef(focused);
   owner.current = focused;

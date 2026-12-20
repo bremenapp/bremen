@@ -180,7 +180,8 @@ export const requests = {
     request("thread_later", ThreadBatch, { task_id: taskID, after_ordinal: afterOrdinal, count }),
   threadAround: (taskID: number, ordinal: number, count = 40) =>
     request("thread_around", ThreadBatch, { task_id: taskID, ordinal, count }),
-  threadFind: (taskID: number, query: string) => request("thread_find", ThreadMatches, { task_id: taskID, query }),
+  threadFind: (taskID: number, query: string, after: string | null) =>
+    request("thread_find", ThreadMatches, { task_id: taskID, query, after }),
   threadMarkdown: (taskID: number, leadName: string) =>
     request("thread_markdown", ThreadMarkdown, { task_id: taskID, lead_name: leadName }),
   threadCall: (taskID: number, attemptID: number) =>

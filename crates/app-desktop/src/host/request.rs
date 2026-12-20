@@ -216,6 +216,7 @@ pub(crate) enum Request {
     ThreadFind {
         task_id: i64,
         query: String,
+        after: Option<String>,
     },
     ThreadMarkdown {
         task_id: i64,
