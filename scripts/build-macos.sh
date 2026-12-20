@@ -38,6 +38,7 @@ for argument in "$@"; do
 done
 release=--release web=
 [ "$profile" = release ] || { release= web=--debug; }
+start=$(date +%s)
 name=$(python3 -I -c 'import json; print(json.load(open("product.json"))["display_name"])')
 app="target/macos/$profile/$name.app"
 ./scripts/build-web.sh $web
@@ -85,4 +86,7 @@ if ! security find-identity -v -p codesigning | grep -qF "\"$identity\""; then
   identity=-
 fi
 codesign --force --sign "$identity" --timestamp=none "$app"
+if [ "$profile" = debug ] && [ "${GITHUB_ACTIONS-}" = true ]; then
+  printf 'Debug bundle: %ss\n' "$(($(date +%s) - start))" >&2
+fi
 printf '%s\n' "$PWD/$app"

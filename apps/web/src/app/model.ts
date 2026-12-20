@@ -273,6 +273,14 @@ export class AppModel {
     return state.screen === "work" ? this.focused(state)?.id ?? null : null;
   }
 
+  // Reads take their place when sent. Commands publish their result when
+  // they finish, superseding any earlier background reads.
+  private snapshotOrder = 0;
+  private homeOrder = 0;
+  private storageOrder = 0;
+  beginRead(): number {
+    return ++this.snapshotOrder;
+  }
   private homeRefresh = new RefreshRead();
   // After an archive, the next Home cursor is the start of the older pages.
   private reloadPages = false;
@@ -435,8 +443,7 @@ export class AppModel {
     if (!this.s.opened || this.s.closing) return;
     for (const [key, account] of this.usage.due(this.s, usages, force)) {
       this.set({ usageAsked: [...this.s.usageAsked, key] });
-      call(requests.refreshUsage(account.provider, account.account))
-        .then((home) => { if (!this.s.closing) this.updateHome(home); })
+      this.backgroundHome(requests.refreshUsage(account.provider, account.account))
         .catch(() => {})
         .finally(() => {
           this.set({ usageAsked: this.s.usageAsked.filter((k) => k !== key) });
@@ -682,11 +689,12 @@ export class AppModel {
   }
   private readStorage(): void {
     this.storageRefresh.begin();
+    const order = this.beginRead();
     call(requests.storage()).then(
       (value) => {
         this.storageRefresh.finish(true);
         if (this.s.closing) return;
-        this.applyStorage(value);
+        this.applyStorage(value, order);
         // Cleanup can leave worktrees even after the last row disappeared.
         this.refreshTrash();
       },
@@ -707,11 +715,18 @@ export class AppModel {
       ? { rows, pages: 0, cursor: null, pending: null }
       : { ...older, rows };
   }
-  private updateHome(home: HomeReply): void {
+  private async backgroundHome(request: NativeRequest<HomeReply>): Promise<void> {
+    const order = this.beginRead();
+    const home = await call(request);
+    if (!this.s.closing) this.updateHome(home, order);
+  }
+  private updateHome(home: HomeReply, order = this.beginRead()): void {
+    if (order < this.homeOrder) return;
+    this.homeOrder = order;
     const wasMissing = this.folderMissing(this.s.project);
     const defaultsChanged = !sameJSON(this.s.home?.default_accounts, home.default_accounts);
     providers.connections = home.connections ?? [];
-    this.set({ home, storage: home.storage, older: this.olderAfterHome(home) });
+    this.set({ home, storage: this.storageSnapshot(home.storage, order), older: this.olderAfterHome(home) });
     this.continueConnections(home);
     const who = home.new_task_defaults?.who;
     if (!this.whoChosen && who) this.set({ newChoice: who });
@@ -766,22 +781,21 @@ export class AppModel {
     const storage = this.storageRefresh.ready;
     if (storage) this.storageRefresh.begin();
     this.homeRefresh.begin();
-    // A command can publish a newer Home while this read is in flight.
-    const previous = this.s.home;
+    const order = this.beginRead();
     const reload = this.reloadPages;
     this.reloadPages = false;
     const finish = (home?: HomeReply) => {
       this.homeRefresh.finish(true);
       if (storage) this.storageRefresh.finish(true);
       if (this.s.closing) return;
-      if (home && previous === this.s.home) this.updateHome(home);
+      if (home) this.updateHome(home, order);
       if (reload) this.reloadOlderTasks();
       if (storage) this.refreshTrash();
     };
     call(requests.home()).then(
       finish,
       (error) => {
-        if (previous !== this.s.home) return finish();
+        if (order < this.homeOrder) return finish();
         this.reloadPages ||= reload;
         this.homeRefresh.finish(false);
         // The independent storage read can still succeed, even after a cancelled quit.
@@ -1108,8 +1122,13 @@ export class AppModel {
     this.set({ error: null, errorOpensSettings: false });
   }
   // Every task poll carries the storage status; an unchanged one wakes no screen.
-  applyStorage(storage: StorageStatus): void {
-    if (!sameJSON(storage, this.s.storage)) this.set({ storage });
+  private storageSnapshot(storage: StorageStatus, order: number): StorageStatus | null {
+    if (order < this.storageOrder) return this.s.storage;
+    this.storageOrder = order;
+    return sameJSON(storage, this.s.storage) ? this.s.storage : storage;
+  }
+  applyStorage(storage: StorageStatus, order: number): void {
+    this.set({ storage: this.storageSnapshot(storage, order) });
   }
   showDetail(detail: Detail): void {
     this.set({ detail });
@@ -1266,7 +1285,7 @@ export class AppModel {
   }
   // Task copies (E77): measuring runs in the background and storage reports it.
   measureTaskCopies(): void {
-    void call(requests.measureTaskCopies()).then((home) => { if (!this.s.closing) this.updateHome(home); }, () => {});
+    void this.backgroundHome(requests.measureTaskCopies()).catch(() => {});
   }
   cleanUpTaskCopies(tasks: readonly number[], done: (removed: number) => void): void {
     this.submit(requests.cleanUpTaskCopies(tasks), {}, (reply) => {
@@ -1570,45 +1589,52 @@ export class AppModel {
 
   // ---- Detail, plan, trash ------------------------------------------------------
 
-  private archiveReads = { archive: 0, trash: 0 };
+  private archiveReads: Partial<Record<"archive" | "trash", symbol>> = {};
   private get viewingArchive(): boolean {
     return this.s.screen === "settings" && this.s.settingsSection === "archive" && !this.s.closing;
   }
   // Only this settings section uses these lists. Invalidate pending reads
   // on exit so a previous visit cannot overwrite a newer one.
   releaseArchive(): void {
-    this.archiveReads.archive++;
-    this.archiveReads.trash++;
+    this.archiveReads = {};
     this.set({ archive: null, trash: null });
   }
   private readArchiveList<T>(list: "archive" | "trash", request: NativeRequest<T>, apply: (reply: T) => void): void {
     if (!this.viewingArchive) return;
-    const read = ++this.archiveReads[list];
-    const current = () => read === this.archiveReads[list] && this.viewingArchive;
+    const read = Symbol();
+    this.archiveReads[list] = read;
+    const finish = () => {
+      if (read !== this.archiveReads[list]) return false;
+      delete this.archiveReads[list];
+      return this.viewingArchive;
+    };
     call(request).then(
-      (reply) => { if (current()) apply(reply); },
-      (error) => { if (current()) this.failed(error); },
+      (reply) => { if (finish()) apply(reply); },
+      (error) => { if (finish()) this.failed(error); },
     );
   }
   refreshArchive(): void {
     this.readArchiveList("archive", requests.archive(), (archive) => this.set({ archive }));
   }
-  refreshTrash(before?: number): void {
+  refreshTrash(before?: number, first?: TrashReply): void {
+    if (!this.viewingArchive) return;
     const previous = this.s.trash;
     // Refresh through the oldest row in view. Publish once so a refresh
     // never shrinks the list to page one while the user is browsing it.
     const oldest = before === undefined ? previous?.tasks.at(-1)?.task.id : undefined;
     const tasks = before === undefined ? [] : [...(previous?.tasks ?? [])];
-    const read = (cursor?: number) => {
-      this.readArchiveList("trash", requests.trash(cursor), (page) => {
-        if (before !== undefined && previous?.next_before !== before) return;
-        tasks.push(...page.tasks);
-        const next = page.next_before;
-        if (oldest !== undefined && next != null && next > oldest) read(next);
-        else this.set({ trash: { ...page, tasks } });
-      });
+    const append = (page: TrashReply) => {
+      if (before !== undefined && previous?.next_before !== before) return;
+      tasks.push(...page.tasks);
+      const next = page.next_before;
+      if (oldest !== undefined && next != null && next > oldest) {
+        this.readArchiveList("trash", requests.trash(next), append);
+      } else {
+        this.set({ trash: { ...page, tasks } });
+      }
     };
-    read(before);
+    if (first) append(first);
+    else this.readArchiveList("trash", requests.trash(before), append);
   }
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
@@ -1663,8 +1689,8 @@ export class AppModel {
   // No ID empties Trash.
   deleteTrashed(id?: number): void {
     this.submit(requests.deleteTrashed(id), {}, (trash) => {
-      this.archiveReads.trash++;
-      if (this.viewingArchive) this.set({ trash });
+      delete this.archiveReads.trash;
+      this.refreshTrash(undefined, trash);
     });
   }
   restoreTask(id: number): void {
@@ -1672,8 +1698,13 @@ export class AppModel {
       this.updateHome(home);
       this.reloadOlderTasks();
       const trash = this.s.trash;
-      if (trash) this.set({ trash: { ...trash, tasks: trash.tasks.filter(row => row.task.id !== id) } });
-      this.refreshTrash();
+      if (!trash) return this.refreshTrash();
+      // Restore removes exactly one row. The ID cursor still works even
+      // when that row was the last on the page. Replace an in-flight read
+      // so it cannot bring the restored row back.
+      const tasks = trash.tasks.filter(row => row.task.id !== id);
+      this.set({ trash: { ...trash, tasks } });
+      if (this.archiveReads.trash || (!tasks.length && trash.next_before != null)) this.refreshTrash();
     });
   }
 

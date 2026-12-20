@@ -129,7 +129,7 @@ step() {
     printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
     if [ "${GITHUB_ACTIONS-}" = true ] && [ "$name" = rust-tests ]; then
       # Keep build and discovery times alongside the final test summary.
-      grep -E '^Test (build|discovery): [0-9]+[.][0-9]+s$' "$log" || :
+      grep -E '^(Test (build|discovery)|Debug bundle): [0-9]+([.][0-9]+)?s$' "$log" || :
       tail -n 1 "$log"
     fi
   else

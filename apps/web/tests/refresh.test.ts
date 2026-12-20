@@ -506,3 +506,43 @@ test("quit waits for a paste and all its imports before freezing attachments", a
   assert.equal(host.count("import_attachment"), 1);
   await host.reply("import_attachment", { id: "b", name: "b", path: "/later", bytes: 1, sha256: "0" });
 });
+
+test("late usage and copy measurements cannot undo a rename", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.measureTaskCopies();
+  model.refreshUsage([{ provider: "openai", account: "old", windows: [] }], true);
+  model.renameTask(1, "Saved");
+  await host.reply("rename_task", home({ tasks: [task(1, { title: "Saved" })] }));
+  for (const command of ["refresh_usage", "measure_task_copies"]) {
+    await host.reply(command, home({ tasks: [task(1)] }));
+    assert.equal(model.taskRow(1)?.title, "Saved");
+  }
+  assert.deepEqual(model.store.state.usageAsked, []);
+});
+
+test("Home, storage and task reads keep the most recent storage status in either reply order", async t => {
+  const advance = pageClock(t);
+  const host = quiet(setup());
+  const model = await opened(host);
+  delete host.auto.storage;
+  delete host.auto.home;
+  model.changed(every(Scope.storage));
+  await advance(100);
+  model.openTask(1);
+  model.refreshHome();
+  await host.reply("home", home({ storage: { error: "cleanup failed" } }));
+  await host.reply("storage", storage());
+  assert.equal(model.store.state.storage?.error, "cleanup failed");
+  await host.reply("open_task", taskView("current"));
+  assert.equal(model.store.state.storage?.error, "cleanup failed");
+  assert.equal(pane(model).store.state.control?.session, "current");
+
+  model.refreshHome();
+  model.changed(every(Scope.storage));
+  await advance(100);
+  await host.reply("storage", storage());
+  await host.reply("home", home({ storage: { error: "old" }, response_needed: 3 }));
+  assert.equal(model.store.state.storage?.error, null);
+  assert.equal(model.store.state.home?.response_needed, 3);
+});

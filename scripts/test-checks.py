@@ -22,19 +22,20 @@ class JobTimes(unittest.TestCase):
                    completed_at="2026-01-01T10:05:19Z")
         jobs = [job, dict(job, name="app"), dict(job, name="web", labels=["ubuntu-24.04"])]
         log = b"Cache hit for: v0-rust-core\nok  309s  rust-tests\nTest build: 63.4s\nTest discovery: 8.2s\n1045 passed, 0 failed in 233s with 8 at once"
-        with patch("subprocess.check_output", return_value=log) as fetch, patch("sys.stdout", StringIO()) as out, \
+        with patch("subprocess.check_output", side_effect=[log, log + b"\nDebug bundle: 74s"]) as fetch, patch("sys.stdout", StringIO()) as out, \
                 patch.dict("os.environ", GITHUB_STEP_SUMMARY=""):
             ci["report"](run, jobs)
             self.assertEqual(fetch.call_count, 2)
-            self.assertIn("core | 3s | 316s | hit | 309s | 63.4s | 8.2s | 233s", out.getvalue())
+            self.assertIn("core | 3s | 316s | hit | 309s | 63.4s | 8.2s | 233s | -", out.getvalue())
+            self.assertIn("app | 3s | 316s | hit | 309s | 63.4s | 8.2s | 233s | 74s", out.getvalue())
             self.assertIn("::warning::macOS runner time exceeded 630s (632s)", out.getvalue())
             self.assertNotIn("::warning::Elapsed", out.getvalue())
             ci["report"](dict(run, updated_at="2026-01-01T10:08:01Z"), [])
             self.assertIn("::warning::Elapsed time exceeded 480s", out.getvalue())
         self.assertEqual(ci["rust_details"]("ok  309s  rust-tests\n1045 passed, 0 failed in 233s with 8 at once"),
-                         ("-", "309s", "-", "-", "233s"))
-        self.assertEqual(ci["rust_details"]("No cache found."), ("miss", "-", "-", "-", "-"))
-        self.assertEqual(ci["rust_details"](""), ("-", "-", "-", "-", "-"))
+                         ("-", "309s", "-", "-", "233s", "-"))
+        self.assertEqual(ci["rust_details"]("No cache found."), ("miss", "-", "-", "-", "-", "-"))
+        self.assertEqual(ci["rust_details"](""), ("-", "-", "-", "-", "-", "-"))
 
 
     def test_nonpositive_run_ids_and_attempts_fail_before_gh(self):
