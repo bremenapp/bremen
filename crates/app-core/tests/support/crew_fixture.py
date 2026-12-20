@@ -2,7 +2,6 @@
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -58,6 +57,7 @@ def leave_process(base, plan):
     row names."""
     folder = plan.get('leave_process')
     if not folder: return
+    import subprocess
     left = subprocess.Popen(['/bin/sleep', '60'], cwd=folder, start_new_session=True,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (base / 'left-process').write_text(str(left.pid))

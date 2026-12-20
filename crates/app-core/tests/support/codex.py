@@ -125,7 +125,7 @@ def send(v):
     with output_lock: print(json.dumps(v), flush=True)
 def reply(i, v):
     response = {'id':i, 'result':v}
-    if mode().startswith('approval-refresh-tail-') and 'rateLimitsByLimitId' in v:
+    if 'rateLimitsByLimitId' in v and mode().startswith('approval-refresh-tail-'):
         kind = mode().removeprefix('approval-refresh-tail-')
         event = {'method':'account/updated','params':{}}
         if kind == 'terminal': event = {'method':'turn/completed','params':{'threadId':thread_id,'turn':{'id':turn,'status':'failed','items':[]}}}
@@ -165,12 +165,13 @@ def complete(state):
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
 def metadata(method, i):
     if method == 'account/read':
-        if mode() == 'offline-transport': sys.exit(0)
+        account_mode = mode()
+        if account_mode == 'offline-transport': sys.exit(0)
         # Signed-out and API-key answers are the tested CLI's captures in tests/cli_contracts/output.json.
-        if mode() in ['signed-out', 'apikey']:
-            reply(i, {'account':None if mode()=='signed-out' else {'type':'apiKey'},'requiresOpenaiAuth':True,'workspaceRouting':None})
+        if account_mode in ['signed-out', 'apikey']:
+            reply(i, {'account':None if account_mode=='signed-out' else {'type':'apiKey'},'requiresOpenaiAuth':True,'workspaceRouting':None})
         else:
-            reply(i, {'account':{'type':'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
+            reply(i, {'account':{'type':'chatgpt','planType':account_mode.removeprefix('plan-') if account_mode.startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
     elif method == 'account/rateLimits/read':
         with (root/'quota-reads').open('a') as log: log.write('read\n')
         usage_mode = mode()
@@ -178,18 +179,19 @@ def metadata(method, i):
         if usage_mode == 'cancel-before-submit' or retry_probe:
             (root/'quota-ready').touch()
             while not (root/'quota-release').exists(): time.sleep(.001)
-        bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
+            usage_mode = mode()
+        bucket = {'limitId':'codex','primary':{'usedPercent':90 if usage_mode in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
         if (root/'native-quota').exists(): bucket['primary']['usedPercent'] = float((root/'native-quota').read_text())
         if bucket['primary']['usedPercent'] == 100: bucket['rateLimitReachedType'] = 'rate_limit_reached'
         if (root/'quota.json').exists(): bucket = json.loads((root/'quota.json').read_text())
-        if mode() == 'credits-ready':
+        if usage_mode == 'credits-ready':
             bucket['credits'] = {'hasCredits':True, 'unlimited':False, 'balance':'10'}
             bucket['spendControlReached'] = False
-        if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
-        if mode() == 'quota-weekly': bucket['primary'] = None
-        if mode() == 'quota-empty': bucket['primary'] = bucket['secondary'] = None
-        allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
-        reply(i, {'accountId':'wrong' if mode()=='wrong-account' else account_identity(),'ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
+        if usage_mode == 'missing-reset': bucket['primary']['resetsAt'] = None
+        if usage_mode == 'quota-weekly': bucket['primary'] = None
+        if usage_mode == 'quota-empty': bucket['primary'] = bucket['secondary'] = None
+        allowed = None if usage_mode=='ordinary-unknown-high' else usage_mode!='ordinary-block-high'
+        reply(i, {'accountId':'wrong' if usage_mode=='wrong-account' else account_identity(),'ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     else: return False
     return True
 def native_permission(plan, item, method):
@@ -472,32 +474,33 @@ for line in sys.stdin:
             while not (root/'models-release').exists(): time.sleep(.001)
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
 
-        if mode()=='recommendation-models':
+        model_mode = mode()
+        if model_mode=='recommendation-models':
             reply(i, {'data':[dict(row,model=model,defaultReasoningEffort='low' if model != 'gpt-6-astra' else 'medium',supportedReasoningEfforts=[{'reasoningEffort':v} for v in ['low','medium','high','max']]) for model in ['gpt-6.1-sol','gpt-6-astra','gpt-6.1-terra']], 'nextCursor':None})
             continue
-        if mode()=='duplicate-models':row['serviceTiers']=[{'id':v} for v in (['priority','ultrafast'] if not p.get('cursor') else ['ultrafast','priority'])]
-        if mode().startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
-        if mode().startswith('catalog-cursor-') and not p.get('cursor'):
+        if model_mode=='duplicate-models':row['serviceTiers']=[{'id':v} for v in (['priority','ultrafast'] if not p.get('cursor') else ['ultrafast','priority'])]
+        if model_mode.startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
+        if model_mode.startswith('catalog-cursor-') and not p.get('cursor'):
             reply(i, {'data':[row, {'model':'bad-model'}], 'nextCursor':'second-page'})
-        elif mode().startswith('catalog-cursor-'):
+        elif model_mode.startswith('catalog-cursor-'):
             page = {'data':[row]}
             cursors = {'number':42, 'object':{}, 'empty':'', 'null':None}
-            suffix = mode().removeprefix('catalog-cursor-')
+            suffix = model_mode.removeprefix('catalog-cursor-')
             if suffix != 'missing':page['nextCursor'] = cursors[suffix]
             reply(i, page)
-        elif mode() in ['duplicate-models','conflicting-models','mixed-models'] and not p.get('cursor'):
+        elif model_mode in ['duplicate-models','conflicting-models','mixed-models'] and not p.get('cursor'):
             rows = [row]
-            if mode()=='mixed-models':rows.insert(0, {'model':'bad-model','supportedReasoningEfforts':False})
+            if model_mode=='mixed-models':rows.insert(0, {'model':'bad-model','supportedReasoningEfforts':False})
             reply(i, {'data':rows, 'nextCursor':'second-page'})
-        elif mode() in ['duplicate-models','conflicting-models','mixed-models']:
-            row['supportedReasoningEfforts'] = [{'reasoningEffort':level} for level in (['low'] if mode()=='conflicting-models' else ['ultra','high','low'])]
+        elif model_mode in ['duplicate-models','conflicting-models','mixed-models']:
+            row['supportedReasoningEfforts'] = [{'reasoningEffort':level} for level in (['low'] if model_mode=='conflicting-models' else ['ultra','high','low'])]
             rows = [row]
-            if mode()=='conflicting-models':rows.append({**row,'model':'healthy-model'})
-            if mode()=='mixed-models':rows.append({'model':'hidden-model','hidden':True})
+            if model_mode=='conflicting-models':rows.append({**row,'model':'healthy-model'})
+            if model_mode=='mixed-models':rows.append({'model':'hidden-model','hidden':True})
             reply(i, {'data':rows, 'nextCursor':None})
-        elif mode()=='new-models':reply(i, {'data':[row, {**row,'model':'new-model'}], 'nextCursor':None})
-        elif mode()=='new-only-models':reply(i, {'data':[{**row,'model':'new-model'}], 'nextCursor':None})
-        elif mode()=='all-invalid-models':reply(i, {'data':[{'model':'bad-model'}], 'nextCursor':None})
+        elif model_mode=='new-models':reply(i, {'data':[row, {**row,'model':'new-model'}], 'nextCursor':None})
+        elif model_mode=='new-only-models':reply(i, {'data':[{**row,'model':'new-model'}], 'nextCursor':None})
+        elif model_mode=='all-invalid-models':reply(i, {'data':[{'model':'bad-model'}], 'nextCursor':None})
         else: reply(i, {'data':[row], 'nextCursor':None})
     elif method == 'config/read':
         config = {'permissions':permissions,'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}

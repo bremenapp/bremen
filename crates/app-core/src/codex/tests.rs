@@ -2194,10 +2194,15 @@ fn native_stale_capped_approval_refreshes_before_deciding_and_keeps_provider_den
         "provider-blocked",
     ] {
         let mut p = Project::new("workflow");
-        fs::write(p.root.path().join("workflow.json"), serde_json::to_vec(&json!({
-            "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
-            "native_commands":[["/usr/bin/python3", "-c", "from pathlib import Path; Path('approved.txt').touch()"]]
-        })).unwrap()).unwrap();
+        fs::write(
+            p.root.path().join("workflow.json"),
+            serde_json::to_vec(&json!({
+                "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+                "native_commands":[["/usr/bin/touch", "approved.txt"]]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let mut session =
             CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
         session
@@ -2298,10 +2303,15 @@ fn native_approval_refreshes_expired_quota_and_rechecks_denial_and_turn_identity
         "lowered-policy",
     ] {
         let mut p = Project::new("workflow");
-        fs::write(p.root.path().join("workflow.json"), serde_json::to_vec(&json!({
-            "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
-            "native_commands":[["/usr/bin/python3", "-c", "from pathlib import Path; Path('approved.txt').touch()"]]
-        })).unwrap()).unwrap();
+        fs::write(
+            p.root.path().join("workflow.json"),
+            serde_json::to_vec(&json!({
+                "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+                "native_commands":[["/usr/bin/touch", "approved.txt"]]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
         s.start_turn(&mut p.store, "check approval quota freshness")
             .unwrap();
