@@ -577,10 +577,12 @@ export class AppModel {
 
   // The window was shown or hidden, or the app changed activity.
   visibility(visible: boolean, active: boolean): void {
-    const was = this.s.visible;
+    const { visible: wasVisible, active: wasActive } = this.s;
     this.set({ visible, active });
-    if (visible && !was) this.shown();
-    else if (!visible && was) this.detached();
+    if (visible && !wasVisible) this.shown();
+    else if (!visible && wasVisible) this.detached();
+    // Switching apps leaves the window visible. Home starts the folder probe.
+    else if (visible && active && !wasActive) this.requestRefresh(Scope.home);
     else this.scheduleRefresh();
   }
   private shown(): void {

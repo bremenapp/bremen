@@ -2,7 +2,7 @@
 import { all, click, draw, text, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { opened, quiet, setup } from "./support/app";
+import { opened, quiet, Scope, setup } from "./support/app";
 import { home, task, waitFor } from "./support/shell";
 import { ChooserHost } from "../src/ui/Chooser";
 import { Sidebar, goToTask, nextTaskNeedingYou } from "../src/screens/Sidebar";
@@ -96,7 +96,7 @@ test("a notification supersedes an older Needs you read and prepares the selecte
   assert.equal(model.hasOlderTasks(), true);
 });
 
-test("the sidebar marks a missing project after the asynchronous folder probe and clears it on return", async () => {
+test("returning to a visible window rechecks missing and restored project folders", async () => {
   const host = quiet(setup());
   const projects = ["/repo/one", "/repo/old-prototype", "/repo/two"];
   const data = (folder_missing: string[]) => home({
@@ -105,12 +105,25 @@ test("the sidebar marks a missing project after the asynchronous folder probe an
   const model = await opened(host, data([]));
   const screen = await draw(<Sidebar model={model} />);
   assert.equal(all(screen, ".group-missing").length, 0);
-  host.auto.home = () => data([projects[1]!]);
-  model.refreshHome();
+  delete host.auto.home;
+  model.visibility(true, false);
+  model.visibility(true, true);
+  await waitFor(() => host.count("home") === 1, "folder check on focus");
+  // The first Home reply can still have the old list. The probe sends a
+  // change notice when it finishes, even while Home is answering.
+  model.changed({ scopes: Scope.home, tasks: null });
+  await host.reply("home", data([]));
+  await waitFor(() => host.count("home") === 1, "the probe result");
+  await host.reply("home", data([projects[1]!]));
   await waitFor(() => all(screen, ".group-missing").length === 1, "the missing folder");
   assert.equal(screen.querySelector(".group-missing")?.getAttribute("aria-label"), "old-prototype folder not found");
-  host.auto.home = () => data([]);
-  model.refreshHome();
+  model.visibility(true, false);
+  model.visibility(true, true);
+  model.visibility(true, true);
+  await waitFor(() => host.count("home") === 1, "folder check on return");
+  await host.reply("home", data([]));
   await waitFor(() => !screen.querySelector(".group-missing"), "the folder returning");
   assert.equal(model.taskRows().length, 3);
+  assert.equal(host.sentCount("home"), 3);
+  assert.equal(host.sentCount("detach"), 0);
 });
