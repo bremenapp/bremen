@@ -2,7 +2,7 @@
 import { all, click, draw, text, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { opened, quiet, Scope, setup } from "./support/app";
+import { AppModel, opened, quiet, Scope, setup, track } from "./support/app";
 import { home, task, waitFor } from "./support/shell";
 import { ChooserHost } from "../src/ui/Chooser";
 import { Sidebar, goToTask, nextTaskNeedingYou } from "../src/screens/Sidebar";
@@ -96,13 +96,31 @@ test("a notification supersedes an older Needs you read and prepares the selecte
   assert.equal(model.hasOlderTasks(), true);
 });
 
+const projects = ["/repo/one", "/repo/old-prototype", "/repo/two"];
+const projectHome = (folder_missing: string[]) => home({
+  projects, folder_missing, tasks: projects.map((project, i) => task(i + 1, { project })),
+});
+
+test("a folder check during Open marks only the missing project in the sidebar", async () => {
+  const host = quiet(setup());
+  const model = track(new AppModel());
+  const opening = model.open();
+  await waitFor(() => host.count("open") === 1, "open");
+  host.auto.home = () => projectHome([projects[1]!]);
+  model.changed({ scopes: Scope.home, tasks: null });
+  await host.reply("open", projectHome([]));
+  await opening;
+  const screen = await draw(<Sidebar model={model} />);
+  await waitFor(() => model.folderMissing(projects[1]!), "folder probe reaches the sidebar");
+  await waitFor(() => all(screen, ".group-missing").length === 1);
+  assert.equal(screen.querySelector(".group-missing")?.getAttribute("aria-label"), "old-prototype folder not found");
+  assert.equal(model.taskRows().length, 3);
+  assert.equal(host.sentCount("home"), 1);
+});
+
 test("returning to a visible window rechecks missing and restored project folders", async () => {
   const host = quiet(setup());
-  const projects = ["/repo/one", "/repo/old-prototype", "/repo/two"];
-  const data = (folder_missing: string[]) => home({
-    projects, folder_missing, tasks: projects.map((project, i) => task(i + 1, { project })),
-  });
-  const model = await opened(host, data([]));
+  const model = await opened(host, projectHome([]));
   const screen = await draw(<Sidebar model={model} />);
   assert.equal(all(screen, ".group-missing").length, 0);
   delete host.auto.home;
@@ -112,16 +130,16 @@ test("returning to a visible window rechecks missing and restored project folder
   // The first Home reply can still have the old list. The probe sends a
   // change notice when it finishes, even while Home is answering.
   model.changed({ scopes: Scope.home, tasks: null });
-  await host.reply("home", data([]));
+  await host.reply("home", projectHome([]));
   await waitFor(() => host.count("home") === 1, "the probe result");
-  await host.reply("home", data([projects[1]!]));
+  await host.reply("home", projectHome([projects[1]!]));
   await waitFor(() => all(screen, ".group-missing").length === 1, "the missing folder");
   assert.equal(screen.querySelector(".group-missing")?.getAttribute("aria-label"), "old-prototype folder not found");
   model.visibility(true, false);
   model.visibility(true, true);
   model.visibility(true, true);
   await waitFor(() => host.count("home") === 1, "folder check on return");
-  await host.reply("home", data([]));
+  await host.reply("home", projectHome([]));
   await waitFor(() => !screen.querySelector(".group-missing"), "the folder returning");
   assert.equal(model.taskRows().length, 3);
   assert.equal(host.sentCount("home"), 3);
