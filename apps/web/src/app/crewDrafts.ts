@@ -16,6 +16,20 @@ export class CrewDrafts {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   constructor(private readonly drain: () => void) {}
 
+  editRole(role: RoleRevision, patch: Partial<RoleDefinition>): void {
+    const pending = this.store.state.drafts.get(crewEditKey(role.reference.id))?.edit;
+    const base = pending && "role" in pending ? pending : { role, definition: role.definition };
+    this.change({ ...base, definition: { ...base.definition, ...patch } });
+  }
+
+  editMember(team: ExecutionSnapshot, member: number, patch: RoleOverride | null): void {
+    const pending = this.store.state.drafts.get(crewEditKey(team.reference.id, member))?.edit;
+    const base = pending && "team" in pending ? pending : {
+      team, member, custom: team.config.roles.find(r => r.definition?.id === member)?.custom,
+    };
+    this.change({ ...base, custom: patch === null ? {} : { ...base.custom, ...patch } });
+  }
+
   change(edit: Edit): void {
     const key = "team" in edit ? crewEditKey(edit.team.reference.id, edit.member) : crewEditKey(edit.role.reference.id);
     this.store.set({ drafts: new Map(this.store.state.drafts).set(key, { edit }) });

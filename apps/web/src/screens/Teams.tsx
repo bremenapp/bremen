@@ -166,14 +166,17 @@ function AutoDetail({ model, open }: { model: AppModel; open: (next: Selection) 
 }
 
 function LeadRun({ model, lead, capabilities }: { model: AppModel; lead: RoleRevision; capabilities: readonly ModelCapability[] }) {
-  const current = { model: lead.definition.model ?? null, effort: lead.definition.effort ?? null };
+  const key = crewEditKey(lead.reference.id);
+  const pending = useCrewDraft(model, key);
+  const current = pending && "definition" in pending.edit ? pending.edit.definition : lead.definition;
   return (
-    <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={current.model} effort={current.effort}
-      choose={(change) => model.updateRole(lead, {
-        ...lead.definition,
-        model: change.model ?? lead.definition.model,
-        effort: change.effort ?? undefined,
-      })} />
+    <>
+      <RunCells capabilities={capabilities} waiting={model.waitingModels()} model={current.model ?? null} effort={current.effort ?? null}
+        choose={change => model.crewDrafts.editRole(lead, {
+          model: change.model ?? current.model, effort: change.effort ?? undefined,
+        })} />
+      <SaveError model={model} draftKey={key} />
+    </>
   );
 }
 
@@ -240,12 +243,14 @@ function TeamDetail({ model, team, remove, sheet, setSheet, newRole }: {
 }
 
 // A role in a team runs with the shared role's values or the team's own.
-function TeamRow({ model, team, custom, role, capabilities, on, open }: {
+function TeamRow({ model, team, custom: saved, role, capabilities, on, open }: {
   model: AppModel; team: ExecutionSnapshot; custom: RoleOverride | null; role: RoleRevision;
   capabilities: readonly ModelCapability[]; on: boolean; open: () => void;
 }) {
+  const key = crewEditKey(team.reference.id, role.reference.id);
+  const pending = useCrewDraft(model, key);
+  const custom = pending && "custom" in pending.edit ? pending.edit.custom : saved;
   const run = { model: custom?.run?.model ?? role.definition.model ?? null, effort: custom?.run?.effort ?? role.definition.effort ?? null };
-  const [error, setError] = useState<string | null>(null);
   return (
     <>
       <div class={`team-table-row${on ? " on" : ""}`}>
@@ -260,14 +265,12 @@ function TeamRow({ model, team, custom, role, capabilities, on, open }: {
           choose={(change) => {
             const nextModel = change.model ?? run.model;
             const nextEffort = change.effort ?? (change.model ? null : run.effort);
-            setError(null);
-            model.setTeamRole(team, role.reference.id, {
-              ...custom,
+            model.crewDrafts.editMember(team, role.reference.id, {
               run: nextModel && nextEffort ? { model: nextModel, effort: nextEffort } : undefined,
-            }, setError);
+            });
           }} />
       </div>
-      {error ? <SaveError error={error} close={() => setError(null)} /> : null}
+      {!on && <SaveError model={model} draftKey={key} />}
     </>
   );
 }
@@ -308,7 +311,7 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
   const replaces = custom?.instructions != null;
   const draft = custom?.instructions ?? custom?.added ?? "";
   const lead = model.leadRoleReference(s)?.id === roleID;
-  const edit = (custom: RoleOverride) => model.crewDrafts.change({ team, member: roleID, custom });
+  const edit = (patch: RoleOverride | null) => model.crewDrafts.editMember(team, roleID, patch);
   const [repo, setRepo] = useState<RepoFiles>(null);
   useEffect(() => {
     let live = true;
@@ -334,16 +337,15 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
       </div>
       <textarea class="role-instructions" aria-label="Instructions in this team" value={draft}
         placeholder={replaces ? "Empty: the role's instructions apply" : "Empty: only the role's instructions apply"}
-        onInput={({ currentTarget }) => edit(replaces ? { ...custom, instructions: currentTarget.value } : { ...custom, added: currentTarget.value })} />
+        onInput={({ currentTarget }) => edit(replaces ? { instructions: currentTarget.value } : { added: currentTarget.value })} />
       {replaces ? (
         <div class="team-sheet-actions">
           <Button tactile="ghost" class="settings-quiet-action" onClick={() => {
-            edit({ ...custom, instructions: undefined, added: draft });
+            edit({ instructions: undefined, added: draft });
           }}>Add after the role's instead</Button>
         </div>
       ) : null}
-      {pending?.error ? <SaveError error={pending.error} close={() => model.crewDrafts.discard(key)}
-        retry={() => model.crewDrafts.retry(key)} /> : null}
+      <SaveError model={model} draftKey={key} />
       <div class="team-sheet-label">
         <b>Every team</b>
         <span class="spacer" />
@@ -371,7 +373,7 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
       <div class="team-sheet-actions">
         {custom ? (
           <Button tactile="ghost" class="settings-quiet-action" onClick={() => {
-            edit({});
+            edit(null);
           }}>Reset to the role's values</Button>
         ) : null}
         <span class="spacer" />
@@ -436,17 +438,15 @@ function useCrewDraft(model: AppModel, key: string) {
   return pending;
 }
 
-function SaveError({ error, close, retry }: { error: string; close: () => void; retry?: () => void }) {
+function SaveError({ model, draftKey }: { model: AppModel; draftKey: string }) {
+  const error = useStore(model.crewDrafts.store, state => state.drafts.get(draftKey)?.error);
+  if (!error) return null;
   return (
     <div class="error-banner role-error">
       <span class="selectable">{error}</span>
       <CopyButton text={() => error} tip="Copy error" />
-      {retry ? <>
-        <Button tactile="ghost" onClick={retry}>Try again</Button>
-        <Button tactile="ghost" onClick={close}>Discard changes</Button>
-      </> : <button type="button" class="error-close" aria-label="Dismiss" onClick={close}>
-        <Icon name="xmark" size={10} />
-      </button>}
+      <Button tactile="ghost" onClick={() => model.crewDrafts.retry(draftKey)}>Try again</Button>
+      <Button tactile="ghost" onClick={() => model.crewDrafts.discard(draftKey)}>Discard changes</Button>
     </div>
   );
 }
@@ -466,7 +466,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
   });
   const replacing = usedIn.filter((u) => u.replaces).map((u) => u.team.config.name);
   const adding = usedIn.filter((u) => u.adds).map((u) => u.team.config.name);
-  const edit = (change: Partial<RoleDefinition>) => model.crewDrafts.change({ role, definition: { ...draft, ...change } });
+  const edit = (change: Partial<RoleDefinition>) => model.crewDrafts.editRole(role, change);
   const edits = useMemo(() => roleEdits(draft, role.default), [draft, role.default]);
   const note = editNote(draft, role.default);
   const [comparing, setComparing] = useState(false);
@@ -516,8 +516,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
         </div>
       ) : null}
       {comparing && edits.length > 0 ? <CompareSheet name={draft.name} edits={edits} reset={reset} close={() => setComparing(false)} /> : null}
-      {pending?.error ? <SaveError error={pending.error} close={() => model.crewDrafts.discard(key)}
-        retry={() => model.crewDrafts.retry(key)} /> : null}
+      <SaveError model={model} draftKey={key} />
       <div class="role-fields">
         <div class="role-field">
           <span class="role-label">Model</span>

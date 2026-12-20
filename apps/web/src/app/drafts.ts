@@ -2,7 +2,7 @@
 // the host confirms delivery, and each sheet draft while its request stands.
 import type { ControlSnapshot } from "../native/types";
 import type { TaskAttachment } from "./model";
-import { forgetReviews, restoreReviews } from "./review";
+import { forgetReviews, restoreReviews, reviews } from "./review";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { openTaskStorage, readTaskState, validItems, writeTaskState } from "./taskStorage";
 import { forgetViewed, resetViewed } from "./viewed";
@@ -41,10 +41,14 @@ function receipt(r: Receipt): boolean {
 }
 
 export class TaskDrafts {
+  // Only the host can distinguish a purged task from a recoverable one.
+  private candidates = new Set<number>();
   private entries = new Map<number, Draft>();
 
   open(directory: string, reset = false, onError?: () => void, onDamage?: () => void): number[] {
-    const ids = openTaskStorage(directory, reset, onError);
+    this.candidates = new Set();
+    const ids = openTaskStorage(directory, reset, onError, this.candidates);
+    for (const id of ids) this.candidates.add(id);
     this.entries.clear();
     this.sheetDrafts.clear();
     let damaged = false;
@@ -80,6 +84,7 @@ export class TaskDrafts {
       this.entries.set(id, saved);
     }
     restoreReviews(report);
+    for (const item of [...reviews.state.comments, ...reviews.state.plan]) this.candidates.add(item.task);
     if (damaged) onDamage?.();
     resetViewed();
     return ids.filter(id => this.hasInput(id));
@@ -202,7 +207,18 @@ export class TaskDrafts {
     for (const key of drafts.keys()) if (!standing.has(key)) drafts.delete(key);
   }
 
+  trash(id: number): void {
+    // Approval forms belong to live requests, never to a restored task.
+    this.sheetDrafts.delete(id);
+    this.candidates.add(id);
+  }
+
+  purgeCandidates(): ReadonlySet<number> {
+    return this.candidates;
+  }
+
   forget(id: number): void {
+    this.candidates.delete(id);
     forgetReviews(id);
     forgetViewed(id);
     this.entries.delete(id);

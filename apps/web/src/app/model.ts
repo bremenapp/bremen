@@ -580,6 +580,7 @@ export class AppModel {
         });
       }
       this.set({ opened: true, startupFailure: null, drafted });
+      this.prunePurgedDrafts();
       if (this.s.newAttachments.length) this.checkDraftAttachments();
       this.updateHome(home);
       if (this.projectChosen && this.s.project) this.selectProject(this.s.project, false);
@@ -695,6 +696,23 @@ export class AppModel {
       this.scheduleRefresh();
     });
   }
+  private storageUpdated(): void {
+    this.prunePurgedDrafts();
+    this.refreshTrash();
+  }
+  private prunePurgedDrafts(): void {
+    const candidates = this.drafts.purgeCandidates();
+    const ids = [...candidates].filter(Number.isSafeInteger);
+    if (!ids.length) return;
+    void call(requests.missingTaskIds(ids)).then(missing => {
+      if (this.s.closing || candidates !== this.drafts.purgeCandidates()) return;
+      for (const id of missing) {
+        if (!candidates.has(id)) continue;
+        this.drafts.forget(id);
+        this.markDrafted(id);
+      }
+    }, () => {}); // Keep everything on read failure. The next storage change retries.
+  }
   private readStorage(): void {
     this.storageRefresh.begin();
     const order = this.beginRead();
@@ -703,8 +721,7 @@ export class AppModel {
         this.storageRefresh.finish(true);
         if (this.s.closing) return;
         this.applyStorage(value, order);
-        // Cleanup can leave worktrees even after the last row disappeared.
-        this.refreshTrash();
+        this.storageUpdated();
       },
       () => this.storageRefresh.finish(false),
     ).finally(() => this.scheduleRefresh());
@@ -798,7 +815,7 @@ export class AppModel {
       if (this.s.closing) return;
       if (home) this.updateHome(home, order);
       if (reload) this.reloadOlderTasks();
-      if (storage) this.refreshTrash();
+      if (storage) this.storageUpdated();
     };
     call(requests.home()).then(
       finish,
@@ -1730,8 +1747,7 @@ export class AppModel {
       if (this.attachmentOwners.delete(id)) {
         this.set({ importing: this.s.importing.map(owner => owner === id ? null : owner) });
       }
-      this.drafts.forget(id);
-      this.markDrafted(id);
+      this.drafts.trash(id);
       this.updateHome(home);
       this.reloadOlderTasks();
       this.refreshTrash();
@@ -1881,8 +1897,9 @@ export class AppModel {
   // freeze admission before the authoritative read, so a new Run cannot be
   // queued behind an empty snapshot but ahead of shutdown.
   async checkShutdown(): Promise<ShutdownStatus> {
-    for (const key of this.crewDrafts.store.state.drafts.keys()) this.crewDrafts.flush(key);
-    while (this.s.busy || this.s.importing.length || this.s.panes.some((pane) => pane.store.state.busy)) {
+    for (;;) {
+      for (const key of this.crewDrafts.store.state.drafts.keys()) this.crewDrafts.flush(key);
+      if (!this.s.busy && !this.s.importing.length && !this.s.panes.some(pane => pane.store.state.busy)) break;
       await new Promise(done => setTimeout(done, 100));
     }
     this.set({ closing: true });

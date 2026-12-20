@@ -7,7 +7,7 @@ import { connectionCheck, connectionProblem, connectionRunning, signInFor } from
 import { archiveNote } from "../src/app/text";
 import type { ClientConfiguration, TaskRow, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
-import { AppModel, hidden, opened, providers, quiet, setup, shell, track, pane, taskView } from "./support/app";
+import { AppModel, hidden, shutdownStatus, opened, providers, quiet, setup, shell, track, pane, taskView } from "./support/app";
 import { execution, field, home, sleep, task, waitFor } from "./support/shell";
 
 const team = (id: number, revision: number) => {
@@ -819,4 +819,71 @@ test("queued edits to two members advance the same team revision without mixing 
   assert.equal(field(host.request("set_team_role").custom, "added"), "For 7");
   await host.reply("set_team_role", { ...team, reference: { id: 1, revision: 6 } });
   assert.equal(model.crewDrafts.store.state.drafts.size, 0);
+});
+
+test("quit waits for the newest edit and a failed save survives cancellation and retry", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const role = { reference: { id: 3, revision: 1 }, definition };
+  const drafts = model.crewDrafts;
+  drafts.change({ role, definition });
+  const check = model.checkShutdown();
+  assert.equal(host.count("shutdown_status"), 0);
+  await host.fail("update_role", "Disk full");
+  await waitFor(() => host.count("shutdown_status") === 1);
+  await host.reply("shutdown_status", shutdownStatus());
+  await check;
+  assert.equal(drafts.store.state.drafts.get("role:3")?.error, "Disk full");
+  model.cancelShutdownCheck();
+  drafts.retry("role:3");
+  const again = model.checkShutdown();
+  await host.reply("update_role", { reference: { id: 3, revision: 2 }, definition });
+  await waitFor(() => host.count("shutdown_status") === 1);
+  await host.reply("shutdown_status", shutdownStatus());
+  await again;
+  assert.equal(drafts.store.state.drafts.size, 0);
+});
+
+test("model choices and instructions share the latest role and team edits", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.loadCrews();
+  await host.reply("crews", crews([1], 4));
+  const team = model.savedTeams()[0]!;
+  const role = { reference: { id: 3, revision: 1 }, definition };
+  const drafts = model.crewDrafts;
+  const run = { model: { provider: "openai", account: "a", product: "codex", model: "gpt" }, effort: "high" } as const;
+  drafts.editMember(team, 3, { added: "Keep this" });
+  drafts.flush("team:1:3");
+  drafts.editMember(team, 3, { run });
+  drafts.flush("team:1:3");
+  await host.reply("set_team_role", { ...team, reference: { id: 1, revision: 5 } });
+  const next = host.request("set_team_role");
+  assert.equal(field(next.expected, "revision"), 5);
+  assert.deepEqual(next.custom, { added: "Keep this", run });
+  drafts.editRole(role, run);
+  drafts.editRole(role, { instructions: "Also keep this" });
+  drafts.flush("role:3");
+  await host.reply("set_team_role", { ...team, reference: { id: 1, revision: 6 } });
+  const saved = { ...definition, ...run, instructions: "Also keep this" };
+  assert.deepEqual(host.request("update_role").definition, saved);
+  await host.reply("update_role", { ...role, definition: saved });
+  assert.equal(drafts.store.state.drafts.size, 0);
+});
+
+test("an unnamed role survives a cancelled quit without sending an invalid save", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const role = { reference: { id: 3, revision: 1 }, definition };
+  model.crewDrafts.editRole(role, { name: " ", instructions: "Not finished" });
+  const check = model.checkShutdown();
+  await host.reply("shutdown_status", shutdownStatus());
+  await check;
+  assert.equal(host.sentCount("update_role"), 0);
+  assert.equal(model.crewDrafts.store.state.drafts.size, 1);
+  model.cancelShutdownCheck();
+  model.crewDrafts.editRole(role, { name: "Writer" });
+  model.crewDrafts.flush("role:3");
+  assert.equal(field(host.request("update_role").definition, "instructions"), "Not finished");
+  await host.reply("update_role", { ...role, definition: { ...definition, name: "Writer", instructions: "Not finished" } });
 });

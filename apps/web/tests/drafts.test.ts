@@ -1,7 +1,7 @@
-import { field } from "./support/shell";
+import { field, home, task, waitFor } from "./support/shell";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { opened, pane, quiet, setup, taskView } from "./support/app";
+import { every, Scope, opened, pane, quiet, setup, taskView } from "./support/app";
 import { marksFor, setViewed } from "../src/app/viewed";
 import { TaskDrafts } from "../src/app/drafts";
 import { addPlanComment, reviews } from "../src/app/review";
@@ -150,7 +150,7 @@ function localDrafts(t: TestContext, entries: Map<string, string>) {
     else Reflect.deleteProperty(globalThis, "localStorage");
   });
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    length: entries.size, key: (i: number) => [...entries.keys()][i], getItem: (k: string) => entries.get(k),
+    get length() { return entries.size; }, key: (i: number) => [...entries.keys()][i], getItem: (k: string) => entries.get(k),
     setItem: (k: string, v: string) => entries.set(k, v), removeItem: (k: string) => entries.delete(k),
   } });
 }
@@ -177,4 +177,40 @@ test("new task and review recovery keep valid entries without rewriting damaged 
   assert.deepEqual(model.store.state.newChoice, { kind: "auto" });
   assert.deepEqual(reviews.state, { comments: [comment], plan: [plan] });
   assert.deepEqual(entries, before);
+});
+
+test("Trash keeps notes, viewed files and delivery identity across restart until a confirmed purge", async t => {
+  const entries = new Map<string, string>();
+  localDrafts(t, entries);
+  const first = quiet(setup());
+  const model = await opened(first, home({ tasks: [task(1)] }));
+  model.drafts.rememberRole(1, "branch-3", "role text");
+  const receipt = model.drafts.messageReceipt(1, "uncertain", null, null, true);
+  model.drafts.remember(1, "lead text");
+  model.drafts.attach(1, { id: "a", name: "a.txt", path: "/a" });
+  setViewed(1, { path: [], display_path: "a", status: "modified", patch_omitted: true, versions: "1:2" }, true);
+  addPlanComment({ task: 1, text: "why", item: { kind: "decision", text: "go", role: null, id: null, state: null } });
+  model.trashTask(1);
+  await first.reply("trash_task", home());
+  const host = quiet(setup());
+  const next = await opened(host);
+  await host.fail("missing_task_ids", "Busy");
+  next.restoreTask(1);
+  await host.reply("restore_task", home({ tasks: [task(1)] }));
+  assert.equal(next.drafts.text(1), "lead text");
+  assert.equal(next.drafts.role(1, "branch-3"), "role text");
+  assert.equal(next.drafts.attachments(1)[0]?.id, "a");
+  assert.equal(next.drafts.retry(1)?.id, receipt.id);
+  assert.ok(marksFor(1).a);
+  assert.equal(reviews.state.plan[0]?.text, "why");
+  assert.equal(host.sentCount("action"), 0);
+  next.trashTask(1);
+  await host.reply("trash_task", home());
+  next.changed(every(Scope.storage));
+  await waitFor(() => host.count("missing_task_ids") > 0);
+  await host.reply("missing_task_ids", [1]);
+  assert.equal(next.drafts.hasInput(1), false);
+  assert.equal(reviews.state.plan.length, 0);
+  assert.deepEqual(marksFor(1), {});
+  assert.equal(entries.has('task:"/data":draft:1'), false);
 });

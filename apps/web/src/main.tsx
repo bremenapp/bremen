@@ -101,7 +101,7 @@ on("close-requested", async () => {
   if (choice === "close") void native.hideWindow(true);
 });
 
-// Quit asks first while work runs: tasks, task creation or an account connection.
+// Quit protects unsaved team edits before confirming any interruption of active work.
 // Every quit request waits for endQuit. It is refused before any question, so
 // a question never holds up a logout, and the window shows only to ask.
 let quitting = false;
@@ -111,11 +111,33 @@ async function quit(): Promise<void> {
   quitting = true;
   try {
     let state;
-    try {
-      state = await model.checkShutdown();
-    } catch {
-      await tell("Couldn't check running work", model.store.state.error ?? "");
-      return;
+    for (;;) {
+      try {
+        state = await model.checkShutdown();
+      } catch {
+        await tell("Couldn't check running work", model.store.state.error ?? "");
+        return;
+      }
+      const pending = model.crewDrafts.store.state.drafts;
+      if (!pending.size) break;
+      const retryable = [...pending.values()].some(draft => draft.error !== undefined);
+      refuse();
+      const choice = await showDialog({
+        title: "Some role or team changes haven’t been saved",
+        message: retryable
+          ? "Try saving again or cancel to review your changes in Teams."
+          : "A role needs a name. Cancel to finish editing it in Teams.",
+        buttons: [
+          { id: "cancel", label: "Cancel", kind: "secondary", role: "cancel" },
+          { id: "discard", label: "Discard and Quit", kind: "destructive" },
+          ...(retryable ? [{ id: "retry", label: "Try Saving Again", kind: "primary", role: "default" } as const] : []),
+        ],
+      });
+      // Keep the edits if the next dialog or the host cancels the quit.
+      if (choice === "discard") break;
+      model.cancelShutdownCheck();
+      if (choice !== "retry") return;
+      for (const key of pending.keys()) model.crewDrafts.retry(key);
     }
     if (state.running_tasks > 0 || state.creating_task || state.connecting) {
       refuse();
