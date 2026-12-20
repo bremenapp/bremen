@@ -4,6 +4,19 @@ import { test } from "node:test";
 import { waitFor } from "./support/shell";
 import { native } from "../src/native/host";
 import { FilePreview } from "../src/ui/FilePreview";
+import { FileView } from "../src/screens/panel/Changes";
+
+test("line view requests a capped source and never reads an oversized reply", async t => {
+  t.mock.method(native, "allowPreview", async () => "token");
+  const response = new Response(null, { status: 413 });
+  const body = t.mock.method(response, "text");
+  const reads = t.mock.method(globalThis, "fetch", async () => response);
+  const screen = await draw(<FileView root="/source-test" path="a?b.html" line={12} back={() => {}} />);
+  await waitFor(() => text(screen).includes("2 MiB"));
+  assert.equal(reads.mock.calls.length, 1);
+  assert.equal(reads.mock.calls[0]?.arguments[0], "preview://localhost/token/a%3Fb.html?lines");
+  assert.equal(body.mock.calls.length, 0);
+});
 
 test("retry registers a recovered folder and checks page size without reading the body", async t => {
   let calls = 0;

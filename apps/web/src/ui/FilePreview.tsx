@@ -38,9 +38,6 @@ export function FilePreview({ root, path }: { root: string; path: string }) {
   }
 }
 
-// The line-number view has a smaller limit than rendered previews.
-const TEXT_LIMIT = 2 * 1024 * 1024;
-
 export function usePreview(root: string, path: string, mode: "frame" | "text" | "lines") {
   const [attempt, setAttempt] = useState(0);
   const [failure, fail] = useState("");
@@ -53,16 +50,15 @@ export function usePreview(root: string, path: string, mode: "frame" | "text" | 
       if (!current) return;
       if (!url) return fail("Can't access the workspace folder.");
       try {
-        const response = await fetch(url, { method: mode === "frame" ? "HEAD" : "GET" });
+        const response = await fetch(mode === "lines" ? url + "?lines" : url, { method: mode === "frame" ? "HEAD" : "GET" });
         if (!current) return;
         if (!response.ok) {
-          return fail(response.status === 413 ? "This file exceeds the 64 MiB preview limit."
-            : response.status === 404 ? "File not found in this workspace." : "Can't read this file.");
+          if (response.status === 413) {
+            return fail(mode === "lines" ? "Text view is limited to 2 MiB." : "This file exceeds the 64 MiB preview limit.");
+          }
+          return fail(response.status === 404 ? "File not found in this workspace." : "Can't read this file.");
         }
-        const body = mode === "frame" ? null : await response.blob();
-        if (!current) return;
-        if (mode === "lines" && body && body.size > TEXT_LIMIT) return fail("Text view is limited to 2 MiB.");
-        const text = body ? await body.text() : "";
+        const text = mode === "frame" ? "" : await response.text();
         if (current) setValue({ url, text });
       } catch {
         if (current) fail("Can't read this file.");

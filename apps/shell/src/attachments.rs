@@ -36,7 +36,7 @@ fn read(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
     let Some(file) = root.ok().and_then(|root| inside(&root, path)) else {
         return refused(StatusCode::NOT_FOUND);
     };
-    match read_capped(&file) {
+    match read_capped(&file, LARGEST) {
         Ok(bytes) => Response::builder()
             .header(header::CONTENT_TYPE, content_type(&file))
             .body(bytes)
@@ -52,9 +52,8 @@ fn read(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
 pub const LARGEST: u64 = 64 << 20;
 
 /// The open file and its size, or the status that refuses it: missing, not a regular
-/// file (opening a named pipe would wait forever), or past `LARGEST` before or
-/// when it is opened.
-pub fn open_capped(file: &Path) -> Result<(File, u64), StatusCode> {
+/// file (opening a named pipe would wait forever), or larger than the requested view allows.
+pub fn open_capped(file: &Path, limit: u64) -> Result<(File, u64), StatusCode> {
     if !std::fs::metadata(file).is_ok_and(|m| m.is_file()) {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -66,21 +65,21 @@ pub fn open_capped(file: &Path) -> Result<(File, u64), StatusCode> {
         }
     })?;
     let size = opened.metadata().map_err(|_| StatusCode::NOT_FOUND)?.len();
-    if size > LARGEST {
+    if size > limit {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     Ok((opened, size))
 }
 
 /// Check the actual length too, in case the file grows after opening.
-pub fn read_capped(file: &Path) -> Result<Vec<u8>, StatusCode> {
-    let (opened, size) = open_capped(file)?;
+pub fn read_capped(file: &Path, limit: u64) -> Result<Vec<u8>, StatusCode> {
+    let (opened, size) = open_capped(file, limit)?;
     let mut bytes = Vec::with_capacity(size as usize);
     opened
-        .take(LARGEST + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    if bytes.len() as u64 > LARGEST {
+    if bytes.len() as u64 > limit {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     Ok(bytes)
