@@ -4,7 +4,7 @@
 // post; Archive the tasks taken out of the sidebar; Advanced the folders a
 // support question needs.
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { byteSize, capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
   type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, workingAccount, signInFor,
@@ -286,24 +286,26 @@ function AddLine({ model, info, firstRun = false }: { model: AppModel; info: Pro
   const signedIn = firstRun && info.cli_login?.signed_in === true;
   // E86: on the first run, a sign-in that ended without signing in says so
   // on the line, and Try again is its only button until it is tried again.
-  const unfinished = firstRun && signIn && !signIn.running ? signIn : null;
+  const checking = connectionRunning(check);
+  const preparing = info.cli && !info.cli.version && (info.cli.installing || info.cli.failure);
+  const unfinished = firstRun && !preparing && !checking && signIn && !signIn.running ? signIn : null;
   return (
     <>
       <div class="settings-line">
         <PlatformMark provider={info.provider} />
         <CliCopyHead model={model} info={info} note={unfinished ? "Sign-in didn't finish"
           : firstRun && info.cli_login && cliCopySettled(info.cli) ? cliLoginLine(info.cli_login) : undefined}>
-          {signIn?.running ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
+          {preparing ? null : signIn?.running ? <SignInLine model={model} progress={signIn} disabled={s.busy} />
             : unfinished ? <Button tactile="row" class="settings-button" disabled={s.busy} tip={unfinished.error || undefined}
               onClick={() => model.signIn(info.provider, unfinished.account ?? undefined)}>Try again</Button>
-            : connectionRunning(check) ? <ConnectionRunning model={model} check={check!} />
+            : checking ? <ConnectionRunning model={model} check={check!} />
             // E85: while the copy installs, its Cancel is the line's only button.
-            : info.cli?.installing || (info.cli?.failure && !info.cli.version) ? null
+            : info.cli?.installing ? null
             : <Button tactile={signedIn ? "solid" : "row"} class={`settings-button${signedIn ? " primary" : ""}`}
               aria-label={`Connect ${info.display_name}`} disabled={s.busy} onClick={check_}>Connect</Button>}
         </CliCopyHead>
       </div>
-      {signIn && !signIn.running && !unfinished ? (
+      {preparing || checking ? null : signIn && !signIn.running && !unfinished ? (
         <div class="account-failure"><SignInLine model={model} progress={signIn} disabled={s.busy} /></div>
       ) : problem && !signIn ? (
         <div class="account-failure">
@@ -452,7 +454,7 @@ function Notifications({ model }: { model: AppModel }) {
 // ---- Archive -------------------------------------------------------------------
 
 // Archived and Trash share one page: Archived shows both lists, Trash only
-// Trash, and the search field narrows the rows already loaded by title or folder.
+// Trash. Search includes older pages without advancing the browsing cursor.
 function ArchiveSection({ model }: { model: AppModel }) {
   const [list, setList] = useState<"archive" | "trash">("archive");
   const [query, setQuery] = useState("");
@@ -465,6 +467,13 @@ function ArchiveSection({ model }: { model: AppModel }) {
     return () => model.releaseArchive();
   }, [model]);
   const needle = query.trim().toLocaleLowerCase();
+  const search = useRef<HTMLInputElement>(null);
+  const previousTop = useRef(0);
+  const searching = needle !== "";
+  useLayoutEffect(() => {
+    const scroll = search.current?.closest(".page-scroll");
+    if (scroll) scroll.scrollTop = searching ? 0 : previousTop.current;
+  }, [searching]);
   const matches: Matches = (row) => needle === "" || (row.title ?? row.request).toLocaleLowerCase().includes(needle)
     || folderName(model, row).toLocaleLowerCase().includes(needle);
   return (
@@ -475,12 +484,15 @@ function ArchiveSection({ model }: { model: AppModel }) {
         <span class="spacer" />
         <label class="settings-search">
           <Icon name="magnifier" size={11} />
-          <input type="search" placeholder={list === "trash" ? "Search Trash" : "Search archived tasks"} aria-label="Search"
-            value={query} onInput={(event) => setQuery(event.currentTarget.value)} />
+          <input ref={search} type="search" placeholder={list === "trash" ? "Search Trash" : "Search archived tasks"} aria-label="Search"
+            value={query} onInput={({ currentTarget }) => {
+              if (!searching) previousTop.current = currentTarget.closest(".page-scroll")?.scrollTop ?? 0;
+              setQuery(currentTarget.value);
+            }} />
         </label>
       </div>
       {list === "archive" ? <Archive model={model} matches={matches} /> : null}
-      <Trash model={model} matches={matches} trash={trash} />
+      <Trash model={model} matches={matches} trash={trash} searching={searching} />
     </>
   );
 }
@@ -518,16 +530,33 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
 
 // Trash rows carry the title or request, the folder, when the task was moved,
 // when it expires and whether cleanup is running.
-function Trash({ model, matches, trash }: { model: AppModel; matches: Matches; trash: TrashReply | null }) {
+function Trash({ model, matches, trash, searching }: { searching: boolean; model: AppModel; matches: Matches; trash: TrashReply | null }) {
   const next = trash?.next_before;
+  const failed = useStore(model.store, s => s.trashFailed);
+  const [retry, setRetry] = useState(0);
+  const [tail, setTail] = useState<{ source: TrashReply; rows: TrashReply["tasks"] | null } | null>(null);
+  useEffect(() => {
+    setTail(null);
+    if (!searching || !trash || next == null) return;
+    const controller = new AbortController();
+    const finish = (rows: TrashReply["tasks"] | null) => {
+      if (!controller.signal.aborted) setTail({ source: trash, rows });
+    };
+    void model.olderTrash(next, controller.signal).then(finish, () => finish(null));
+    return () => controller.abort();
+  }, [model, searching, trash, retry]);
+  const extra = searching && tail?.source === trash ? tail.rows : undefined;
+  const loading = searching && next != null && extra === undefined;
   const kept = trash?.kept_worktrees ?? [];
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
-  const rows = trash?.tasks ?? [];
+  const rows = extra ? [...(trash?.tasks ?? []), ...extra] : trash?.tasks ?? [];
   const shown = rows.filter((row) => matches({ ...row, request: row.task.request }));
   const now = Date.now();
   let body;
-  if (trash === null) {
+  if ((failed || extra === null || loading) && !shown.length) {
+    body = null;
+  } else if (trash === null) {
     body = <div class="settings-loading"><Spinner size={12} /></div>;
   } else if (rows.length === 0) {
     body = <div class="settings-box"><div class="settings-line archive-empty">Trash is empty</div></div>;
@@ -547,7 +576,10 @@ function Trash({ model, matches, trash }: { model: AppModel; matches: Matches; t
         ) : null}
       </div>
       {body}
-      {next != null ? (
+      {failed || extra === null ? <div role="alert" class="settings-storage-error">
+        Couldn’t load all of Trash. <Button tactile="ghost" onClick={() => failed ? model.refreshTrash() : setRetry(n => n + 1)}>Try again</Button>
+      </div> : loading ? <div role="status">Searching older tasks…</div> : null}
+      {!searching && !failed && next != null ? (
         <Button tactile="ghost" class="settings-more" onClick={() => model.refreshTrash(next)}>Show older tasks</Button>
       ) : null}
       {storageError ? <div class="settings-storage-error"><MarkLine title="Couldn't clear all of Trash" text={storageError}>
@@ -603,14 +635,21 @@ function Advanced({ model }: { model: AppModel }) {
   const [copied, setCopied] = useState(false);
   const home = useStore(model.store, (s) => s.home);
   const copies = useStore(model.store, (s) => s.storage)?.task_copies;
+  const [measurement, setMeasurement] = useState<"starting" | "started" | "failed">("starting");
+  const measure = () => {
+    setMeasurement("starting");
+    void model.measureTaskCopies().then(() => setMeasurement("started"), () => setMeasurement("failed"));
+  };
+  const measuring = measurement === "starting" || copies?.measuring;
+  const failed = !measuring && (measurement === "failed" || copies?.failed || copies?.total_bytes == null);
   const [cleanup, setCleanup] = useState<string | null>(null);
   useEffect(() => {
     void native.bootstrap().then((boot) => setData(boot?.dataDirectory ?? null));
-    model.measureTaskCopies();
+    measure();
   }, [model]);
   const idle = copies?.idle ?? [];
   const location = data ? homeRelative(`${data}/tasks.workspaces`) : null;
-  const size = copies?.total_bytes == null ? null : byteSize(copies.total_bytes);
+  const size = measuring ? "Measuring…" : failed || copies?.total_bytes == null ? null : byteSize(copies.total_bytes);
   return (
     <>
       <h2 class="settings-heading">Task copies</h2>
@@ -618,8 +657,11 @@ function Advanced({ model }: { model: AppModel }) {
         <Row title="Location" note={location ? <span class="selectable">{size ? `${location} · ${size}` : location}</span> : null}>
           <Button class="settings-button" onClick={() => void native.showAppData("task_copies")}>Show in Finder</Button>
         </Row>
-        <Row title="Free space" note={cleanup ? <span role="status">{cleanup}</span> : "Finished or archived tasks untouched for 7 days"}>
-          <Button class="settings-button" disabled={!copies || copies.measuring || idle.length === 0}
+        {cleanup && <div class="settings-line" role="status">{cleanup}</div>}
+        {failed ? <Row title="Couldn’t measure task copies" note="Try measuring again before cleaning up.">
+          <Button class="settings-button" onClick={measure}>Try again</Button>
+        </Row> : <Row title="Free space" note={measuring ? "Checking task copies…" : idle.length ? "Finished or archived tasks untouched for 7 days" : "No task copies are ready to remove."}>
+          <Button class="settings-button" disabled={!!measuring || idle.length === 0}
             onClick={() => confirm(`Remove ${idle.length} task ${idle.length === 1 ? "copy" : "copies"}?`,
               `This can free up to ${byteSize(copies?.idle_bytes ?? 0)}. Copies with uncommitted changes stay. Branches stay, and a task makes its copy again when it runs.`,
               "Remove", () => {
@@ -630,7 +672,7 @@ function Advanced({ model }: { model: AppModel }) {
                     (kept ? ` Kept ${kept} that couldn’t be removed safely.` : ""));
                 });
               })}>Clean up…</Button>
-        </Row>
+        </Row>}
       </div>
       {!!copies?.cli_bytes?.length && <>
         <h2 class="settings-heading">CLI copies</h2>

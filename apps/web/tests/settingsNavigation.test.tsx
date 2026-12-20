@@ -74,7 +74,7 @@ test("both deletion prompts explain cleanup and Trash shows paths even when the 
   assert.deepEqual(copied, [{ text: paths[0] }]);
 });
 
-test("Trash keeps loaded rows and offers older matches only when the host has another page", async () => {
+test("Trash searches unread pages, retries failures and restores the browsing cursor", async () => {
   const host = quiet(setup());
   host.auto.archive = () => ({ tasks: [], archived_ms: {} });
   const row = (id: number, request: string) => ({
@@ -89,12 +89,21 @@ test("Trash keeps loaded rows and offers older matches only when the host has an
   const screen = await draw(<SettingsScreen model={model} />);
   const more = () => screen.querySelector(".settings-more");
   await waitFor(() => more() !== null);
+  const respond = host.auto.trash;
+  delete host.auto.trash;
   await type(screen.querySelector(".settings-search input"), "earlier");
-  await click(more());
+  await waitFor(() => text(screen).includes("Searching older tasks"));
+  assert.doesNotMatch(text(screen), /No task in Trash matches/);
+  await host.fail("trash", "offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  host.auto.trash = respond;
+  await click(all(screen, "button").find(b => text(b) === "Try again"));
   await waitFor(() => all(screen, ".archive-row").length === 1);
   assert.match(text(screen), /Earlier/);
   assert.equal(more(), null);
   await type(screen.querySelector(".settings-search input"), "");
-  assert.equal(all(screen, ".archive-row").length, 2);
+  assert.equal(all(screen, ".archive-row").length, 1);
+  await click(more());
+  await waitFor(() => all(screen, ".archive-row").length === 2);
   assert.match(text(screen), /Trash 2/);
 });

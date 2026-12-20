@@ -104,6 +104,9 @@ export class TaskDrafts {
   text(id: number): string {
     return this.entries.get(id)?.text ?? "";
   }
+  roleEntries(id: number): readonly string[] {
+    return Object.entries(this.entries.get(id)?.roles ?? {}).filter(([, text]) => text.trim()).map(([entry]) => entry);
+  }
   role(id: number, entry: string): string {
     return this.entries.get(id)?.roles?.[entry] ?? "";
   }

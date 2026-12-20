@@ -71,3 +71,19 @@ test("Advanced confirms removal of a disconnected CLI separately from task copie
   assert.equal(host.request("remove_cli_copy").provider, "claude");
   await host.reply("remove_cli_copy", home(copies()));
 });
+
+test("a failed request or incomplete scan cannot reuse old cleanup candidates", async () => {
+  const { host, screen } = await advanced(copies());
+  await host.fail("measure_task_copies", "Unavailable");
+  await waitFor(() => !!button(screen, "Try again"));
+  assert.equal(button(screen, "Clean up…"), undefined);
+  assert.doesNotMatch(text(screen), /3\.4 GB/);
+  await click(button(screen, "Try again"));
+  await host.reply("measure_task_copies", home(copies({ failed: true, total_bytes: null })));
+  await waitFor(() => !!button(screen, "Try again"));
+  assert.equal(host.count("clean_up_task_copies"), 0);
+  await click(button(screen, "Try again"));
+  await host.reply("measure_task_copies", home(copies({ idle: [] })));
+  await waitFor(() => text(screen).includes("No task copies are ready"));
+  assert.equal(button(screen, "Clean up…")?.disabled, true);
+});

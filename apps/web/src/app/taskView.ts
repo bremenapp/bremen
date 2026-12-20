@@ -64,6 +64,7 @@ export interface TaskState {
   readonly attachments: readonly TaskAttachment[];
   // The role tab's own box: text only, restored for this call.
   readonly roleDraft: string;
+  readonly roleDraftEntries: readonly string[];
   // A retry carries the original id, queue choice and question revision.
   readonly outgoing: (Receipt & { error: string | null; uncertain: boolean }) | null;
   readonly chatSettings: ChatSettingsReply | null;
@@ -138,7 +139,7 @@ export class TaskView {
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", outgoing: app.drafts.retry(id), chatSettings: null, servers: [], pullRequest: null, gitError: null, merge: null, resultChecks: null,
+      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", roleDraftEntries: app.drafts.roleEntries(id), outgoing: app.drafts.retry(id), chatSettings: null, servers: [], pullRequest: null, gitError: null, merge: null, resultChecks: null,
     });
   }
   private get s(): TaskState {
@@ -655,6 +656,14 @@ export class TaskView {
     if (this.panel.state.role !== entry) this.set({ roleDraft: this.app.drafts.role(this.id, entry) });
     showPaneRole(this.panel, entry);
   }
+  // Persisted branch keys are branch-<attempt_id> (TrunkItem in the core).
+  // For an unloaded page, use the same task-scoped lookup as a citation.
+  openRoleDraft(entry: string): void {
+    if (!this.s.roleDraftEntries.includes(entry)) return;
+    if (this.thread.items.some(item => item.id === entry && "branch" in item.value)) return this.openRole(entry);
+    const match = /^branch-(\d+)$/.exec(entry);
+    if (match && Number.isSafeInteger(Number(match[1]))) this.openCall(Number(match[1]));
+  }
   // Closing it leaves the Lead conversation where the reader has it.
   closeRole(): void {
     this.roleSelection++;
@@ -834,6 +843,9 @@ export class TaskView {
   }
   private rememberRole(entry: string, text: string): void {
     this.app.drafts.rememberRole(this.id, entry, text);
+    if (this.s.roleDraftEntries.includes(entry) !== !!text.trim()) {
+      this.set({ roleDraftEntries: this.app.drafts.roleEntries(this.id) });
+    }
     this.app.markDrafted(this.id);
   }
   setRoleDraft(text: string): void {
