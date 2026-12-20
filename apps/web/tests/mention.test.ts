@@ -60,6 +60,16 @@ test("the longest picked path includes spaces and does not consume the next ment
   assert.equal(caretOutside(ranges, 15, caret), 0);
 });
 
+test("a long paste checks only possible lengths and keeps the next path intact", t => {
+  const deep = "long/".repeat(170) + "index.md";
+  const paths = knownPaths([deep, "file", "a@file"].map(path => ({ path, folder: false })));
+  const lookup = t.mock.method(paths.paths, "has");
+  const prefix = "@" + "x".repeat(30_000) + " ";
+  const ranges = mentionRanges(prefix + "@a@file@file", paths);
+  assert.deepEqual(ranges.map(r => r.path), ["a@file", "file"]);
+  assert.ok(lookup.mock.callCount() <= 9);
+});
+
 test("a caret inside a picked path moves to the edge it came from", () => {
   const ranges = mentionRanges("go @README.md now", known);
   assert.equal(rangeAround(ranges, 3), undefined);

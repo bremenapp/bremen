@@ -66,30 +66,33 @@ export interface MentionRange {
 // Match the exact text inserted by the picker, including spaces and folder slashes.
 export function knownPaths(entries: readonly WorkspaceEntry[]) {
   const paths = new Set<string>();
-  let longest = 0;
+  const lengths = new Set<number>();
   for (const entry of entries) {
     const path = mentionPath(entry);
     paths.add(path);
-    longest = Math.max(longest, path.length);
+    lengths.add(path.length);
   }
-  return { paths, longest };
+  return { paths, lengths: [...lengths].sort((a, b) => b - a) };
 }
 
-// Keep the longest known path, even when the next word touches the pill.
-export function mentionRanges(text: string, { paths, longest }: ReturnType<typeof knownPaths>): MentionRange[] {
+// Try only lengths present in the folder, longest first. One deep path must
+// not make every @ in a pasted log try hundreds of extra prefixes.
+export function mentionRanges(text: string, { paths, lengths }: ReturnType<typeof knownPaths>): MentionRange[] {
   const ranges: MentionRange[] = [];
-  let start = text.indexOf("@");
-  while (start >= 0) {
-    let end = Math.min(text.length, start + 1 + longest);
-    while (end > start + 1) {
-      const path = text.slice(start + 1, end);
-      if (paths.has(path)) {
-        ranges.push({ start, end, path, folder: path.endsWith("/") });
-        break;
-      }
-      end--;
+  let next = 0;
+  while (next < text.length) {
+    const start = text.indexOf("@", next);
+    if (start < 0) break;
+    next = start + 1;
+    for (const length of lengths) {
+      const end = next + length;
+      if (end > text.length) continue;
+      const path = text.slice(next, end);
+      if (!paths.has(path)) continue;
+      ranges.push({ start, end, path, folder: path.endsWith("/") });
+      next = end;
+      break;
     }
-    start = text.indexOf("@", end);
   }
   return ranges;
 }
