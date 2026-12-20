@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
 import { control, execution, userItem, view, waitFor } from "./support/shell";
+import { RoleDraftButton } from "../src/screens/TaskScreen";
 import { Thread } from "../src/screens/thread/Thread";
 import { PaneContext } from "../src/screens/paneHooks";
 
@@ -252,4 +253,45 @@ test("a question the sheet asks is not repeated in the conversation", async () =
     assert.equal(text(screen.querySelector(".thread-column")).includes(asked), shown);
     assert.ok(text(screen.querySelector(".thread-column")).includes("The draft is ready."));
   }
+});
+
+test("only the unsent role has a pencil and its shortcut leaves the Lead draft alone", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([userItem("u1", 1, "Go"), failedCall("branch-2", 2, null), failedCall("branch-3", 3, null)]));
+  const task = pane(model);
+  task.setDraft("Lead only");
+  task.openRole("branch-3");
+  task.setRoleDraft("For the second call");
+  task.closeRole();
+  const screen = await draw(<PaneContext.Provider value={task}>
+    <RoleDraftButton task={task} /><Thread task={task} alone={null} openRole={() => {}} />
+  </PaneContext.Provider>);
+  assert.equal(all(screen, ".relay-ask [title='Unsent draft']").length, 1);
+  await click(screen.querySelector("[aria-label='Open unsent role draft']"));
+  assert.equal(task.panel.state.role, "branch-3");
+  assert.equal(task.store.state.roleDraft, "For the second call");
+  task.setRoleDraft("");
+  await waitFor(() => !screen.querySelector("[aria-label='Open unsent role draft']"));
+  assert.equal(task.store.state.draft, "Lead only");
+});
+
+test("an unloaded draft opens only its own task's call after paging", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([userItem("u", 5, "Latest")]));
+  const task = pane(model);
+  task.openRole("branch-2");
+  task.setRoleDraft("Still here");
+  task.closeRole();
+  task.openRoleDraft("branch-2");
+  assert.equal(host.request("thread_call").attempt_id, 2);
+  assert.equal(host.request("thread_call").task_id, 1);
+  await host.reply("thread_call", { ordinal: 2 });
+  await host.reply("thread_around", { items: [failedCall("branch-2", 2, null)], deleted: [], total: 5,
+    head_revision: 5, has_earlier: false, has_later: true, queued: [], changes_revision: 0 });
+  await waitFor(() => task.panel.state.role === "branch-2");
+  assert.equal(task.store.state.roleDraft, "Still here");
 });

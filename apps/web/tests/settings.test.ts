@@ -776,3 +776,47 @@ test("older pages drop removed tasks even when an earlier page request returns l
   await host.reply("older_tasks", { tasks: [task(2), task(1)], next_before: null });
   assert.deepEqual(model.taskRows().map(row => row.id), [4, 1]);
 });
+
+test("role edits survive busy requests, use the acknowledged revision and retry the latest draft", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const role = { reference: { id: 3, revision: 1 }, definition };
+  const edits = model.crewDrafts;
+  const key = "role:3";
+  const change = (instructions: string) => {
+    edits.change({ role, definition: { ...definition, instructions } });
+    edits.flush(key);
+  };
+  change("first");
+  change("second");
+  change("last");
+  assert.equal(field(host.request("update_role").definition, "instructions"), "first");
+  await host.reply("update_role", { reference: { id: 3, revision: 2 }, definition });
+  assert.equal(field(host.request("update_role").expected, "revision"), 2);
+  assert.equal(field(host.request("update_role").definition, "instructions"), "last");
+  await host.fail("update_role", "Disk full");
+  const pending = edits.store.state.drafts.get(key)!;
+  assert.equal(pending.error, "Disk full");
+  edits.retry(key);
+  await host.reply("update_role", { reference: { id: 3, revision: 3 }, definition });
+  assert.equal(edits.store.state.drafts.size, 0);
+});
+
+test("queued edits to two members advance the same team revision without mixing instructions", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.loadCrews();
+  await host.reply("crews", crews([1], 4));
+  const team = model.savedTeams()[0]!;
+  for (const member of [5, 7]) {
+    model.crewDrafts.change({ team, member, custom: { added: "For " + member } });
+    model.crewDrafts.flush("team:1:" + member);
+  }
+  assert.equal(host.request("set_team_role").role, 5);
+  await host.reply("set_team_role", { ...team, reference: { id: 1, revision: 5 } });
+  assert.equal(host.request("set_team_role").role, 7);
+  assert.equal(field(host.request("set_team_role").expected, "revision"), 5);
+  assert.equal(field(host.request("set_team_role").custom, "added"), "For 7");
+  await host.reply("set_team_role", { ...team, reference: { id: 1, revision: 6 } });
+  assert.equal(model.crewDrafts.store.state.drafts.size, 0);
+});

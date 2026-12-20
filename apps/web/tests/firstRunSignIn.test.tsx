@@ -150,3 +150,31 @@ test("an interrupted installation resumes once and a temporary failure preserves
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
+
+test("a completed installation resumes once after a concurrent request fails", async () => {
+  const host = quiet(setup());
+  const missing = { ...codex, cli: { ...codex.cli, version: null, ready: null } };
+  const model = await opened(host, home({ connections: [missing] }));
+  model.connect(codex.provider);
+  const installing = { version: "0.9.0", received: 0, total: null };
+  await host.reply("retry_cli_download", home({ connections: [{ ...missing, cli: { ...missing.cli, installing } }] }));
+  model.setCliAutoUpdate(false);
+  host.auto.home = () => home({ connections: [codex] });
+  model.refreshHome();
+  await waitFor(() => !!model.store.state.home?.connections?.[0]?.cli?.version);
+  assert.equal(host.sentCount("begin_connection"), 0);
+  await host.fail("set_cli_auto_update", "offline");
+  await waitFor(() => host.sentCount("begin_connection") === 1);
+  assert.equal(host.request("begin_connection").provider, codex.provider);
+  await host.reply("begin_connection", home({ connections: [codex] }));
+  assert.equal(host.sentCount("begin_connection"), 1);
+});
+
+test("a previous sign-in error does not offer another retry during installation", async () => {
+  const host = quiet(setup());
+  const installing = { version: "0.9.0", received: 0, total: null };
+  const copy = { ...codex, cli: { ...codex.cli, version: null, ready: null, installing } };
+  const model = await opened(host, home({ connections: [copy], sign_in: { provider: codex.provider, running: false, error: "Closed" } }));
+  const screen = await draw(<SettingsScreen model={model} />);
+  assert.deepEqual(all(screen.querySelector(".settings-box .settings-line")!, "button").map(text), ["Cancel"]);
+});

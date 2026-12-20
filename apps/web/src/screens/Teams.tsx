@@ -5,10 +5,11 @@
 // to new tasks. The list on the left holds Auto, the saved teams and the roles;
 // the page beside it shows the one selected, and a team's role opens in a side
 // sheet.
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useState } from "preact/hooks";
 import { counted, day, duration, modelTitle, tokenCount } from "../app/format";
 import { wordRuns } from "../app/diff";
 import { type AppModel, type WaitingModel, bindingsOf } from "../app/model";
+import { crewEditKey } from "../app/crewDrafts";
 import { editNote, roleEdits, type RoleFieldEdit } from "../app/roleEdits";
 import { useStore, useStoreKeys } from "../app/store";
 import type {
@@ -27,8 +28,6 @@ import { tipped } from "../ui/tips";
 // Product decision: a role's description is one line of at most 200
 // characters, as the core keeps it.
 const DESCRIPTION_CHARS = 200;
-// Product decision: typing saves after a short pause.
-const SAVE_DELAY = 700;
 // Product decision: a role's calendar shows 46 weeks, which fills the 688pt
 // page beside the weekday names.
 const ROLE_WEEKS = 46;
@@ -303,14 +302,13 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
   const s = useStoreKeys(model.store, ["crews", "home", "busy"]);
   const role = model.roleList(s).find((r) => r.reference.id === roleID) ?? null;
   const member = team.config.roles.find((m) => m.definition?.id === roleID) ?? null;
-  const custom = member?.custom ?? null;
+  const key = crewEditKey(team.reference.id, roleID);
+  const pending = useCrewDraft(model, key);
+  const custom = pending && "custom" in pending.edit ? pending.edit.custom : member?.custom;
   const replaces = custom?.instructions != null;
-  const saved = custom?.instructions ?? custom?.added ?? "";
-  const [draft, setDraft] = useState(saved);
+  const draft = custom?.instructions ?? custom?.added ?? "";
   const lead = model.leadRoleReference(s)?.id === roleID;
-  const own = draft.trim() === "" ? undefined : draft;
-  const { error, setError } = useAutosave(draft, draft !== saved, (failed) => model.setTeamRole(team, roleID,
-    replaces ? { ...custom, instructions: own } : { ...custom, added: own }, failed));
+  const edit = (custom: RoleOverride) => model.crewDrafts.change({ team, member: roleID, custom });
   const [repo, setRepo] = useState<RepoFiles>(null);
   useEffect(() => {
     let live = true;
@@ -336,15 +334,16 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
       </div>
       <textarea class="role-instructions" aria-label="Instructions in this team" value={draft}
         placeholder={replaces ? "Empty: the role's instructions apply" : "Empty: only the role's instructions apply"}
-        onInput={(event) => setDraft(event.currentTarget.value)} />
+        onInput={({ currentTarget }) => edit(replaces ? { ...custom, instructions: currentTarget.value } : { ...custom, added: currentTarget.value })} />
       {replaces ? (
         <div class="team-sheet-actions">
           <Button tactile="ghost" class="settings-quiet-action" onClick={() => {
-            model.setTeamRole(team, roleID, { ...custom, instructions: undefined, added: draft }, setError);
+            edit({ ...custom, instructions: undefined, added: draft });
           }}>Add after the role's instead</Button>
         </div>
       ) : null}
-      {error ? <SaveError error={error} close={() => setError(null)} /> : null}
+      {pending?.error ? <SaveError error={pending.error} close={() => model.crewDrafts.discard(key)}
+        retry={() => model.crewDrafts.retry(key)} /> : null}
       <div class="team-sheet-label">
         <b>Every team</b>
         <span class="spacer" />
@@ -372,8 +371,7 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
       <div class="team-sheet-actions">
         {custom ? (
           <Button tactile="ghost" class="settings-quiet-action" onClick={() => {
-            setDraft("");
-            model.setTeamRole(team, roleID, {}, setError);
+            edit({});
           }}>Reset to the role's values</Button>
         ) : null}
         <span class="spacer" />
@@ -432,38 +430,32 @@ function CompareField({ edit }: { edit: RoleFieldEdit }) {
   );
 }
 
-// Saves after a short pause in typing, and once more on closing with changes
-// left. `save` runs with the latest render's values.
-function useAutosave(draft: unknown, unsaved: boolean, save: (failed: (message: string) => void) => void) {
-  const [error, setError] = useState<string | null>(null);
-  const latest = useRef({ unsaved, save });
-  latest.current = { unsaved, save };
-  const run = () => latest.current.save(setError);
-  useEffect(() => {
-    if (!unsaved) return;
-    setError(null);
-    const timer = setTimeout(run, SAVE_DELAY);
-    return () => clearTimeout(timer);
-  }, [draft]);
-  useEffect(() => () => { if (latest.current.unsaved) run(); }, []);
-  return { error, setError };
+function useCrewDraft(model: AppModel, key: string) {
+  const pending = useStore(model.crewDrafts.store, s => s.drafts.get(key));
+  useLayoutEffect(() => () => model.crewDrafts.flush(key), [model, key]);
+  return pending;
 }
 
-function SaveError({ error, close }: { error: string; close: () => void }) {
+function SaveError({ error, close, retry }: { error: string; close: () => void; retry?: () => void }) {
   return (
     <div class="error-banner role-error">
       <span class="selectable">{error}</span>
       <CopyButton text={() => error} tip="Copy error" />
-      <button type="button" class="error-close" aria-label="Dismiss" onClick={close}>
+      {retry ? <>
+        <Button tactile="ghost" onClick={retry}>Try again</Button>
+        <Button tactile="ghost" onClick={close}>Discard changes</Button>
+      </> : <button type="button" class="error-close" aria-label="Dismiss" onClick={close}>
         <Icon name="xmark" size={10} />
-      </button>
+      </button>}
     </div>
   );
 }
 
 // A role's fields save as they change; there is no Save.
 function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision; open: (next: Selection) => void }) {
-  const [draft, setDraft] = useState<RoleDefinition>(role.definition);
+  const key = crewEditKey(role.reference.id);
+  const pending = useCrewDraft(model, key);
+  const draft = pending && "definition" in pending.edit ? pending.edit.definition : role.definition;
   const s = useStoreKeys(model.store, ["crews", "home", "records"]);
   const capabilities = model.modelChoices(s);
   const lead = model.leadRoleReference(s)?.id === role.reference.id;
@@ -474,15 +466,14 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
   });
   const replacing = usedIn.filter((u) => u.replaces).map((u) => u.team.config.name);
   const adding = usedIn.filter((u) => u.adds).map((u) => u.team.config.name);
-  const saved = useMemo(() => JSON.stringify(role.definition), [role.definition]);
-  const unsaved = draft !== role.definition && JSON.stringify(draft) !== saved && draft.name.trim() !== "";
-  const { error, setError } = useAutosave(draft, unsaved, (failed) => model.updateRole(role, draft, failed));
-  const edit = (change: Partial<RoleDefinition>) => setDraft((current) => ({ ...current, ...change }));
+  const edit = (change: Partial<RoleDefinition>) => model.crewDrafts.change({ role, definition: { ...draft, ...change } });
   const edits = useMemo(() => roleEdits(draft, role.default), [draft, role.default]);
   const note = editNote(draft, role.default);
   const [comparing, setComparing] = useState(false);
   const reset = () => model.resetRole(role, (saved) => {
-    setDraft(saved.definition);
+    const latest = model.crewDrafts.store.state.drafts.get(key);
+    if (latest === pending) model.crewDrafts.discard(key);
+    else if (latest && "definition" in latest.edit) model.crewDrafts.change({ role: saved, definition: latest.edit.definition });
     setComparing(false);
   });
   return (
@@ -525,7 +516,8 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
         </div>
       ) : null}
       {comparing && edits.length > 0 ? <CompareSheet name={draft.name} edits={edits} reset={reset} close={() => setComparing(false)} /> : null}
-      {error ? <SaveError error={error} close={() => setError(null)} /> : null}
+      {pending?.error ? <SaveError error={pending.error} close={() => model.crewDrafts.discard(key)}
+        retry={() => model.crewDrafts.retry(key)} /> : null}
       <div class="role-fields">
         <div class="role-field">
           <span class="role-label">Model</span>

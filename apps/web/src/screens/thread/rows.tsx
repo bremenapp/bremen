@@ -184,6 +184,7 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
   const approvals = approvalSummary(branch);
   // The call whose conversation the panel's role tab shows reads as the open one.
   const task = useContext(PaneContext);
+  const drafted = useStore(task!.store, s => s.roleDraftEntries.includes(id));
   const open = useStore(task!.panel, (p) => p.open && p.tab === "role" && p.role === id);
   // Bremen's quit stopped this call; the Resume card above the composer says what next.
   const quit = useStore(task!.store, (state) => state.control?.quit_stop?.roles.some((r) => r.attempt_id === branch.attemptID) ?? false);
@@ -205,8 +206,9 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold, rew
     <div class={`relay copy-host${rewound ? " rewound" : ""}${open ? " selected" : ""}`}>
       <div class="relay-head">
         <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={14} working={branch.state === "now" || waiting} bare /></span>
-        <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-current={open ? "true" : undefined} aria-description={`Opens ${branch.role}'s conversation`}>
+        <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-current={open ? "true" : undefined} aria-description={drafted ? `Unsent draft for ${branch.role}` : `Opens ${branch.role}'s conversation`}>
           <span class="relay-role">{branch.role}</span>
+          {drafted && <span title="Unsent draft"><Icon name="pencil" size={11} /></span>}
           <span class="relay-question">{ask ?? ""}</span>
         </button>
         <span class="relay-model"><ModelEffort model={branch.model} effort={branch.effort} /></span>

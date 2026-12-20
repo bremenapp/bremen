@@ -10,11 +10,12 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-/// What the last measurement found. `total_bytes` is none until the first one
-/// ends; `idle` lists the tasks whose copies Clean up removes.
+/// Incomplete measurements publish neither a total nor cleanup candidates.
+/// An absent task folder before the first checkout is empty.
 #[derive(Clone, Debug, Default, Serialize)]
 pub(super) struct Snapshot {
     pub measuring: bool,
+    pub failed: bool,
     pub total_bytes: Option<u64>,
     pub idle: Vec<i64>,
     pub idle_bytes: u64,
@@ -52,12 +53,13 @@ impl TaskCopies {
                 return;
             }
             state.measuring = true;
+            state.failed = false;
         }
         let state = self.state.clone();
         let spawned = thread::Builder::new()
             .name("app-task-copies".into())
             .spawn(move || {
-                let total = size(&root);
+                let mut total = task_size(&root).ok();
                 let clis = root.with_file_name("clis");
                 let cli_bytes = Provider::ALL
                     .into_iter()
@@ -76,7 +78,7 @@ impl TaskCopies {
                                         "0",
                                     )
                             })
-                            .map(|e| size(&e.path()))
+                            .filter_map(|e| size(&e.path()).ok())
                             .sum::<u64>();
                         (bytes > 0).then_some(CliSize { provider, bytes })
                     })
@@ -85,47 +87,58 @@ impl TaskCopies {
                 let mut idle_bytes = 0;
                 for (id, copy) in candidates {
                     if clean(&copy) {
+                        let Ok(bytes) = size(&copy) else {
+                            total = None;
+                            break;
+                        };
                         idle.push(id);
-                        idle_bytes += size(&copy);
+                        idle_bytes += bytes;
                     }
                 }
                 *state.lock().expect("Task copy sizes must not be poisoned") = Snapshot {
                     measuring: false,
-                    total_bytes: Some(total),
-                    idle,
-                    idle_bytes,
+                    failed: total.is_none(),
+                    total_bytes: total,
+                    idle: if total.is_some() { idle } else { Vec::new() },
+                    idle_bytes: if total.is_some() { idle_bytes } else { 0 },
                     cli_bytes,
                 };
                 changed();
             });
         if let Err(error) = spawned {
             app_core::diagnostic!("host", "could not measure task copies: {error}");
-            self.state
+            *self
+                .state
                 .lock()
-                .expect("Task copy sizes must not be poisoned")
-                .measuring = false;
+                .expect("Task copy sizes must not be poisoned") = Snapshot {
+                failed: true,
+                ..Snapshot::default()
+            };
+            changed();
         }
     }
 }
 
-/// Bytes the files under `path` take on disk, without following links. An
-/// unreadable entry counts as nothing.
-fn size(path: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    let own = metadata.blocks() * 512;
-    if !metadata.is_dir() {
-        return own;
+fn task_size(root: &Path) -> std::io::Result<u64> {
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Ok(metadata) if metadata.is_dir() => size(root),
+        Ok(_) => Err(std::io::ErrorKind::NotADirectory.into()),
+        Err(error) => Err(error),
     }
-    let Ok(entries) = fs::read_dir(path) else {
-        return own;
-    };
-    own + entries
-        .filter_map(|entry| entry.ok())
-        .map(|entry| size(&entry.path()))
-        .sum::<u64>()
+}
+
+/// Bytes on disk, counting each link itself without following it.
+fn size(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    let mut bytes = metadata.blocks() * 512;
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            bytes += size(&entry?.path())?;
+        }
+    }
+    Ok(bytes)
 }
 
 /// Git finds no uncommitted change, untracked files included. Git takes no
@@ -152,9 +165,19 @@ fn clean(copy: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::{clean, task_size};
     use std::fs;
     use std::process::Command;
+
+    #[test]
+    fn missing_task_folder_is_empty_but_a_replaced_folder_is_not() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let copies = root.path().join("tasks.workspaces");
+        assert_eq!(task_size(&copies)?, 0);
+        fs::write(&copies, "unexpected")?;
+        assert!(task_size(&copies).is_err());
+        Ok(())
+    }
 
     #[test]
     fn hidden_untracked_files_and_missing_worktree_pointers_keep_the_copy() -> anyhow::Result<()> {

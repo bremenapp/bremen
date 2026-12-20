@@ -2,6 +2,8 @@
 // column beside it with the panel (where a role's conversation opens as a tab),
 // the terminal or both. Split view shows two, side by side, each with its own.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { callByEntry } from "../app/directChat";
+import { showMenu } from "../ui/menu";
 import { citedCalls, sameCalls } from "../app/callLinks";
 import type { AppModel } from "../app/model";
 import { showPaneChanges, showPaneFile, type PanelFile } from "../app/pane";
@@ -48,6 +50,24 @@ export function TaskPanes({ model }: { model: AppModel }) {
   );
 }
 
+export function RoleDraftButton({ task }: { task: TaskView }) {
+  const entries = useStore(task.store, s => s.roleDraftEntries);
+  if (!entries.length) return null;
+  const label = entries.length === 1 ? "Open unsent role draft" : `Unsent role drafts (${entries.length})`;
+  return (
+    <Button tactile="ghost" class="screen-bar-action" aria-label={label} tip={label} onClick={(event: MouseEvent) => {
+      if (entries.length === 1) return task.openRoleDraft(entries[0]!);
+      showMenu(event, entries.map(entry => {
+        const role = callByEntry(task, entry)?.role ?? "Role";
+        const preview = task.app.drafts.role(task.id, entry).trim().replace(/\s+/g, " ").slice(0, 60);
+        return { title: `${role} · ${preview}`, run: () => task.openRoleDraft(entry) };
+      }));
+    }}>
+      <Icon name="pencil" size={13} />
+    </Button>
+  );
+}
+
 function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | null }) {
   const model = task.app;
   const alone = useStore(model.store, (s) => model.aloneRole(task.id, s));
@@ -77,6 +97,7 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
               <header class="screen-bar">
                 <span class="task-title">{title}</span>
                 <span class="spacer" />
+                <RoleDraftButton task={task} />
                 {bare ? null : (
                   <Button tactile="row" class={`pane-button${browser ? " open" : ""}`}
                     tip={browser ? "Hide browser ⇧⌘B" : "Show browser ⇧⌘B"} aria-label={browser ? "Hide Browser" : "Show Browser"}

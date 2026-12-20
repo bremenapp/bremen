@@ -4,6 +4,7 @@
 // panes and the focus. TaskDrafts keeps unsent input across pane changes. A
 // `core-changed` notice marks what to read again; a pane reads only when its
 // own task changed, and one timer here and one in each pane batch the reads.
+import { CrewDrafts } from "./crewDrafts";
 import { call, type MenuBarUsage, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type RoleModelChoice, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
@@ -190,6 +191,7 @@ export interface AppState {
   // One-line notes about how a task started, such as a failed fetch.
   readonly startNotices: Readonly<Record<number, string>>;
   readonly trash: TrashReply | null;
+  readonly trashFailed: boolean;
   readonly archive: ArchiveReply | null;
   // A saved record, in a modal card over the window.
   readonly detail: Detail | null;
@@ -225,7 +227,7 @@ export class AppModel {
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
-    projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
+    projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, trashFailed: false, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
   private get s(): AppState {
@@ -639,6 +641,12 @@ export class AppModel {
     void call(requests.detach()).catch(() => {});
   }
   private finishedRequest(): void {
+    // Let the reply and any chained requests settle before resuming work
+    // that was blocked by this request.
+    queueMicrotask(() => {
+      this.saveCrewDraft();
+      this.continueConnections();
+    });
     this.set({ busy: false });
     if (this.pendingNotificationTask !== null) {
       // Let the completion apply its result and enqueue any chained writes first.
@@ -727,7 +735,7 @@ export class AppModel {
     const defaultsChanged = !sameJSON(this.s.home?.default_accounts, home.default_accounts);
     providers.connections = home.connections ?? [];
     this.set({ home, storage: this.storageSnapshot(home.storage, order), older: this.olderAfterHome(home) });
-    this.continueConnections(home);
+    this.continueConnections();
     const who = home.new_task_defaults?.who;
     if (!this.whoChosen && who) this.set({ newChoice: who });
     // Invalidate the old Git information when a folder disappears, even if
@@ -1261,21 +1269,24 @@ export class AppModel {
     this.connecting.set(provider, "check");
     this.beginConnection(provider, account);
   }
-  private continueConnections(home: HomeReply): void {
+  private continueConnections(): void {
+    const { home, busy, closing } = this.s;
+    if (!home || busy || closing) return;
     for (const [provider, stage] of this.connecting) {
-      if (this.s.busy || this.s.closing) return;
       if (stage === "check") {
         const check = connectionCheck(home, provider);
         if (connectionRunning(check)) continue;
         this.finishConnecting(provider);
-        if (check?.stage === "failed" && check.failure?.kind === "signed_out") this.signIn(provider, check.account ?? undefined);
+        if (check?.stage === "failed" && check.failure?.kind === "signed_out" && !home.sign_in?.running) {
+          return this.signIn(provider, check.account ?? undefined);
+        }
         continue;
       }
       const copy = home.connections?.find(c => c.provider === provider)?.cli;
       if (!copy || home.clients.some(c => c.provider === provider) || (copy.failure && copy.failure.retry_at_ms == null)) {
         this.finishConnecting(provider);
       } else if (copy.version || (stage === "resume" && !copy.installing && !copy.failure)) {
-        this.connect(provider);
+        return this.connect(provider);
       }
     }
   }
@@ -1284,8 +1295,8 @@ export class AppModel {
     this.submit(requests.signIn(provider, account), {}, (home) => this.updateHome(home));
   }
   // Task copies (E77): measuring runs in the background and storage reports it.
-  measureTaskCopies(): void {
-    void this.backgroundHome(requests.measureTaskCopies()).catch(() => {});
+  measureTaskCopies(): Promise<void> {
+    return this.backgroundHome(requests.measureTaskCopies());
   }
   cleanUpTaskCopies(tasks: readonly number[], done: (removed: number) => void): void {
     this.submit(requests.cleanUpTaskCopies(tasks), {}, (reply) => {
@@ -1490,6 +1501,24 @@ export class AppModel {
       if (!this.s.closing) this.set({ records: value });
     }, () => {}).finally(() => { this.readingRecords = false; });
   }
+  readonly crewDrafts = new CrewDrafts(() => this.saveCrewDraft());
+  private saveCrewDraft(): void {
+    if (this.s.busy || this.s.closing) return;
+    const next = this.crewDrafts.next();
+    if (!next) return;
+    const [key, draft] = next;
+    const edit = draft.edit;
+    const formError = (error: string) => this.crewDrafts.finish(key, draft, error);
+    if ("role" in edit) {
+      this.updateRole(edit.role, edit.definition, formError, saved => this.crewDrafts.finish(key, draft, saved));
+    } else {
+      const custom = { ...edit.custom };
+      if (!custom.instructions?.trim()) delete custom.instructions;
+      if (!custom.added?.trim()) delete custom.added;
+      this.setTeamRole(edit.team, edit.member, custom, formError, saved => this.crewDrafts.finish(key, draft, saved));
+    }
+  }
+
   // Crew screen edits. Each saved change rereads crews, roles and home rows.
   private crewEdited(): void {
     this.refreshCrews();
@@ -1507,11 +1536,11 @@ export class AppModel {
     const bindings = [...bindingsOf(team), { role, required: false }];
     this.submit(requests.updateRoleTeam(team.reference, bindings), {}, () => this.addRole(role, teams.slice(1)));
   }
-  updateRole(role: RoleRevision, definition: RoleDefinition, formError?: (m: string) => void, done: () => void = () => {}): void {
+  updateRole(role: RoleRevision, definition: RoleDefinition, formError?: (m: string) => void, done: (saved: RoleRevision) => void = () => {}): void {
     this.submit(requests.updateRole(role.reference, definition), { formError }, (saved) => {
       this.receiveRoles([saved]);
       this.crewEdited();
-      done();
+      done(saved);
     });
   }
   resetRole(role: RoleRevision, done: (saved: RoleRevision) => void): void {
@@ -1531,8 +1560,15 @@ export class AppModel {
   teamRepoFiles(team: number): Promise<RepoFiles> {
     return call(requests.teamRepoFiles(team)).catch(() => null);
   }
-  setTeamRole(team: ExecutionSnapshot, role: number, custom: RoleOverride, formError: (m: string) => void): void {
-    this.submit(requests.setTeamRole(team.reference, role, custom), { formError }, () => this.crewEdited());
+  setTeamRole(team: ExecutionSnapshot, role: number, custom: RoleOverride, formError: (m: string) => void,
+    done?: (saved: ExecutionSnapshot) => void): void {
+    this.submit(requests.setTeamRole(team.reference, role, custom), { formError }, saved => {
+      const current = this.s.crews;
+      if (current) this.replaceCrews({ ...current, crews: current.crews.map(c =>
+        c.kind === "team" && c.value.reference.id === saved.reference.id ? { ...c, value: saved } : c) });
+      done?.(saved);
+      this.crewEdited();
+    });
   }
   // Saves a task's team as it runs, the models changed in the task included.
   // The first Save team says where team instructions go; later ones don't.
@@ -1597,7 +1633,7 @@ export class AppModel {
   // on exit so a previous visit cannot overwrite a newer one.
   releaseArchive(): void {
     this.archiveReads = {};
-    this.set({ archive: null, trash: null });
+    this.set({ archive: null, trash: null, trashFailed: false });
   }
   private readArchiveList<T>(list: "archive" | "trash", request: NativeRequest<T>, apply: (reply: T) => void): void {
     if (!this.viewingArchive) return;
@@ -1610,14 +1646,31 @@ export class AppModel {
     };
     call(request).then(
       (reply) => { if (finish()) apply(reply); },
-      (error) => { if (finish()) this.failed(error); },
+      (error) => {
+        if (!finish()) return;
+        if (list === "trash") this.set({ trashFailed: true });
+        else this.failed(error);
+      },
     );
   }
   refreshArchive(): void {
     this.readArchiveList("archive", requests.archive(), (archive) => this.set({ archive }));
   }
+  // Search reads past the visible pages without changing the browsing cursor.
+  async olderTrash(before: number, signal: AbortSignal): Promise<TrashReply["tasks"]> {
+    const rows: TrashReply["tasks"][number][] = [];
+    while (!signal.aborted) {
+      const page = await call(requests.trash(before));
+      rows.push(...page.tasks);
+      if (page.next_before == null) break;
+      if (page.next_before >= before) throw new Error("Couldn’t load older tasks.");
+      before = page.next_before;
+    }
+    return rows;
+  }
   refreshTrash(before?: number, first?: TrashReply): void {
     if (!this.viewingArchive) return;
+    this.set({ trashFailed: false });
     const previous = this.s.trash;
     // Refresh through the oldest row in view. Publish once so a refresh
     // never shrinks the list to page one while the user is browsing it.
@@ -1828,6 +1881,7 @@ export class AppModel {
   // freeze admission before the authoritative read, so a new Run cannot be
   // queued behind an empty snapshot but ahead of shutdown.
   async checkShutdown(): Promise<ShutdownStatus> {
+    for (const key of this.crewDrafts.store.state.drafts.keys()) this.crewDrafts.flush(key);
     while (this.s.busy || this.s.importing.length || this.s.panes.some((pane) => pane.store.state.busy)) {
       await new Promise(done => setTimeout(done, 100));
     }
