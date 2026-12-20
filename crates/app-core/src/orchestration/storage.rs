@@ -54,6 +54,12 @@ pub(crate) fn install_facts(db: &rusqlite::Connection) -> Result<()> {
     if installed(&tx)? {
         return Ok(());
     }
+    create_facts(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn create_facts(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     let columns = FACT_COLUMNS.join(",");
     let set = FACT_COLUMNS.map(|c| format!("{c}=excluded.{c}")).join(",");
     let changed = FACT_COLUMNS
@@ -76,7 +82,6 @@ pub(crate) fn install_facts(db: &rusqlite::Connection) -> Result<()> {
             DELETE FROM orchestration_facts WHERE task_id=OLD.task_id; END;
         {existing}"
     ))?;
-    tx.commit()?;
     Ok(())
 }
 

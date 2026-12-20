@@ -968,6 +968,31 @@ fn stale_and_duplicate_checkpoint_events_do_not_replace_progress() {
 }
 
 #[test]
+fn failed_table_install_leaves_a_new_store_uninitialized() -> rusqlite::Result<()> {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    let db = rusqlite::Connection::open(&path)?;
+    // Force a late failure when the thread module indexes this name.
+    db.execute_batch("CREATE VIEW thread_rows AS SELECT 1 AS task_id")?;
+    assert!(Store::open(&path).is_err());
+    for pragma in ["application_id", "user_version"] {
+        assert_eq!(
+            db.pragma_query_value(None, pragma, |r| r.get::<_, i64>(0))?,
+            0
+        );
+    }
+    let count: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(count, 0);
+    db.execute_batch("DROP VIEW thread_rows")?;
+    Store::open(&path).unwrap();
+    Ok(())
+}
+
+#[test]
 fn storage_must_not_mutate_project_or_open_foreign_databases() {
     let mut p = Project::new();
     assert!(p
