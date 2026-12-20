@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { caretOutside, insertMention, mentionAt, mentionRanges, rangeAround, rankEntries } from "../src/app/mention";
+import { caretOutside, insertMention, knownPaths, mentionAt, mentionRanges, rangeAround, rankEntries } from "../src/app/mention";
 
 const entries = [
   { path: "apps", folder: true },
@@ -32,7 +32,7 @@ test("picking puts the relative path in, a folder with a slash, and a space afte
   assert.deepEqual(insertMention("@ap", mentionAt("@ap", 3)!, 3, entries[0]!), { text: "@apps/ ", caret: 7, replaced: 3 });
 });
 
-const known = new Map(entries.map((entry) => [entry.path, entry.folder]));
+const known = knownPaths(entries);
 
 test("picked paths are found by their @ and only when the folder has them", () => {
   const text = "@apps/web/ and @README.md, @nope.md and @docs";
@@ -46,6 +46,18 @@ test("picked paths are found by their @ and only when the folder has them", () =
   // Text typed right against a pill leaves it whole.
   assert.deepEqual(mentionRanges("Z@docs/architecture.mdZ", known).map((r) => [r.start, r.end, r.path]),
     [[1, 22, "docs/architecture.md"]]);
+});
+
+test("the longest picked path includes spaces and does not consume the next mention", () => {
+  const file = { path: "docs/Release Notes.md", folder: false };
+  const folder = { path: "내 작업", folder: true };
+  const paths = knownPaths([...entries, file, folder]);
+  const { text, caret } = insertMention("@re", mentionAt("@re", 3)!, 3, file);
+  assert.equal(text, "@docs/Release Notes.md ");
+  const ranges = mentionRanges(text + "@내 작업/ @README.md", paths);
+  assert.deepEqual(ranges.map(r => r.path), [file.path, "내 작업/", "README.md"]);
+  assert.equal(caretOutside(ranges, 15, 0), caret - 1);
+  assert.equal(caretOutside(ranges, 15, caret), 0);
 });
 
 test("a caret inside a picked path moves to the edge it came from", () => {

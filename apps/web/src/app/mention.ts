@@ -41,13 +41,16 @@ export function rankEntries(entries: readonly WorkspaceEntry[], query: string, l
   return scored.slice(0, limit).map((s) => s.entry);
 }
 
+export function mentionPath(entry: WorkspaceEntry): string {
+  return entry.folder ? `${entry.path}/` : entry.path;
+}
+
 // The text with the mention replaced by the path, a folder ending in /, and
 // a space after so typing goes on. Returns the new text and caret, and where
 // the replaced old text ended.
 export function insertMention(text: string, mention: Mention, caret: number, entry: WorkspaceEntry):
   { text: string; caret: number; replaced: number } {
-  const path = entry.folder ? `${entry.path}/` : entry.path;
-  const inserted = `@${path} `;
+  const inserted = `@${mentionPath(entry)} `;
   const rest = text.slice(caret).replace(/^\S*/, "").replace(/^ /, "");
   return { text: text.slice(0, mention.start) + inserted + rest, caret: mention.start + inserted.length, replaced: text.length - rest.length };
 }
@@ -60,20 +63,33 @@ export interface MentionRange {
   readonly folder: boolean;
 }
 
-// The @paths in the text that name an entry of the work folder: an @, then
-// the longest entry path (a folder's with its /) the text goes on with. Text
-// typed right against a pill leaves it whole.
-export function mentionRanges(text: string, entries: ReadonlyMap<string, boolean>): MentionRange[] {
+// Match the exact text inserted by the picker, including spaces and folder slashes.
+export function knownPaths(entries: readonly WorkspaceEntry[]) {
+  const paths = new Set<string>();
+  let longest = 0;
+  for (const entry of entries) {
+    const path = mentionPath(entry);
+    paths.add(path);
+    longest = Math.max(longest, path.length);
+  }
+  return { paths, longest };
+}
+
+// Keep the longest known path, even when the next word touches the pill.
+export function mentionRanges(text: string, { paths, longest }: ReturnType<typeof knownPaths>): MentionRange[] {
   const ranges: MentionRange[] = [];
-  for (const match of text.matchAll(/@(\S+)/g)) {
-    const token = match[1]!;
-    for (let length = token.length; length > 0; length--) {
-      const path = token.slice(0, length);
-      const folder = path.endsWith("/");
-      if (entries.get(folder ? path.slice(0, -1) : path) !== folder) continue;
-      ranges.push({ start: match.index, end: match.index + 1 + length, path, folder });
-      break;
+  let start = text.indexOf("@");
+  while (start >= 0) {
+    let end = Math.min(text.length, start + 1 + longest);
+    while (end > start + 1) {
+      const path = text.slice(start + 1, end);
+      if (paths.has(path)) {
+        ranges.push({ start, end, path, folder: path.endsWith("/") });
+        break;
+      }
+      end--;
     }
+    start = text.indexOf("@", end);
   }
   return ranges;
 }

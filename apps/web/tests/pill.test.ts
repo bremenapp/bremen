@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mentionRanges } from "../src/app/mention";
+import { knownPaths, mentionRanges } from "../src/app/mention";
 import { pillDeletion, pillEditing } from "../src/ui/pillEditing";
 import { sendsOnReturn } from "../src/ui/sendsOnReturn";
 
-const known = new Map([["README.md", false], ["docs", true]]);
+const known = knownPaths([
+  { path: "README.md", folder: false }, { path: "docs", folder: true },
+  { path: "docs/Release Notes.md", folder: false },
+]);
 
 // A textarea stand-in that does what WebKit does by default when an event is
 // not cancelled, and keeps an undo stack for the delete command.
@@ -101,6 +104,13 @@ test("Backspace from the end of @README.md 안녕 with the Korean input source t
   assert.equal(field.value, "");
   // One undo step holds the whole pill.
   assert.deepEqual(undo, ["@README.md"]);
+});
+
+test("Backspace and Undo keep a file name with spaces together", () => {
+  const { field, backspace, undo } = box("see @docs/Release Notes.md");
+  backspace();
+  assert.equal(field.value, "see ");
+  assert.deepEqual(undo, ["see @docs/Release Notes.md"]);
 });
 
 test("Delete at a pill's start takes it whole, and a deletion away from a pill is left alone", () => {

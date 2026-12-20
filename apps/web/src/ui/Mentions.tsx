@@ -12,7 +12,7 @@ import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename } from "../app/format";
 import {
-  insertMention, mentionAt, mentionRanges, rankEntries, type Mention, type MentionRange, type WorkspaceEntry,
+  insertMention, knownPaths, mentionAt, mentionPath, mentionRanges, rankEntries, type Mention, type MentionRange, type WorkspaceEntry,
 } from "../app/mention";
 import { useStore } from "../app/store";
 import type { AppModel } from "../app/model";
@@ -49,10 +49,10 @@ export interface Mentions {
   readonly list: preact.JSX.Element | null;
 }
 
-// Keep the path map out of the input listeners' closures. A hidden window
+// Keep the path set out of the input listeners' closures. A hidden window
 // releases the large list but keeps the few paths the user picked.
 function useKnownPaths(entries: readonly WorkspaceEntry[], picked: readonly WorkspaceEntry[]) {
-  return useMemo(() => new Map([...entries, ...picked].map((e) => [e.path, e.folder])), [entries, picked]);
+  return useMemo(() => knownPaths([...entries, ...picked]), [entries, picked]);
 }
 
 // `below` opens the list under the box, for a box near the top of the window.
@@ -147,7 +147,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     const element = field.current;
     const now = latest.current;
     if (!element || !now) return;
-    if (!knownNow.current.has(entry.path)) setPicked((old) => [...old, entry]);
+    if (!knownNow.current.paths.has(mentionPath(entry))) setPicked((old) => [...old, entry]);
     const next = insertMention(element.value, now.mention, element.selectionStart, entry);
     // Typed in as an edit, so Undo takes the path out again.
     element.setSelectionRange(now.mention.start, next.replaced);
