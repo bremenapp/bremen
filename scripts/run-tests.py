@@ -2,7 +2,8 @@
 # Usage: scripts/run-tests.py [--with-contract | --contract-only] [--ignored] [--exact] [--jobs N] [SPEC...] [--desktop PATH...]
 #
 # Local --all runs every ordinary test in one pool. Full CI splits app-core
-# from the other packages, including the offline multi-launch journey. Real CLI fixtures run separately.
+# from the other packages, including the offline multi-launch journey. The app
+# job builds its debug bundle alongside the tests. Real CLI fixtures run separately.
 #
 # Scoped checks build only the packages and targets requested. Full checks
 # reuse the workspace build for the contract and CLI fixtures, so Cargo does
@@ -404,11 +405,23 @@ def main():
         sys.exit(130)
 
     signal.signal(signal.SIGTERM, stop)
+    # The bundle rewrites web assets watched by Cargo. All test executables
+    # are now built, and the contract has its own bundle in web-contract.
+    app = None
+    if contract and os.environ.get("BREMEN_WORKSPACE_TESTS") == "app":
+        app = subprocess.Popen(["./scripts/build-macos.sh", "--debug"], cwd=ROOT)
+        running[app.pid] = app
     started = time.monotonic()
     # No `with`: on interrupt it would wait for every running test.
     pool = ThreadPoolExecutor(jobs)
     try:
         results = list(pool.map(run, cases))
+        elapsed = time.monotonic() - started
+        if app is not None:
+            app.wait()
+            running.pop(app.pid)
+            if app.returncode:
+                print(f"Debug bundle failed (exit {app.returncode})")
     except KeyboardInterrupt:
         stop()
     pool.shutdown()
@@ -420,13 +433,13 @@ def main():
     save_times(TIMES, results)
     slowest = sorted(results, key=lambda r: -r[1])[:3]
     print(f"{len(results) - len(failed)} passed, {len(failed)} failed in "
-          f"{time.monotonic() - started:.0f}s with {jobs} at once; prior times for {known}/{len(cases)}; slowest: "
+          f"{elapsed:.0f}s with {jobs} at once; prior times for {known}/{len(cases)}; slowest: "
           + ", ".join(f"{key.split(' ', 1)[1]} {took:.0f}s" for key, took, _ in slowest))
     for key, _ in failed:
         print(f"FAILED {key}")
         if not ignored:
             print(f"Reproduce: {reproduce(key)}")
-    return 1 if failed else 0
+    return 1 if failed or (app is not None and app.returncode) else 0
 
 
 if __name__ == "__main__":
