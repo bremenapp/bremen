@@ -29,12 +29,7 @@ const proposal = {
 
 async function sheet(models: (typeof opus)[], offer: Record<string, unknown> = proposal) {
   const host = quiet(setup());
-  const snapshot = execution("Auto", [{ id: "lead", name: "Lead" }]);
-  const config = snapshot.config as Record<string, unknown>;
-  config.composition = "auto";
-  config.roles = (config.roles as Record<string, unknown>[]).map((role) => ({
-    ...role, execution: { model: { mode: "fixed", value: opus }, effort: { mode: "fixed", value: "high" } },
-  }));
+  const snapshot = execution(null, [{ id: "lead", name: "Lead", model: opus, effort: "high" }]);
   Object.assign(host.auto, { task_execution: () => snapshot, crews: () => ({ crews: [lead], models: models.map(capability) }) });
   // The host names each subscription.
   const claude = {

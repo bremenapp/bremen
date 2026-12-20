@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
 import { activeMs, clock, countdown, counted, dayTime, duration, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
-import { effortForModel, level, limitWindow } from "../app/effort";
+import { pickModel } from "../ui/RoleSettings";
+import { effortForModel, limitWindow } from "../app/effort";
 import { recall, startAction, STATUS_LABEL } from "../app/text";
 import { creationActive } from "../app/creation";
 import { signInFor, type QueuedMessage } from "../app/model";
@@ -21,7 +22,7 @@ import { useMentions } from "../ui/Mentions";
 import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip } from "../ui/Who";
 import { showPaneTab } from "../app/pane";
-import type { ControlSnapshot, Effort, LeadStopReason, ModelCapability, ModelIdentity, RoleIdentity, TaskStatus } from "../native/types";
+import type { ControlSnapshot, Effort, LeadStopReason, ModelIdentity, RoleIdentity, TaskStatus } from "../native/types";
 import { canRewind } from "../app/attemptFiles";
 import { useAttemptFiles } from "./thread/RoleConversation";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -438,7 +439,7 @@ function AloneActions({ task, role }: { task: TaskView; role: RoleIdentity }) {
     <>
       <Chooser width={260} filterPrompt="Search models" disabled={!idle} tactile="plain"
         label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
-        sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c), model.accountProblemTitle, model.waitingModels())}>
+        sections={() => modelSections(capabilities, chosen, (c) => pickModel(c, s.chatSettings?.effort, (model, effort) => task.setChatModel(model, effort)), model.accountProblemTitle, model.waitingModels())}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
       {/* Product decision: Add a team hands the chat straight to an Auto team, no menu. */}
@@ -587,17 +588,18 @@ function SignedOutCard({ view, provider: last, account: stopped }: { view: TaskV
     m !== null && m.provider === provider && (account === null || m.account === account);
   const roles = model.isAlone(view.id) ? [] : (crew?.members ?? []).filter((m) => signedOut(m.model));
   const choices = model.modelChoices().filter((c) => !signedOut(c.model) && model.accountProblemTitle(c.model.provider, c.model.account) === null);
-  const [picks, setPicks] = useState<ReadonlyMap<string, ModelCapability>>(new Map());
-  const pickFor = (role: string) => picks.get(role) ?? choices[0] ?? null;
-  const swaps = choices.length > 0 ? roles : [];
+  const [picks, setPicks] = useState<ReadonlyMap<string, { model: ModelIdentity; effort: Effort }>>(new Map());
+  const first = choices[0];
+  const swaps = first ? roles.map(role => ({
+    ...role, target: picks.get(role.id) ?? { model: first.model, effort: effortForModel(first, role.effort) },
+  })) : [];
+  const ready = swaps.every(role => role.target.effort != null);
   const label = model.modelChoices().find((c) => signedOut(c.model))?.account_label ?? null;
   const go = () => {
+    if (!ready) return;
     view.action({
       kind: "continueOnModels",
-      models: swaps.map((role) => {
-        const chosen = pickFor(role.id)!;
-        return { role: role.id, model: chosen.model, effort: effortForModel(chosen, role.effort) ?? firstEffort(chosen) };
-      }),
+      models: swaps.map(({ id, target }) => ({ role: id, model: target.model, effort: target.effort! })),
     });
     const pane = model.store.state.panes.findIndex((shown) => shown.id === view.id);
     if (pane >= 0) focusMessageBox(pane);
@@ -610,7 +612,7 @@ function SignedOutCard({ view, provider: last, account: stopped }: { view: TaskV
       body={swaps.length > 0 ? (
         <div class="limit-swaps">
           {swaps.map((role) => {
-            const chosen = pickFor(role.id);
+            const chosen = role.target;
             return (
               <div class="limit-swap" key={role.id}>
                 <span class="limit-swap-role"><RoleMark symbol={role.symbol} size={14} />{role.name}</span>
@@ -618,9 +620,9 @@ function SignedOutCard({ view, provider: last, account: stopped }: { view: TaskV
                 <span class="fog"><Icon name="arrowRight" size={10} /></span>
                 <Chooser width={260} tactile="plain" label={`Model for ${role.name}`} disabled={!canAct}
                   sections={() => modelSections(choices, chosen?.model,
-                    (picked) => setPicks(new Map(picks).set(role.id, picked)))}>
+                    (picked) => pickModel(picked, role.effort, (model, effort) => setPicks(new Map(picks).set(role.id, { model, effort }))))}>
                   <span class="limit-swap-to">
-                    <span>{chosen ? modelTitle(chosen.model.model) : ""}</span>
+                    <span>{chosen.effort ? modelTitle(chosen.model.model) : "Choose effort"}</span>
                     <span class="fog"><Icon name="chevronDown" size={8} /></span>
                   </span>
                 </Chooser>
@@ -634,16 +636,10 @@ function SignedOutCard({ view, provider: last, account: stopped }: { view: TaskV
           onClick={() => { if (info) model.signIn(info.provider, account ?? undefined); }}>Sign in again</Button>
       )}
       {swaps.length > 0 && !signing ? (
-        <Button tactile="ghost" class="card-secondary" disabled={!canAct} why={view.whyNot()} onClick={go}>Continue with these models</Button>
+        <Button tactile="ghost" class="card-secondary" disabled={!canAct || !ready} why={view.whyNot()} onClick={go}>Continue with these models</Button>
       ) : null}
     </StopCard>
   );
-}
-// A model's first effort level, for a role whose effort it does not offer
-// and that names no default.
-function firstEffort(chosen: ModelCapability): Effort {
-  return chosen.effort.kind === "levels" && chosen.effort.values[0] !== undefined
-    ? level(chosen.effort.values[0]) : { kind: "model_defined" };
 }
 // E52: Bremen closed (a quit or a crash) while the task worked. Resume starts
 // the stopped role calls again with the same instructions; Hand back to Lead

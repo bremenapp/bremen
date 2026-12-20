@@ -16,12 +16,11 @@ const capability = (model: typeof opus) => ({ model, effort: { kind: "levels", v
 
 async function card(models: (typeof opus)[], extra: Record<string, unknown> = {}) {
   const host = quiet(setup());
-  const snapshot = execution("T", [{ id: "lead", name: "Lead" }, { id: "coding", name: "Coding" }, { id: "review", name: "Review" }]);
-  const config = snapshot.config as Record<string, unknown>;
-  const runs: Record<string, typeof opus> = { lead: opus, coding: opus, review: astra };
-  config.roles = (config.roles as Record<string, unknown>[]).map((role) => ({
-    ...role, execution: { model: { mode: "fixed", value: runs[role.id as string] }, effort: { mode: "fixed", value: "high" } },
-  }));
+  const snapshot = execution("T", [
+    { id: "lead", name: "Lead", model: opus, effort: "high" },
+    { id: "coding", name: "Coding", model: opus, effort: "high" },
+    { id: "review", name: "Review", model: astra, effort: "high" },
+  ]);
   Object.assign(host.auto, { task_execution: () => snapshot, crews: () => ({ crews: [], models: models.map(capability) }) });
   const model = await opened(host, home());
   model.openTask(1);

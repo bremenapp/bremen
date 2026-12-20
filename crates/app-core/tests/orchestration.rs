@@ -4263,8 +4263,11 @@ fn an_auto_lead_runs_a_saved_role_on_another_model_for_this_task_only() -> Resul
         Some(&low)
     );
     // The Team tab names the model the Lead gave as this task's, not the team's.
-    let sources = p.store.task_model_sources(p.task.id)?;
-    assert_eq!(sources[&coding_id], app_core::ModelSource::Task);
+    let execution = p.store.task_execution(p.task.id)?;
+    assert!(execution
+        .members
+        .iter()
+        .any(|m| m.id == coding_id && m.source == app_core::ModelSource::Task));
     let role = p.store.roles()?;
     let role = role.iter().find(|r| r.reference.id == coding.id).unwrap();
     assert_eq!(
@@ -4384,8 +4387,11 @@ fn a_lead_model_changed_while_the_proposal_waits_runs_the_lead_turns_after_appro
         })
         .collect::<Vec<_>>();
     assert_eq!(ran, [(saved, Some(high)), (other, Some(low))], "{ran:?}");
-    let sources = p.store.task_model_sources(p.task.id)?;
-    assert_eq!(sources[&lead_id], app_core::ModelSource::Task);
+    let execution = p.store.task_execution(p.task.id)?;
+    assert!(execution
+        .members
+        .iter()
+        .any(|m| m.id == lead_id && m.source == app_core::ModelSource::Task));
     Ok(())
 }
 

@@ -11,11 +11,10 @@ import { fly } from "./flight";
 import { call, NativeFailure } from "../native/host";
 import { actions, requests, type NativeRequest, type TaskAction } from "../native/requests";
 import type {
-  ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
+  ChatSettingsReply, ControlSnapshot, Effort, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
   BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
   MergeOutcome, MergePlan, PullRequestPlan, ResultChecks, WorkspaceRestoreStatus,
 } from "../native/types";
-import { effortForModel } from "./effort";
 import { sameModel } from "./format";
 import {
   message, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
@@ -485,24 +484,18 @@ export class TaskView {
           return;
         }
         this.executionLoaded = key;
-        const config = snapshot.config;
-        const lead = config.roles.find((role) => role.id === config.orchestrator);
+        const { reference, name, changed, saved_as, members } = snapshot;
         this.set({
           taskCrew: {
-            reference: snapshot.reference,
-            name: config.composition === "saved_team" ? config.name : null,
-            changed: config.roles.some((role) => !sameJSON(memberModel(snapshot, role), teamModel(snapshot, role))
-              || !sameJSON(memberEffort(snapshot, role), teamEffort(snapshot, role))),
-            savedAs: snapshot.saved_as ? { teamId: snapshot.saved_as.team_id, name: snapshot.saved_as.name } : null,
-            lead: lead ? memberModel(snapshot, lead) : null,
-            members: config.roles.map((role) => ({
-              id: role.id, symbol: role.symbol, name: role.name, model: memberModel(snapshot, role), effort: memberEffort(snapshot, role),
-              lead: role.id === config.orchestrator,
-              scope: scopeTitle(snapshot.model_sources?.[role.id]),
+            reference, name, changed,
+            savedAs: saved_as ? { teamId: saved_as.team_id, name: saved_as.name } : null,
+            lead: members.find(role => role.lead)?.model ?? null,
+            members: members.map(({ source, ...role }) => ({
+              ...role, scope: source === "task" ? "this task" : source,
             })),
           },
         });
-        this.executionMembers = new Map(config.roles.map((role) => [role.id, { name: role.name, symbol: role.symbol }]));
+        this.executionMembers = new Map(members.map(role => [role.id, { name: role.name, symbol: role.symbol }]));
       },
       () => {
         if (!this.acceptRead(this.executionRefresh, epoch)) return;
@@ -1223,17 +1216,19 @@ export class TaskView {
     this.executionVersion++;
     if (session) this.loadExecution(session);
   }
-  homeChanged(): void {
-    if (this.app.isAlone(this.id) && this.s.chatSettings?.task_id !== this.id) this.loadChatSettings();
+  homeChanged(defaultsChanged: boolean): void {
+    if (defaultsChanged) {
+      this.refreshTeam();
+      // Invalidate the old account's pending read as well as its displayed choice.
+      this.applyChatSettings(null);
+    }
+    if (this.app.isAlone(this.id) && !this.s.chatSettings) this.loadChatSettings();
   }
-  setChatModel(chosen: ModelCapability): void {
+  setChatModel(model: ModelIdentity, effort: Effort): void {
     // The live snapshot's workflow revision; settings read earlier may be a turn old.
     const control = this.s.control;
     if (!control) return;
-    // As in Teams: the CLI's default, else the current effort when the new
-    // model supports it. Without either the core uses the documented default.
-    const effort = effortForModel(chosen, this.s.chatSettings?.effort) ?? undefined;
-    this.submit(requests.setChatModel({ taskID: this.id, session: control.session, revision: control.workflow_revision, model: chosen.model, effort }), {},
+    this.submit(requests.setChatModel({ taskID: this.id, session: control.session, revision: control.workflow_revision, model, effort }), {},
       (value) => this.applyChatSettings(value));
   }
   // From the role's next call, in this task only; the saved team keeps its models.
@@ -1344,30 +1339,4 @@ export class TaskView {
       if (label !== null && !browsers.state.byLabel[label]?.detached) this.panel.set({ browser: true });
     });
   }
-}
-
-type Member = ExecutionSnapshot["config"]["roles"][number];
-// The model and effort the team itself gives a role, before this task's changes.
-function teamModel(snapshot: ExecutionSnapshot, member: Member): ModelIdentity | null {
-  return memberModel({ ...snapshot, config: { ...snapshot.config, runtime_models: undefined } }, member);
-}
-function teamEffort(snapshot: ExecutionSnapshot, member: Member): Effort | null {
-  return memberEffort({ ...snapshot, config: { ...snapshot.config, runtime_models: undefined } }, member);
-}
-function memberModel(snapshot: ExecutionSnapshot, member: Member): ModelIdentity | null {
-  const config = snapshot.config;
-  const preference = config.runtime_models?.[member.id]?.model ?? member.execution?.model ?? config.preferences?.model;
-  return preference?.mode === "fixed" ? preference.value : null;
-}
-function memberEffort(snapshot: ExecutionSnapshot, member: Member): Effort | null {
-  if (member.effort_requires_selection) return null;
-  const config = snapshot.config;
-  const preference = config.runtime_models?.[member.id]?.effort ?? member.execution?.effort ?? config.preferences?.effort;
-  return preference?.mode === "fixed" ? preference.value : null;
-}
-
-// Where the core says a role's model comes from, in the panel's words; none
-// when the core did not say.
-function scopeTitle(source: "role" | "team" | "task" | undefined): "role" | "team" | "this task" | null {
-  return source === "task" ? "this task" : source ?? null;
 }

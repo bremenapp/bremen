@@ -109,7 +109,7 @@ mod task_chat;
 mod task_team;
 #[cfg(target_os = "macos")]
 pub use task_chat::ChatSettings;
-pub use task_team::{ModelSource, SavedTaskTeam};
+pub use task_team::{ModelSource, SavedTaskTeam, TaskExecution, TaskMember};
 mod task_settings;
 pub use task_settings::TaskSettings;
 mod task_plan;

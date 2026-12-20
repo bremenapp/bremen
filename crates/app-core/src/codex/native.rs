@@ -267,28 +267,39 @@ impl CodexAttempt {
         Ok(self.tools.pending.pop_front())
     }
 
-    pub(super) fn role_children_ready(&mut self, store: &mut Store) -> Result<bool> {
-        let children: Vec<_> = self
-            .owned_children
+    fn live_children(&self) -> Vec<String> {
+        self.owned_children
             .iter()
             .filter(|(_, state)| !matches!(state.as_str(), "shutdown" | "notFound"))
             .map(|(id, _)| id.clone())
-            .collect();
-        for child in children {
-            let current = self.rpc(
-                store,
-                "thread/read",
-                json!({"threadId":child,"includeTurns":false}),
-            )?;
-            ensure!(
-                current.pointer("/thread/id").and_then(Value::as_str) == Some(&child),
-                "Codex child identity changed"
-            );
-            if current
-                .pointer("/thread/status/type")
-                .and_then(Value::as_str)
-                != Some("idle")
-            {
+            .collect()
+    }
+
+    fn read_child(&mut self, store: &mut Store, child: &str, include_turns: bool) -> Result<Value> {
+        let current = self.rpc(
+            store,
+            "thread/read",
+            json!({"threadId":child,"includeTurns":include_turns}),
+        )?;
+        ensure!(
+            current.pointer("/thread/id").and_then(Value::as_str) == Some(child),
+            "Codex child identity changed"
+        );
+        Ok(current)
+    }
+
+    // Read status only: a child's full history can exceed the frame limit.
+    fn child_idle(&mut self, store: &mut Store, child: &str) -> Result<bool> {
+        Ok(self
+            .read_child(store, child, false)?
+            .pointer("/thread/status/type")
+            .and_then(Value::as_str)
+            == Some("idle"))
+    }
+
+    pub(super) fn role_children_ready(&mut self, store: &mut Store) -> Result<bool> {
+        for child in self.live_children() {
+            if !self.child_idle(store, &child)? {
                 return Ok(false);
             }
             // An idle model turn can still own a yielded shell process.
@@ -339,16 +350,12 @@ impl CodexAttempt {
             .pointer("/data/0/id")
             .cloned()
         } else {
-            self.rpc(
-                store,
-                "thread/read",
-                json!({"threadId":child,"includeTurns":true}),
-            )?
-            .pointer("/thread/turns")
-            .and_then(Value::as_array)
-            .and_then(|turns| turns.last())
-            .and_then(|turn| turn.get("id"))
-            .cloned()
+            self.read_child(store, child, true)?
+                .pointer("/thread/turns")
+                .and_then(Value::as_array)
+                .and_then(|turns| turns.last())
+                .and_then(|turn| turn.get("id"))
+                .cloned()
         };
         turn.as_ref()
             .and_then(Value::as_str)
@@ -357,28 +364,8 @@ impl CodexAttempt {
     }
 
     fn settle_children(&mut self, store: &mut Store) -> Result<()> {
-        let children: Vec<_> = self
-            .owned_children
-            .iter()
-            .filter(|(_, state)| !matches!(state.as_str(), "shutdown" | "notFound"))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for child in children {
-            // Read status only: a child's full history can exceed the frame limit.
-            let current = self.rpc(
-                store,
-                "thread/read",
-                json!({"threadId":child,"includeTurns":false}),
-            )?;
-            ensure!(
-                current.pointer("/thread/id").and_then(Value::as_str) == Some(&child),
-                "Codex child identity changed"
-            );
-            if current
-                .pointer("/thread/status/type")
-                .and_then(Value::as_str)
-                != Some("idle")
-            {
+        for child in self.live_children() {
+            if !self.child_idle(store, &child)? {
                 let turn = self.latest_turn(store, &child)?;
                 // The child can finish between the read and the interrupt;
                 // the idle wait below confirms either way.
@@ -388,20 +375,7 @@ impl CodexAttempt {
                     json!({"threadId":child,"turnId":turn}),
                 ))?;
                 let deadline = Instant::now() + rpc_wait();
-                loop {
-                    let current = self.rpc(
-                        store,
-                        "thread/read",
-                        json!({"threadId":child,"includeTurns":false}),
-                    )?;
-                    if current.pointer("/thread/id").and_then(Value::as_str) == Some(&child)
-                        && current
-                            .pointer("/thread/status/type")
-                            .and_then(Value::as_str)
-                            == Some("idle")
-                    {
-                        break;
-                    }
+                while !self.child_idle(store, &child)? {
                     ensure!(
                         Instant::now() < deadline,
                         "Codex child remains active after interruption"

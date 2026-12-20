@@ -1,4 +1,4 @@
-import { arr, bool, int, lit, nullable, obj, oneOf, optional, record, str, type Infer } from "./schema";
+import { arr, bool, int, lit, nullable, obj, oneOf, optional, str, type Infer } from "./schema";
 
 export const ExecutionReference = obj({ id: int, revision: int });
 export type ExecutionReference = Infer<typeof ExecutionReference>;
@@ -36,12 +36,6 @@ export const EffortSupport = oneOf(
   obj({ kind: lit("model_defined") }),
 );
 export type EffortSupport = Infer<typeof EffortSupport>;
-
-export const EffortPreference = oneOf(obj({ mode: lit("auto") }), obj({ mode: lit("fixed"), value: Effort }));
-export type EffortPreference = Infer<typeof EffortPreference>;
-
-export const ModelPreference = oneOf(obj({ mode: lit("auto") }), obj({ mode: lit("fixed"), value: ModelIdentity }));
-export type ModelPreference = Infer<typeof ModelPreference>;
 
 // Edits must preserve hidden execution attributes and function metadata.
 export const RoleDefinition = obj({
@@ -98,9 +92,20 @@ export const ModelCapability = obj({
 });
 export type ModelCapability = Infer<typeof ModelCapability>;
 
-const Preferences = obj({ model: ModelPreference, effort: EffortPreference });
+// Resolved by the core using the same rules as the next role call. A null
+// model or effort still needs a choice. changed compares with the pinned team.
+export const TaskExecution = obj({
+  reference: ExecutionReference,
+  name: nullable(str),
+  changed: bool,
+  saved_as: nullable(obj({ team_id: int, name: str })),
+  members: arr(obj({
+    id: str, name: str, symbol: RoleSymbol, lead: bool,
+    model: nullable(ModelIdentity), effort: nullable(Effort), source: lit("role", "team", "task"),
+  })),
+});
 
-// Shared by a single role, a saved team and an ad-hoc role composition.
+// Saved teams refer to the library's current roles.
 export const ExecutionSnapshot = obj({
   reference: ExecutionReference,
   config: obj({
@@ -108,7 +113,6 @@ export const ExecutionSnapshot = obj({
     instructions: str,
     // Historical snapshots may be unbound or use a different lead. Current saved crews use Lead.
     orchestrator: optional(str),
-    preferences: optional(Preferences),
     roles: arr(obj({
       id: str,
       definition: optional(RoleReference),
@@ -121,29 +125,13 @@ export const ExecutionSnapshot = obj({
       // The team's own values; `instructions` already includes them. Absent
       // when the role runs with its shared values.
       custom: optional(RoleOverride),
-      // Present only in a task snapshot; a saved crew uses its role definition.
-      execution: optional(obj({
-        model: optional(ModelPreference),
-        effort: optional(EffortPreference),
-        // The role speed pinned when the task started; older snapshots may omit it.
-        speed: optional(Speed),
-      })),
     })),
     // auto: started by Auto; the Lead alone until the user approves its team.
     composition: lit("saved_team", "ad_hoc", "auto"),
-    // Explicit limit-answer changes for this task; the original configuration stays pinned.
-    runtime_models: optional(record(Preferences)),
   }),
-  // A task snapshot only: the saved team this task's team was saved as, while
-  // the task's team has not changed since.
-  saved_as: optional(nullable(obj({ team_id: int, name: str }))),
   // When the saved team was first saved, with any of its revisions. Absent for
   // a task's private team and for teams saved before Bremen recorded it.
   saved_ms: optional(int),
-  // A task snapshot only, by role id: where the role's model comes from.
-  // task: changed in this task or given when its team was approved; team:
-  // the saved team's own; role: the role's own.
-  model_sources: optional(record(lit("role", "team", "task"))),
 });
 export type ExecutionSnapshot = Infer<typeof ExecutionSnapshot>;
 

@@ -268,6 +268,23 @@ fn preferences(value: &ExecutionPreferences) -> Result<()> {
     Ok(())
 }
 
+impl CrewRole {
+    pub(crate) fn selected(
+        &self,
+        choices: ExecutionPreferences,
+    ) -> (Option<ModelId>, Option<Effort>) {
+        let model = match choices.model {
+            Preference::Fixed(model) => Some(model),
+            Preference::Auto => None,
+        };
+        let effort = match choices.effort {
+            Preference::Fixed(effort) if !self.effort_requires_selection => Some(effort),
+            _ => None,
+        };
+        (model, effort)
+    }
+}
+
 impl ExecutionOverrides {
     fn apply(&self, choices: &mut ExecutionPreferences) {
         if let Some(speed) = self.speed {
@@ -411,13 +428,9 @@ impl CrewConfig {
         let choices = self.execution_preferences(role, function)?;
         // Shown to the user as is: name the role and where to fix it.
         let name = &member.name;
-        match (choices.model, choices.effort) {
-            (Preference::Fixed(model), Preference::Fixed(effort))
-                if !member.effort_requires_selection =>
-            {
-                Ok((model, effort))
-            }
-            (Preference::Fixed(_), _) => {
+        match member.selected(choices) {
+            (Some(model), Some(effort)) => Ok((model, effort)),
+            (Some(_), None) => {
                 bail!("Choose an effort for {name} in Teams, then try again.")
             }
             _ => bail!("Choose a model for {name} in Teams, then try again."),
@@ -451,20 +464,20 @@ impl CrewConfig {
             .context("role is not in the selected team")
     }
 
+    pub(crate) fn team_preferences(&self, role: &CrewRole) -> ExecutionPreferences {
+        let mut choices = self.preferences.clone();
+        role.execution.apply(&mut choices);
+        choices
+    }
+
     /// Resolve historical function -> role -> crew execution values.
     pub fn execution_preferences(
         &self,
         role: &str,
         function: Option<&str>,
     ) -> Result<ExecutionPreferences> {
-        let role = self
-            .roles
-            .iter()
-            .find(|value| value.id == role)
-            .context("role is not in the selected team")?;
-
-        let mut choices = self.preferences.clone();
-        role.execution.apply(&mut choices);
+        let role = self.role(role)?;
+        let mut choices = self.team_preferences(role);
         if let Some(id) = function {
             ensure!(
                 role.functions.iter().any(|value| value == id),
@@ -481,11 +494,15 @@ impl CrewConfig {
                 .context("function does not call a model")?
                 .apply(&mut choices);
         }
-        Ok(self
-            .runtime_models
-            .get(&role.id)
-            .cloned()
-            .unwrap_or(choices))
+        Ok(self.task_preferences(role, choices))
+    }
+
+    pub(crate) fn task_preferences(
+        &self,
+        role: &CrewRole,
+        team: ExecutionPreferences,
+    ) -> ExecutionPreferences {
+        self.runtime_models.get(&role.id).cloned().unwrap_or(team)
     }
 }
 

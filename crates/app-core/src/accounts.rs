@@ -8,7 +8,7 @@
 //! accounts applies only while that account remains the default.
 use crate::store::Store;
 use crate::{CrewConfig, ModelId, Preference, RoleRef};
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -448,23 +448,7 @@ impl Store {
             if !role.definition.model.as_ref().is_some_and(on_adopted) {
                 continue;
             }
-            role.reference.revision = role
-                .reference
-                .revision
-                .checked_add(1)
-                .context("role revision overflow")?;
-            tx.execute(
-                "INSERT INTO role_revisions VALUES(?1,?2,?3)",
-                params![
-                    role.reference.id,
-                    role.reference.revision,
-                    crate::roles::encode_role(&tx, &role)?
-                ],
-            )?;
-            tx.execute(
-                "UPDATE roles SET revision=?2 WHERE id=?1",
-                params![role.reference.id, role.reference.revision],
-            )?;
+            crate::roles::write_revision(&tx, &mut role)?;
             revisions.push(role);
         }
         crate::roles::refresh_role_crews(&tx, &revisions)?;
@@ -527,36 +511,16 @@ impl Store {
         }
         let mut revisions = Vec::new();
         for mut role in crate::roles::library(&tx)? {
-            let before = role.definition.clone();
-            if role
+            if !role
                 .definition
                 .model
                 .as_ref()
                 .is_some_and(|m| matches(m, provider, account))
             {
-                role.definition.model = None;
-            }
-
-            if role.definition == before {
                 continue;
             }
-            role.reference.revision = role
-                .reference
-                .revision
-                .checked_add(1)
-                .context("role revision overflow")?;
-            tx.execute(
-                "INSERT INTO role_revisions VALUES(?1,?2,?3)",
-                params![
-                    role.reference.id,
-                    role.reference.revision,
-                    crate::roles::encode_role(&tx, &role)?
-                ],
-            )?;
-            tx.execute(
-                "UPDATE roles SET revision=?2 WHERE id=?1",
-                params![role.reference.id, role.reference.revision],
-            )?;
+            role.definition.model = None;
+            crate::roles::write_revision(&tx, &mut role)?;
             revisions.push(role);
         }
         crate::roles::refresh_role_crews(&tx, &revisions)?;

@@ -2628,6 +2628,21 @@ fn role_handoff_checks_native_child_turns_and_background_terminals() -> Result<(
     let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
     session.start_turn(&mut p.store, "delegate")?;
     completed(&mut session, &mut p.store);
+    // Neither handoff nor cleanup may trust another child's status.
+    let wrong_id = p.root.path().join("wrong-child-id");
+    fs::write(&wrong_id, "")?;
+    assert!(session
+        .role_children_ready(&mut p.store)
+        .unwrap_err()
+        .to_string()
+        .contains("identity changed"));
+    assert!(session
+        .settle_native(&mut p.store)
+        .unwrap_err()
+        .to_string()
+        .contains("identity changed"));
+    assert!(!p.root.path().join("child-interrupted").exists());
+    fs::remove_file(wrong_id)?;
     // The spawn tool has returned, but its native child is still running.
     assert!(session.message_boundary_ready(&p.store)?);
     let queue = |session: &mut CodexAttempt| {

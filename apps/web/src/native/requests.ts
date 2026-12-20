@@ -5,7 +5,7 @@ import { arr, bool, int, json, nullable, obj, oneOf, record, str, type JSONValue
 import {
   MissingModelChoice, AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptFileList, AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
-  ExecutionSnapshot, FolderHead, HomeReply, MergeOutcome, MergePlan, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
+  ExecutionSnapshot, TaskExecution, FolderHead, HomeReply, MergeOutcome, MergePlan, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
   StartEmptyReply, StorageStatus, TaskCreation, TaskRecap, TaskRow, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
@@ -241,7 +241,7 @@ export const requests = {
   createRoleTeam: (name: string, bindings: readonly RoleBinding[]) =>
     request("create_role_team", ExecutionSnapshot, { name, bindings }),
   taskExecution: (taskID: number, session: string) =>
-    request("task_execution", ExecutionSnapshot, { task_id: taskID, session }),
+    request("task_execution", TaskExecution, { task_id: taskID, session }),
   // Saves a copy of a saved team, or of an Auto task's approved team.
   copyTeam: (source: ExecutionReference, name: string) => request("copy_team", HomeReply, { source, name }),
   // A task's team as it runs, the models changed in the task included.

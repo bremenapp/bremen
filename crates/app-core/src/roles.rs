@@ -405,11 +405,20 @@ fn insert(
         definition,
         built_in,
     };
-    db.execute(
-        "INSERT INTO role_revisions VALUES(?1,1,?2)",
-        params![role.reference.id, encode_role(db, &role)?],
-    )?;
+    insert_revision(db, &role)?;
     Ok(role)
+}
+
+fn insert_revision(db: &Connection, role: &RoleRevision) -> Result<()> {
+    db.execute(
+        "INSERT INTO role_revisions VALUES(?1,?2,?3)",
+        params![
+            role.reference.id,
+            role.reference.revision,
+            encode_role(db, role)?
+        ],
+    )?;
+    Ok(())
 }
 
 /// The rules for a new library role, shared by Teams and Auto's approval.
@@ -520,7 +529,7 @@ fn decode_role(db: &Connection, data: &str) -> Result<RoleRevision> {
 
 /// The saved form of a role: a model on its subscription's default account
 /// follows the default.
-pub(crate) fn encode_role(db: &Connection, role: &RoleRevision) -> Result<String> {
+fn encode_role(db: &Connection, role: &RoleRevision) -> Result<String> {
     let mut saved = role.clone();
     if let Some(model) = saved.definition.model.as_mut() {
         crate::accounts::release(model, &crate::accounts::defaults(db)?);
@@ -1045,25 +1054,24 @@ fn update_role_in(
             )?;
         }
     }
+    role.definition = definition;
+    write_revision(db, &mut role)?;
+    Ok(role)
+}
+
+// Called inside the caller's transaction. Refresh affected teams once per batch.
+pub(crate) fn write_revision(db: &Connection, role: &mut RoleRevision) -> Result<()> {
     role.reference.revision = role
         .reference
         .revision
         .checked_add(1)
         .context("role revision overflow")?;
-    role.definition = definition;
-    db.execute(
-        "INSERT INTO role_revisions VALUES(?1,?2,?3)",
-        params![
-            expected.id,
-            role.reference.revision,
-            encode_role(db, &role)?
-        ],
-    )?;
+    insert_revision(db, role)?;
     db.execute(
         "UPDATE roles SET revision=?2 WHERE id=?1",
-        params![expected.id, role.reference.revision],
+        params![role.reference.id, role.reference.revision],
     )?;
-    Ok(role)
+    Ok(())
 }
 
 // Refresh each affected crew once, even when a recommendation changes several
@@ -1193,20 +1201,8 @@ impl Store {
                     next.instructions = definition.instructions;
                 }
                 if next != role.definition {
-                    role.reference.revision += 1;
                     role.definition = next;
-                    tx.execute(
-                        "INSERT INTO role_revisions VALUES(?1,?2,?3)",
-                        params![
-                            role.reference.id,
-                            role.reference.revision,
-                            encode_role(&tx, role)?
-                        ],
-                    )?;
-                    tx.execute(
-                        "UPDATE roles SET revision=?2 WHERE id=?1",
-                        params![role.reference.id, role.reference.revision],
-                    )?;
+                    write_revision(&tx, role)?;
                     changed.push(role.clone());
                 }
             } else {
