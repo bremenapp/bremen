@@ -64,7 +64,11 @@ impl Provider {
             Self::Codex => include_str!("codex.py"),
             Self::Claude => include_str!("claude.py"),
         };
-        script.replace("@TESTED_VERSION@", self.fixture_version())
+        let script = script.replace("@TESTED_VERSION@", self.fixture_version());
+        match std::env::var("BREMEN_FIXTURE_PYTHON3") {
+            Ok(python) => script.replacen("#!/usr/bin/python3", &format!("#!{python}"), 1),
+            Err(_) => script,
+        }
     }
 }
 

@@ -297,6 +297,23 @@ def test_environment(directory, ignored):
                 Path(root, OWNER).unlink(missing_ok=True)
 
 
+def fixture_tools():
+    # The macOS /usr/bin launchers look up the developer tools on every
+    # invocation. Resolve them once for fake CLIs and test repo setup.
+    tools = {}
+    if sys.platform == "darwin" and os.access("/usr/bin/xcrun", os.X_OK):
+        for name in ("git", "python3"):
+            result = subprocess.run(["/usr/bin/xcrun", "--find", name], capture_output=True, text=True)
+            path = result.stdout.strip()
+            if result.returncode or not os.path.isabs(path):
+                continue
+            # A shebang cannot quote an interpreter path containing spaces.
+            if name == "python3" and (len(path.split()) != 1 or len(os.fsencode(f"#!{path} -S\n")) > 127):
+                continue
+            tools["BREMEN_FIXTURE_" + name.upper()] = path
+    return tools
+
+
 def main():
     args = sys.argv[1:]
     contract = args[:1] in (["--with-contract"], ["--contract-only"])
@@ -335,6 +352,7 @@ def main():
     order_cases(cases, times)
     known = sum(case[0] in times for case in cases)
 
+    tools = {} if ignored else fixture_tools()
     running, lock, stopping = {}, threading.Lock(), threading.Event()
 
     def run(case):
@@ -343,6 +361,7 @@ def main():
             return key, 0.0, None
         started = time.monotonic()
         with test_environment(directory, run_ignored) as (env, descriptors):
+            env.update(tools)
             process = subprocess.Popen(
                 [executable, "--exact", name, "--test-threads=1"] + (["--ignored"] if run_ignored else []),
                 cwd=directory, env=env, pass_fds=descriptors,

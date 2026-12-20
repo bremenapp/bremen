@@ -198,6 +198,24 @@ class CheckScope(unittest.TestCase):
 
 
 class CoreSelection(unittest.TestCase):
+    def test_fixture_tools_keep_the_launcher_when_lookup_or_shebang_fails(self):
+        def result(path, code=0):
+            return subprocess.CompletedProcess([], code, path + "\n")
+
+        with patch("sys.platform", "darwin"), patch("os.access", return_value=True), \
+                patch("subprocess.run", side_effect=[
+                    result("/Xcode/usr/bin/git"), result("/Xcode/usr/bin/python3"),
+                    result("", 1), result("/Xcode Beta/usr/bin/python3"),
+                    result("", 1), result("/" + "x" * 128 + "/python3"),
+                ]):
+            self.assertEqual(runner["fixture_tools"](), {
+                "BREMEN_FIXTURE_GIT": "/Xcode/usr/bin/git",
+                "BREMEN_FIXTURE_PYTHON3": "/Xcode/usr/bin/python3",
+            })
+            self.assertEqual(runner["fixture_tools"](), {})
+            self.assertEqual(runner["fixture_tools"](), {})
+
+
     def test_next_run_removes_only_abandoned_live_roots(self):
         with tempfile.TemporaryDirectory() as tmp, patch("tempfile.tempdir", tmp), patch.dict("os.environ", APP_CODEX_BIN="fixture"):
             other = Path(tmp, "bremen-run-unmarked")

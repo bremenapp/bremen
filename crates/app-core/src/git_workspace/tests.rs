@@ -193,7 +193,8 @@ impl Project {
     }
     /// For a command the test expects Git to refuse.
     fn try_git(&self, values: &[&str]) -> std::process::Output {
-        Command::new("/usr/bin/git")
+        let git = std::env::var_os("BREMEN_FIXTURE_GIT").unwrap_or_else(|| "/usr/bin/git".into());
+        Command::new(git)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("GIT_CONFIG_NOSYSTEM", "1")
