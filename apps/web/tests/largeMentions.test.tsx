@@ -12,12 +12,28 @@ async function openMentions() {
   function Box() {
     const field = useRef<HTMLTextAreaElement>(null);
     const mentions = useMentions(model, "/demo", field, () => {});
-    return <><textarea ref={field} onInput={mentions.update} />{mentions.list}</>;
+    return <><textarea ref={field} onInput={mentions.update} onKeyDown={mentions.keydown} />{mentions.list}</>;
   }
   const screen = await draw(<Box />);
   const field = screen.querySelector("textarea");
   return { host, model, screen, field };
 }
+
+test("Return waits for the first @ page and Escape cancels it", async () => {
+  const { host, screen, field } = await openMentions();
+  await enterText(field, "@zo");
+  assert.ok(field);
+  for (const key of ["Enter", "Escape"]) {
+    const event = new KeyboardEvent("keydown", { key, cancelable: true });
+    await update(() => { field.dispatchEvent(event); });
+    assert.ok(event.defaultPrevented, key);
+  }
+  await host.reply("workspace_files", { entries: [{ path: "zoom.rs", folder: false }], truncated: false });
+  assert.equal(screen.querySelector(".mention-list"), null);
+  assert.equal(field.value, "@zo");
+  await enterText(field, "@zoom");
+  await waitFor(() => text(screen).includes("zoom.rs"));
+});
 
 test("a failed @ lookup reports the error and the next edit retries immediately", async () => {
   const { host, screen, field } = await openMentions();

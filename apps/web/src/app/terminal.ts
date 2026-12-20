@@ -113,9 +113,10 @@ export class TerminalLink {
     const id = this.id;
     if (id === null || !this.running) return;
     try {
-      this.adopt(await this.send(requests.terminalResize(this.task, this.session, id, size.columns, size.rows)));
+      const state = await this.send(requests.terminalResize(this.task, this.session, id, size.columns, size.rows));
+      if (id === this.id) this.adopt(state);
     } catch (error) {
-      this.fail(error);
+      if (id === this.id) this.fail(error);
     }
   }
 
@@ -136,6 +137,7 @@ export class TerminalLink {
       this.id = state.id;
       this.offset = 0;
       this.queued = [];
+      this.writing = false;
       this.screen.reset();
     }
     this.running = state.running;
@@ -185,16 +187,20 @@ export class TerminalLink {
     }
   }
 
-  // One write in flight; a partial write sends only the rest.
+  // One write in flight per shell. A restart replaces the queue, so an old
+  // reply must leave both the new input and its in-flight write alone.
   private async flush(): Promise<void> {
     const id = this.id;
-    if (this.writing || this.queued.length === 0 || id === null) return;
+    const queue = this.queued;
+    if (this.stopped || this.writing || queue.length === 0 || id === null) return;
     this.writing = true;
     let written = 0;
     try {
-      written = (await this.send(requests.terminalWrite(this.task, this.session, id, this.queued.slice(0, WRITE_LIMIT)))).written;
-      if (id === this.id) this.queued.splice(0, written);
+      written = (await this.send(requests.terminalWrite(this.task, this.session, id, queue.slice(0, WRITE_LIMIT)))).written;
+      if (queue !== this.queued) return;
+      queue.splice(0, written);
     } catch (error) {
+      if (queue !== this.queued) return;
       this.queued = [];
       this.fail(error);
     }

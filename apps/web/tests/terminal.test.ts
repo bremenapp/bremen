@@ -77,6 +77,54 @@ test("sends only the rest of a partial write", async () => {
   assert.deepEqual(sent.filter((b) => b.op === "terminal_write").map((b) => b.bytes), [[1, 2, 3], [2, 3]]);
 });
 
+test("a late write failure cannot block or discard input to the restarted shell", async () => {
+  let shell = state("a");
+  let fail!: (error: Error) => void;
+  const oldWrite = new Promise<never>((_, reject) => { fail = reject; });
+  const { sent, send } = fake((body) => {
+    if (body.op === "terminal_open") return shell;
+    if (body.op === "terminal_restart") return shell = state("b");
+    if (body.op === "terminal_write") return body.terminal_id === "a" ? oldWrite : { written: 1 };
+    return { state: shell, next_offset: 0, bytes: [] };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
+  await link.start();
+  link.input([1]);
+  await link.restart();
+  link.input([2]);
+  const writes = () => sent.filter(b => b.op === "terminal_write").map(b => [b.terminal_id, b.bytes]);
+  const beforeFailure = writes();
+  fail(new Error("old shell closed"));
+  await settle();
+  link.input([3]);
+  link.stop();
+  assert.deepEqual(beforeFailure, [["a", [1]], ["b", [2]]]);
+  assert.deepEqual(writes(), [...beforeFailure, ["b", [3]]]);
+  assert.deepEqual(view.shown(), state("b"));
+});
+
+test("a late resize cannot switch the screen back to the previous shell", async () => {
+  let finish!: (value: ReturnType<typeof state>) => void;
+  const resize = new Promise<ReturnType<typeof state>>(resolve => { finish = resolve; });
+  const { send } = fake((body) => {
+    if (body.op === "terminal_open") return state("a");
+    if (body.op === "terminal_resize") return resize;
+    if (body.op === "terminal_restart") return state("b");
+    return { state: state(String(body.terminal_id)), next_offset: 0, bytes: [] };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
+  await link.start();
+  const resizing = link.resize({ columns: 100, rows: 24 });
+  await link.restart();
+  finish(state("a"));
+  await resizing;
+  link.stop();
+  assert.deepEqual(view.shown(), state("b"));
+  assert.equal(view.resets(), 2);
+});
+
 test("an ended shell stops reading and Restart starts a new one from the top", async () => {
   let shell = state("a", false, 1);
   const { sent, send } = fake((body) => {

@@ -41,13 +41,16 @@ export function rankEntries(entries: readonly WorkspaceEntry[], query: string, l
   return scored.slice(0, limit).map((s) => s.entry);
 }
 
+export function mentionPath(entry: WorkspaceEntry): string {
+  return entry.folder ? `${entry.path}/` : entry.path;
+}
+
 // The text with the mention replaced by the path, a folder ending in /, and
 // a space after so typing goes on. Returns the new text and caret, and where
 // the replaced old text ended.
 export function insertMention(text: string, mention: Mention, caret: number, entry: WorkspaceEntry):
   { text: string; caret: number; replaced: number } {
-  const path = entry.folder ? `${entry.path}/` : entry.path;
-  const inserted = `@${path} `;
+  const inserted = `@${mentionPath(entry)} `;
   const rest = text.slice(caret).replace(/^\S*/, "").replace(/^ /, "");
   return { text: text.slice(0, mention.start) + inserted + rest, caret: mention.start + inserted.length, replaced: text.length - rest.length };
 }
@@ -60,18 +63,34 @@ export interface MentionRange {
   readonly folder: boolean;
 }
 
-// The @paths in the text that name an entry of the work folder: an @, then
-// the longest entry path (a folder's with its /) the text goes on with. Text
-// typed right against a pill leaves it whole.
-export function mentionRanges(text: string, entries: ReadonlyMap<string, boolean>): MentionRange[] {
+// Match the exact text inserted by the picker, including spaces and folder slashes.
+export function knownPaths(entries: readonly WorkspaceEntry[]) {
+  const paths = new Set<string>();
+  const lengths = new Set<number>();
+  for (const entry of entries) {
+    const path = mentionPath(entry);
+    paths.add(path);
+    lengths.add(path.length);
+  }
+  return { paths, lengths: [...lengths].sort((a, b) => b - a) };
+}
+
+// Try only lengths present in the folder, longest first. One deep path must
+// not make every @ in a pasted log try hundreds of extra prefixes.
+export function mentionRanges(text: string, { paths, lengths }: ReturnType<typeof knownPaths>): MentionRange[] {
   const ranges: MentionRange[] = [];
-  for (const match of text.matchAll(/@(\S+)/g)) {
-    const token = match[1]!;
-    for (let length = token.length; length > 0; length--) {
-      const path = token.slice(0, length);
-      const folder = path.endsWith("/");
-      if (entries.get(folder ? path.slice(0, -1) : path) !== folder) continue;
-      ranges.push({ start: match.index, end: match.index + 1 + length, path, folder });
+  let next = 0;
+  while (next < text.length) {
+    const start = text.indexOf("@", next);
+    if (start < 0) break;
+    next = start + 1;
+    for (const length of lengths) {
+      const end = next + length;
+      if (end > text.length) continue;
+      const path = text.slice(next, end);
+      if (!paths.has(path)) continue;
+      ranges.push({ start, end, path, folder: path.endsWith("/") });
+      next = end;
       break;
     }
   }

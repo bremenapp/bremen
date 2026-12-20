@@ -12,7 +12,7 @@ import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename } from "../app/format";
 import {
-  insertMention, mentionAt, mentionRanges, rankEntries, type Mention, type MentionRange, type WorkspaceEntry,
+  insertMention, knownPaths, mentionAt, mentionPath, mentionRanges, rankEntries, type Mention, type MentionRange, type WorkspaceEntry,
 } from "../app/mention";
 import { useStore } from "../app/store";
 import type { AppModel } from "../app/model";
@@ -49,10 +49,10 @@ export interface Mentions {
   readonly list: preact.JSX.Element | null;
 }
 
-// Keep the path map out of the input listeners' closures. A hidden window
+// Keep the path set out of the input listeners' closures. A hidden window
 // releases the large list but keeps the few paths the user picked.
 function useKnownPaths(entries: readonly WorkspaceEntry[], picked: readonly WorkspaceEntry[]) {
-  return useMemo(() => new Map([...entries, ...picked].map((e) => [e.path, e.folder])), [entries, picked]);
+  return useMemo(() => knownPaths([...entries, ...picked]), [entries, picked]);
 }
 
 // `below` opens the list under the box, for a box near the top of the window.
@@ -104,6 +104,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       return;
     }
     const path = folder!;
+    const previous = latest.current;
     // Product decision: wait 150 ms from the last input before searching Git,
     // including time spent loading the first page.
     const searchAt = performance.now() + 150;
@@ -113,14 +114,12 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       let result = initial;
       let complete: Shown["complete"];
       if (initial.truncated && mention.query) {
-        const previous = latest.current;
         const query = mention.query.toLowerCase();
         if (previous?.mention.start === mention.start && previous.complete?.initial === initial
           && query.includes(previous.complete.query)) {
           complete = previous.complete;
           result = complete.result;
         } else {
-          setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
           const remaining = searchAt - performance.now();
           if (remaining > 0) {
             await new Promise((resolve) => setTimeout(resolve, remaining));
@@ -136,6 +135,9 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     }).catch(() => {
       if (ask === asked.current) setShown({ mention, rows: [], active: 0, hint: "Couldn’t search this folder" });
     });
+    // Return and Escape belong to the list even while the first page loads.
+    // A cached reply can replace this state before the next render.
+    setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
   };
   const close = () => {
     asked.current++;
@@ -145,7 +147,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     const element = field.current;
     const now = latest.current;
     if (!element || !now) return;
-    if (!knownNow.current.has(entry.path)) setPicked((old) => [...old, entry]);
+    if (!knownNow.current.paths.has(mentionPath(entry))) setPicked((old) => [...old, entry]);
     const next = insertMention(element.value, now.mention, element.selectionStart, entry);
     // Typed in as an edit, so Undo takes the path out again.
     element.setSelectionRange(now.mention.start, next.replaced);
