@@ -147,6 +147,7 @@ function useBottomHeight(screen: { current: HTMLDivElement | null }) {
 // its tab. A Lead reply without choices keeps the composer.
 function TaskBottom({ task }: { task: TaskView }) {
   const model = task.app;
+  const skippedFilters = useStore(task.store, s => s.workspace?.skipped_filters);
   const waits = useStore(task.store, (s) => task.asksInSheet(s));
   const limitWaiting = useStore(task.store, (s) => {
     const sheet = activeSheet(s.control);
@@ -158,6 +159,7 @@ function TaskBottom({ task }: { task: TaskView }) {
   return (
     <div class={`task-bottom${waits ? " waits" : ""}`}>
       <div class="task-bottom-column">
+        {skippedFilters && <div class="notice-line" role="status">Bremen skipped Git filters during checkout. Some files may contain LFS pointers or encrypted data.</div>}
         <ErrorLine model={task} />
         {focused ? <ErrorLine model={model} /> : null}
         {waits ? null : <ServerStrip task={task} />}

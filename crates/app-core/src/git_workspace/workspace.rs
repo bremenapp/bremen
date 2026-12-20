@@ -1,7 +1,7 @@
 //! A task's managed worktree: creation, retirement, recreation and the live
 //! diff. A new checkout also gets the source's ignored local files
 //! (`copy_local_files`), and a checkout whose copies have changed is not
-//! retired (`holds_local_files`).
+//! retired (`holds_local_files`). Record checkout filter attributes without running drivers.
 use super::creation;
 use super::creation::{GitCreationControl, GitCreationPhase};
 use super::diff::{diff_trees, outside_checkout};
@@ -887,6 +887,50 @@ pub(super) fn parallel_checkout(lock: &Lock, root: &Path) -> Vec<OsString> {
         args(&["-c", CHECKOUT_WORKERS])
     }
 }
+/// Ask Git about the checked-out index, including nested attributes and
+/// overrides. Only the presence of a driver reaches the UI and Lead.
+fn skipped_filters(lock: &Lock, root: &Path, paths: &[PathBuf]) -> Result<bool> {
+    for batch in paths.chunks(4096) {
+        let mut input = Vec::new();
+        for path in batch {
+            input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            input.push(0);
+        }
+        let out = git(
+            lock,
+            root,
+            true,
+            &args(&["check-attr", "--cached", "-z", "--stdin", "filter"]),
+            Some(&input),
+            None,
+            METADATA_LIMIT,
+        )?;
+        ensure!(
+            out.total <= METADATA_LIMIT as u64,
+            "Git attribute output is too large"
+        );
+        // Each NUL-delimited triple is path, attribute, value.
+        if out
+            .bytes
+            .split(|b| *b == 0)
+            .skip(2)
+            .step_by(3)
+            .any(|v| !matches!(v, b"unspecified" | b"unset" | b"set" | b""))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn record_filters(lock: &Lock, value: &mut GitWorkspace, paths: &[PathBuf]) {
+    value.skipped_filters =
+        skipped_filters(lock, &value.directory, paths).unwrap_or_else(|error| {
+            crate::diagnostic!("git", "Could not inspect filter attributes: {error}");
+            false
+        });
+}
+
 // Disable every configured filter, including process and required filters. Git
 // still handles built-in attributes (EOL/encoding) consistently on checkout/add.
 pub(super) fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec<OsString>> {
@@ -1452,6 +1496,7 @@ impl Store {
             base_branch,
             fetch_error: start.and_then(|start| start.fetch_error.clone()),
             include_error: None,
+            skipped_filters: false,
             initial_revision: None,
             phase: GitWorkspacePhase::Preparing,
             directory_identity: identity(&directory)?,
@@ -1584,6 +1629,7 @@ impl Store {
         if let Some(control) = &lock.creation {
             control.check()?;
         }
+        record_filters(lock, value, selected);
         for relative in selected {
             if let Some((path, meta)) = entry(&value.directory, relative)? {
                 if meta.file_type().is_symlink() {
@@ -1865,7 +1911,9 @@ impl Store {
         checkout.extend(args(&["read-tree", "--reset", "-u", &commit]));
         git(&lock, &value.directory, true, &checkout, None, None, 1024)?;
         let paths = paths(&lock, &value.directory, true)?;
-        for relative in paths.selected {
+        let selected = paths.selected.into_iter().collect::<Vec<_>>();
+        record_filters(&lock, &mut value, &selected);
+        for relative in selected {
             if let Some((path, info)) = entry(&value.directory, &relative)? {
                 if info.file_type().is_symlink() {
                     validate_link(&value.directory, &relative, &path)?;

@@ -11,7 +11,7 @@ function unavailable(): void {
   notify?.();
 }
 
-export function openTaskStorage(directory: string, reset: boolean, onError?: () => void): number[] {
+export function openTaskStorage(directory: string, reset: boolean, onError?: () => void, viewed?: Set<number>): number[] {
   prefix = "task:" + JSON.stringify(directory) + ":";
   warn = onError;
   const drafts: number[] = [];
@@ -22,13 +22,17 @@ export function openTaskStorage(directory: string, reset: boolean, onError?: () 
       // Older versions keyed Viewed marks only by task. Adopt them once.
       if (key && /^viewed:[0-9]+$/.test(key)) {
         const marks = localStorage.getItem(key);
-        if (!reset && marks && !localStorage.getItem(prefix + key)) localStorage.setItem(prefix + key, marks);
+        if (!reset && marks) {
+          viewed?.add(Number(key.slice(7)));
+          if (!localStorage.getItem(prefix + key)) localStorage.setItem(prefix + key, marks);
+        }
         localStorage.removeItem(key);
         continue;
       }
       if (!key?.startsWith(prefix)) continue;
       const name = key.slice(prefix.length);
       if (reset) localStorage.removeItem(key);
+      else if (/^viewed:[0-9]+$/.test(name)) viewed?.add(Number(name.slice(7)));
       else if (/^draft:[0-9]+$/.test(name)) drafts.push(Number(name.slice(6)));
     }
   } catch {

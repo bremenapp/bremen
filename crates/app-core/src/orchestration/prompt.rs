@@ -419,6 +419,9 @@ pub(super) fn build(
                 error.chars().take(500).collect::<String>(),
             ));
         }
+        if git.as_ref().is_some_and(|git| git.skipped_filters) {
+            push("checkout_filters", "Bremen skipped external Git filters during checkout. Some files may contain LFS pointers or encrypted data. Check affected files before relying on their contents and tell the user if this limits the task.".into());
+        }
         if let Some(error) = git.as_ref().and_then(|git| git.include_error.as_ref()) {
             push("worktree_include", format!(
                 "Local files:\nSome files named by .worktreeinclude were not copied into the worktree.\nReason: {}",

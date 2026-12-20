@@ -213,6 +213,8 @@ pub struct WorkspaceLocation {
     /// A removed checkout can still show its branch diff from Git objects.
     #[serde(default)]
     pub retired: bool,
+    #[serde(default)]
+    pub skipped_filters: bool,
     pub mode: WorkspaceKind,
     pub project: PathBuf,
     pub path: PathBuf,
@@ -293,6 +295,7 @@ impl Store {
         Ok(match self.git_workspace(task_id)? {
             Some(git) => WorkspaceLocation {
                 retired: git.retired,
+                skipped_filters: git.skipped_filters,
                 mode: WorkspaceKind::GitWorktree,
                 project: git.source,
                 path: git.directory,
@@ -303,6 +306,7 @@ impl Store {
             },
             None => WorkspaceLocation {
                 retired: false,
+                skipped_filters: false,
                 mode: WorkspaceKind::Current,
                 project: task.workspace.clone(),
                 path: task.workspace,

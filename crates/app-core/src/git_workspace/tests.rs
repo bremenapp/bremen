@@ -355,6 +355,34 @@ fn source_summary_respects_source_eol_and_filemode_settings() {
 }
 
 #[test]
+fn checkout_warns_only_for_matching_filters_without_running_them() -> Result<()> {
+    let mut p = Project::new();
+    fs::write(
+        p.source.join(".gitattributes"),
+        "*.bin filter=trap\ntracked.txt -filter\n",
+    )?;
+    p.git(&["add", ".gitattributes"]);
+    p.git(&["commit", "-m", "Unused driver"]);
+    let ordinary = p.create();
+    assert!(!p.store.workspace_location(ordinary.id)?.skipped_filters);
+    fs::create_dir(p.source.join("nested"))?;
+    fs::write(
+        p.source.join("nested/.gitattributes"),
+        "*.txt filter=trap\n",
+    )?;
+    fs::write(p.source.join("nested/a b.txt"), "pointer")?;
+    p.git(&["add", "nested"]);
+    p.git(&["commit", "-m", "Use the driver"]);
+    p.git(&["config", "filter.trap.smudge", "touch filter-ran; cat"]);
+    p.git(&["config", "filter.trap.required", "true"]);
+    let task = p.create();
+    assert!(p.store.workspace_location(task.id)?.skipped_filters);
+    assert!(!task.workspace.join("filter-ran").exists());
+    assert_eq!(fs::read(task.workspace.join("nested/a b.txt"))?, b"pointer");
+    Ok(())
+}
+
+#[test]
 fn source_summary_never_executes_configured_filters() {
     let p = Project::new();
     fs::write(p.source.join(".gitattributes"), "tracked.txt filter=trap\n").unwrap();

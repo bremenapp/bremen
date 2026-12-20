@@ -933,6 +933,7 @@ fn fresh_lead_receives_saved_workspace_notices_without_repeating_them() -> Resul
         base_reference: Some("refs/heads/main".into()),
         fetch_error: None,
         include_error: None,
+        skipped_filters: false,
         initial_revision: None,
         phase: GitWorkspacePhase::Ready,
         directory_identity: FileIdentity {
@@ -971,6 +972,8 @@ fn fresh_lead_receives_saved_workspace_notices_without_repeating_them() -> Resul
         assert!(!prompt.text.contains(&reason));
     }
     assert!(!fresh.input.pieces.contains_key("worktree_include"));
+    assert!(!fresh.input.pieces.contains_key("checkout_filters"));
+    git.skipped_filters = true;
     git.include_error = Some("secrets/key: Permission denied".into());
     f.store.db.execute(
         "UPDATE git_workspaces SET data=?2 WHERE task_id=?1",
@@ -978,6 +981,15 @@ fn fresh_lead_receives_saved_workspace_notices_without_repeating_them() -> Resul
     )?;
     let fresh = build(true, false)?;
     assert!(fresh.input.pieces.contains_key("worktree_include"));
+    assert!(fresh.input.pieces.contains_key("checkout_filters"));
+    assert!(!build(true, true)?
+        .input
+        .pieces
+        .contains_key("checkout_filters"));
+    assert!(!build(false, false)?
+        .input
+        .pieces
+        .contains_key("checkout_filters"));
     assert!(fresh.text.contains("secrets/key: Permission denied"));
     assert!(!build(false, false)?
         .input

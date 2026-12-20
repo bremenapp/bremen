@@ -114,6 +114,8 @@ export const WorkspaceLocation = obj({
   // A removed checkout retains its branch and diff. Disable Open while retired;
   // an explicit continuation recreates it, never a list or history read.
   retired: optional(bool),
+  // A tracked file requested an external filter on the last managed checkout.
+  skipped_filters: optional(bool),
   mode: lit("current", "git_worktree"),
   project: str,
   path: str,

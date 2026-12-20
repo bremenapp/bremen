@@ -570,7 +570,7 @@ function Trash({ model, matches, trash, searching }: { searching: boolean; model
       <div class="archive-head">
         <span>Trash · deleted for good after 30 days</span>
         <span class="spacer" />
-        {rows.length > 0 ? (
+        {!searching && !failed && rows.length > 0 ? (
           <Button tactile="ghost" class="archive-empty-trash" disabled={blocked}
             onClick={() => confirm("Empty Trash?", PERMANENT_DELETION, "Empty Trash", () => model.deleteTrashed())}>Empty Trash…</Button>
         ) : null}

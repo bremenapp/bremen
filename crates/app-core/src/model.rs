@@ -159,6 +159,9 @@ pub struct GitWorkspace {
     /// worktree exists without them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_error: Option<String>,
+    /// A tracked checkout path requested a filter driver. No driver was run.
+    #[serde(default)]
+    pub skipped_filters: bool,
     pub initial_revision: Option<String>,
     pub phase: GitWorkspacePhase,
     pub directory_identity: FileIdentity,

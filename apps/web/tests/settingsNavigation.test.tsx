@@ -91,7 +91,9 @@ test("Trash searches unread pages, retries failures and restores the browsing cu
   await waitFor(() => more() !== null);
   const respond = host.auto.trash;
   delete host.auto.trash;
+  assert.ok(screen.querySelector(".archive-empty-trash"));
   await type(screen.querySelector(".settings-search input"), "earlier");
+  assert.equal(screen.querySelector(".archive-empty-trash"), null);
   await waitFor(() => text(screen).includes("Searching older tasks"));
   assert.doesNotMatch(text(screen), /No task in Trash matches/);
   await host.fail("trash", "offline");
@@ -100,8 +102,12 @@ test("Trash searches unread pages, retries failures and restores the browsing cu
   await click(all(screen, "button").find(b => text(b) === "Try again"));
   await waitFor(() => all(screen, ".archive-row").length === 1);
   assert.match(text(screen), /Earlier/);
+  assert.equal(screen.querySelector(".archive-empty-trash"), null);
+  assert.match(text(screen), /Delete…/);
+  assert.ok(screen.querySelector('[aria-label="Restore"]'));
   assert.equal(more(), null);
   await type(screen.querySelector(".settings-search input"), "");
+  assert.ok(screen.querySelector(".archive-empty-trash"));
   assert.equal(all(screen, ".archive-row").length, 1);
   await click(more());
   await waitFor(() => all(screen, ".archive-row").length === 2);

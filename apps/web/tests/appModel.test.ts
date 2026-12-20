@@ -367,7 +367,7 @@ test("an MCP form keeps its draft per task; declining never sends what was typed
   assert.notEqual(model.drafts.sheet(1, formKey(prompt)), draft);
 });
 
-test("trashing the open task while hidden clears it, its draft and its form; restore opens nothing", async () => {
+test("Trash closes the pane and drops approval forms but keeps unsent text; restore opens nothing", async () => {
   const host = quiet(setup());
   host.auto.trash = () => ({ tasks: [], next_before: null });
   host.auto.archive = () => ({ tasks: [], archived_ms: {} });
@@ -385,13 +385,14 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   assert.equal(model.terminalShown(1), false);
   assert.equal(model.focused(), null);
   assert.equal(model.store.state.panes.length, 0);
-  assert.equal(model.drafts.text(1), "");
+  assert.equal(model.drafts.text(1), "unsent");
   assert.notEqual(model.drafts.sheet(1, formKey(prompt)), form);
   shown(model);
   assert.equal(host.count("open_task"), 0);
   model.restoreTask(1);
   await host.reply("restore_task", home({ tasks: [task(1, { request: "Restored" })] }));
   assert.equal(model.focused(), null);
+  assert.equal(model.drafts.text(1), "unsent");
   assert.equal(host.count("action"), 0);
   assert.equal(host.count("open_task"), 0);
   assert.equal(host.sentCount("archive"), 0);
