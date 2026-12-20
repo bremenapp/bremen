@@ -88,42 +88,45 @@ def mode():return (profile/'fixture-mode' if profile and (profile/'fixture-mode'
 def send(v):print(json.dumps(v),flush=True)
 def reply(i,v):
  response={'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}}
- if mode()=='native-refresh-tail-cancel' and 'rate_limits' in v:
+ if 'rate_limits' in v and mode()=='native-refresh-tail-cancel':
   os.write(sys.stdout.fileno(),(json.dumps(response)+'\n'+json.dumps({'type':'control_cancel_request','request_id':'native-request-'+str(turn)})+'\n').encode())
  else:send(response)
 def quota():
  if (root/'quota.json').exists():return json.loads((root/'quota.json').read_text())
  from datetime import datetime,timezone
- q={'five_hour':{'utilization':90 if mode()=='high' or (mode()=='quota-before-first-turn' and session!='metadata' and usage_reads>=2) else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid'}}
+ usage_mode = mode()
+ q={'five_hour':{'utilization':90 if usage_mode=='high' or (usage_mode=='quota-before-first-turn' and session!='metadata' and usage_reads>=2) else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':usage_mode=='paid'}}
  q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
- if mode()=='missing-extra':q.pop('extra_usage')
- if mode()=='missing-window':q.pop('seven_day')
- if mode() in ['weekly-only', 'empty-quota']:
+ if usage_mode=='missing-extra':q.pop('extra_usage')
+ if usage_mode=='missing-window':q.pop('seven_day')
+ if usage_mode in ['weekly-only', 'empty-quota']:
   q.pop('five_hour')
   q['limits']=[row for row in q['limits'] if row['kind']!='session']
- if mode()=='empty-quota':
+ if usage_mode=='empty-quota':
   q.pop('seven_day')
   q['limits']=[]
- if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
- return {'subscription_type':'pro','rate_limits_available':mode()!='no-rate-limits','rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
+ if usage_mode=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
+ return {'subscription_type':'pro','rate_limits_available':usage_mode!='no-rate-limits','rate_limits':None if usage_mode=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
 def account():
  # Signed-out, API-key and Bedrock answers are the tested CLI's captures in
  # tests/cli_contracts/output.json; a Team plan needs a real account.
+ account_mode = mode()
  captured={'signed-out':{'tokenSource':'none','apiProvider':'firstParty'},
   'apikey':{'tokenSource':'none','apiKeySource':'ANTHROPIC_API_KEY','apiProvider':'firstParty'},
   'bedrock':{'apiProvider':'bedrock'}}
- if mode() in captured:return captured[mode()]
- return {'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Team' if mode()=='plan-team' else 'Claude Pro','tokenSource':'claude.ai','apiProvider':'firstParty','apiKeySource':'none'}
+ if account_mode in captured:return captured[account_mode]
+ return {'email':account_identity(),'organization':'different' if account_mode=='wrong-account' else 'fixture-org','subscriptionType':'Claude Team' if account_mode=='plan-team' else 'Claude Pro','tokenSource':'claude.ai','apiProvider':'firstParty','apiKeySource':'none'}
 def models():
  if (root/'model-defined').exists():return [{'value':'haiku','resolvedModel':model}]
+ model_mode = mode()
  rows=[{'supportsFastMode':False,'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
- if mode() in ['duplicate-models','conflicting-models']:
-  rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if mode()=='duplicate-models' else ['low']})
- if mode()=='mixed-models':
+ if model_mode in ['duplicate-models','conflicting-models']:
+  rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if model_mode=='duplicate-models' else ['low']})
+ if model_mode=='mixed-models':
   rows.extend([{'value':'claude-fable-5-1','supportedEffortLevels':['high']}, {'value':'bad','resolvedModel':'bad-model','supportsEffort':True}, {'value':'disabled','resolvedModel':'disabled-model','disabled':True}])
- if mode()=='conflicting-models':
+ if model_mode=='conflicting-models':
   rows.append({'value':'healthy','resolvedModel':'healthy-model','supportedEffortLevels':['low','high']})
- if mode()=='all-invalid-models':return [{'value':'bad','supportsEffort':True}]
+ if model_mode=='all-invalid-models':return [{'value':'bad','supportsEffort':True}]
  return rows
 def init():
  tools=['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__app__app_read_file','mcp__app__app_write_file']
@@ -443,11 +446,12 @@ for line in sys.stdin:
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
  elif name=='list_permission_rules':
-  forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny','allow'] for t in l]
+  rule_mode = mode()
+  forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':rule_mode=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny','allow'] for t in l]
   for t in disallowed_tools:
-   if (mode()=='missing-lead-tool-rule' and t=='Agent') or (mode()=='missing-role-tool-rule' and t=='ReportFindings'):continue
-   forced.append({'behavior':'allow' if mode()=='allowed-lead-tool-rule' else 'deny','source':'userSettings' if mode()=='wrong-lead-tool-rule-source' else 'cliArg','rule':t,'notInEffect':mode()=='inactive-lead-tool-rule'})
-  reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
+   if (rule_mode=='missing-lead-tool-rule' and t=='Agent') or (rule_mode=='missing-role-tool-rule' and t=='ReportFindings'):continue
+   forced.append({'behavior':'allow' if rule_mode=='allowed-lead-tool-rule' else 'deny','source':'userSettings' if rule_mode=='wrong-lead-tool-rule-source' else 'cliArg','rule':t,'notInEffect':rule_mode=='inactive-lead-tool-rule'})
+  reply(i,{} if rule_mode=='missing-permission-metadata' else {'state':{'managedOnly':rule_mode=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':rule_mode=='inactive-native-rule'} for t in native_tools if not (rule_mode=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'app_team','source':'sdk','config':{'type':'sdk','name':'app_team'},'status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'app_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'app','source':'sdk','status':'connected','tools':[{'name':'app_read_file'},{'name':'app_write_file'}]}])})
  elif name=='stop_task' and mode()=='native-child-background-done-race':
   (state/'child-stop-request').write_text(json.dumps(r))
