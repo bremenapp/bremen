@@ -1,0 +1,9 @@
+# CI tests and debug bundles pass this file with --config. Keeping it in
+# .cargo lets rust-cache include it in the dependency hash. Local builds
+# and releases use the workspace defaults.
+[profile.dev.package]
+app-core.debug = "line-tables-only"
+app-desktop.debug = "line-tables-only"
+app-shell.debug = "line-tables-only"
+# Tests inherit dev. Optimize the bundled SQLite engine for both builds.
+libsqlite3-sys.opt-level = 2

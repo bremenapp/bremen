@@ -119,7 +119,7 @@ def binaries(specs):
     ).stdout)["packages"]
     targets = build_targets({p["name"]: p for p in packages}, specs)
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        targets.extend(["--config", "scripts/ci-debug.toml"])
+        targets.extend(["--config", ".github/.cargo/config.toml"])
     by_manifest = {p["manifest_path"]: p["name"] for p in packages}
     build = subprocess.run(
         ["cargo", "test", *targets, "--locked", "--no-run",

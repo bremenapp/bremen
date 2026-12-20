@@ -1,6 +1,0 @@
-# Keep source locations for CI failures. Dependencies keep their cached profile.
-# Cargo's test profile inherits dev. Local builds and releases omit this file.
-[profile.dev.package]
-app-core.debug = "line-tables-only"
-app-desktop.debug = "line-tables-only"
-app-shell.debug = "line-tables-only"

@@ -43,7 +43,7 @@ app="target/macos/$profile/$name.app"
 ./scripts/build-web.sh $web
 set -- -p app-shell $release --locked
 if [ "$profile" = debug ] && [ "${GITHUB_ACTIONS-}" = true ]; then
-  set -- "$@" --config scripts/ci-debug.toml
+  set -- "$@" --config .github/.cargo/config.toml
 fi
 cargo build "$@"
 rm -rf "$app"
