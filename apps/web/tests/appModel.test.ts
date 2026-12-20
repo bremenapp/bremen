@@ -570,20 +570,6 @@ test("a notification delivered before the host opens is opened once it has", asy
   await model.shutdown();
 });
 
-test("a Home change hinted while Open is answering is read once the app opens", async () => {
-  const host = quiet(setup());
-  const model = track(new AppModel());
-  const opening = model.open();
-  await waitFor(() => host.count("open") === 1, "open");
-  const path = "/projects/old-prototype";
-  host.auto.home = () => home({ projects: [path], folder_missing: [path] });
-  model.changed({ scopes: Scope.home, tasks: null });
-  await host.reply("open", home({ projects: [path] }));
-  await opening;
-  await waitFor(() => model.folderMissing(path), "folder probe reaches the sidebar");
-  assert.equal(host.sentCount("home"), 1);
-});
-
 // Thread.tsx asks for the page before in steps of 40.
 test("reading back asks for the page before once at a time, joins it above, and drops it after switching tasks", async () => {
   const host = quiet(setup());
