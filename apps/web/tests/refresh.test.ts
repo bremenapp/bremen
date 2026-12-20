@@ -476,3 +476,33 @@ test("a page on its way when the window hides leaves no spinner, and earlier pag
   pane(model).earlier(40);
   assert.equal(host.count("thread_earlier"), 1);
 });
+
+test("quit waits for a paste and all its imports before freezing attachments", async t => {
+  const advance = pageClock(t);
+  const host = quiet(setup());
+  const model = await opened(host);
+  const paste = model.trackAttachment("new", Promise.resolve().then(() => {
+    model.attach("/a", "new");
+    model.attach("/b", "new");
+  }));
+  const check = model.checkShutdown();
+  assert.equal(host.count("shutdown_status"), 0);
+  await paste;
+  await host.reply("import_attachment", { id: "a", name: "a", path: "/a", bytes: 1, sha256: "0" });
+  await advance(100);
+  assert.equal(host.count("shutdown_status"), 0);
+  await host.fail("import_attachment", "file missing");
+  await advance(100);
+  assert.deepEqual(model.store.state.newAttachments.map(a => a.id), ["a"]);
+  assert.equal(host.count("shutdown_status"), 1);
+  let cleaned = false;
+  model.attach("/later", "new", () => { cleaned = true; });
+  assert.equal(host.count("import_attachment"), 0);
+  assert.equal(cleaned, true);
+  await host.reply("shutdown_status", shutdownStatus());
+  await check;
+  model.cancelShutdownCheck();
+  model.attach("/later", "new");
+  assert.equal(host.count("import_attachment"), 1);
+  await host.reply("import_attachment", { id: "b", name: "b", path: "/later", bytes: 1, sha256: "0" });
+});

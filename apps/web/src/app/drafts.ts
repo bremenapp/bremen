@@ -4,7 +4,7 @@ import type { ControlSnapshot } from "../native/types";
 import type { TaskAttachment } from "./model";
 import { forgetReviews, restoreReviews } from "./review";
 import { SheetDraft, sheetKeys } from "./sheet";
-import { openTaskStorage, readTaskState, writeTaskState } from "./taskStorage";
+import { openTaskStorage, readTaskState, validItems, writeTaskState } from "./taskStorage";
 import { forgetViewed, resetViewed } from "./viewed";
 
 export interface Receipt {
@@ -28,7 +28,7 @@ interface Draft {
   roles?: Record<string, string>;
 }
 
-function attachment(a: TaskAttachment): boolean {
+export function attachment(a: TaskAttachment): boolean {
   return typeof a?.id === "string" && typeof a.name === "string" && typeof a.path === "string";
 }
 
@@ -48,11 +48,7 @@ export class TaskDrafts {
     this.entries.clear();
     this.sheetDrafts.clear();
     let damaged = false;
-    function validItems<T>(items: T[], valid: (item: T) => boolean): T[] {
-      if (Array.isArray(items) && items.every(valid)) return items;
-      damaged = true;
-      return Array.isArray(items) ? items.filter(valid) : [];
-    }
+    const report = () => { damaged = true; };
     for (const id of ids) {
       const saved = readTaskState<Draft>(`draft:${id}`);
       if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
@@ -61,7 +57,7 @@ export class TaskDrafts {
       }
       // Repair only the in-memory copy. One bad field must not hide other drafts.
       if (typeof saved.text !== "string") { saved.text = ""; damaged = true; }
-      saved.attachments = validItems(saved.attachments, attachment);
+      saved.attachments = validItems(saved.attachments, attachment, report);
       if (saved.roles !== undefined) {
         if (!saved.roles || typeof saved.roles !== "object" || Array.isArray(saved.roles)) {
           delete saved.roles;
@@ -72,8 +68,8 @@ export class TaskDrafts {
           }
         }
       }
-      if (saved.pending !== undefined) saved.pending = validItems(saved.pending, receipt);
-      if (saved.direct !== undefined) saved.direct = validItems(saved.direct, receipt);
+      if (saved.pending !== undefined) saved.pending = validItems(saved.pending, receipt, report);
+      if (saved.direct !== undefined) saved.direct = validItems(saved.direct, receipt, report);
       if (saved.receipt !== undefined && !receipt(saved.receipt)) { delete saved.receipt; damaged = true; }
       // Older versions kept the last send in the box until confirmation.
       if (!saved.separateInput && saved.pending?.some(p => p.text === saved.text)) saved.text = "";
@@ -83,8 +79,8 @@ export class TaskDrafts {
       }
       this.entries.set(id, saved);
     }
+    restoreReviews(report);
     if (damaged) onDamage?.();
-    restoreReviews();
     resetViewed();
     return ids.filter(id => this.hasInput(id));
   }

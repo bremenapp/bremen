@@ -17,6 +17,7 @@ test("a long paste is saved, attached, and its temporary copy removed", async ()
   shell.commands.paste_text = () => "/tmp/bremen-paste-1/9/Pasted text, 200 lines.txt";
   const attached: string[] = [];
   const model = {
+    store: { state: { closing: false } },
     trackAttachment: (_owner: number, work: Promise<void>) => work,
     attach: (path: string, _newTask: boolean, done: () => void) => {
       attached.push(path);
@@ -45,4 +46,14 @@ test("short text pastes into the box as usual", () => {
   };
   pasteAttachments(event as never, {} as never, 1);
   assert.equal(prevented, false);
+});
+
+test("a paste during quit does not create a temporary copy", () => {
+  const before = shell.calls.length;
+  const event = {
+    clipboardData: { getData: () => "x".repeat(LONG_PASTE_CHARACTERS + 1) },
+    preventDefault: () => {},
+  };
+  pasteAttachments(event as never, { store: { state: { closing: true } } } as never, "new");
+  assert.equal(shell.calls.length, before);
 });

@@ -7,13 +7,14 @@
 import { call, type MenuBarUsage, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type RoleModelChoice, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
+import { Who } from "../native/types";
 import type {
   TaskRecap,
   AccountUse, ArchiveReply, ClientConfiguration, ConnectionFailure, CoreChange, CreatedTaskReply,
   MissingModelChoice, CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, FolderHead, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
-  TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
+  TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData,
   NotificationPreferences, WorkspaceFilesReply,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
@@ -21,8 +22,8 @@ import { providers, UsageReads } from "./usage";
 import { basename, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
 import { CreationPoll, creationActive } from "./creation";
-import { readTaskState, writeTaskState } from "./taskStorage";
-import { TaskDrafts } from "./drafts";
+import { matches, readTaskState, validItems, writeTaskState } from "./taskStorage";
+import { attachment, TaskDrafts } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
 import { sameJSON, Store } from "./store";
 import type { SettingsSection } from "./settingsSections";
@@ -524,11 +525,13 @@ export class AppModel {
     try {
       const home = await call(requests.open(boot.dataDirectory));
       this.finishedRequest();
+      const damaged = () => this.set({
+        error: "Some drafts or review comments could not be fully restored. Check your messages and attachments before sending.",
+        errorOpensSettings: false,
+      });
       const drafted = this.drafts.open(boot.dataDirectory, resetDrafts, () => {
         this.set({ error: "Local storage unavailable. Drafts and review marks may be lost when you close this window.", errorOpensSettings: false });
-      }, () => {
-        this.set({ error: "Some saved drafts could only be partially restored. Check messages and attachments before sending.", errorOpensSettings: false });
-      });
+      }, damaged);
       const pending = readTaskState<unknown>("connecting");
       if (Array.isArray(pending)) {
         for (const provider of pending) {
@@ -536,12 +539,20 @@ export class AppModel {
         }
       }
       const saved = readTaskState<NewDraft>("new");
-      if (saved && typeof saved.newRequest === "string" && Array.isArray(saved.newAttachments)
-        && typeof saved.project === "string" && typeof saved.base === "string" && saved.newChoice && saved.attachmentDraftID) {
-        const { newRequest, newAttachments, newChoice, project, base } = saved;
-        this.attachmentDraftID = saved.attachmentDraftID;
+      if (saved !== null) {
+        const { newRequest, newChoice, project, base, attachmentDraftID } = saved;
+        const folder = typeof project === "string";
+        const draft = typeof attachmentDraftID === "string" && attachmentDraftID.length > 0;
+        const choice = matches(Who, newChoice);
+        if (!folder || !draft || !choice || typeof newRequest !== "string" || typeof base !== "string") damaged();
+        if (draft) this.attachmentDraftID = attachmentDraftID;
         this.projectChosen = this.whoChosen = true;
-        this.set({ newRequest, newAttachments, newChoice, project, base });
+        this.set({
+          newRequest: typeof newRequest === "string" ? newRequest : "",
+          newAttachments: draft ? validItems(saved.newAttachments, attachment, damaged) : [],
+          newChoice: choice ? newChoice : AUTO, project: folder ? project : "",
+          base: folder && typeof base === "string" ? base : "",
+        });
       }
       this.set({ opened: true, startupFailure: null, drafted });
       if (this.s.newAttachments.length) this.checkDraftAttachments();
@@ -1266,7 +1277,7 @@ export class AppModel {
       profile: client.account == null ? (client.profile ?? undefined) : undefined, confirmedUses: confirmed ?? undefined,
     }), {}, (reply) => {
       this.updateHome(reply.home);
-      if (reply.removed) this.loadCrews();
+      if (reply.removed) this.refreshCrews();
       else preview(reply.uses);
     });
   }
@@ -1397,18 +1408,37 @@ export class AppModel {
 
   // ---- Crews and roles --------------------------------------------------------
 
-  // Saved crews and roles for the pickers; read when they open.
+  // Pickers share a pending read. A saved edit supersedes it, even if its
+  // reply arrives after the list returned by the edit.
+  private crewRead: Promise<CrewsReply> | null = null;
   loadCrews(): void {
-    if (!this.s.opened || this.s.closing) return;
-    call(requests.crews()).then((value) => this.set({ crews: value }), () => {});
+    if (!this.s.opened || this.s.closing || this.crewRead) return;
+    const read = call(requests.crews());
+    this.crewRead = read;
+    void read.then(
+      value => { if (this.crewRead === read) this.replaceCrews(value); },
+      () => { if (this.crewRead === read) this.crewRead = null; },
+    );
   }
+  private refreshCrews(): void {
+    this.crewRead = null;
+    this.loadCrews();
+  }
+  private replaceCrews(crews: CrewsReply): void {
+    this.crewRead = null;
+    if (!this.s.closing) this.set({ crews });
+  }
+  private readingRecords = false;
   loadRecords(): void {
-    if (!this.s.opened || this.s.closing) return;
-    call(requests.recordBook()).then((value) => this.set({ records: value }), () => {});
+    if (!this.s.opened || this.s.closing || this.readingRecords) return;
+    this.readingRecords = true;
+    void call(requests.recordBook()).then(value => {
+      if (!this.s.closing) this.set({ records: value });
+    }, () => {}).finally(() => { this.readingRecords = false; });
   }
   // Crew screen edits. Each saved change rereads crews, roles and home rows.
   private crewEdited(): void {
-    this.loadCrews();
+    this.refreshCrews();
     this.refreshHome();
   }
   createRole(definition: RoleDefinition, into: readonly ExecutionSnapshot[], formError: ((m: string) => void) | undefined, done: (role: RoleRevision) => void): void {
@@ -1439,7 +1469,7 @@ export class AppModel {
   }
   deleteRole(role: RoleRevision): void {
     this.submit(requests.deleteRole(role.reference), {}, (value) => {
-      this.set({ crews: value });
+      this.replaceCrews(value);
       this.refreshHome();
     });
   }
@@ -1459,7 +1489,7 @@ export class AppModel {
     this.submit(requests.saveTaskTeam(task, name), {}, (home) => {
       remember(TEAM_SAVED, true);
       this.updateHome(home);
-      this.loadCrews();
+      this.refreshCrews();
       // Its panes read the task's team again, to say "Saved as".
       for (const pane of this.s.panes) if (pane.id === task) pane.refreshTeam();
     });
@@ -1468,7 +1498,7 @@ export class AppModel {
   saveTeam(source: ExecutionReference, name: string): void {
     this.submit(requests.copyTeam(source, name), {}, (home) => {
       this.updateHome(home);
-      this.loadCrews();
+      this.refreshCrews();
     });
   }
   setCrewMembers(team: ExecutionSnapshot, bindings: readonly RoleBinding[]): void {
@@ -1483,7 +1513,7 @@ export class AppModel {
   // Any team can go, the last one too: Auto needs no saved team.
   deleteCrew(team: ExecutionSnapshot): void {
     this.submit(requests.deleteTeam(team.reference), {}, (value) => {
-      this.set({ crews: value });
+      this.replaceCrews(value);
       if (this.s.newChoice.kind === "team" && this.s.newChoice.id === team.reference.id) this.set({ newChoice: AUTO });
       this.refreshHome();
     });
@@ -1648,6 +1678,7 @@ export class AppModel {
     }
   }
   attach(source: string, owner: number | "new", done: () => void = () => {}): void {
+    if (this.s.closing) return done();
     const draftID = this.attachmentDraftID;
     const copy = call(requests.importAttachment(source, owner === "new" ? { draftID } : { taskID: owner }));
     void this.trackAttachment(owner, copy.then((record) => {
@@ -1709,7 +1740,9 @@ export class AppModel {
   // freeze admission before the authoritative read, so a new Run cannot be
   // queued behind an empty snapshot but ahead of shutdown.
   async checkShutdown(): Promise<ShutdownStatus> {
-    while (this.s.busy || this.s.panes.some((pane) => pane.store.state.busy)) await new Promise((done) => setTimeout(done, 100));
+    while (this.s.busy || this.s.importing.length || this.s.panes.some((pane) => pane.store.state.busy)) {
+      await new Promise(done => setTimeout(done, 100));
+    }
     this.set({ closing: true });
     this.refreshTimer.stop();
     try {

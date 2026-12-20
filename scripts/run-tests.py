@@ -28,7 +28,7 @@
 # that protection. If the runner dies too, the next live run removes abandoned
 # local files after the child exits. Direct cargo tests rely on unwinding.
 #
-# Reports build and execution times separately and prints each failure’s tail. Records each test's
+# Reports build, discovery and execution times separately and prints each failure’s tail. Records each test's
 # time in target/test-times.tsv and starts the slowest known tests first, so
 # the last tests to finish are short ones.
 import fcntl
@@ -347,7 +347,8 @@ def main():
     targets = specs + [CONTRACT] if contract and (only or specs) else specs
     building = time.monotonic()
     found = binaries(targets)
-    print(f"Test build: {time.monotonic() - building:.1f}s", flush=True)
+    discovering = time.monotonic()
+    print(f"Test build: {discovering - building:.1f}s", flush=True)
     cases = [] if only else desktop_cases(select(found, ignored, exact, specs), paths)
     if os.environ.get("BREMEN_CHECK_SCOPE") and not (ignored or exact):
         cases = scoped_cases(cases)
@@ -364,6 +365,7 @@ def main():
         sys.exit("No tests found for the requested CI group")
     if contract:
         cases.extend(select(found, True, True, [CONTRACT]))
+    print(f"Test discovery: {time.monotonic() - discovering:.1f}s", flush=True)
     times = read_times(TIMES)
     order_cases(cases, times)
     known = sum(case[0] in times for case in cases)

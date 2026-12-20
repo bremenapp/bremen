@@ -33,10 +33,14 @@ test("deleting the last team names its revision, takes the host's list and falls
   model.loadCrews();
   await host.reply("crews", crews([1], 4));
   model.setNewChoice({ kind: "team", id: 1 });
+  model.loadCrews();
+  model.loadCrews();
+  assert.equal(host.count("crews"), 1);
   model.deleteCrew(model.savedTeams()[0]!);
   const sent = host.request("delete_team");
   assert.deepEqual(sent, { op: "delete_team", expected: { id: 1, revision: 4 } });
   await host.reply("delete_team", crews([], 4));
+  await host.reply("crews", crews([1], 4));
   assert.deepEqual(model.savedTeams(), []);
   assert.deepEqual(model.store.state.newChoice, { kind: "auto" });
 });
@@ -635,4 +639,33 @@ test("a chosen folder loses stale Git details when missing and is read again on 
   await waitFor(() => host.count("project_info") === 1, "the folder returning");
   await host.reply("project_info", { git: null, setup: null });
   assert.ok(model.store.state.projectInfo);
+});
+
+test("a failed crew read releases the next picker and an edit supersedes a pending read", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.loadCrews();
+  await host.fail("crews", "offline");
+  model.loadCrews();
+  await host.reply("crews", crews([1], 1));
+  model.loadCrews();
+  model.saveTeam(model.savedTeams()[0]!.reference, "copy");
+  await host.reply("copy_team", home());
+  assert.equal(host.count("crews"), 2);
+  await host.reply("crews", crews([], 1));
+  assert.equal(model.savedTeams().length, 1);
+  await host.reply("crews", crews([1, 2], 1));
+  assert.equal(model.savedTeams().length, 2);
+});
+
+test("concurrent team screens share a record read and a later open retries after failure", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.loadRecords();
+  model.loadRecords();
+  assert.equal(host.count("record_book"), 1);
+  await host.fail("record_book", "offline");
+  model.loadRecords();
+  await host.reply("record_book", { teams: [], roles: [] });
+  assert.deepEqual(model.store.state.records, { teams: [], roles: [] });
 });

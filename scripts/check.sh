@@ -128,7 +128,8 @@ step() {
   if "$@" > "$log" 2>&1; then
     printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
     if [ "${GITHUB_ACTIONS-}" = true ] && [ "$name" = rust-tests ]; then
-      # The step also includes compilation and contract preparation.
+      # Keep build and discovery times alongside the final test summary.
+      grep -E '^Test (build|discovery): [0-9]+[.][0-9]+s$' "$log" || :
       tail -n 1 "$log"
     fi
   else
