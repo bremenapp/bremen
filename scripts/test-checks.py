@@ -264,6 +264,13 @@ class CoreSelection(unittest.TestCase):
         runner["order_cases"](cases, times)
         self.assertEqual(cases, [(runner["JOURNEY"],), ("new",), ("slow",), ("fast",)])
 
+    def test_each_pool_updates_only_its_own_test_times(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = str(Path(root) / "target" / "test-times.tsv")
+            runner["save_times"](path, [("core", 3, None), ("cli", 7, None)])
+            runner["save_times"](path, [("cli", 4, None)])
+            runner["save_times"](path, [("core", 2, None)])
+            self.assertEqual(runner["read_times"](path), {"core": 2, "cli": 4})
 
     def test_reproduce_selects_one_test_and_keeps_the_contract_setup(self):
         import shlex

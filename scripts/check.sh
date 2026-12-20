@@ -24,8 +24,8 @@ set -eu
 # Each test runs in its own process. Every checkout runs its checks at once;
 # none waits for another, and the tests do not depend on an idle Mac.
 # Ordinary Rust tests use fixture CLIs. --all also runs scripts/check-cli.sh
-# with the locked Codex and Claude CLIs: cli-prepare installs them and
-# cli-compatibility runs their tests.
+# with the locked Codex and Claude CLIs. The dedicated core job can run
+# these offline tests alongside the ordinary tests in a separate process.
 # That script needs Node.js and npm; it records versions and uses only isolated
 # homes and loopback APIs. Run it directly when editing provider boundaries.
 #
@@ -205,7 +205,10 @@ trap 'wait || :' EXIT
 if [ -n "$web" ] && { [ -z "$quick" ] || [ "${WEB_CHECKS-}" != linux ]; }; then
   start_step web ./scripts/build-web.sh --check
 fi
-if [ -n "$all" ] && [ "$part" != app ]; then
+if [ "$part" = core ]; then
+  # Both pools request the same Cargo build. Only this one sees the locked CLIs.
+  start_step cli-compatibility ./scripts/check-cli.sh
+elif [ -n "$all" ] && [ -z "$part" ]; then
   start_step cli-prepare ./scripts/check-cli.sh --prepare
 fi
 if [ -n "$rust" ]; then
@@ -227,13 +230,12 @@ if [ -n "$rust" ]; then
     step clippy-app cargo clippy -p app-core -p app-desktop --lib --locked -- -D warnings
   fi
 fi
-# The core runner can install CLIs while ordinary tests use only fixtures.
 if [ "$part" = core ]; then step rust-tests ./scripts/run-tests.py; fi
 for pid in $workers; do wait "$pid"; done
 trap - EXIT
 if [ -n "$all" ]; then
   if [ "$part" != core ]; then step rust-tests ./scripts/check-contract.sh --with-contract; fi
-  if [ "$part" != app ]; then step cli-compatibility ./scripts/check-cli.sh --tests; fi
+  if [ -z "$part" ]; then step cli-compatibility ./scripts/check-cli.sh --tests; fi
   # Bundling rewrites the web assets Cargo watches. Build it after the last test binary.
   if [ "$part" != core ]; then step app ./scripts/build-macos.sh --debug; fi
   record_pass
