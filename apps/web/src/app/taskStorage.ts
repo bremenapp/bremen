@@ -1,5 +1,7 @@
 // Page-owned task state belongs to the open data directory. SQLite owns
 // delivered messages and review verdicts. Start Empty can reuse task ids.
+import type { Schema } from "../native/schema";
+
 let prefix = "";
 let warn: (() => void) | undefined;
 
@@ -53,4 +55,20 @@ export function writeTaskState(key: string, value: unknown): void {
   } catch {
     unavailable();
   }
+}
+
+// Local data may come from an older version or be only partly readable.
+export function matches<T>(schema: Schema<T>, value: unknown): value is T {
+  try {
+    schema.check(value, "");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function validItems<T>(items: readonly T[], valid: (item: T) => boolean, damaged: () => void): T[] {
+  if (Array.isArray(items) && items.every(valid)) return items;
+  damaged();
+  return Array.isArray(items) ? items.filter(valid) : [];
 }

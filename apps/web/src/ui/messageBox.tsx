@@ -34,16 +34,19 @@ export function pasteAttachments(event: ClipboardEvent, model: AppModel, owner: 
   const data = event.clipboardData;
   if (!data) return;
   const text = data.getData("text/plain");
-  if (longPaste(text)) {
-    event.preventDefault();
+  const long = longPaste(text);
+  if (!long) {
+    const files = [...data.items].some((item) => item.kind === "file");
+    if (!files || (data.types.includes("text/plain") && !data.types.includes("Files"))) return;
+  }
+  event.preventDefault();
+  if (model.store.state.closing) return;
+  if (long) {
     void model.trackAttachment(owner, native.pasteText(text).then(
       (path) => { if (path) model.attach(path, owner, () => void native.discardPasted(path)); },
     ));
     return;
   }
-  const files = [...data.items].some((item) => item.kind === "file");
-  if (!files || (data.types.includes("text/plain") && !data.types.includes("Files"))) return;
-  event.preventDefault();
   void model.trackAttachment(owner, native.pasteAttachments().then((pasted) => {
     for (const path of pasted?.paths ?? []) {
       model.attach(path, owner, pasted?.temporary ? () => void native.discardPasted(path) : undefined);

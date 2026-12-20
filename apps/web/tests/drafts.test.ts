@@ -1,6 +1,6 @@
 import { field } from "./support/shell";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { opened, pane, quiet, setup, taskView } from "./support/app";
 import { marksFor, setViewed } from "../src/app/viewed";
 import { TaskDrafts } from "../src/app/drafts";
@@ -131,16 +131,8 @@ test("one damaged draft does not block startup or hide valid messages and receip
     ['task:"/data":draft:2', JSON.stringify({ text: "", attachments: [], pending: {}, roles: [1] })],
     ['task:"/data":draft:3', JSON.stringify({ text: "unaffected", attachments: [] })],
   ]);
-  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, "localStorage", original);
-    else Reflect.deleteProperty(globalThis, "localStorage");
-  });
   const before = new Map(entries);
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    length: entries.size, key: (i: number) => [...entries.keys()][i], getItem: (k: string) => entries.get(k),
-    setItem: (k: string, v: string) => entries.set(k, v), removeItem: (k: string) => entries.delete(k),
-  } });
+  localDrafts(t, entries);
   const model = await opened(quiet(setup()));
   assert.equal(model.store.state.opened, true);
   assert.match(model.store.state.error ?? "", /drafts/);
@@ -148,5 +140,41 @@ test("one damaged draft does not block startup or hide valid messages and receip
   assert.equal(model.drafts.text(1), "kept");
   assert.equal(model.drafts.role(1, "second"), "ok");
   assert.equal(model.drafts.retry(1)?.id, "saved");
+  assert.deepEqual(entries, before);
+});
+
+function localDrafts(t: TestContext, entries: Map<string, string>) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    length: entries.size, key: (i: number) => [...entries.keys()][i], getItem: (k: string) => entries.get(k),
+    setItem: (k: string, v: string) => entries.set(k, v), removeItem: (k: string) => entries.delete(k),
+  } });
+}
+
+test("new task and review recovery keep valid entries without rewriting damaged originals", async t => {
+  const file = { id: "a", name: "a.txt", path: "/a" };
+  const comment = { id: "review", task: 1, text: "check", path: "a", basis: { kind: "task", baseline: null, baseBranch: null },
+    lines: [{ id: 0, kind: "added", old: null, new: 1, text: "ok" }] };
+  const plan = { id: "plan", task: 1, text: "keep", item: { kind: "decision", id: null, role: null, state: null, text: "go" } };
+  const entries = new Map([
+    ['task:"/data":new', JSON.stringify({ newRequest: "keep", newAttachments: [null, file, {}], newChoice: { kind: "team" },
+      project: "", base: "", attachmentDraftID: crypto.randomUUID() })],
+    ['task:"/data":reviews', JSON.stringify({ comments: [null, comment, { ...comment, lines: [null] }],
+      plan: [{ ...plan, item: null }, plan] })],
+  ]);
+  const before = new Map(entries);
+  localDrafts(t, entries);
+  const host = quiet(setup());
+  const model = await opened(host);
+  await host.reply("draft_attachment_ids", ["a"]);
+  assert.match(model.store.state.error ?? "", /drafts/);
+  assert.equal(model.store.state.newRequest, "keep");
+  assert.deepEqual(model.store.state.newAttachments, [file]);
+  assert.deepEqual(model.store.state.newChoice, { kind: "auto" });
+  assert.deepEqual(reviews.state, { comments: [comment], plan: [plan] });
   assert.deepEqual(entries, before);
 });

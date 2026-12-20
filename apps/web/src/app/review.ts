@@ -4,42 +4,33 @@
 // compares; a plan item's id, role, state and text as it read); which role
 // acts on it, and how, is the Lead's call. A sent comment leaves the diff or
 // the plan: the message in the conversation is its record.
-import type { RoleIdentity, TaskPlanData } from "../native/types";
+import { arr, int, lit, nullable, obj, oneOf, str, type Infer } from "../native/schema";
+import { RoleIdentity, type TaskPlanData } from "../native/types";
 import type { DiffLine } from "./diff";
 import { Store } from "./store";
-import { readTaskState, writeTaskState } from "./taskStorage";
+import { matches, readTaskState, validItems, writeTaskState } from "./taskStorage";
 
 // What the diff compares: the task's changes, or one role call's.
-export type ReviewBasis =
-  | { readonly kind: "task"; readonly baseline: string | null; readonly baseBranch: string | null }
-  | { readonly kind: "call"; readonly attempt: number; readonly role: string; readonly start: string; readonly end: string };
+const basis = oneOf(
+  obj({ kind: lit("task"), baseline: nullable(str), baseBranch: nullable(str) }),
+  obj({ kind: lit("call"), attempt: int, role: str, start: str, end: str }),
+);
+export type ReviewBasis = Infer<typeof basis>;
 
-export interface ReviewComment {
-  readonly id: string;
-  readonly task: number;
-  readonly path: string;
-  readonly basis: ReviewBasis;
-  // The diff rows the comment covers, in order.
-  readonly lines: readonly DiffLine[];
-  readonly text: string;
-}
+const comment = { id: str, task: int, text: str };
+// The diff rows the comment covers, in order.
+const line = obj({ id: int, kind: lit("hunk", "added", "removed", "context"), old: nullable(int), new: nullable(int), text: str });
+const reviewComment = obj({ ...comment, path: str, basis, lines: arr(line) });
+export type ReviewComment = Infer<typeof reviewComment>;
 
-// A to-do or decision of the plan, as it read when the comment was written.
-export interface PlanTarget {
-  readonly kind: "todo" | "decision";
-  // The to-do's id in the saved plan; a decision has none.
-  readonly id: string | null;
-  readonly text: string;
-  // The to-do's role, or the role the decision came from.
-  readonly role: RoleIdentity | null;
-  readonly state: "done" | "in progress" | "not started" | null;
-}
-export interface PlanComment {
-  readonly id: string;
-  readonly task: number;
-  readonly item: PlanTarget;
-  readonly text: string;
-}
+// A to-do or decision as it read when the comment was written. Only to-dos have IDs.
+const planTarget = obj({
+  kind: lit("todo", "decision"), id: nullable(str), text: str, role: nullable(RoleIdentity),
+  state: nullable(lit("done", "in progress", "not started")),
+});
+export type PlanTarget = Infer<typeof planTarget>;
+const planComment = obj({ ...comment, item: planTarget });
+export type PlanComment = Infer<typeof planComment>;
 
 export function todoTarget(item: TaskPlanData["items"][number]): PlanTarget {
   return {
@@ -71,10 +62,13 @@ export function looseLabel(item: PlanTarget, loaded: boolean): string {
 export const reviews = new Store<{ comments: readonly ReviewComment[]; plan: readonly PlanComment[] }>({ comments: [], plan: [] });
 
 let stopSaving: (() => void) | undefined;
-export function restoreReviews(): void {
+export function restoreReviews(damaged: () => void): void {
   stopSaving?.();
   const saved = readTaskState<typeof reviews.state>("reviews");
-  reviews.set(saved && Array.isArray(saved.comments) && Array.isArray(saved.plan) ? saved : { comments: [], plan: [] });
+  reviews.set(saved === null ? { comments: [], plan: [] } : {
+    comments: validItems(saved.comments, c => matches(reviewComment, c), damaged),
+    plan: validItems(saved.plan, c => matches(planComment, c), damaged),
+  });
   stopSaving = reviews.subscribe(() => {
     const { comments, plan } = reviews.state;
     writeTaskState("reviews", comments.length || plan.length ? reviews.state : null);

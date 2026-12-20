@@ -199,7 +199,11 @@ function ReviewBar({ view }: { view: TaskView }) {
   const waits = useStore(view.store, (s) => view.asksInSheet(s));
   useCanAct(view);
   if (ids.length === 0) return null;
-  const send = () => view.sendReview(reviewMessage(comments, plan), () => removeComments(ids));
+  const send = () => view.sendReview(reviewMessage(comments, plan), () => {
+    const sent = new Map([...plan, ...comments].map(c => [c.id, c.text]));
+    const current = [...reviews.state.plan, ...reviews.state.comments];
+    removeComments(current.filter(c => sent.get(c.id) === c.text).map(c => c.id));
+  });
   const files = new Map<string, number>();
   for (const comment of comments) files.set(comment.path, (files.get(comment.path) ?? 0) + 1);
   const where = [...(plan.length ? [`${plan.length} on Plan`] : []), ...[...files].map(([path, n]) => `${n} on ${basename(path)}`)];
