@@ -111,14 +111,15 @@ class CheckScope(unittest.TestCase):
         self.assertEqual(targets("core"), ["-p", "app-core", "--all-targets"])
         self.assertEqual(targets("app"), targets("native") + ["--exclude", "app-core"])
 
-    def test_only_the_dedicated_core_job_uses_the_larger_pool(self):
+    def test_full_ci_pools_share_the_app_runner_with_the_bundle(self):
         parse = runner["parse"]
         with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="true", BREMEN_WORKSPACE_TESTS="core"):
             self.assertEqual(parse([])[2], 12)
             self.assertEqual(parse(["--jobs", "4"])[2], 4)
             self.assertEqual(parse(["--ignored", "app-core"])[2], 3)
             with patch.dict("os.environ", BREMEN_WORKSPACE_TESTS="app"):
-                self.assertEqual(parse([])[2], 8)
+                self.assertEqual(parse([])[2], 4)
+                self.assertEqual(parse(["--jobs", "8"])[2], 8)
 
     def test_scoped_ci_pool(self):
         parse = runner["parse"]
