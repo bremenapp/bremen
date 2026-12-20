@@ -879,6 +879,33 @@ impl std::fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 
+fn install_tables(db: &Connection) -> Result<()> {
+    crate::task_plan::install(db)?;
+    crate::task_settings::install(db)?;
+    crate::roles::install_recommendations(db)?;
+    install_holders(db)?;
+    install_terminal_index(db)?;
+    crate::running_command::install(db)?;
+    crate::role_stop::install(db)?;
+    crate::lead_stop_reason::install(db)?;
+    crate::quit_stop::install(db)?;
+    crate::messages::install(db)?;
+    crate::task_team::install(db)?;
+    crate::crews::install(db)?;
+    crate::accounts::install(db)?;
+    crate::publication::install(db)?;
+    crate::push_permission::install(db)?;
+    #[cfg(target_os = "macos")]
+    crate::git_workspace::install_retries(db)?;
+    crate::git_workspace::install_restores(db)?;
+    #[cfg(target_os = "macos")]
+    crate::attachment::install(db)?;
+    crate::thread::install(db)?;
+    crate::record_book::install(db)?;
+    crate::blocking_problem::install(db)?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -905,6 +932,9 @@ impl Store {
             tx.execute_batch(SCHEMA)?;
             crate::report::install(&tx)?;
             crate::roles::seed(&tx)?;
+            // Commit the tables, indexes and schema version together.
+            install_tables(&tx)?;
+            crate::orchestration::storage::create_facts(&tx)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
@@ -924,34 +954,12 @@ impl Store {
                 version == SCHEMA_VERSION,
                 "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."
             );
+            install_tables(&db)?;
+            crate::roles::name_built_in(&db)?;
+            crate::roles::fill_descriptions(&db)?;
+            crate::orchestration::storage::install_facts(&db)?;
+            drop_local_commands(&mut db)?;
         }
-        crate::task_plan::install(&db)?;
-        crate::task_settings::install(&db)?;
-        crate::roles::install_recommendations(&db)?;
-        crate::roles::name_built_in(&db)?;
-        crate::roles::fill_descriptions(&db)?;
-        install_holders(&db)?;
-        install_terminal_index(&db)?;
-        crate::running_command::install(&db)?;
-        crate::role_stop::install(&db)?;
-        crate::lead_stop_reason::install(&db)?;
-        crate::quit_stop::install(&db)?;
-        crate::messages::install(&db)?;
-        crate::task_team::install(&db)?;
-        crate::crews::install(&db)?;
-        crate::accounts::install(&db)?;
-        crate::publication::install(&db)?;
-        crate::push_permission::install(&db)?;
-        #[cfg(target_os = "macos")]
-        crate::git_workspace::install_retries(&db)?;
-        crate::git_workspace::install_restores(&db)?;
-        #[cfg(target_os = "macos")]
-        crate::attachment::install(&db)?;
-        crate::thread::install(&db)?;
-        crate::record_book::install(&db)?;
-        crate::blocking_problem::install(&db)?;
-        crate::orchestration::storage::install_facts(&db)?;
-        drop_local_commands(&mut db)?;
         // Retain old records without installing the retired conversation/work schema.
         let legacy_conversations: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",

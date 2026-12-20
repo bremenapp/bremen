@@ -108,7 +108,16 @@ class CheckScope(unittest.TestCase):
         self.assertEqual(targets("core"), ["-p", "app-core", "--all-targets"])
         self.assertEqual(targets("app"), targets("native") + ["--exclude", "app-core"])
 
-    def test_core_pool_matches_main_on_scoped_ci_runs(self):
+    def test_only_the_dedicated_core_job_uses_the_larger_pool(self):
+        parse = runner["parse"]
+        with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="true", BREMEN_WORKSPACE_TESTS="core"):
+            self.assertEqual(parse([])[2], 12)
+            self.assertEqual(parse(["--jobs", "4"])[2], 4)
+            self.assertEqual(parse(["--ignored", "app-core"])[2], 3)
+            with patch.dict("os.environ", BREMEN_WORKSPACE_TESTS="app"):
+                self.assertEqual(parse([])[2], 8)
+
+    def test_scoped_ci_pool(self):
         parse = runner["parse"]
         with patch("os.cpu_count", return_value=3), patch.dict("os.environ", GITHUB_ACTIONS="true"):
             self.assertEqual(parse([])[2], 8)
@@ -138,21 +147,21 @@ class CheckScope(unittest.TestCase):
         for path in ("scripts/analyze-task.py", "scripts/test-checks.py", "tools/rust-style/src/main.rs",
                      "tools/rust-style/Cargo.toml", "rustfmt.toml", ".github/workflows/retry-runner.yml"):
             self.assertEqual(self.scope(path), ["portable"])
-            self.assertEqual(self.scope(path, "crates/app-core/src/store.rs"), ["native", "clippy-app"])
+            self.assertEqual(self.scope(path, "crates/app-core/src/accounts.rs"), ["native", "clippy-app"])
         self.assertEqual(self.scope("tools/rust-style/src/main.rs", "apps/web/src/native/host.ts"),
                          ["portable", "web"])
-        self.assertEqual(self.scope("apps/web/src/native/host.ts", "crates/app-core/src/store.rs"),
+        self.assertEqual(self.scope("apps/web/src/native/host.ts", "crates/app-core/src/accounts.rs"),
                          ["native", "clippy-app", "web"])
         for path in ("apps/web/src/native/requests.ts", "apps/web/src/native/schema.ts",
                      "apps/web/contract/check.ts", "apps/web/package-lock.json"):
             self.assertEqual(self.scope(path), ["native", "contract", "web"])
         self.assertEqual(self.scope("scripts/check.sh"), ["native", "contract"])
-        self.assertEqual(self.scope("scripts/check.sh", "crates/app-core/src/store.rs"), ["native", "clippy-app", "contract"])
+        self.assertEqual(self.scope("scripts/check.sh", "crates/app-core/src/accounts.rs"), ["native", "clippy-app", "contract"])
 
     def test_only_standalone_integration_tests_narrow_clippy(self):
         integration = "crates/app-core/tests/orchestration.rs"
         self.assertEqual(self.scope(integration), ["native", "integration"])
-        self.assertEqual(self.scope(integration, "crates/app-core/src/store.rs"), ["native", "clippy-app"])
+        self.assertEqual(self.scope(integration, "crates/app-core/src/accounts.rs"), ["native", "clippy-app"])
         self.assertEqual(self.scope("apps/shell/src/main.rs", integration), ["native"])
 
     def test_stale_cli_version_fails_without_starting_a_binary(self):
@@ -179,11 +188,12 @@ class CheckScope(unittest.TestCase):
         self.assertEqual(self.scope("apps/web/src/app/model.ts", *paths)[0], "full")
 
     def test_full_checks_take_priority_over_a_mixed_change(self):
-        mixed = ["crates/app-core/src/store.rs", "crates/app-desktop/src/tests.rs"]
+        mixed = ["crates/app-core/src/accounts.rs", "crates/app-desktop/src/tests.rs"]
         self.assertEqual(self.scope(*mixed), ["native", "clippy-app", "contract"])
         self.assertEqual(self.scope(), ["full"])
         self.assertEqual(self.scope(".github/workflows/core.yml")[0], "full")
-        for path in ("crates/app-core/tests/support/mod.rs", "tools/test-cli/package-lock.json", "unknown file"):
+        self.assertEqual(self.scope("crates/app-core/src/store.rs")[0], "full")
+        for path in ("crates/app-core/src/store.rs", "crates/app-core/tests/support/mod.rs", "tools/test-cli/package-lock.json", "unknown file"):
             self.assertEqual(self.scope(*mixed, path)[0], "full")
 
 

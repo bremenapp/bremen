@@ -8,7 +8,7 @@
 # reuse the workspace build for the contract and CLI fixtures, so Cargo does
 # not rebuild their dependencies with different features. Run each selected
 # test in its own process, all targets in one pool of N processes (default:
-# the CPU count, at least eight for ordinary app-core tests on CI). Running
+# the CPU count, at least 12 for the dedicated CI core job and 8 for mixed CI runs). Running
 # target binaries one after another, as `cargo test` does, left cores idle
 # while the largest binary finished its slowest tests.
 #
@@ -73,10 +73,10 @@ def parse(argv):
     if jobs is None:
         jobs = os.cpu_count() or 4
         # Mock CLI processes spend much of each test waiting for I/O.
-        # Use the same pool on PRs and main. Keep real CLI checks separate.
+        # The dedicated core job has no desktop tests competing for resources.
         if (os.environ.get("GITHUB_ACTIONS") == "true" and not ignored
                 and (not specs or any(package == "app-core" for package, _, _ in specs))):
-            jobs = max(8, jobs)
+            jobs = max(12 if os.environ.get("BREMEN_WORKSPACE_TESTS") == "core" else 8, jobs)
     return ignored, exact, jobs, specs
 
 

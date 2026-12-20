@@ -27,6 +27,9 @@ while IFS= read -r path; do
     Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
     crates/app-core/src/lib.rs | crates/app-core/Cargo.toml) rust=1 core_lib=all ;;
+    # Store tests live in the modules that use it. Avoid building a store::
+    # filter on one Mac only to restart the entire suite there.
+    crates/app-core/src/store.rs) fallback=$path; suite=full; break ;;
     crates/app-core/src/*)
       rust=1
       module=${path#crates/app-core/src/}

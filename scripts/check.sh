@@ -4,7 +4,7 @@ set -eu
 # Usage: scripts/check.sh [--all | --portable]
 #
 # CI checks a PR against CHECK_BASE (the exact base commit). On main and
-# PRs changing shared fixtures it runs --all. Ubuntu checks the web page
+# PRs changing the store or shared fixtures it runs --all. Ubuntu checks the web page
 # and runs --portable for docs, CLI versions, test selection and task records.
 # CLI-only changes run capture consumers and offline CLI tests on macOS.
 # Without arguments, checks only what changed from origin/main (commits, staged,
@@ -150,7 +150,7 @@ step() {
 }
 
 if [ -n "$fallback" ]; then
-  printf '%s\n' "$fallback changes the build or checks; running --all."
+  printf '%s\n' "Running all checks for $fallback."
   exec "$0" --all
 fi
 
