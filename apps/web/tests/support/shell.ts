@@ -2,6 +2,8 @@
 // requests to a fake host, through the same @tauri-apps/api calls the page uses.
 // Tests run the real AppModel against it; screen tests (support/dom) also draw
 // the components it feeds.
+import type { TestContext } from "node:test";
+
 type Handler = (args: Record<string, unknown>) => unknown;
 
 export interface FakeShell {
@@ -113,8 +115,21 @@ export function userItem(id: string, ordinal: number, text: string, revision = 1
     render: { activity: [], work: {}, files: [], streaming: false },
   };
 }
+// Host replies and test deadlines use real time even when page timers are mocked.
+const hostTimeout = setTimeout;
+export function pageClock(t: TestContext) {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  return async (ms: number) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+    await settle();
+  };
+}
+
 // Waits for the page's pending promises to settle.
-export const settle = () => new Promise((done) => setTimeout(done, 0));
+export const settle = () => new Promise((done) => hostTimeout(done, 0));
 
 // A host that answers core requests only when the test says so, in order per
 // op, so tests control stale, failed and late replies.
@@ -175,7 +190,7 @@ export async function waitFor(condition: () => boolean, what = "condition", ms =
   const deadline = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
-    await new Promise((done) => setTimeout(done, 10));
+    await new Promise((done) => hostTimeout(done, 10));
   }
 }
 export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));

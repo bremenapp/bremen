@@ -3,33 +3,36 @@
 // Failed reads retry after half a second (RefreshRead in src/app/refresh.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, execution, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
+import { control, execution, home, pageClock, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
 import { Scope, every, changes, hidden, opened, quiet, setup, shown, shutdownStatus, taskView, usageReport, pane, type Model } from "./support/app";
 
 const burst = (model: Model, scope: number) => {
   for (let i = 0; i < 1000; i++) model.changed(every(scope));
 };
 
-test("a burst of task changes shares one poll, and a change during a poll is not lost", async () => {
+test("a burst of task changes shares one poll, and a change during a poll is not lost", async t => {
+  const advance = pageClock(t);
   const host = quiet(setup());
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
   burst(model, Scope.task);
-  await waitFor(() => host.count("poll") === 1, "poll");
+  await advance(100);
+  assert.equal(host.count("poll"), 1, "poll");
   burst(model, Scope.task);
-  await sleep(150);
+  await advance(150);
   assert.equal(host.count("poll"), 1);
   await host.reply("poll", taskView("one", {}, { report: usageReport(10) }));
   assert.equal(pane(model).store.state.report?.tokens[0]?.tokens.input_tokens, 10);
-  await waitFor(() => host.count("poll") === 1, "the poll for the change during the last one");
+  await advance(100);
+  assert.equal(host.count("poll"), 1, "the poll for the change during the last one");
   await host.reply("poll", taskView("one"));
-  await sleep(1100);
+  await advance(1100);
   assert.equal(host.count("poll"), 0);
   // A request in progress holds the poll back.
   pane(model).action({ kind: "run" });
   model.changed(every(Scope.task));
-  await sleep(150);
+  await advance(150);
   assert.equal(host.count("poll"), 0);
   await host.reply("action", { control: taskView("one").control });
   await host.reply("poll", taskView("one"));
@@ -37,12 +40,13 @@ test("a burst of task changes shares one poll, and a change during a poll is not
   pane(model).poll();
   hidden(model);
   await host.reply("poll", taskView("stale"));
-  await sleep(150);
+  await advance(150);
   assert.equal(pane(model).store.state.connected, false);
   assert.equal(host.count("poll"), 0);
   shown(model);
   await host.reply("open_task", taskView("fresh"));
-  await waitFor(() => host.count("poll") === 1, "poll after reopening");
+  await advance(100);
+  assert.equal(host.count("poll"), 1, "poll after reopening");
   await host.reply("poll", taskView("fresh"));
   assert.equal(pane(model).store.state.control?.session, "fresh");
 });
@@ -67,13 +71,14 @@ test("Home covers simultaneous storage changes but not later ones or failed read
   assert.equal(model.store.state.storage?.error, "latest");
 });
 
-test("Home and storage changes read only those, retry a failed read on their own, and task changes never read Home", async () => {
+test("Home and storage changes read only those, retry a failed read on their own, and task changes never read Home", async t => {
+  const advance = pageClock(t);
   const host = setup();
   host.auto.task_execution = () => execution();
   host.auto.diff = () => changes("");
   const model = await opened(host);
   // The open reply is Home with storage; neither is read again.
-  await sleep(200);
+  await advance(200);
   assert.equal(host.sentCount("home") + host.sentCount("storage"), 0);
   assert.equal(model.focused(), null);
   assert.equal(host.sentCount("poll"), 0);
@@ -87,7 +92,8 @@ test("Home and storage changes read only those, retry a failed read on their own
     connection_checks: [{ provider: "codex", stage: "connected", stages: ["checking_login", "connected"], inheritance: [] }],
   });
   burst(model, Scope.home);
-  await waitFor(() => host.count("home") === 1, "home");
+  await advance(100);
+  assert.equal(host.count("home"), 1, "home");
   model.changed(every(Scope.home));
   await host.reply("home", changed);
   const state = () => model.store.state;
@@ -95,24 +101,28 @@ test("Home and storage changes read only those, retry a failed read on their own
   assert.equal(model.taskRows()[0]?.id, 2);
   assert.equal(state().home?.usage[0]?.windows[0]?.used_percent, 81);
   assert.equal(state().home?.connection_checks?.[0]?.stage, "connected");
-  await waitFor(() => host.count("home") === 1, "the Home read for the change during the last one");
+  await advance(100);
+  assert.equal(host.count("home"), 1, "the Home read for the change during the last one");
   await host.reply("home", changed);
-  await sleep(200);
+  await advance(200);
   assert.equal(host.count("home"), 0);
   assert.equal(host.sentCount("poll"), 0);
 
   // A failed last read recovers with no further change.
   model.changed(every(Scope.home));
-  await waitFor(() => host.count("home") === 1, "home");
+  await advance(100);
+  assert.equal(host.count("home"), 1, "home");
   await host.fail("home", "database temporarily unavailable");
-  await sleep(150);
+  await advance(150);
   assert.equal(host.count("home"), 0);
   assert.equal(state().home?.response_needed, 3);
-  await waitFor(() => host.count("home") === 1, "the retried Home read");
+  await advance(350);
+  assert.equal(host.count("home"), 1, "the retried Home read");
   await host.reply("home", { ...changed, response_needed: 4 });
   assert.equal(state().home?.response_needed, 4);
   model.changed(every(Scope.storage));
-  await waitFor(() => host.count("storage") === 1, "storage");
+  await advance(100);
+  assert.equal(host.count("storage"), 1, "storage");
   await host.reply("storage", { error: "Couldn't remove a task" });
   assert.equal(state().storage?.error, "Couldn't remove a task");
   assert.equal(host.count("home"), 0);
@@ -122,16 +132,18 @@ test("Home and storage changes read only those, retry a failed read on their own
   model.openTask(1);
   await host.reply("open_task", taskView("scope"));
   model.changed(every(Scope.task));
-  await waitFor(() => host.count("poll") === 1, "poll");
+  await advance(100);
+  assert.equal(host.count("poll"), 1, "poll");
   await host.reply("poll", taskView("scope"));
-  await sleep(200);
+  await advance(200);
   while (host.count("home") > 0) await host.reply("home", changed);
   while (host.count("storage") > 0) await host.reply("storage", storage());
   const homeReads = host.sentCount("home");
   burst(model, Scope.task);
-  await waitFor(() => host.count("poll") === 1, "poll");
+  await advance(100);
+  assert.equal(host.count("poll"), 1, "poll");
   await host.reply("poll", taskView("scope"));
-  await sleep(200);
+  await advance(200);
   assert.equal(host.sentCount("home"), homeReads);
   assert.equal(host.count("poll"), 0);
 });
@@ -230,14 +242,16 @@ test("failed crew and changes reads retry on their own, and again after a cancel
   assert.equal(host.sentCount("open_task"), 2);
 });
 
-test("a reattach that returns after the user moved on or hid the window is dropped, and a hidden window stops retrying", async () => {
+test("a reattach that returns after the user moved on or hid the window is dropped, and a hidden window stops retrying", async t => {
+  const advance = pageClock(t);
   const host = quiet(setup());
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", taskView("first"));
   pane(model).poll();
   await host.fail("poll", "temporary failure");
-  await waitFor(() => host.count("open_task") === 1, "reattaching open_task");
+  await advance(500);
+  assert.equal(host.count("open_task"), 1, "reattaching open_task");
   model.openTask(2);
   assert.equal(host.count("open_task"), 2);
   await host.reply("open_task", taskView("stale-retry"));
@@ -247,13 +261,14 @@ test("a reattach that returns after the user moved on or hid the window is dropp
   await host.reply("open_task", taskView("second"));
   pane(model).poll();
   await host.fail("poll", "temporary failure");
-  await waitFor(() => host.count("open_task") === 1, "reattaching open_task");
+  await advance(500);
+  assert.equal(host.count("open_task"), 1, "reattaching open_task");
   hidden(model);
   await host.reply("open_task", taskView("hidden-retry"));
   assert.equal(pane(model).store.state.control?.session, "second");
   assert.equal(pane(model).store.state.connected, false);
   const reads = host.sentCount("open_task");
-  await sleep(600);
+  await advance(600);
   assert.equal(host.sentCount("open_task"), reads);
 });
 
@@ -339,7 +354,8 @@ test("showing the window again reattaches the view and catches the thread up ins
   assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["u1", "u2", "u3"]);
 });
 
-test("Changes a running role is writing wait for its call to end or the run to end, not a timer", async () => {
+test("Changes a running role is writing wait for its call to end or the run to end, not a timer", async t => {
+  const advance = pageClock(t);
   const host = quiet(setup());
   let updating = true;
   host.auto.diff = () => ({ ...changes(), updating });
@@ -350,25 +366,28 @@ test("Changes a running role is writing wait for its call to end or the run to e
     thread: { items: [], deleted: [], total: 0, head_revision: head, has_earlier: false, queued: [], changes_revision: changesRevision },
   });
   await host.reply("open_task", running(0, 0));
-  await waitFor(() => host.sentCount("diff") === 1, "the first Changes read");
+  await advance(100);
+  assert.equal(host.sentCount("diff"), 1);
   // Each read compares the whole work folder; polls under the same call ask nothing.
   for (let i = 1; i <= 3; i++) {
     pane(model).poll();
     await host.reply("poll", running(0, i));
   }
-  await sleep(1200);
+  await advance(1200);
   assert.equal(host.sentCount("diff"), 1);
   assert.equal(pane(model).store.state.changes, null);
   // A call that ended moves the key on, and the read runs again.
   pane(model).poll();
   await host.reply("poll", running(1, 4));
-  await waitFor(() => host.sentCount("diff") === 2, "the read after a call ended");
+  await advance(100);
+  assert.equal(host.sentCount("diff"), 2);
   // Stop's own reply ends the run: the finished card's changes are read at once.
   updating = false;
   pane(model).action({ kind: "cancel" });
   await host.reply("action", { control: control({ session: "one", running: false }) });
-  await waitFor(() => host.sentCount("diff") === 3, "the Changes read after Stop");
-  await waitFor(() => pane(model).store.state.changes !== null, "the written Changes");
+  await advance(100);
+  assert.equal(host.sentCount("diff"), 3, "the Changes read after Stop");
+  assert.ok(pane(model).store.state.changes);
 });
 
 test("a read that is not ready yet runs again after its wait, and a later failure backs off from the start", async () => {

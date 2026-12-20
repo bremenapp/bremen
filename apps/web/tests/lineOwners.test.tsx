@@ -2,6 +2,7 @@
 // role wrote shows that role, a hunk mixing roles or others' lines shows none,
 // and the comment box on a role's line says the role wrote it.
 import { all, click, draw, text, update } from "./support/dom";
+import { pageClock } from "./support/shell";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DiffView, type LineRole } from "../src/ui/DiffView";
@@ -67,14 +68,16 @@ async function probe(running: boolean, autoReply = true) {
   return { host, reconnect, change: (patch: string) => update(() => setPatch(patch)) };
 }
 
-test("a working task reads an open file's writers again only once its patch settles", async () => {
+test("a working task reads an open file's writers again only once its patch settles", async t => {
+  const advance = pageClock(t);
   const { host, change } = await probe(true);
   assert.equal(host.sentCount("line_owners"), 1);
   await change("two");
+  await advance(1000);
   await change("three");
-  await new Promise((r) => setTimeout(r, 1000));
+  await advance(4999);
   assert.equal(host.sentCount("line_owners"), 1);
-  await new Promise((r) => setTimeout(r, 4500));
+  await advance(1);
   assert.equal(host.sentCount("line_owners"), 2);
 });
 
