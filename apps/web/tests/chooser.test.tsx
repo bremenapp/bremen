@@ -85,3 +85,26 @@ test("older matches render in pages and the keyboard can reach the last result",
   }
   assert.equal(picked, "119");
 });
+
+test("retry an older task search without losing the current query", async () => {
+  const screen = await draw(<ChooserHost />);
+  let reads = 0;
+  await update(() => openChooser({
+    width: 600, filter: true, palette: true, sections: [],
+    loadSearch: async () => {
+      if (++reads === 1) throw new Error("offline");
+      return words => ({ choices: [{ id: "1", title: words, pick: () => {} }] });
+    },
+  }));
+  const field = search(screen)!;
+  await type(field, "first");
+  await update(() => {});
+  assert.match(text(screen), /Couldn’t search older tasks/);
+  await type(field, "second");
+  assert.equal(reads, 1);
+  await click(screen.querySelector('[role="status"] button'));
+  await update(() => {});
+  assert.equal(search(screen)?.value, "second");
+  assert.deepEqual(rows(screen), ["second"]);
+  assert.equal(reads, 2);
+});

@@ -229,13 +229,15 @@ function ChoiceList({ open }: { open: Open }) {
   const [limit, setLimit] = useState(RESULT_PAGE);
   const [extra, setExtra] = useState<{ search?: Search; error?: boolean }>({});
   const started = useRef(false);
-  useEffect(() => {
+  function loadOlder() {
     if (!open.loadSearch || !query.trim() || started.current) return;
     started.current = true;
     void open.loadSearch().then((search) => setExtra({ search }), () => setExtra({ error: true }));
-  }, [query, open]);
+  }
+  useEffect(loadOlder, [query, open]);
   const filters = open.filter === true || open.sections.reduce((n, s) => n + s.choices.length, 0) >= FILTER_FROM;
   const words = query.trim().toLowerCase();
+  const searchingOlder = words && open.loadSearch && !extra.search;
   const results = useMemo(() => words ? extra.search?.(words) : undefined, [words, extra]);
   const shown = useMemo(() => {
     if (!words) return open.sections;
@@ -311,6 +313,7 @@ function ChoiceList({ open }: { open: Open }) {
       }
       setActive(next);
     } else if (event.key === "Enter") {
+      if (event.target instanceof HTMLButtonElement && !event.target.matches("[role=option]")) return;
       event.preventDefault();
       const choice = pickable.find((c) => c.id === active);
       if (event.metaKey && choice?.alt) {
@@ -395,10 +398,21 @@ function ChoiceList({ open }: { open: Open }) {
             })}
           </div>
         ))}
-        {query.trim() && open.loadSearch && !extra.search
-          ? <div class="chooser-empty" role="status">{extra.error ? "Couldn’t search older tasks" : "Searching older tasks…"}</div>
-          : shown.length === 0 ? <div class="chooser-empty">{query ? "No matches" : open.emptyMessage}</div> : null}
+        {shown.length === 0 && !searchingOlder
+          ? <div class="chooser-empty">{query ? "No matches" : open.emptyMessage}</div> : null}
       </div>
+      {searchingOlder ? (
+        <div class="chooser-empty" role="status">
+          {extra.error ? <>Couldn’t search older tasks{" "}
+            <Button tactile="ghost" onClick={() => {
+              started.current = false;
+              setExtra({});
+              field.current?.focus();
+              loadOlder();
+            }}>Retry</Button>
+          </> : "Searching older tasks…"}
+        </div>
+      ) : null}
       {open.footer ? <div class="chooser-foot">{open.footer}</div> : null}
       {open.palette ? (
         <div class="palette-foot" aria-hidden="true">

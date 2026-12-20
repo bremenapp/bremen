@@ -106,13 +106,15 @@ function mergeRows(previous: readonly TaskRow[], incoming: readonly TaskRow[]): 
 function currentRows(rows: readonly TaskRow[], home: HomeReply | null): readonly TaskRow[] {
   if (!home || !rows.length) return rows;
   const tasks = new Map(home.notification_tasks.map(task => [task.id, task]));
-  return rows.map(row => {
+  const current: TaskRow[] = [];
+  for (const row of rows) {
     const task = tasks.get(row.id);
-    if (!task) return row;
+    if (!task) continue;
     const title = task.title ?? null;
     const status = task.status ?? null;
-    return title === row.title && sameJSON(status, row.status) ? row : { ...row, title, status };
-  });
+    current.push(title === row.title && sameJSON(status, row.status) ? row : { ...row, title, status });
+  }
+  return current;
 }
 
 export interface Detail {
@@ -169,7 +171,8 @@ export interface AppState {
   // Empty means the repository's default branch, resolved when the task is created.
   readonly base: string;
   readonly projectInfo: ProjectInfoReply | null;
-  readonly importing: readonly (number | "new")[];
+  // A discarded copy (null) still delays shutdown, but no composer waits for it.
+  readonly importing: readonly (number | "new" | null)[];
   readonly newAttachments: readonly TaskAttachment[];
   // The new-task composer floats over the task on screen, which stays there.
   readonly floatNew: boolean;
@@ -763,18 +766,22 @@ export class AppModel {
     const storage = this.storageRefresh.ready;
     if (storage) this.storageRefresh.begin();
     this.homeRefresh.begin();
+    // A command can publish a newer Home while this read is in flight.
+    const previous = this.s.home;
     const reload = this.reloadPages;
     this.reloadPages = false;
+    const finish = (home?: HomeReply) => {
+      this.homeRefresh.finish(true);
+      if (storage) this.storageRefresh.finish(true);
+      if (this.s.closing) return;
+      if (home && previous === this.s.home) this.updateHome(home);
+      if (reload) this.reloadOlderTasks();
+      if (storage) this.refreshTrash();
+    };
     call(requests.home()).then(
-      (home) => {
-        this.homeRefresh.finish(true);
-        if (storage) this.storageRefresh.finish(true);
-        if (this.s.closing) return;
-        this.updateHome(home);
-        if (reload) this.reloadOlderTasks();
-        if (storage) this.refreshTrash();
-      },
+      finish,
       (error) => {
+        if (previous !== this.s.home) return finish();
         this.reloadPages ||= reload;
         this.homeRefresh.finish(false);
         // The independent storage read can still succeed, even after a cancelled quit.
@@ -1587,13 +1594,21 @@ export class AppModel {
     this.readArchiveList("archive", requests.archive(), (archive) => this.set({ archive }));
   }
   refreshTrash(before?: number): void {
-    this.readArchiveList("trash", requests.trash(before), (trash) => {
-      const previous = this.s.trash;
-      if (before === undefined) this.set({ trash });
-      else if (previous?.next_before === before) {
-        this.set({ trash: { ...trash, tasks: [...previous.tasks, ...trash.tasks] } });
-      }
-    });
+    const previous = this.s.trash;
+    // Refresh through the oldest row in view. Publish once so a refresh
+    // never shrinks the list to page one while the user is browsing it.
+    const oldest = before === undefined ? previous?.tasks.at(-1)?.task.id : undefined;
+    const tasks = before === undefined ? [] : [...(previous?.tasks ?? [])];
+    const read = (cursor?: number) => {
+      this.readArchiveList("trash", requests.trash(cursor), (page) => {
+        if (before !== undefined && previous?.next_before !== before) return;
+        tasks.push(...page.tasks);
+        const next = page.next_before;
+        if (oldest !== undefined && next != null && next > oldest) read(next);
+        else this.set({ trash: { ...page, tasks } });
+      });
+    };
+    read(before);
   }
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
@@ -1633,7 +1648,9 @@ export class AppModel {
     const row = this.taskRow(id);
     this.submit(requests.trashTask(id), {}, (home) => {
       this.leaveTask(id);
-      this.attachmentOwners.delete(id);
+      if (this.attachmentOwners.delete(id)) {
+        this.set({ importing: this.s.importing.map(owner => owner === id ? null : owner) });
+      }
       this.drafts.forget(id);
       this.markDrafted(id);
       this.updateHome(home);
@@ -1654,6 +1671,8 @@ export class AppModel {
     this.submit(requests.restoreTask(id), {}, (home) => {
       this.updateHome(home);
       this.reloadOlderTasks();
+      const trash = this.s.trash;
+      if (trash) this.set({ trash: { ...trash, tasks: trash.tasks.filter(row => row.task.id !== id) } });
       this.refreshTrash();
     });
   }
@@ -1709,7 +1728,7 @@ export class AppModel {
       if (current()) this.failed(error);
     } finally {
       const importing = [...this.s.importing];
-      importing.splice(importing.indexOf(owner), 1);
+      importing.splice(importing.indexOf(current() ? owner : null), 1);
       if (!importing.includes(owner)) this.attachmentOwners.delete(owner);
       this.set({ importing });
     }
