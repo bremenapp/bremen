@@ -18,7 +18,6 @@ import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, ModelLabel, RoleChip, TeamChip } from "../ui/Who";
 import { day, stamp } from "../app/format";
 import { failedLine, resultParts, rowTitle, statusLabel } from "../app/text";
-import { useSeenActivity } from "./Sidebar";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
@@ -232,13 +231,13 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
 // marks of the roles that worked sit under the time.
 function HomeBelow({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, ["home", "project"]);
-  const { seen, loaded } = useSeenActivity();
+  const seen = useStore(model.store, state => state.seen);
   const rows = s.home?.tasks ?? [];
-  const kind = (row: TaskRow) => row.status?.kind === "response_needed" ? "turn"
-    : row.status?.kind === "stopped" && row.status.reason === "error" ? "failed"
+  const kind = (row: TaskRow) => row.status?.attention === "turn" ? "turn"
+    : row.status?.attention === "error" ? "failed"
       : row.status?.kind === "done" && (row.last_activity_ms ?? 0) > (seen[String(row.id)] ?? 0) ? "done" : null;
-  const listed = loaded ? rows.filter((row) => kind(row) !== null)
-    .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN) : [];
+  const listed = rows.filter((row) => kind(row) !== null)
+    .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN);
   const recaps = useRecaps(listed);
   if (s.project !== "" && !rows.some((row) => row.project === s.project)) {
     return (

@@ -1,7 +1,7 @@
 import { field, home, task, waitFor } from "./support/shell";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { every, Scope, opened, pane, quiet, setup, taskView } from "./support/app";
+import { every, Scope, opened, pane, quiet, setup, shell, taskView } from "./support/app";
 import { marksFor, setViewed } from "../src/app/viewed";
 import { TaskDrafts } from "../src/app/drafts";
 import { addPlanComment, reviews } from "../src/app/review";
@@ -193,8 +193,13 @@ test("Trash keeps notes, viewed files and delivery identity across restart until
   model.trashTask(1);
   await first.reply("trash_task", home());
   const host = quiet(setup());
+  shell.commands.defaults_get = ({ key }) => key === "seenActivity" ? '{"1":10,"2":20}' : null;
+  t.after(() => { delete shell.commands.defaults_get; });
   const next = await opened(host);
+  assert.equal(host.sentCount("missing_task_ids"), 1);
+  assert.deepEqual(host.request("missing_task_ids").task_ids, [1, 2]);
   await host.fail("missing_task_ids", "Busy");
+  assert.deepEqual(next.store.state.seen, { 1: 10, 2: 20 });
   next.restoreTask(1);
   await host.reply("restore_task", home({ tasks: [task(1)] }));
   assert.equal(next.drafts.text(1), "lead text");
@@ -209,6 +214,7 @@ test("Trash keeps notes, viewed files and delivery identity across restart until
   next.changed(every(Scope.storage));
   await waitFor(() => host.count("missing_task_ids") > 0);
   await host.reply("missing_task_ids", [1]);
+  assert.deepEqual(next.store.state.seen, { 2: 20 });
   assert.equal(next.drafts.hasInput(1), false);
   assert.equal(reviews.state.plan.length, 0);
   assert.deepEqual(marksFor(1), {});

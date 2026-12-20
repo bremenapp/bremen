@@ -57,8 +57,17 @@ pub enum TaskStatusLabel {
     /// A message was saved, but starting the run for it failed.
     MessageNotStarted,
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attention {
+    Turn,
+    Error,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskStatus {
+    /// Why this task counts toward the Dock badge and Your turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
     pub kind: TaskStatusKind,
     pub reason: Option<TaskStatusReason>,
     pub label: Option<TaskStatusLabel>,
@@ -248,6 +257,11 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
         return None;
     };
     Some(TaskStatus {
+        attention: match (kind, reason) {
+            (K::ResponseNeeded, _) => Some(Attention::Turn),
+            (K::Stopped, Some(R::Error)) => Some(Attention::Error),
+            _ => None,
+        },
         kind,
         reason,
         label,
@@ -343,13 +357,7 @@ impl TaskRuntime {
             let mut row = self.listed_row(raw)?;
             let id = row.id;
             let status = status(&row.saved, live.get(&id));
-            // Tasks waiting for the user's answer, including one stopped on an
-            // error (its failure card asks what to do); one the user stopped is not.
-            response_needed += usize::from(status.as_ref().is_some_and(|s| {
-                s.kind == TaskStatusKind::ResponseNeeded
-                    || (s.kind == TaskStatusKind::Stopped
-                        && s.reason == Some(TaskStatusReason::Error))
-            }));
+            response_needed += usize::from(status.as_ref().is_some_and(|s| s.attention.is_some()));
             // Reuse the badge scan and status calculation. No task/controller,
             // history, workspace or file reads for entries outside the page.
             // Read only for the few tasks stopped on a limit.

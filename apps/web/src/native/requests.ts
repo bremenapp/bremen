@@ -298,6 +298,9 @@ export const requests = {
   draftAttachmentIDs: (draftID: string) => request("draft_attachment_ids", arr(str), { draft_id: draftID }),
   discardDraftAttachment: (id: string, draftID: string) =>
     request("discard_draft_attachment", json, { id, draft_id: draftID }),
+  // Recover saved copies by task ownership, never by importing a path from message text.
+  recoverAttachments: (taskID: number, files: readonly { name: string; path: string }[]) =>
+    request("recover_attachments", arr(AttachmentRecord), { task_id: taskID, files }),
   // Append text to the user's message only after selecting the attachment IDs.
   // Native sends stable saved paths; callers need not format or parse paths.
   attachmentInput: (taskID: number | undefined, ids: readonly string[]) =>

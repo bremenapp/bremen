@@ -26,7 +26,6 @@ import { canRewind } from "../app/attemptFiles";
 import { useAttemptFiles } from "./thread/RoleConversation";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
-import { attachedMessage } from "./thread/rows";
 import { tipped } from "../ui/tips";
 import { ContextMeter } from "./ContextMeter";
 
@@ -826,7 +825,7 @@ function sentMessages(task: TaskView): string[] {
   const sent: string[] = [];
   for (const entry of task.thread.items) {
     if (!("user" in entry.value)) continue;
-    const body = attachedMessage(entry.value.user.text).body.trim();
+    const body = entry.value.user.text.trim();
     if (body !== "" && body !== sent.at(-1)) sent.push(body);
   }
   return sent;

@@ -10,6 +10,26 @@ import { PaneContext } from "../src/screens/paneHooks";
 
 roughLayout();
 
+test("only cancelled messages offer recovery, without replacing a newer draft", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const message = (delivery: string, ordinal: number) => ({
+    ...userItem(delivery, ordinal, "old"), value: { user: { id: delivery, text: "old", files: [], delivery } },
+  });
+  await host.reply("open_task", view([message("pending", 1), message("cancelled", 2)]));
+  const task = pane(model);
+  task.setDraft("new");
+  const screen = await draw(<PaneContext.Provider value={task}><Thread task={task} alone={null} openRole={() => {}} /></PaneContext.Provider>);
+  assert.equal(all(screen, ".user-back").length, 1);
+  assert.ok(screen.querySelector(".user-back:disabled"));
+  assert.equal(task.store.state.draft, "new");
+  task.setDraft("");
+  await waitFor(() => screen.querySelector<HTMLButtonElement>(".user-back")?.disabled === false);
+  await click(screen.querySelector(".user-back"));
+  assert.equal(task.store.state.draft, "old");
+});
+
 const lead = (id: string, ordinal: number, words: string, started: number, ended: number) => ({
   id, ordinal, revision: 1, summary_text: null,
   value: { lead: { _0: { attemptID: ordinal, model: "m", provider: "claude", kind: "conversation", startedMs: started,

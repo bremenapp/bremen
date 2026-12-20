@@ -186,11 +186,13 @@ export interface AppState {
   // Tasks whose message box holds text that was not sent, for the sidebar's
   // pencil. Changes only when a task gains or loses one, not on each key.
   readonly drafted: readonly number[];
+  readonly seen: Readonly<Record<string, number>>;
   // The one background creation the host allows; kept across navigation.
   readonly creation: TaskCreation | null;
   // One-line notes about how a task started, such as a failed fetch.
   readonly startNotices: Readonly<Record<number, string>>;
   readonly trash: TrashReply | null;
+  readonly archiveFailed: boolean;
   readonly trashFailed: boolean;
   readonly archive: ArchiveReply | null;
   // A saved record, in a modal card over the window.
@@ -225,9 +227,9 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, pending: null },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], panes: [], focus: 0,
+    errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], seen: {}, panes: [], focus: 0,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
-    projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, trashFailed: false, archive: null, detail: null,
+    projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, archiveFailed: false, trashFailed: false, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
   private get s(): AppState {
@@ -548,7 +550,17 @@ export class AppModel {
       return;
     }
     try {
-      const home = await call(requests.open(boot.dataDirectory));
+      const [home, marks] = await Promise.all([
+        call(requests.open(boot.dataDirectory)), native.defaultsGet("seenActivity").catch(() => null),
+      ]);
+      let seen: Record<string, number> = {};
+      if (resetDrafts) void native.defaultsSet("seenActivity", "{}");
+      else if (marks) {
+        try {
+          const saved = JSON.parse(marks);
+          if (saved && typeof saved === "object" && !Array.isArray(saved)) seen = saved;
+        } catch { /* Unreadable marks leave finished tasks unread. */ }
+      }
       this.finishedRequest();
       const damaged = () => this.set({
         error: "Some drafts or review comments could not be fully restored. Check your messages and attachments before sending.",
@@ -556,7 +568,7 @@ export class AppModel {
       });
       const drafted = this.drafts.open(boot.dataDirectory, resetDrafts, () => {
         this.set({ error: "Local storage unavailable. Drafts and review marks may be lost when you close this window.", errorOpensSettings: false });
-      }, damaged);
+      }, damaged, Object.keys(seen).map(Number));
       const pending = readTaskState<unknown>("connecting");
       if (Array.isArray(pending)) {
         for (const provider of pending) {
@@ -579,8 +591,8 @@ export class AppModel {
           base: folder && typeof base === "string" ? base : "",
         });
       }
-      this.set({ opened: true, startupFailure: null, drafted });
-      this.prunePurgedDrafts();
+      this.set({ opened: true, startupFailure: null, drafted, seen });
+      this.prunePurgedTasks();
       if (this.s.newAttachments.length) this.checkDraftAttachments();
       this.updateHome(home);
       if (this.projectChosen && this.s.project) this.selectProject(this.s.project, false);
@@ -697,20 +709,39 @@ export class AppModel {
     });
   }
   private storageUpdated(): void {
-    this.prunePurgedDrafts();
+    this.prunePurgedTasks();
     this.refreshTrash();
   }
-  private prunePurgedDrafts(): void {
+  private saveSeen(seen: Record<string, number>): void {
+    this.set({ seen });
+    void native.defaultsSet("seenActivity", JSON.stringify(seen));
+  }
+  markSeen(tasks: readonly TaskRow[]): void {
+    if (!this.s.opened) return;
+    const changes = tasks.filter(task => this.s.seen[task.id] !== (task.last_activity_ms ?? 0));
+    if (!changes.length) return;
+    const seen = { ...this.s.seen };
+    for (const task of changes) seen[task.id] = task.last_activity_ms ?? 0;
+    this.saveSeen(seen);
+  }
+  // Home omits older pages, Archive and Trash. Only the store can confirm a purge.
+  private prunePurgedTasks(): void {
     const candidates = this.drafts.purgeCandidates();
     const ids = [...candidates].filter(Number.isSafeInteger);
     if (!ids.length) return;
     void call(requests.missingTaskIds(ids)).then(missing => {
       if (this.s.closing || candidates !== this.drafts.purgeCandidates()) return;
+      let seen: Record<string, number> | undefined;
       for (const id of missing) {
         if (!candidates.has(id)) continue;
         this.drafts.forget(id);
         this.markDrafted(id);
+        if (id in this.s.seen) {
+          seen ??= { ...this.s.seen };
+          delete seen[id];
+        }
       }
+      if (seen) this.saveSeen(seen);
     }, () => {}); // Keep everything on read failure. The next storage change retries.
   }
   private readStorage(): void {
@@ -1650,7 +1681,7 @@ export class AppModel {
   // on exit so a previous visit cannot overwrite a newer one.
   releaseArchive(): void {
     this.archiveReads = {};
-    this.set({ archive: null, trash: null, trashFailed: false });
+    this.set({ archive: null, trash: null, archiveFailed: false, trashFailed: false });
   }
   private readArchiveList<T>(list: "archive" | "trash", request: NativeRequest<T>, apply: (reply: T) => void): void {
     if (!this.viewingArchive) return;
@@ -1663,14 +1694,14 @@ export class AppModel {
     };
     call(request).then(
       (reply) => { if (finish()) apply(reply); },
-      (error) => {
-        if (!finish()) return;
-        if (list === "trash") this.set({ trashFailed: true });
-        else this.failed(error);
+      () => {
+        if (finish()) this.set(list === "trash" ? { trashFailed: true } : { archiveFailed: true });
       },
     );
   }
   refreshArchive(): void {
+    if (!this.viewingArchive) return;
+    this.set({ archiveFailed: false });
     this.readArchiveList("archive", requests.archive(), (archive) => this.set({ archive }));
   }
   // Search reads past the visible pages without changing the browsing cursor.
@@ -1813,7 +1844,7 @@ export class AppModel {
   }
   // Count clipboard reads and file imports separately. A paste can start
   // several copies. Only the composer that owns them waits for the last one.
-  // Moving a task to Trash ends its draft, even if it is restored before
+  // Moving a task to Trash invalidates pending imports, even if restored before
   // the clipboard or a file copy replies.
   private readonly attachmentOwners = new Map<number | "new", symbol>();
   async trackAttachment<T>(owner: number | "new", work: Promise<T>, finish?: (value: T, current: boolean) => unknown): Promise<void> {

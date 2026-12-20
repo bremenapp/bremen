@@ -45,8 +45,8 @@ export class TaskDrafts {
   private candidates = new Set<number>();
   private entries = new Map<number, Draft>();
 
-  open(directory: string, reset = false, onError?: () => void, onDamage?: () => void): number[] {
-    this.candidates = new Set();
+  open(directory: string, reset = false, onError?: () => void, onDamage?: () => void, seen: readonly number[] = []): number[] {
+    this.candidates = new Set(reset ? [] : seen);
     const ids = openTaskStorage(directory, reset, onError, this.candidates);
     for (const id of ids) this.candidates.add(id);
     this.entries.clear();
@@ -128,6 +128,9 @@ export class TaskDrafts {
     const entry = this.entries.get(id);
     return !!(this.text(id).trim() || this.attachments(id).length || entry?.pending?.length
       || (entry?.roles && Object.values(entry.roles).some(text => text.trim())));
+  }
+  restoreMessage(id: number, text: string, attachments: TaskAttachment[]): void {
+    this.save(id, { text, attachments });
   }
   remember(id: number, draft: string): void {
     this.save(id, { text: draft });

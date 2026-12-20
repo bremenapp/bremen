@@ -4,7 +4,6 @@
 import { memo } from "preact/compat";
 import type { TrunkEntry } from "../../app/thread";
 import { taskTitle } from "../../app/text";
-import { attachedMessage } from "./rows";
 
 // Product decision: the outline shows once the conversation is over three
 // window heights and holds at least two messages from the user.
@@ -26,8 +25,8 @@ export interface Mark {
 export function outlineMarks(items: readonly TrunkEntry[]): Mark[] {
   return items.flatMap((entry) => {
     if (!("user" in entry.value)) return [];
-    const message = attachedMessage(entry.value.user.text);
-    const line = taskTitle(message.body).trim() || message.files[0]?.name || "Message";
+    const message = entry.value.user;
+    const line = taskTitle(message.text).trim() || message.files[0]?.name || "Message";
     return [{ id: entry.id, line: line.length > TIP_LENGTH ? `${line.slice(0, TIP_LENGTH - 1)}…` : line }];
   });
 }

@@ -31,9 +31,14 @@ test("Archive and Trash both match the displayed folder", async () => {
   model.openSettings("archive");
   const screen = await draw(<SettingsScreen model={model} />);
   const rows = () => all(screen, ".archive-row").map(text);
-  await waitFor(() => rows().length === 3, "archived and trashed tasks");
+  await waitFor(() => rows().length === 2, "only archived tasks");
+  assert.equal(screen.querySelector(".archive-empty-trash"), null);
   await type(screen.querySelector(".settings-search input"), "DEMO");
-  assert.equal(rows().length, 2);
+  assert.equal(rows().length, 1);
+  assert.match(rows()[0]!, /demo/);
+  await click(all(screen, ".segment")[1]);
+  assert.equal(rows().length, 1);
+  assert.match(rows()[0]!, /Notes/);
   assert.ok(rows().every((row) => row.includes("demo")));
 });
 
@@ -47,6 +52,7 @@ test("both deletion prompts explain cleanup and Trash shows paths even when the 
   const model = await opened(host);
   model.openSettings("archive");
   const screen = await draw(<><SettingsScreen model={model} /><ModalHost /></>);
+  await click(all(screen, ".segment")[1]);
   await waitFor(() => !!screen.querySelector(".archive-row"));
   const button = (label: string) => all(screen, "button").find((b) => text(b) === label);
   for (const action of ["Empty Trash…", "Delete…"]) {
@@ -87,6 +93,7 @@ test("Trash searches unread pages, retries failures and restores the browsing cu
   const model = await opened(host);
   model.openSettings("archive");
   const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, ".segment")[1]);
   const more = () => screen.querySelector(".settings-more");
   await waitFor(() => more() !== null);
   const respond = host.auto.trash;
@@ -112,4 +119,19 @@ test("Trash searches unread pages, retries failures and restores the browsing cu
   await click(more());
   await waitFor(() => all(screen, ".archive-row").length === 2);
   assert.match(text(screen), /Trash 2/);
+});
+
+test("only a successful empty archive says it is empty", async () => {
+  const host = quiet(setup());
+  delete host.auto.archive;
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  assert.doesNotMatch(text(screen), /Archive is empty|Archived 0/);
+  await host.fail("archive", "offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  assert.doesNotMatch(text(screen), /Archive is empty/);
+  await click(all(screen, "button").find(b => text(b) === "Try again"));
+  await host.reply("archive", { tasks: [], archived_ms: {} });
+  await waitFor(() => text(screen).includes("Archive is empty"));
 });

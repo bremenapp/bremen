@@ -14,8 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-// Joins a sent message to the list of files saved with it; the page splits
-// the message there (`attachedMessage` in rows.tsx).
+// Provider input and older thread records join the body and saved file list here.
 pub(crate) const ATTACHED_FILES: &str = "\n\nAttached files (saved local copies):\n";
 
 /// Files are copied into private app storage before their path is given to a

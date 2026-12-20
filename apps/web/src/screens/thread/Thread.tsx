@@ -596,7 +596,7 @@ export function Thread({ task, alone, openRole, result }: {
               planned={index >= queued.length} />;
           })}
           {outgoing ? (
-            <UserBubble text={outgoing.text} delivery={null} flight={false} outgoing
+            <UserBubble text={outgoing.input?.text ?? outgoing.text} files={outgoing.input?.attachments} delivery={null} flight={false} outgoing
               failed={outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} uncertain={outgoing.uncertain} /> : undefined} />
           ) : null}
           {result}

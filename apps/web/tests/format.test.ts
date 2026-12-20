@@ -3,16 +3,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ago, clock, countdown, duration, effortTitle, modelTitle, serverEndpoints, tokenCount } from "../src/app/format";
 import { taskTitle } from "../src/app/text";
-import { attachedMessage } from "../src/screens/thread/rows";
-
-test("a sent message splits from the attachment list the host added", () => {
-  const sent = attachedMessage("Fix this\n\nAttached files (saved local copies):\n"
-    + `[{"name":"a b.png","path":"/data/attachments/1/x.png","sha256":"a"},{"name":"notes.txt","path":"/data/2.txt","sha256":"b"}]`);
-  assert.equal(sent.body, "Fix this");
-  assert.deepEqual(sent.files.map((f) => f.name), ["a b.png", "notes.txt"]);
-  assert.equal(sent.files[0]?.path, "/data/attachments/1/x.png");
-  assert.deepEqual(attachedMessage("Just words"), { body: "Just words", files: [] });
-});
 
 test("clocks, token counts and model names read as people say them", () => {
   assert.equal(clock(42_000), "0:42");

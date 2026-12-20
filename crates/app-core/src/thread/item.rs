@@ -92,7 +92,7 @@ impl Words {
                 shown.plain.push(text);
             }
             Item::Question { text, .. } => shown.markdown.push(text),
-            Item::User { text, .. } => shown.plain.push(message(text).0),
+            Item::User(message) => shown.plain.push(&message.text),
             Item::Lead { lead } => {
                 for block in &lead.blocks {
                     if let Block::Prose { text, .. } = block {
@@ -143,11 +143,10 @@ impl Words {
         }
         *named = false;
         match &self.value {
-            Item::User { text, .. } => {
-                let (body, files) = message(text);
+            Item::User(message) => {
                 parts.push("**You**".to_owned());
-                parts.extend(words(&mut std::iter::once(body)));
-                parts.extend(files.into_iter().map(|name| format!("- {name}")));
+                parts.extend(words(&mut std::iter::once(message.text.as_str())));
+                parts.extend(message.files.iter().map(|file| format!("- {}", file.name)));
             }
             Item::Branch { branch } => {
                 parts.push(match ask(branch) {
@@ -180,19 +179,74 @@ fn ask(branch: &Branch) -> Option<&str> {
         .find(|line| !line.is_empty())
         .filter(|ask| *ask != branch.role)
 }
-// A sent message's words and the names of the files saved with it.
-fn message(text: &str) -> (&str, Vec<String>) {
-    let Some(at) = text.rfind(ATTACHED_FILES) else {
-        return (text, vec![]);
-    };
-    #[derive(Deserialize)]
-    struct File {
-        name: String,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MessageFile {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(from = "StoredUser")]
+pub struct UserMessage {
+    pub id: String,
+    pub text: String,
+    pub files: Vec<MessageFile>,
+    pub delivery: Option<UserDelivery>,
+}
+
+// Only older rows lack a files field. Never split an already decoded body again.
+#[derive(Deserialize)]
+struct StoredUser {
+    id: String,
+    text: String,
+    files: Option<Vec<MessageFile>>,
+    delivery: Option<UserDelivery>,
+}
+
+impl From<StoredUser> for UserMessage {
+    fn from(row: StoredUser) -> Self {
+        if let Some(files) = row.files {
+            Self {
+                id: row.id,
+                text: row.text,
+                files,
+                delivery: row.delivery,
+            }
+        } else {
+            Self::new(row.id, row.text, row.delivery)
+        }
     }
-    match serde_json::from_str::<Vec<File>>(&text[at + ATTACHED_FILES.len()..]) {
-        Ok(files) => (&text[..at], files.into_iter().map(|f| f.name).collect()),
-        Err(_) => (text, vec![]),
+}
+
+impl UserMessage {
+    pub(super) fn new(id: String, mut text: String, delivery: Option<UserDelivery>) -> Self {
+        let files = text
+            .rfind(ATTACHED_FILES)
+            .and_then(|at| {
+                let files =
+                    serde_json::from_str::<Vec<MessageFile>>(&text[at + ATTACHED_FILES.len()..])
+                        .ok()?;
+                text.truncate(at);
+                Some(files)
+            })
+            .unwrap_or_default();
+        Self {
+            id,
+            text,
+            files,
+            delivery,
+        }
     }
+}
+
+// Old cached rows stored the English label instead of the state.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDelivery {
+    #[serde(alias = "Not sent")]
+    Cancelled,
+    #[serde(alias = "Not started")]
+    Pending,
 }
 
 // The enum shape is Swift's Codable representation, which the page's schema
@@ -205,11 +259,7 @@ pub enum Item {
         id: String,
         text: String,
     },
-    User {
-        id: String,
-        text: String,
-        delivery: Option<String>,
-    },
+    User(UserMessage),
     Lead {
         #[serde(rename = "_0")]
         lead: Lead,
@@ -242,7 +292,7 @@ impl Item {
     pub(super) fn id(&self) -> String {
         match self {
             Self::Gap { id, .. }
-            | Self::User { id, .. }
+            | Self::User(UserMessage { id, .. })
             | Self::Notice { id, .. }
             | Self::Problem { id, .. }
             | Self::Question { id, .. } => id.clone(),

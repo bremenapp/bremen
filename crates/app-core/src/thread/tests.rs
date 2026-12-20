@@ -96,7 +96,7 @@ fn a_long_first_request_shows_past_the_journal_detail_limit() {
     let task = store.create_task(&request, &workspace).unwrap();
     let page = store.thread_open(task.id, 40).unwrap();
     let shown = page.items.iter().find_map(|item| match &item.value {
-        Item::User { text, .. } => Some(text.clone()),
+        Item::User(message) => Some(message.text.clone()),
         _ => None,
     });
     assert_eq!(shown, Some(request));
@@ -1336,4 +1336,38 @@ fn role_sign_out_uses_the_recorded_cause_even_when_the_text_changes() {
         "{:?}",
         shown.items
     );
+}
+
+#[test]
+fn old_delivery_labels_decode_as_states() {
+    for (label, state) in [("Not sent", "cancelled"), ("Not started", "pending")] {
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "user": {"id":"1", "text":"hello", "delivery":label}
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(item).unwrap()["user"]["delivery"],
+            state
+        );
+    }
+}
+
+#[test]
+fn user_messages_split_legacy_attachments_once_and_keep_invalid_lists_as_text() {
+    use crate::attachment::ATTACHED_FILES;
+    let body = format!("example{ATTACHED_FILES}[{{\"name\":\"a\",\"path\":\"b\"}}]");
+    let raw = format!("{body}{ATTACHED_FILES}[{{\"name\":\"a b.png\",\"path\":\"/data/x.png\",\"sha256\":\"a\"}}]");
+    let item: Item =
+        serde_json::from_value(serde_json::json!({"user":{"id":"1","text":raw}})).unwrap();
+    let Item::User(saved) = serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(saved.text, body);
+    assert_eq!(saved.files[0].name, "a b.png");
+    assert_eq!(saved.files[0].path, "/data/x.png");
+    let malformed = format!("hello{ATTACHED_FILES}[{{\"name\":\"no path\"}}]");
+    let saved = UserMessage::new("2".into(), malformed.clone(), None);
+    assert_eq!(saved.text, malformed);
+    assert!(saved.files.is_empty());
 }

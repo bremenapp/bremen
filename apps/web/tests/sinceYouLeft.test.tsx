@@ -4,10 +4,9 @@
 import { all, draw, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { opened, setup, shell } from "./support/app";
+import { every, opened, quiet, Scope, setup, shell } from "./support/app";
 import { home, task, waitFor } from "./support/shell";
 import { NewTaskScreen } from "../src/screens/NewTask";
-import { loadSidebarChoices, pruneSeenActivity } from "../src/screens/Sidebar";
 
 const lead = { id: "lead", name: "Lead", symbol: "compass" };
 const coding = { id: "coding", name: "Coding", symbol: "code" };
@@ -24,11 +23,11 @@ test("rows summarize the result, the question and the failure, with the roles th
     }),
     task(2, {
       title: "Add a README line", last_activity_ms: 2000,
-      status: { kind: "response_needed", reason: "question", label: null, detail: "Use another role?", resets_ms: null },
+      status: { kind: "response_needed", attention: "turn", reason: "question", label: null, detail: "Use another role?", resets_ms: null },
     }),
     task(3, {
       title: "Eval memory", last_activity_ms: 1000,
-      status: { kind: "stopped", reason: "error", label: null, detail: "Coding exited", resets_ms: null },
+      status: { kind: "stopped", attention: "error", reason: "error", label: null, detail: "Coding exited", resets_ms: null },
     }),
   ];
   Object.assign(host.auto, {
@@ -42,7 +41,6 @@ test("rows summarize the result, the question and the failure, with the roles th
     ],
   });
   const model = await opened(host, home({ tasks }));
-  await loadSidebarChoices();
   const screen = await draw(<NewTaskScreen model={model} />);
   await waitFor(() => all(screen, ".home-since-roles .role-mark, .home-since-roles svg").length > 0, "role marks");
   const rows = [...all(screen, ".home-since")];
@@ -60,14 +58,13 @@ test("read marks survive a failed check and only purged task IDs are forgotten",
   let saved = '{"1":42,"2":54}';
   shell.commands.defaults_get = ({ key }) => key === "seenActivity" ? saved : null;
   shell.commands.defaults_set = ({ value }) => { saved = String(value); };
-  await loadSidebarChoices();
-  const failed = pruneSeenActivity();
+  const model = await opened(quiet(host));
   await host.fail("missing_task_ids", "Unavailable");
-  await failed;
   assert.deepEqual(JSON.parse(saved), { 1: 42, 2: 54 });
-  const checked = pruneSeenActivity();
+  model.changed(every(Scope.storage));
+  await waitFor(() => host.count("missing_task_ids") === 1);
   assert.deepEqual(host.request("missing_task_ids").task_ids, [1, 2]);
   await host.reply("missing_task_ids", [2]);
-  await checked;
+  await waitFor(() => !("2" in model.store.state.seen));
   assert.deepEqual(JSON.parse(saved), { 1: 42 });
 });

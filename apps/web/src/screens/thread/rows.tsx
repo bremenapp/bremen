@@ -89,7 +89,7 @@ function content({ entry, continues, joined, alone, leadWorking, choosingTeam, o
     return <div class="gap-line"><Icon name="triangle" size={11} />{value.gap.text}</div>;
   }
   if ("user" in value) {
-    return <UserBubble text={value.user.text} delivery={value.user.delivery ?? null} flight={lastUser} />;
+    return <UserBubble text={value.user.text} files={value.user.files} delivery={value.user.delivery ?? null} flight={lastUser} />;
   }
   if ("notice" in value) return <div class="notice-line">{value.notice.text}</div>;
   if ("problem" in value) {
@@ -419,21 +419,7 @@ export function Elapsed({ since }: { since: number }) {
   return <span class="elapsed">{clock(now - since)}</span>;
 }
 
-// The message a user sent, split from the attachment list the host added.
-const ATTACHED = "\n\nAttached files (saved local copies):\n";
-export function attachedMessage(text: string): { body: string; files: { name: string; path: string }[] } {
-  const at = text.lastIndexOf(ATTACHED);
-  if (at < 0) return { body: text, files: [] };
-  try {
-    const files = JSON.parse(text.slice(at + ATTACHED.length)) as { name: string; path: string }[];
-    if (Array.isArray(files) && files.every((f) => typeof f.name === "string" && typeof f.path === "string")) {
-      return { body: text.slice(0, at), files };
-    }
-  } catch {
-    // Not the host's list; the whole text is the message.
-  }
-  return { body: text, files: [] };
-}
+type MessageFiles = readonly { name: string; path: string }[];
 
 // Product decision: a sent message folds after 8 lines so a long paste doesn't
 // push the thread away; the chevron opens it in place.
@@ -442,38 +428,40 @@ const FOLD_LINES = 8;
 // with Back to composer to edit and send it again. A message on its way shows
 // at once, quiet (`outgoing`); one that never reached the core is red with
 // Retry (`failed`, the composer's).
-export const NOT_SENT = "Not sent";
-export function UserBubble({ text, delivery, flight, outgoing, failed }: {
-  text: string; delivery: string | null; flight: boolean; outgoing?: boolean; failed?: ComponentChildren;
-}) {
-  const message = attachedMessage(text);
-  const task = useContext(PaneContext);
-  const back = () => {
-    if (!task) return;
-    task.setDraft(message.body);
-    const pane = task.app.store.state.panes.findIndex((shown) => shown.id === task.id);
+function RestoreMessage({ task, text, files }: { task: TaskView; text: string; files: MessageFiles }) {
+  const occupied = useStore(task.store, s => !!s.draft || s.attachments.length > 0);
+  const back = async () => {
+    if (!await task.restoreMessage(text, files)) return;
+    const pane = task.app.store.state.panes.findIndex(shown => shown.id === task.id);
     if (pane >= 0) focusMessageBox(pane);
   };
+  return <Button tactile="ghost" class="user-back" disabled={occupied}
+    tip={occupied ? "Finish your current draft first" : undefined} onClick={back}>Back to composer</Button>;
+}
+export function UserBubble({ text, files = [], delivery, flight, outgoing, failed }: {
+  text: string; files?: MessageFiles; delivery: "cancelled" | "pending" | null; flight: boolean; outgoing?: boolean; failed?: ComponentChildren;
+}) {
+  const task = useContext(PaneContext);
   return (
     <div class={`user${outgoing ? " outgoing" : ""}${failed ? " failed" : ""}`}>
       <div class="user-line copy-host">
-        {message.body ? <CopyButton text={() => message.body} reveal /> : null}
+        {text ? <CopyButton text={() => text} reveal /> : null}
         <div class="user-bubble" style={flight ? replyFlight(text) : undefined}>
-          {message.files.map((file) => <AttachedPreview key={file.path} name={file.name} path={file.path} />)}
-          {message.body ? (
+          {files.map((file) => <AttachedPreview key={file.path} name={file.name} path={file.path} />)}
+          {text ? (
             <Folded lines={FOLD_LINES} ground="var(--soft)">
-              <div class="user-text selectable">{message.body}</div>
+              <div class="user-text selectable">{text}</div>
             </Folded>
           ) : null}
         </div>
       </div>
       {failed ? <div class="user-delivery failed">{failed}</div>
-        : delivery === NOT_SENT ? (
+        : delivery === "cancelled" ? (
           <div class="user-delivery failed">
-            <span>{NOT_SENT}</span>
-            {task && message.body ? <Button tactile="ghost" class="user-back" onClick={back}>Back to composer</Button> : null}
+            <span>Not sent</span>
+            {task && (text || files.length) ? <RestoreMessage task={task} text={text} files={files} /> : null}
           </div>
-        ) : delivery ? <div class="user-delivery"><Icon name="clock" size={11} />{delivery}</div> : null}
+        ) : delivery ? <div class="user-delivery"><Icon name="clock" size={11} />Not started</div> : null}
     </div>
   );
 }

@@ -2,7 +2,7 @@ use super::{
     AttemptChapter, AttemptEndReason, BTreeMap, Block, Branch, BranchState, CommandRecord,
     Deserialize, Item, Lead, LeadKind, MessageDelivery, MessageDeliveryState, ProblemCause,
     ProseAuthor, Serialize, TimelineEntry, TimelineKind, TimelinePayload, TimelineReference,
-    TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget,
+    TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget, UserDelivery, UserMessage,
 };
 use crate::content::{ContentOperation, ContentStatus};
 use crate::{AgentToolStatus, RoleSymbol};
@@ -305,13 +305,13 @@ impl Input {
                     }) {
                         return None;
                     }
-                    return Some(Item::User {
+                    return Some(Item::User(UserMessage::new(
                         id,
-                        text: message
+                        message
                             .and_then(|m| m.text.clone())
-                            .unwrap_or(row.detail.clone()),
-                        delivery: delivery_label(message.and_then(|m| m.state)),
-                    });
+                            .unwrap_or_else(|| row.detail.clone()),
+                        user_delivery(message.and_then(|m| m.state)),
+                    )));
                 }
                 match row.payload {
                     Some(TimelinePayload::TaskRequested) => {
@@ -333,15 +333,7 @@ impl Input {
                             .as_ref()
                             .and_then(|t| t.initial_delivery.as_ref())
                             .and_then(|r| r.state);
-                        Some(Item::User {
-                            id,
-                            text,
-                            delivery: if state == Some(MessageDeliveryState::Pending) {
-                                Some("Not started".into())
-                            } else {
-                                delivery_label(state)
-                            },
-                        })
+                        Some(Item::User(UserMessage::new(id, text, user_delivery(state))))
                     }
                     Some(
                         TimelinePayload::TaskResumed
@@ -596,8 +588,12 @@ fn problem_title(row: &Row) -> String {
     }
     .into()
 }
-fn delivery_label(state: Option<MessageDeliveryState>) -> Option<String> {
-    (state == Some(MessageDeliveryState::Cancelled)).then(|| "Not sent".into())
+fn user_delivery(state: Option<MessageDeliveryState>) -> Option<UserDelivery> {
+    match state? {
+        MessageDeliveryState::Cancelled => Some(UserDelivery::Cancelled),
+        MessageDeliveryState::Pending => Some(UserDelivery::Pending),
+        _ => None,
+    }
 }
 fn end_label(reason: Option<AttemptEndReason>) -> Option<&'static str> {
     Some(match reason? {

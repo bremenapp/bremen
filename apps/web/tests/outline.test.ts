@@ -4,13 +4,13 @@ import { ThreadStore, type TrunkEntry } from "../src/app/thread";
 import { userItem } from "./support/shell";
 import { outlineMarks, outlineShown, readingMark } from "../src/screens/thread/Outline";
 
-const user = (id: string, text: string) => ({ id, value: { user: { text } } }) as unknown as TrunkEntry;
+const user = (id: string, text: string, files: { name: string; path: string }[] = []) => ({ id, value: { user: { text, files } } }) as unknown as TrunkEntry;
 const notice = (id: string) => ({ id, value: { notice: { text: "n" } } }) as unknown as TrunkEntry;
 
 test("marks name each user message by its first line or its first file", () => {
-  const files = "\n\nAttached files (saved local copies):\n" + JSON.stringify([{ name: "shot.png", path: "/a/shot.png" }]);
+  const files = [{ name: "shot.png", path: "/a/shot.png" }];
   const marks = outlineMarks([
-    user("a", "\n## Goal\nFix the sidebar\nmore"), notice("n"), user("b", `Look${files}`), user("c", files),
+    user("a", "\n## Goal\nFix the sidebar\nmore"), notice("n"), user("b", "Look", files), user("c", "", files),
     user("d", "x".repeat(100)),
   ]);
   assert.deepEqual(marks.map((m) => m.id), ["a", "b", "c", "d"]);
