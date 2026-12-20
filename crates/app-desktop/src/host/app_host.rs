@@ -470,7 +470,12 @@ impl AppHost {
     fn trash_page(&self, before: Option<i64>) -> Result<Value> {
         let rows = self.store.trashed_tasks(before, TASK_PAGE_SIZE + 1)?;
         let (tasks, next_before) = task_page(rows, |row| row.task.id);
-        Ok(json!({ "tasks": tasks, "next_before": next_before }))
+        let kept = self
+            .maintenance
+            .as_ref()
+            .map(|m| m.status().kept_worktrees.clone())
+            .unwrap_or_default();
+        Ok(json!({ "tasks": tasks, "next_before": next_before, "kept_worktrees": kept }))
     }
 
     fn page(&self, rows: Vec<TaskListItem>) -> (Vec<TaskListItem>, Option<i64>) {
@@ -727,14 +732,11 @@ impl AppHost {
 
     /// The maintenance pass's last failure and the task copies' sizes.
     fn storage_value(&self) -> Result<Value> {
-        let mut value = serde_json::to_value(
-            self.maintenance
-                .as_ref()
-                .map(|m| m.status())
-                .unwrap_or_default(),
-        )?;
-        value["task_copies"] = serde_json::to_value(self.task_copies.snapshot())?;
-        Ok(value)
+        let error = self
+            .maintenance
+            .as_ref()
+            .and_then(|m| m.status().error.clone());
+        Ok(json!({ "error": error, "task_copies": self.task_copies.snapshot() }))
     }
 
     fn measure_task_copies(&self) -> Result<()> {

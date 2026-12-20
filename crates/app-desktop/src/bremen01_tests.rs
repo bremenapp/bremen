@@ -1262,14 +1262,15 @@ fn maintenance_tells_the_page_only_when_a_pass_changed_something() -> Result<()>
     host.maintenance.take();
     let directory = p.root.path();
     let mut retirements = crate::storage::Retirements::default();
-    let mut error = None;
-    let mut pass = || crate::storage::run_pass(directory, &mut retirements, &mut error, &|| true);
+    let status = std::sync::Mutex::default();
+    let mut pass = || crate::storage::run_pass(directory, &mut retirements, &status, &|| true);
     // An idle pass leaves Storage as the page last read it.
     assert!(!pass());
     // Removing a task the page may show in Trash as being removed.
     host.store.trash_task(p.task.id)?;
     host.store.expire_trashed(Some(p.task.id))?;
     assert!(pass());
+    assert!(status.lock().unwrap().kept_worktrees.is_empty());
     assert!(host.store.trashed_tasks(None, 50)?.is_empty());
     assert!(!pass());
     // A new problem is reported once, and its end once.
@@ -1283,6 +1284,39 @@ fn maintenance_tells_the_page_only_when_a_pass_changed_something() -> Result<()>
     fs::remove_file(&attachments)?;
     assert!(pass());
     assert!(!pass());
+    Ok(())
+}
+
+#[test]
+fn trash_reports_worktrees_kept_across_deletions_only_on_the_trash_page() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let mut kept = Vec::new();
+    for message in ["first", "second"] {
+        let task = host.store.create_git_task(message, &p.workspace)?;
+        fs::write(task.workspace.join("notes.txt"), message)?;
+        host.dispatch(Request::TrashTask { task_id: task.id })?;
+        host.dispatch(Request::DeleteTrashed {
+            task_id: Some(task.id),
+        })?;
+        kept.push(task.workspace.clone());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let page = host.dispatch(Request::Trash { before: None })?;
+            if page["tasks"] == json!([]) && page["kept_worktrees"] == json!(kept) {
+                break;
+            }
+            ensure!(Instant::now() < deadline, "Trash did not settle: {page}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            fs::read_to_string(task.workspace.join("notes.txt"))?,
+            message
+        );
+        let storage = host.dispatch(Request::Storage {})?;
+        assert!(storage["error"].is_null());
+        assert!(storage.get("kept_worktrees").is_none());
+    }
     Ok(())
 }
 

@@ -1,16 +1,16 @@
 //! One maintenance worker per app; no work is tied to an open view. Every five
 //! minutes, or at once after a Trash delete, the store's cleanup pass removes
 //! tasks whose time in Trash ran out and the files they left, and this worker
-//! reports what it could not remove. The same pass removes the clean checkouts
+//! reports failures and remembers the paths of kept worktrees for this launch.
+//! The same pass removes the clean checkouts
 //! of archived tasks that Archive could not remove; those failures go to the
 //! diagnostics log, since Archive itself succeeded.
 use anyhow::Result;
 use app_core::Store;
-use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -18,9 +18,10 @@ use std::time::Duration;
 /// backlog of large folders spreads over passes instead of one long pass.
 const RETIREMENTS_PER_PASS: usize = 3;
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Default)]
 pub(super) struct Status {
-    error: Option<String>,
+    pub error: Option<String>,
+    pub kept_worktrees: Vec<PathBuf>,
 }
 
 pub(super) struct Maintenance {
@@ -48,13 +49,8 @@ impl Maintenance {
                         .expect("Storage worker state must not be poisoned")
                 };
                 let mut retirements = Retirements::default();
-                let mut error = None;
                 while running() {
-                    if run_pass(&directory, &mut retirements, &mut error, &running) {
-                        shared
-                            .lock()
-                            .expect("Storage worker state must not be poisoned")
-                            .error = error.clone();
+                    if run_pass(&directory, &mut retirements, &shared, &running) {
                         changed();
                     }
                     // The loop condition reads the stop flag after the wait.
@@ -96,11 +92,10 @@ impl Maintenance {
             .expect("Storage worker state must not be poisoned") = true;
         self.stop.1.notify_all();
     }
-    pub fn status(&self) -> Status {
+    pub fn status(&self) -> MutexGuard<'_, Status> {
         self.status
             .lock()
             .expect("Storage worker state must not be poisoned")
-            .clone()
     }
 }
 impl Drop for Maintenance {
@@ -112,13 +107,12 @@ impl Drop for Maintenance {
     }
 }
 
-/// Run one cleanup pass and replace `error` with what it could not do.
-/// Returns whether the page must read storage again: the error changed, or the
-/// pass removed tasks the page may still show in Trash as being removed.
+/// Publish the result after cleanup so reads never wait for Git. Keep paths
+/// across passes because Empty Trash can take more than one pass.
 pub(super) fn run_pass(
     directory: &Path,
     retirements: &mut Retirements,
-    error: &mut Option<String>,
+    status: &Mutex<Status>,
     running: &dyn Fn() -> bool,
 ) -> bool {
     let result = (|| -> Result<app_core::trash::Purge> {
@@ -128,15 +122,21 @@ pub(super) fn run_pass(
         retirements.retry(&mut store, running);
         Ok(purge)
     })();
+    let mut status = status
+        .lock()
+        .expect("Storage worker state must not be poisoned");
     let (next, purged) = match result {
-        Ok(purge) => (
-            (!purge.errors.is_empty()).then(|| purge.errors.join("\n")),
-            purge.purged,
-        ),
+        Ok(purge) => {
+            status.kept_worktrees.extend(purge.kept_worktrees);
+            (
+                (!purge.errors.is_empty()).then(|| purge.errors.join("\n")),
+                purge.purged,
+            )
+        }
         Err(e) => (Some(format!("Storage cleanup: {e:#}")), false),
     };
-    let changed = purged || *error != next;
-    *error = next;
+    let changed = purged || status.error != next;
+    status.error = next;
     changed
 }
 

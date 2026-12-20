@@ -125,6 +125,7 @@
 .archive-row { min-height: 60px; gap: 10px; }
 .archive-mark { width: 24px; flex: none; display: grid; place-items: center; color: var(--quiet); }
 .archive-empty { font-size: 14px; color: var(--fog); }
+.archive-path { flex: 1; overflow-wrap: anywhere; font-size: 12px; user-select: text; }
 .archive-head { margin: 0 0 12px;
   min-height: 22px; display: flex; align-items: center; font-size: 14px; font-weight: 500; }
 .archive-empty-trash { font-size: 12px; font-weight: 500; color: var(--red); }

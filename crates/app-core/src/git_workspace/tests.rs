@@ -1756,7 +1756,9 @@ fn retirement_keeps_a_checkout_that_left_its_task_branch() -> Result<()> {
 fn purge_keeps_the_folder(p: &mut Project, task: &Task) {
     p.store.trash_task(task.id).unwrap();
     expire_trash(&p.store, task.id);
-    assert_eq!(p.store.purge_expired_tasks().unwrap(), Vec::<String>::new());
+    let purge = p.store.purge_expired_tasks_while(&[], || true).unwrap();
+    assert!(purge.errors.is_empty(), "{:?}", purge.errors);
+    assert_eq!(purge.kept_worktrees, std::slice::from_ref(&task.workspace));
     assert!(p.store.trashed_tasks(None, 50).unwrap().is_empty());
     assert!(task.workspace.join(".git").exists());
 }
@@ -1804,11 +1806,13 @@ fn permanent_deletion_finishes_after_the_source_repository_is_gone() -> Result<(
             fs::create_dir(&p.source)?;
             p.git(&["init", "--quiet"]);
         }
-        assert_eq!(
-            p.store.purge_expired_tasks()?,
-            Vec::<String>::new(),
-            "{gone}"
-        );
+        let purge = p.store.purge_expired_tasks_while(&[], || true)?;
+        assert_eq!(purge.errors, Vec::<String>::new(), "{gone}");
+        if retired {
+            assert!(purge.kept_worktrees.is_empty());
+        } else {
+            assert_eq!(purge.kept_worktrees, std::slice::from_ref(&task.workspace));
+        }
         assert!(p.store.trashed_tasks(None, 50)?.is_empty());
         // A checkout that can no longer be checked for changes stays.
         assert_eq!(task.workspace.join("tracked.txt").exists(), !retired);
