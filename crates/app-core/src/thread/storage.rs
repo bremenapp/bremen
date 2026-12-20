@@ -79,12 +79,21 @@ pub struct ThreadChanges {
     pub changes_revision: i64,
 }
 
-/// The items holding a find query, with how often each shows it.
+/// A find result for one item. The page adds matches in rendered Markdown to
+/// the literal count. A candidate with no displayed match then drops out.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThreadMatch {
     pub id: String,
     pub ordinal: i64,
     pub count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markdown: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ThreadMatches {
+    pub matches: Vec<ThreadMatch>,
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1041,55 +1050,79 @@ fn read_page(db: &Connection, task: i64, reach: Reach, count: usize) -> Result<T
             .changes_revision,
     })
 }
-// Find's matches, item by item in thread order. A query that SQLite's
-// ASCII-only case folding and the saved JSON's escaping keep intact narrows
-// the rows with LIKE; every count comes from the text the item shows.
-fn find(db: &Connection, task: i64, query: &str) -> Result<Vec<ThreadMatch>> {
-    let words = query.trim().to_lowercase();
-    if words.is_empty() {
-        return Ok(vec![]);
+// Reject impossible matches before decoding a row or passing Markdown to the
+// page. Formatting can interrupt a word but cannot reorder its characters.
+// Entities and URLs can introduce characters, so keep them for the parser.
+fn may_show(source: &str, letters: &[char]) -> bool {
+    let mut rest = source;
+    for &letter in letters {
+        let Some((_, next)) = rest.split_once(letter) else {
+            return source.contains('&') || source.contains('%') || source.contains("xn--");
+        };
+        rest = next;
     }
-    let narrows = words.chars().all(|c| {
-        !c.is_control() && c != '"' && c != '\\' && (c.is_ascii() || c.to_uppercase().eq([c]))
-    });
-    let pattern = if narrows {
-        format!("%{}%", words.replace('%', "\\%").replace('_', "\\_"))
-    } else {
-        "%".to_owned()
-    };
-    // SQLite cannot match either half of the lowercase expansion of İ.
-    // Include those rows for the exact count below.
-    let dotted_i = words.contains(['i', '\u{307}']);
+    true
+}
+
+// Product decision: hand off at most 256 KiB of Markdown at a time, plus the
+// item crossing the limit. A Markdown block must keep its reference links.
+const FIND_PAGE_BYTES: usize = 256 * 1024;
+
+fn find(db: &Connection, task: i64, query: &str, after: Option<&str>) -> Result<ThreadMatches> {
+    let words = query.trim().to_lowercase();
+    let mut page = ThreadMatches::default();
+    if words.is_empty() {
+        return Ok(page);
+    }
+    let letters: Vec<char> = words
+        .chars()
+        // Spaces can come from line breaks and case can depend on surrounding marks.
+        .filter(|c| c.is_ascii_graphic() || (c.is_alphanumeric() && c.to_uppercase().eq([*c])))
+        .collect();
+    // Keep the scan in primary key order. The cursor is the last key read,
+    // independent of the display order used for navigation.
     let mut query = db.prepare(
-        "SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND (data LIKE ?2 ESCAPE '\\' OR (?3 AND instr(data, 'İ')>0))",
+        "SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND id>?2 AND data IS NOT NULL ORDER BY id",
     )?;
-    let rows = query.query_map(params![task, pattern, dotted_i], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    })?;
-    let mut matches = vec![];
-    for row in rows {
-        let (id, ordinal, raw) = row?;
-        let count = store::decode::<Words>(raw)?
-            .shown()
+    let mut rows = query.query(params![task, after.unwrap_or_default()])?;
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        let raw = row.get_ref(2)?.as_str()?;
+        if !may_show(&raw.to_lowercase(), &letters) {
+            continue;
+        }
+        let item = serde_json::from_str::<Words>(raw)?;
+        let shown = item.shown();
+        let count = shown
+            .plain
             .iter()
             .map(|text| text.to_lowercase().matches(words.as_str()).count())
             .sum();
-        if count > 0 {
-            matches.push(ThreadMatch {
+        let mut markdown = Vec::new();
+        for text in shown.markdown {
+            if may_show(&text.to_lowercase(), &letters) {
+                bytes += text.len();
+                markdown.push(text.to_owned());
+            }
+        }
+        if count > 0 || !markdown.is_empty() {
+            let id: String = row.get(0)?;
+            if bytes >= FIND_PAGE_BYTES {
+                page.next = Some(id.clone());
+            }
+            page.matches.push(ThreadMatch {
                 id,
-                ordinal: display_ordinal(ordinal),
+                ordinal: display_ordinal(row.get(1)?),
                 count,
+                markdown,
             });
+            if page.next.is_some() {
+                break;
+            }
         }
     }
-    // Reading in key order, not through the ordinal index, scans the long
-    // values about twice as fast; the matches sort after.
-    matches.sort_by_key(|m| m.ordinal);
-    Ok(matches)
+    page.matches.sort_by_key(|m| m.ordinal);
+    Ok(page)
 }
 impl Store {
     fn settle_thread_streams(&self, task: i64) -> Result<()> {
@@ -1158,9 +1191,14 @@ impl Store {
         }
         Ok(parts.join("\n\n"))
     }
-    pub fn thread_find(&self, task_id: i64, query: &str) -> Result<Vec<ThreadMatch>> {
+    pub fn thread_find(
+        &self,
+        task_id: i64,
+        query: &str,
+        after: Option<&str>,
+    ) -> Result<ThreadMatches> {
         crate::trash::ensure_active(&self.db, task_id)?;
-        find(&self.db, task_id, query)
+        find(&self.db, task_id, query, after)
     }
     /// The ordinal of the role call an attempt of this task belongs to: the
     /// call itself, or the call a direct reply answers. None for a Lead

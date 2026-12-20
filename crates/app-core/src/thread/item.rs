@@ -73,29 +73,46 @@ pub(super) struct Words {
     value: Item,
     summary_text: Option<String>,
 }
+
+// The page already knows how to read Markdown. Keep those sources separate
+// from literal text such as a user's message or an error.
+#[derive(Default)]
+pub(super) struct Shown<'a> {
+    pub plain: Vec<&'a str>,
+    pub markdown: Vec<&'a str>,
+}
+
 impl Words {
     // The words the thread shows for the item without opening a fold, as the
     // page draws them (rows.tsx, blocks.tsx): what find counts.
-    pub(super) fn shown(&self) -> Vec<&str> {
+    pub(super) fn shown(&self) -> Shown<'_> {
+        let mut shown = Shown::default();
         match &self.value {
-            Item::Gap { text, .. }
-            | Item::Notice { text, .. }
-            | Item::Problem { text, .. }
-            | Item::Question { text, .. } => vec![text],
-            Item::User { text, .. } => vec![message(text).0],
-            Item::Lead { lead } => lead
-                .blocks
-                .iter()
-                .flat_map(Block::shown_text)
-                .flatten()
-                .collect(),
+            Item::Gap { text, .. } | Item::Notice { text, .. } | Item::Problem { text, .. } => {
+                shown.plain.push(text);
+            }
+            Item::Question { text, .. } => shown.markdown.push(text),
+            Item::User { text, .. } => shown.plain.push(message(text).0),
+            Item::Lead { lead } => {
+                for block in &lead.blocks {
+                    if let Block::Prose { text, .. } = block {
+                        shown.markdown.push(text);
+                    } else {
+                        shown.plain.extend(block.plain_text().into_iter().flatten());
+                    }
+                }
+            }
             Item::Branch { branch } => {
-                let mut shown = vec![branch.role.as_str()];
-                shown.extend(ask(branch));
-                shown.extend(self.report(branch));
-                shown
+                shown.plain.push(&branch.role);
+                shown.plain.extend(ask(branch));
+                if let Some(summary) = self.markdown_report(branch) {
+                    shown.markdown.push(summary);
+                } else {
+                    shown.plain.extend(branch.summary.as_deref());
+                }
             }
         }
+        shown
     }
     // The item as Markdown paragraphs, as a reader copies the conversation:
     // who spoke and their words. `named` holds whether the Lead's name already
@@ -137,7 +154,8 @@ impl Words {
                     Some(ask) => format!("**{}**: {ask}", branch.role),
                     None => format!("**{}**", branch.role),
                 });
-                parts.extend(words(&mut self.report(branch).into_iter()));
+                let report = self.markdown_report(branch).or(branch.summary.as_deref());
+                parts.extend(words(&mut report.into_iter()));
             }
             Item::Gap { text, .. } | Item::Notice { text, .. } | Item::Problem { text, .. } => {
                 parts.extend(words(&mut std::iter::once(text.as_str())));
@@ -145,14 +163,12 @@ impl Words {
             Item::Lead { .. } | Item::Question { .. } => {}
         }
     }
-    // A role's report: its words, or the reason a failed call ended.
-    fn report<'a>(&'a self, branch: &'a Branch) -> Option<&'a str> {
+    // A failed call shows the plain reason it ended instead of its report.
+    fn markdown_report(&self, branch: &Branch) -> Option<&str> {
         let failed = branch.end_reason == Some(AttemptEndReason::Error);
-        let summary = self
-            .summary_text
+        self.summary_text
             .as_deref()
-            .filter(|s| !failed && !s.is_empty());
-        summary.or(branch.summary.as_deref())
+            .filter(|s| !failed && !s.is_empty())
     }
 }
 // What the Lead asked a role: the first line of its instructions, unless the
@@ -381,11 +397,9 @@ pub enum Block {
 impl Block {
     // An error shows its first line; the rest opens under Log. An approval
     // answer shows the answer, what it was for and the reply to a question.
-    fn shown_text(&self) -> [Option<&str>; 3] {
+    fn plain_text(&self) -> [Option<&str>; 3] {
         match self {
-            Self::Prose { text, .. }
-            | Self::Status { text, .. }
-            | Self::ModelChange { text, .. } => [Some(text), None, None],
+            Self::Status { text, .. } | Self::ModelChange { text, .. } => [Some(text), None, None],
             Self::Approval {
                 verb, asked, reply, ..
             } => [Some(verb), Some(asked), reply.as_deref()],

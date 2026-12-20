@@ -1392,6 +1392,7 @@ fn offline_team_journey_survives_restart_and_a_large_history() -> Result<()> {
     let found = host.dispatch(Request::ThreadFind {
         task_id: done,
         query: "greet.py".into(),
+        after: None,
     })?;
     assert!(!found["matches"].as_array().unwrap().is_empty());
     // A local edit after the tests must survive paging and relaunch even

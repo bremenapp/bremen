@@ -1479,9 +1479,15 @@ impl AppHost {
             Request::ThreadMarkdown { task_id, lead_name } => Ok(serde_json::json!({
                 "markdown": self.store.thread_markdown(task_id, &lead_name)?,
             })),
-            Request::ThreadFind { task_id, query } => Ok(serde_json::json!({
-                "matches": self.store.thread_find(task_id, &query)?,
-            })),
+            Request::ThreadFind {
+                task_id,
+                query,
+                after,
+            } => Ok(serde_json::to_value(self.store.thread_find(
+                task_id,
+                &query,
+                after.as_deref(),
+            )?)?),
             Request::ThreadCall {
                 task_id,
                 attempt_id,

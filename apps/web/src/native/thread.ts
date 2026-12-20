@@ -308,11 +308,13 @@ export const ThreadBatch = obj({
 });
 export type ThreadBatch = Infer<typeof ThreadBatch>;
 
-// Find's matches over the task's saved thread, in thread order: each item that
-// shows the query, and how many times its shown words (not folded detail) hold it.
-export const ThreadMatch = obj({ id: str, ordinal: int, count: int });
+// Count covers literal text. The page counts the visible words in each
+// Markdown source with the same parser that draws it. Folds stay out of both.
+export const ThreadMatch = obj({ id: str, ordinal: int, count: int, markdown: optional(arr(str)) });
 export type ThreadMatch = Infer<typeof ThreadMatch>;
-export const ThreadMatches = obj({ matches: arr(ThreadMatch) });
+// The cursor follows saved keys. Navigation uses ordinals across all pages.
+export const ThreadMatches = obj({ matches: arr(ThreadMatch), next: nullable(str) });
+export type ThreadMatches = Infer<typeof ThreadMatches>;
 // The task's whole saved conversation as Markdown, for copying it.
 export const ThreadMarkdown = obj({ markdown: str });
 // The thread ordinal of the role call a cited attempt of this task belongs

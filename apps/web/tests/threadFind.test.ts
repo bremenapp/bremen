@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ThreadStore } from "../src/app/thread";
 import type { ThreadBatch, ThreadItem } from "../src/native/types";
-import { FindMatches } from "../src/screens/thread/FindBar";
+import { FindMatches, findThread } from "../src/screens/thread/FindBar";
 import { ThreadScroll } from "../src/screens/thread/scroll";
-import { userItem } from "./support/shell";
+import { renderMarkdown } from "../src/ui/Markdown";
+import { installShell, userItem } from "./support/shell";
 
 const item = (id: string, ordinal: number, revision = 1) => userItem(id, ordinal, id, revision) as unknown as ThreadItem;
 const batch = (items: ThreadItem[], head: number, more: Partial<ThreadBatch> = {}): ThreadBatch =>
@@ -122,4 +123,51 @@ test("find highlights the original text when lowercase expands a character", () 
     finds.words = query;
     assert.equal(finds.paint(column)?.toString(), expected);
   }
+});
+
+test("find counts and lights visible words across Markdown marks without counting destinations or joining paragraphs", async () => {
+  const shell = installShell();
+  const source = "**검사** 통과, [검사](https://example.test/hidden) 통과, `검사` 통과. **İ**abc &amp; &#65;BC.\n\n끝\n\n처음";
+  shell.core = () => ({ ok: true, data: { matches: [{ id: "m", ordinal: 2, count: 0, markdown: [source] }], next: null } });
+  const column = document.createElement("div");
+  column.innerHTML = `<div class="entry" data-id="m"><div class="author-head">검사 통과</div><div class="md">${renderMarkdown(source, true, false)}</div></div>`;
+  const finds = new FindMatches();
+  finds.open = true;
+  let marks: Range[] = [];
+  finds.light = (all) => { marks = all; };
+  for (const [words, expected] of [
+    ["검사 통과", ["검사 통과", "검사 통과", "검사 통과"]],
+    ["i\u0307ab", ["İab"]], ["abc", ["abc", "ABC"]], ["&", ["&"]],
+    ["example.test", []], ["hidden", []], ["끝처음", []], ["**", []],
+  ] as const) {
+    finds.words = words;
+    finds.set(await findThread(1, words, () => true));
+    assert.equal(finds.total, expected.length, words);
+    finds.at = 0;
+    finds.paint(column);
+    assert.deepEqual(marks.map((m) => m.toString()), expected, words);
+    for (const [at, match] of marks.entries()) {
+      finds.at = at;
+      const now = finds.paint(column) as Range;
+      assert.equal(now.startContainer, match.startContainer);
+      assert.equal(now.startOffset, match.startOffset);
+    }
+  }
+});
+
+test("find combines literal and Markdown hits in thread order across pages and stops when the query changes", async () => {
+  const shell = installShell();
+  const reads: unknown[] = [];
+  shell.core = ({ after }) => {
+    reads.push(after);
+    return { ok: true, data: after === null
+      ? { matches: [{ id: "a", ordinal: 9, count: 1, markdown: ["**ab**c abc"] }], next: "a" }
+      : { matches: [{ id: "z", ordinal: 1, count: 2 }, { id: "hidden", ordinal: 2, count: 0, markdown: ["[link](https://abc.test)"] }], next: null } };
+  };
+  assert.deepEqual(await findThread(1, "abc", () => true), [
+    { id: "z", ordinal: 1, count: 2 }, { id: "a", ordinal: 9, count: 3 },
+  ]);
+  assert.deepEqual(reads, [null, "a"]);
+  assert.deepEqual(await findThread(1, "abc", () => false), []);
+  assert.deepEqual(reads, [null, "a", null]);
 });

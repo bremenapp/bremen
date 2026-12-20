@@ -15,7 +15,7 @@ mod render;
 mod storage;
 pub use render::*;
 pub(crate) use storage::{append, discard, install, refresh};
-pub use storage::{ThreadChanges, ThreadMatch, ThreadPage};
+pub use storage::{ThreadChanges, ThreadMatch, ThreadMatches, ThreadPage};
 mod item;
 #[cfg(test)]
 mod tests;

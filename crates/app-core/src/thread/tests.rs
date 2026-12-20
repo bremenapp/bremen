@@ -109,7 +109,10 @@ fn question_cursor_round_trips_through_find_pages_and_changes() {
     store
         .thread_runtime(task, false, Some("Unique question"))
         .unwrap();
-    let hits = store.thread_find(task, "Unique question").unwrap();
+    let hits = store
+        .thread_find(task, "Unique question", None)
+        .unwrap()
+        .matches;
     let [hit] = hits.as_slice() else {
         panic!("expected one question")
     };
@@ -251,8 +254,9 @@ fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
 
     let counts = |query: &str| -> Vec<usize> {
         store
-            .thread_find(task, query)
+            .thread_find(task, query, None)
             .unwrap()
+            .matches
             .iter()
             .map(|m| m.count)
             .collect()
@@ -263,19 +267,19 @@ fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
     assert_eq!(counts("\\slash"), [1]);
     assert_eq!(counts("커밋"), [2]);
     assert_eq!(counts("İstanbul"), [1]);
-    // LIKE's wildcards are literal words here.
+    // Search punctuation literally.
     assert!(counts("notice_1").is_empty());
     assert!(counts("100%").is_empty());
     // Field names in the saved JSON are not words the thread shows.
     assert!(counts("waiting").is_empty());
     assert!(counts("  ").is_empty());
-    let notices = store.thread_find(task, "notice 1").unwrap();
+    let notices = store.thread_find(task, "notice 1", None).unwrap().matches;
     assert_eq!(notices.len(), 11);
     assert!(notices
         .windows(2)
         .all(|pair| pair[0].ordinal < pair[1].ordinal));
 
-    let target = store.thread_find(task, "notice 52").unwrap()[0].ordinal;
+    let target = store.thread_find(task, "notice 52", None).unwrap().matches[0].ordinal;
     let around = store.thread_around(task, target, 40).unwrap();
     assert!(around.items.iter().any(|item| item.ordinal == target));
     assert_eq!(around.items.len(), 40);
@@ -296,6 +300,42 @@ fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
         86
     );
     assert!(store.thread_open(task, 40).unwrap().has_later.is_none());
+}
+
+#[test]
+fn find_keeps_complete_markdown_across_pages_and_never_rewrites_the_users_words() {
+    let (_root, store, task) = project();
+    store.thread_open(task, 40).unwrap();
+    let literal = store.thread_find(task, "actual task", None).unwrap();
+    let user = &literal.matches[0];
+    assert_eq!(user.count, 1);
+    assert!(user.markdown.is_empty());
+    let source = "**검사** 통과 [문서](https://example.test) **İ**abc &#90;OO";
+    let long = format!("{}{source}", "문".repeat(100_000));
+    for (id, ordinal, text) in [("a", 500, long.as_str()), ("b", 400, source)] {
+        let content = Content::new(Item::Question {
+            id: id.into(),
+            text: text.into(),
+            author: None,
+        });
+        store.db.execute(
+            "INSERT INTO thread_items(task_id,id,ordinal,revision,unit,data) VALUES(?1,?2,?3,1,?2,?4)",
+            rusqlite::params![task,id,ordinal,crate::store::encode(&content).unwrap()],
+        ).unwrap();
+    }
+    for query in ["검사 통과", "ZOO", "i\u{307}ab"] {
+        let first = store.thread_find(task, query, None).unwrap();
+        assert_eq!(first.matches.len(), 1);
+        assert_eq!(first.matches[0].count, 0);
+        assert_eq!(first.matches[0].markdown, std::slice::from_ref(&long));
+        assert_eq!(first.next.as_deref(), Some("a"));
+        let rest = store
+            .thread_find(task, query, first.next.as_deref())
+            .unwrap();
+        assert_eq!(rest.matches.len(), 1);
+        assert_eq!(rest.matches[0].markdown, [source]);
+        assert!(rest.next.is_none());
+    }
 }
 
 #[test]
@@ -330,7 +370,9 @@ fn the_whole_conversation_copies_as_markdown_with_one_name_per_run_of_lead_words
         parts.join("\n\n"),
         "**You**\n\nFix it\n\n- a.png\n\n**Lead**\n\nLooking.\n\nDone.\n\nStopped\n\n**Lead**\n\nAgain."
     );
-    assert!(items[0].shown() == ["Fix it"]);
+    assert_eq!(items[0].shown().plain, ["Fix it"]);
+    assert!(items[0].shown().markdown.is_empty());
+    assert_eq!(items[1].shown().markdown, ["Looking."]);
 }
 
 #[test]

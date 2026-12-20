@@ -94,6 +94,32 @@ const highlight = (code: string, language: string): string => {
 };
 const replies = new MarkdownIt({ html: false, linkify: true, breaks: true, highlight });
 const documents = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight });
+
+// The visible words of each paragraph, heading, table cell or code block.
+// Formatting can divide a word. Link destinations and fence labels add no
+// text. Reading tokens keeps Find from highlighting code or loading images.
+export function markdownText(source: string): string {
+  // Successive keystrokes often search the same replies. Share the existing
+  // memory budget with their HTML, keyed separately from both rendering modes.
+  const key = "t" + source;
+  const hit = rendered.get(key);
+  if (hit !== undefined) return hit;
+  const blocks: string[] = [];
+  for (const token of replies.parse(source, {})) {
+    if (token.type === "fence" || token.type === "code_block") blocks.push(token.content);
+    if (token.type !== "inline") continue;
+    let text = "";
+    for (const child of token.children ?? []) {
+      if (child.type === "text" || child.type === "code_inline") text += child.content;
+      if (child.type === "softbreak" || child.type === "hardbreak") text += "\n";
+    }
+    blocks.push(text);
+  }
+  const result = blocks.join("\n");
+  rendered.set(key, result);
+  return result;
+}
+
 // Wide tables scroll sideways instead of widening the column.
 // Code blocks carry a copy button, the same copy icon as everywhere else.
 const COPY_ICON = `<svg class="icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2" fill="none" stroke="currentColor" stroke-width="${lineWidth(12)}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
