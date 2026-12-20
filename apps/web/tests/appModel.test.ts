@@ -1057,3 +1057,23 @@ test("attachment retries keep the ID and a stale question restores the files and
   assert.equal(task.store.state.attachments[0]?.id, "a");
   assert.equal(task.store.state.outgoing, null);
 });
+
+test("an attachment started before Trash cannot return after Undo or replace a new copy", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  let cleaned = false;
+  model.attach("/old", 1, () => { cleaned = true; });
+  model.trashTask(1);
+  await host.reply("trash_task", home());
+  model.restoreTask(1);
+  await host.reply("restore_task", home({ tasks: [task(1)] }));
+  model.attach("/new", 1);
+  const file = (id: string) => ({ id, task_id: 1, name: id, path: "/" + id, bytes: 1, sha256: "0" });
+  await host.reply("import_attachment", file("old"));
+  assert.equal(cleaned, true);
+  assert.deepEqual(model.drafts.attachments(1), []);
+  assert.deepEqual(model.store.state.drafted, []);
+  await host.reply("import_attachment", file("new"));
+  assert.deepEqual(model.drafts.attachments(1).map(a => a.id), ["new"]);
+  assert.deepEqual(model.store.state.importing, []);
+});

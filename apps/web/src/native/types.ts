@@ -598,7 +598,7 @@ export const HomeReply = obj({
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   response_needed: int,
   // Live provider work across every task page. Use this for the sleep assertion
-  // and quit confirmation; notification_tasks holds running and alert states.
+  // and quit confirmation; notification_tasks also updates titles and statuses on older pages.
   active_tasks: optional(int),
   notification_tasks: arr(TaskNotificationState),
   notifications: NotificationPreferences,

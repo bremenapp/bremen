@@ -18,7 +18,8 @@ test("a long paste is saved, attached, and its temporary copy removed", async ()
   const attached: string[] = [];
   const model = {
     store: { state: { closing: false } },
-    trackAttachment: (_owner: number, work: Promise<void>) => work,
+    trackAttachment: (_owner: number, work: Promise<unknown>, finish: (value: unknown, current: boolean) => void) =>
+      work.then(value => finish(value, true)),
     attach: (path: string, _newTask: boolean, done: () => void) => {
       attached.push(path);
       done();
@@ -56,4 +57,23 @@ test("a paste during quit does not create a temporary copy", () => {
   };
   pasteAttachments(event as never, { store: { state: { closing: true } } } as never, "new");
   assert.equal(shell.calls.length, before);
+});
+
+test("trashing during a long paste discards the temporary file without importing it", async () => {
+  const path = "/tmp/bremen-paste-2/1/Pasted text.txt";
+  shell.commands.paste_text = () => path;
+  const model = {
+    store: { state: { closing: false } },
+    trackAttachment: (_owner: number, work: Promise<unknown>, finish: (value: unknown, current: boolean) => void) =>
+      work.then(value => finish(value, false)),
+    attach: () => assert.fail("the draft was discarded"),
+  };
+  const event = {
+    clipboardData: { getData: () => "x".repeat(LONG_PASTE_CHARACTERS + 1), items: [], types: ["text/plain"] },
+    preventDefault: () => {},
+  };
+  const before = shell.calls.length;
+  pasteAttachments(event as never, model as never, 1);
+  await settle();
+  assert.deepEqual(shell.calls.slice(before).filter(c => c.cmd === "discard_pasted").map(c => c.args), [{ path }]);
 });

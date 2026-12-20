@@ -669,3 +669,79 @@ test("concurrent team screens share a record read and a later open retries after
   await host.reply("record_book", { teams: [], roles: [] });
   assert.deepEqual(model.store.state.records, { teams: [], roles: [] });
 });
+
+test("a new task cannot push a row into the gap between Home and an older page", async () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => n - i);
+  const first = (n: number) => home({
+    tasks: ids(n).slice(0, 50).map(id => task(id)), next_before: n - 49,
+    notification_tasks: ids(n).map(id => ({ id, request: "Task " + id })),
+  });
+  const host = quiet(setup());
+  host.auto.home = () => first(101);
+  const model = await opened(host, first(101));
+  model.loadOlderTasks();
+  await host.reply("older_tasks", { tasks: ids(51).slice(0, 50).map(id => task(id)), next_before: 2 });
+  delete host.auto.home;
+  model.refreshHome();
+  await host.reply("home", first(102));
+  model.loadOlderTasks();
+  assert.equal(host.request("older_tasks").before, 2);
+  await host.reply("older_tasks", { tasks: [task(1)], next_before: null });
+  assert.deepEqual(model.taskRows().map(row => row.id), ids(102));
+  assert.equal(model.hasOlderTasks(), false);
+  assert.equal(host.sentCount("older_tasks"), 2);
+});
+
+test("an initial chat settings read cannot replace a model saved while it was pending", async () => {
+  const host = quiet(setup());
+  const alone = { id: "role-1", name: "Coding", symbol: "code" };
+  const data = home({ tasks: [task(1, { alone, no_folder: true })] });
+  host.auto.home = () => data;
+  const model = await opened(host, data);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  const reply = (model: string, revision: number) => ({
+    task_id: 1, revision, model: { provider: "openai", account: "a", product: "p", model }, effort: "medium",
+  });
+  const saved = reply("new", 2);
+  pane(model).setChatModel({ model: saved.model, default_effort: "medium", effort: { kind: "levels", values: ["medium"] }, speeds: [] });
+  await host.reply("set_chat_model", saved);
+  await host.reply("chat_settings", reply("old", 1));
+  assert.deepEqual(pane(model).store.state.chatSettings, saved);
+});
+
+test("Home updates titles and statuses even when an older page arrives late", async () => {
+  const host = quiet(setup());
+  const first = home({ tasks: [task(2)], next_before: 2 });
+  host.auto.home = () => first;
+  const model = await opened(host, first);
+  model.loadOlderTasks();
+  delete host.auto.home;
+  const status = { kind: "waiting" as const, reason: "reset" as const, detail: null, resets_ms: 900 };
+  model.refreshHome();
+  await host.reply("home", { ...first, notification_tasks: [{ id: 1, request: "Task", title: "Renamed", status }] });
+  await host.reply("older_tasks", { tasks: [task(1)], next_before: null });
+  assert.equal(model.taskRow(1)?.title, "Renamed");
+  assert.deepEqual(model.taskRows()[1]?.status, status);
+  model.refreshHome();
+  await host.reply("home", { ...first, notification_tasks: [{ id: 1, request: "Task" }] });
+  assert.equal(model.taskRow(1)?.title, null);
+  assert.equal(model.taskRow(1)?.status, null);
+  assert.equal(host.sentCount("older_tasks"), 1);
+});
+
+test("when every first-page row moves, load the gap before continuing the old cursor", async () => {
+  const host = quiet(setup());
+  const first = home({ tasks: [task(4), task(3)], next_before: 3 });
+  host.auto.home = () => first;
+  const model = await opened(host, first);
+  model.loadOlderTasks();
+  await host.reply("older_tasks", { tasks: [task(2), task(1)], next_before: null });
+  delete host.auto.home;
+  model.refreshHome();
+  await host.reply("home", home({ tasks: [task(7), task(6)], next_before: 6 }));
+  model.loadOlderTasks();
+  assert.equal(host.request("older_tasks").before, 6);
+  await host.reply("older_tasks", { tasks: [task(5), task(4)], next_before: 4 });
+  assert.deepEqual(model.taskRows().map(row => row.id), [7, 6, 5, 4, 3, 2, 1]);
+});

@@ -112,7 +112,7 @@ export class TaskView {
   private executionVersion = 0;
   private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
   private rewindFailureCheckpoint: number | null = null;
-  private chatSettingsLoading = false;
+  private chatSettingsRead: Promise<ChatSettingsReply> | null = null;
   // Counts thread updates, so a move that waits for its first frame never
   // publishes over a newer update.
   private flights = 0;
@@ -1166,15 +1166,25 @@ export class TaskView {
   // conversation and its history stay.
   loadChatSettings(): void {
     if (!this.app.isAlone(this.id)) {
-      this.set({ chatSettings: null });
+      this.applyChatSettings(null);
       return;
     }
-    if (this.chatSettingsLoading) return;
-    this.chatSettingsLoading = true;
-    call(requests.chatSettings(this.id)).then(
-      (value) => { if (!this.closed) this.set({ chatSettings: value }); },
-      (error) => { if (!this.closed) this.failed(error); },
-    ).finally(() => { this.chatSettingsLoading = false; });
+    if (this.chatSettingsRead) return;
+    const read = call(requests.chatSettings(this.id));
+    this.chatSettingsRead = read;
+    const current = () => !this.closed && this.chatSettingsRead === read;
+    void read.then(
+      value => { if (current()) this.applyChatSettings(value); },
+      error => {
+        if (!current()) return;
+        this.chatSettingsRead = null;
+        this.failed(error);
+      },
+    );
+  }
+  private applyChatSettings(chatSettings: ChatSettingsReply | null): void {
+    this.chatSettingsRead = null;
+    this.set({ chatSettings });
   }
   // Home lists a new task only after it opens; its role's model is read once it does.
   // Saving a team and changing default accounts can change the resolved
@@ -1195,7 +1205,7 @@ export class TaskView {
     // model supports it. Without either the core uses the documented default.
     const effort = effortForModel(chosen, this.s.chatSettings?.effort) ?? undefined;
     this.submit(requests.setChatModel({ taskID: this.id, session: control.session, revision: control.workflow_revision, model: chosen.model, effort }), {},
-      (value) => this.set({ chatSettings: value }));
+      (value) => this.applyChatSettings(value));
   }
   // From the role's next call, in this task only; the saved team keeps its models.
   setRoleModel(role: string, model: ModelIdentity, effort?: Effort): void {
@@ -1225,7 +1235,7 @@ export class TaskView {
     if (!control) return;
     this.submit(requests.promoteChat({ taskID: this.id, session: control.session, revision: control.workflow_revision, project }), {},
       (value) => {
-        this.set({ chatSettings: null });
+        this.applyChatSettings(null);
         this.app.adoptCreated(value, null, () => {}, { from: this });
       });
   }
