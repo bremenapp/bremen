@@ -119,8 +119,7 @@ pub struct TaskNotificationState {
     pub request: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Running, actionable and terminal states, for alerts and the menu bar
-    /// item; other states are omitted.
+    /// Current status for alerts, the menu bar and previously loaded rows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TaskStatus>,
     /// What stopped it, while it waits on a usage limit.
@@ -364,19 +363,7 @@ impl TaskRuntime {
                 request: std::mem::take(&mut row.request),
                 title: row.title.clone(),
                 limit: cause,
-                status: status
-                    .as_ref()
-                    .filter(|status| {
-                        matches!(
-                            status.kind,
-                            TaskStatusKind::Running
-                                | TaskStatusKind::Stopping
-                                | TaskStatusKind::ResponseNeeded
-                                | TaskStatusKind::Done
-                                | TaskStatusKind::Stopped
-                        )
-                    })
-                    .cloned(),
+                status: status.clone(),
             });
             if id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
                 continue;

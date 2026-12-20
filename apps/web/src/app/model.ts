@@ -103,6 +103,18 @@ function mergeRows(previous: readonly TaskRow[], incoming: readonly TaskRow[]): 
   return [...rows.values()].sort((a, b) => b.id - a.id);
 }
 
+function currentRows(rows: readonly TaskRow[], home: HomeReply | null): readonly TaskRow[] {
+  if (!home || !rows.length) return rows;
+  const tasks = new Map(home.notification_tasks.map(task => [task.id, task]));
+  return rows.map(row => {
+    const task = tasks.get(row.id);
+    if (!task) return row;
+    const title = task.title ?? null;
+    const status = task.status ?? null;
+    return title === row.title && sameJSON(status, row.status) ? row : { ...row, title, status };
+  });
+}
+
 export interface Detail {
   readonly title: string;
   readonly text: string;
@@ -310,7 +322,7 @@ export class AppModel {
     const selection = ++this.selection;
     let row = this.taskRow(id);
     if (!row && this.s.home?.next_before != null) {
-      const { panes, screen, focus } = this.s;
+      const { panes, screen, focus, home } = this.s;
       const current = () => selection === this.selection && this.s.panes === panes
         && this.s.screen === screen && this.s.focus === focus && !this.s.closing;
       try {
@@ -321,7 +333,8 @@ export class AppModel {
       }
       if (!current() || row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return;
       const { older } = this.s;
-      this.set({ older: { ...older, rows: mergeRows(older.rows, [row]) } });
+      const incoming = home === this.s.home ? [row] : currentRows([row], this.s.home);
+      this.set({ older: { ...older, rows: mergeRows(older.rows, incoming) } });
     }
     const prepare = row?.prepared === false;
     if (split) this.openInSplit(id, prepare);
@@ -677,11 +690,25 @@ export class AppModel {
       () => this.storageRefresh.finish(false),
     ).finally(() => this.scheduleRefresh());
   }
+  // An older page keeps its own cursor. Carry rows pushed off the first
+  // page across that boundary, even if the next page is still in flight.
+  private olderAfterHome(home: HomeReply): OlderTasks {
+    const { home: previous, older } = this.s;
+    const boundary = home.next_before;
+    const displaced = previous && boundary != null && (older.pages || older.pending)
+      && boundary !== previous.next_before ? previous.tasks.filter(row => row.id < boundary) : [];
+    if (!displaced.length && !older.rows.length) return older;
+    const rows = currentRows(displaced.length ? mergeRows(older.rows, displaced) : older.rows, home);
+    // With no overlap the intervening rows have never been fetched.
+    return displaced.length > 0 && displaced.length === previous?.tasks.length
+      ? { rows, pages: 0, cursor: null, pending: null }
+      : { ...older, rows };
+  }
   private updateHome(home: HomeReply): void {
     const wasMissing = this.folderMissing(this.s.project);
     const defaultsChanged = !sameJSON(this.s.home?.default_accounts, home.default_accounts);
     providers.connections = home.connections ?? [];
-    this.set({ home, storage: home.storage });
+    this.set({ home, storage: home.storage, older: this.olderAfterHome(home) });
     this.continueConnections(home);
     const who = home.new_task_defaults?.who;
     if (!this.whoChosen && who) this.set({ newChoice: who });
@@ -772,7 +799,7 @@ export class AppModel {
     next(pages);
   }
   private readOlderPage(done: () => void): void {
-    const { older } = this.s;
+    const { older, home } = this.s;
     const cursor = this.olderCursor(this.s);
     if (!this.s.opened || this.s.closing || cursor === null) return;
     const pending = Symbol();
@@ -780,9 +807,10 @@ export class AppModel {
     call(requests.olderTasks(cursor)).then(
       (page) => {
         if (this.s.older.pending !== pending) return;
+        const incoming = home === this.s.home ? page.tasks : currentRows(page.tasks, this.s.home);
         this.set({
           older: {
-            rows: mergeRows(this.s.older.rows, page.tasks), cursor: page.next_before, pages: older.pages + 1, pending: null,
+            rows: mergeRows(this.s.older.rows, incoming), cursor: page.next_before, pages: older.pages + 1, pending: null,
           },
         });
         done();
@@ -1605,6 +1633,7 @@ export class AppModel {
     const row = this.taskRow(id);
     this.submit(requests.trashTask(id), {}, (home) => {
       this.leaveTask(id);
+      this.attachmentOwners.delete(id);
       this.drafts.forget(id);
       this.markDrafted(id);
       this.updateHome(home);
@@ -1665,15 +1694,23 @@ export class AppModel {
   }
   // Count clipboard reads and file imports separately. A paste can start
   // several copies. Only the composer that owns them waits for the last one.
-  async trackAttachment(owner: number | "new", work: Promise<unknown>): Promise<void> {
+  // Moving a task to Trash ends its draft, even if it is restored before
+  // the clipboard or a file copy replies.
+  private readonly attachmentOwners = new Map<number | "new", symbol>();
+  async trackAttachment<T>(owner: number | "new", work: Promise<T>, finish?: (value: T, current: boolean) => unknown): Promise<void> {
+    const token = this.attachmentOwners.get(owner) ?? Symbol();
+    this.attachmentOwners.set(owner, token);
+    const current = () => this.attachmentOwners.get(owner) === token;
     this.set({ importing: [...this.s.importing, owner] });
     try {
-      await work;
+      const value = await work;
+      await finish?.(value, current());
     } catch (error) {
-      this.failed(error);
+      if (current()) this.failed(error);
     } finally {
       const importing = [...this.s.importing];
       importing.splice(importing.indexOf(owner), 1);
+      if (!importing.includes(owner)) this.attachmentOwners.delete(owner);
       this.set({ importing });
     }
   }
@@ -1681,7 +1718,8 @@ export class AppModel {
     if (this.s.closing) return done();
     const draftID = this.attachmentDraftID;
     const copy = call(requests.importAttachment(source, owner === "new" ? { draftID } : { taskID: owner }));
-    void this.trackAttachment(owner, copy.then((record) => {
+    void this.trackAttachment(owner, copy, (record, current) => {
+      if (!current) return;
       const item = { id: record.id, name: record.name, path: record.path };
       if (owner !== "new") {
         const list = this.drafts.attach(owner, item);
@@ -1692,7 +1730,7 @@ export class AppModel {
       } else {
         return call(requests.discardDraftAttachment(item.id, draftID));
       }
-    }).finally(done));
+    }).finally(done);
   }
   removeNewAttachment(id: string): void {
     this.set({ newAttachments: this.s.newAttachments.filter((a) => a.id !== id) });

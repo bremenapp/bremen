@@ -41,17 +41,16 @@ export function pasteAttachments(event: ClipboardEvent, model: AppModel, owner: 
   }
   event.preventDefault();
   if (model.store.state.closing) return;
-  if (long) {
-    void model.trackAttachment(owner, native.pasteText(text).then(
-      (path) => { if (path) model.attach(path, owner, () => void native.discardPasted(path)); },
-    ));
-    return;
-  }
-  void model.trackAttachment(owner, native.pasteAttachments().then((pasted) => {
+  const paste = long
+    ? native.pasteText(text).then(path => ({ paths: path ? [path] : [], temporary: true }))
+    : native.pasteAttachments();
+  void model.trackAttachment(owner, paste, (pasted, current) => {
     for (const path of pasted?.paths ?? []) {
-      model.attach(path, owner, pasted?.temporary ? () => void native.discardPasted(path) : undefined);
+      const done = pasted?.temporary ? () => void native.discardPasted(path) : undefined;
+      if (current) model.attach(path, owner, done);
+      else done?.();
     }
-  }));
+  });
 }
 
 // Attached files waiting to go with the message.
