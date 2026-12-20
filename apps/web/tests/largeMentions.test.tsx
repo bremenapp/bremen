@@ -93,3 +93,17 @@ test("closing @ or refreshing the folder drops the previous search", async (t) =
   await waitFor(() => text(screen).includes("only.rs"));
   assert.equal(host.sentCount("workspace_files"), 5);
 });
+
+test("a pause while the first @ page loads counts toward searching the latest input", async t => {
+  const { host, field } = await openMentions();
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  await enterText(field, "@z");
+  now = 50;
+  await enterText(field, "@zo");
+  now = 250;
+  await host.reply("workspace_files", { entries: [], truncated: true });
+  assert.equal(host.sentCount("workspace_files"), 2);
+  assert.equal(host.request("workspace_files").query, "zo");
+  await host.reply("workspace_files", { entries: [], truncated: false });
+});
