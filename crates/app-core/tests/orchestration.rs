@@ -2914,7 +2914,7 @@ fn direct_messages_continue_the_call_and_wait_for_the_lead() -> Result<()> {
         assert_eq!(branch.replies[0].question, "Use ink");
         assert!(
             !page.items.iter().any(|item| matches!(&item.value,
-                app_core::thread::Item::User { text, .. } if text == "Use ink")),
+                app_core::thread::Item::User(message) if message.text == "Use ink")),
             "A direct message is not Lead input in the thread: {which:?}"
         );
         assert!(serde_json::to_string(&branch.replies)?.contains("Role answer"));

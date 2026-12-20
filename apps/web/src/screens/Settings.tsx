@@ -453,14 +453,14 @@ function Notifications({ model }: { model: AppModel }) {
 
 // ---- Archive -------------------------------------------------------------------
 
-// Archived and Trash share one page: Archived shows both lists, Trash only
-// Trash. Search includes older pages without advancing the browsing cursor.
+// Load both counts, but search only the selected list. Older Trash pages
+// never advance the browsing cursor during search.
 function ArchiveSection({ model }: { model: AppModel }) {
   const [list, setList] = useState<"archive" | "trash">("archive");
   const [query, setQuery] = useState("");
-  const archived = useStore(model.store, (s) => s.archive?.tasks.length ?? 0);
+  const archived = useStore(model.store, (s) => s.archive?.tasks.length);
   const trash = useStore(model.store, (s) => s.trash);
-  const trashed = trash?.tasks.length ?? 0;
+  const trashed = trash?.tasks.length;
   useEffect(() => {
     model.refreshArchive();
     model.refreshTrash();
@@ -480,7 +480,7 @@ function ArchiveSection({ model }: { model: AppModel }) {
     <>
       <div class="settings-lists">
         <Segments value={list} choose={setList}
-          options={[["archive", `Archived ${archived}`], ["trash", `Trash ${trashed}${trash?.next_before != null ? "+" : ""}`]]} />
+          options={[["archive", archived == null ? "Archived" : `Archived ${archived}`], ["trash", trashed == null ? "Trash" : `Trash ${trashed}${trash?.next_before != null ? "+" : ""}`]]} />
         <span class="spacer" />
         <label class="settings-search">
           <Icon name="magnifier" size={11} />
@@ -491,8 +491,8 @@ function ArchiveSection({ model }: { model: AppModel }) {
             }} />
         </label>
       </div>
-      {list === "archive" ? <Archive model={model} matches={matches} /> : null}
-      <Trash model={model} matches={matches} trash={trash} searching={searching} />
+      {list === "archive" ? <Archive model={model} matches={matches} />
+        : <Trash model={model} matches={matches} trash={trash} searching={searching} />}
     </>
   );
 }
@@ -505,9 +505,13 @@ function folderName(model: AppModel, row: { project: string; no_folder: boolean 
 }
 
 function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
-  const archive = useStore(model.store, (s) => s.archive);
-  const tasks = archive?.tasks ?? [];
+  const { archive, archiveFailed } = useStoreKeys(model.store, ["archive", "archiveFailed"]);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
+  if (archiveFailed) return <div role="alert" class="settings-storage-error">
+    Couldn’t load archived tasks. <Button tactile="ghost" onClick={() => model.refreshArchive()}>Try again</Button>
+  </div>;
+  if (!archive) return <div class="settings-loading"><Spinner size={12} /></div>;
+  const tasks = archive.tasks;
   const rows = tasks.filter(matches);
   if (tasks.length === 0) return <div class="settings-box"><div class="settings-line archive-empty">Archive is empty</div></div>;
   if (rows.length === 0) return <div class="settings-box"><div class="settings-line archive-empty">No archived task matches</div></div>;
@@ -518,7 +522,7 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
           <span class="archive-mark"><Icon name="archive" size={12} /></span>
           <span class="settings-line-text">
             <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span>
-            <span class="settings-line-note">{archiveNote(task, folderName(model, task), archive?.archived_ms[String(task.id)])}</span>
+            <span class="settings-line-note">{archiveNote(task, folderName(model, task), archive.archived_ms[String(task.id)])}</span>
           </span>
           <IconAction icon="refresh" title="Unarchive" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
           <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />

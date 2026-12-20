@@ -85,7 +85,7 @@ test("Home and storage changes read only those, retry a failed read on their own
   hidden(model);
 
   const changed = home({
-    tasks: [task(2, { request: "Background task", state: "Waiting", status: { kind: "response_needed", reason: "question" }, last_activity_ms: 12 })],
+    tasks: [task(2, { request: "Background task", state: "Waiting", status: { kind: "response_needed", attention: "turn", reason: "question" }, last_activity_ms: 12 })],
     response_needed: 3,
     usage: [{ provider: "openai", account: "a", plan: "pro", windows: [
       { product: "codex", window: "300m", duration_minutes: 300, used_percent: 81, resets_ms: Date.now() + 3_600_000, observed_ms: 12 }] }],

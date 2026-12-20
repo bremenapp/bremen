@@ -233,7 +233,9 @@ export type TrunkLead = Infer<typeof TrunkLead>;
 
 export const TrunkItem = cases({
   gap: obj({ id: str, text: str }),
-  user: obj({ id: str, text: str, delivery: optional(str) }),
+  // Only a confirmed cancellation offers manual recovery. Pending has not started.
+  // text is the body alone. The core also splits older records into these same parts.
+  user: obj({ id: str, text: str, files: arr(obj({ name: str, path: str })), delivery: optional(lit("cancelled", "pending")) }),
   lead: obj({ _0: TrunkLead }),
   branch: obj({ _0: TrunkBranch }),
   notice: obj({ id: str, text: str }),

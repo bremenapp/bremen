@@ -7,7 +7,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     let source = p.root.path().join("reference.png");
     fs::write(&source, b"offline reference")?;
     let attachment = host.dispatch(Request::ImportAttachment {
-        source,
+        source: source.clone(),
         task_id: None,
         draft_id: Some("new-chat".into()),
     })?;
@@ -33,6 +33,18 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     assert_eq!(host.store.task(id)?.request, "Discuss this image");
     assert_eq!(host.store.task_attachments(id)?.len(), 1);
     let saved_path = host.store.task_attachments(id)?[0].path.clone();
+    let recover = |path: &std::path::Path| Request::RecoverAttachments {
+        task_id: id,
+        files: vec![app_core::thread::MessageFile {
+            name: "reference.png".into(),
+            path: path.display().to_string(),
+        }],
+    };
+    assert_eq!(
+        host.dispatch(recover(&saved_path))?[0]["id"],
+        attachment["id"]
+    );
+    assert!(host.dispatch(recover(&source)).is_err());
     assert!(
         fs::read_to_string(p.root.path().join("codex/native-turns"))?
             .contains(saved_path.to_str().unwrap())

@@ -13,7 +13,7 @@ const row = (id: number, status: TaskNotificationState["status"]): TaskNotificat
 test("the first look never notifies; a change to waiting, done or an error does", () => {
   const alerts = new TaskAlerts();
   assert.deepEqual(alerts.update([row(1, { kind: "running" })], prefs, [], true), []);
-  const asked = alerts.update([row(1, { kind: "response_needed", reason: "approval" })], prefs, [], true);
+  const asked = alerts.update([row(1, { kind: "response_needed", attention: "turn", reason: "approval" })], prefs, [], true);
   assert.deepEqual(asked, [{ task: 1, title: "Ship 1", body: "Waiting for your approval", sound: "turn" }]);
   const done = alerts.update([row(1, { kind: "done", reason: "completed" })], prefs, [], true);
   assert.deepEqual(done.map((a) => [a.body, a.sound]), [["Done", null]]);
@@ -23,13 +23,13 @@ test("a task shown to an active app is heard, not notified, and a muted category
   const alerts = new TaskAlerts();
   alerts.update([row(1, { kind: "running" })], prefs, [1], true);
   // Its question is the sheet's to announce.
-  assert.deepEqual(alerts.update([row(1, { kind: "response_needed", reason: "question" })], prefs, [1], true), []);
+  assert.deepEqual(alerts.update([row(1, { kind: "response_needed", attention: "turn", reason: "question" })], prefs, [1], true), []);
   alerts.update([row(1, { kind: "running" })], prefs, [1], true);
   assert.deepEqual(alerts.update([row(1, { kind: "done" })], { ...prefs, completed: "off" }, [1], true),
     [{ task: 1, title: "Ship 1", body: "Done", sound: null, shown: true, recapStatus: { kind: "done" } }]);
   const muted = { ...prefs, failed: "off" as const };
   alerts.update([row(2, { kind: "running" })], muted, [], true);
-  assert.deepEqual(alerts.update([row(2, { kind: "stopped", reason: "error" })], muted, [], true), []);
+  assert.deepEqual(alerts.update([row(2, { kind: "stopped", attention: "error", reason: "error" })], muted, [], true), []);
 });
 
 test("a task running again after a usage reset posts nothing", () => {
@@ -41,21 +41,21 @@ test("a task running again after a usage reset posts nothing", () => {
 type Status = TaskNotificationState["status"];
 const named = (id: number, status: Status): TaskNotificationState => ({ id, request: `Task ${id}\nmore`, title: null, status, limit: null });
 const running: Status = null;
-const question: Status = { kind: "response_needed", reason: "question", detail: "Keep the label?", resets_ms: null };
+const question: Status = { kind: "response_needed", attention: "turn", reason: "question", detail: "Keep the label?", resets_ms: null };
 const done: Status = { kind: "done", reason: "completed", detail: null, resets_ms: null };
-const failed: Status = { kind: "stopped", reason: "error", detail: null, resets_ms: null };
+const failed: Status = { kind: "stopped", attention: "error", reason: "error", detail: null, resets_ms: null };
 const modes = (mode: NotificationPreferences["completed"]): NotificationPreferences =>
   ({ response_needed: mode, completed: mode, failed: mode });
 
 test("changed files and ready queued messages get short notices", () => {
-  assert.equal(TaskAlerts.body({ kind: "response_needed", reason: "workspace_changed", detail: null, resets_ms: null }),
+  assert.equal(TaskAlerts.body({ kind: "response_needed", attention: "turn", reason: "workspace_changed", detail: null, resets_ms: null }),
     "Files changed outside this task");
-  assert.equal(TaskAlerts.body({ kind: "response_needed", reason: "queued", detail: null, resets_ms: null }),
+  assert.equal(TaskAlerts.body({ kind: "response_needed", attention: "turn", reason: "queued", detail: null, resets_ms: null }),
     "Queued messages are waiting");
 });
 
 test("a Lead signed out waits for the user with its own words", () => {
-  const status = { kind: "response_needed", reason: "signed_out", detail: null, resets_ms: null } as const;
+  const status = { kind: "response_needed", attention: "turn", reason: "signed_out", detail: null, resets_ms: null } as const;
   assert.equal(TaskAlerts.body(status), "Sign in again to continue");
   assert.equal(statusLabel(status), "Signed out");
 });
@@ -131,13 +131,14 @@ test("a removed task starts a fresh baseline, and a restart does not replay hist
 test("the menu bar lists tasks the badge counts and running tasks by name", () => {
   const value = home({
     notification_tasks: [
-      row(1, { kind: "response_needed", reason: "approval" }),
-      row(2, { kind: "stopped", reason: "error" }),
+      row(1, { kind: "response_needed", attention: "turn", reason: "approval" }),
+      row(2, { kind: "stopped", attention: "error", reason: "error" }),
       row(3, { kind: "done", reason: "completed" }),
       { ...row(4, { kind: "running" }), title: "Build it" },
       row(5, { kind: "stopping" }),
       row(6, null),
       { id: 7, request: "No status yet" },
+      row(8, { kind: "stopped", reason: "interrupted" }),
     ],
   }) as unknown as HomeReply;
   assert.deepEqual(menuBarTasks(value, 0), {
@@ -170,7 +171,7 @@ const limited = (id: number, status: Status, account = "work", window: string | 
   ...named(id, status),
   limit: { provider: "openai", account, window, window_label: window ? "5-hour" : null, resets_ms: RESETS },
 });
-const asked: Status = { kind: "response_needed", reason: "limit", detail: null, resets_ms: RESETS };
+const asked: Status = { kind: "response_needed", attention: "turn", reason: "limit", detail: null, resets_ms: RESETS };
 const waits: Status = { kind: "waiting", reason: "reset", detail: null, resets_ms: RESETS };
 const codex = () => new TaskAlerts((id) => (id === "openai" ? "Codex" : id));
 

@@ -8,7 +8,7 @@ import { ChooserHost } from "../src/ui/Chooser";
 import { Sidebar, goToTask, nextTaskNeedingYou } from "../src/screens/Sidebar";
 
 test("Needs you follows folder order, then unloaded tasks, then wraps", async () => {
-  const status = { kind: "response_needed", reason: null, label: null, detail: null, resets_ms: null };
+  const status = { kind: "response_needed", attention: "turn", reason: null, label: null, detail: null, resets_ms: null };
   const data = home({
     tasks: [task(4), task(3, { project: "/other" }), task(2)],
     notification_tasks: [4, 3, 2, 1].map((id) => ({ id, request: "", title: null, status, limit: null })),
@@ -77,7 +77,7 @@ test("⌘K searches unloaded folders once and opens a full task without moving t
 
 test("a notification supersedes an older Needs you read and prepares the selected task", async () => {
   const host = quiet(setup());
-  const status = { kind: "response_needed", reason: null, label: null, detail: null, resets_ms: null };
+  const status = { kind: "response_needed", attention: "turn", reason: null, label: null, detail: null, resets_ms: null };
   const data = home({
     tasks: [task(8)], next_before: 8,
     notification_tasks: [5, 2].map((id) => ({ id, title: null, request: "Review", status, limit: null })),

@@ -8,8 +8,7 @@ import { providers } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle, statusLabel } from "../app/text";
-import { call, native } from "../native/host";
-import { requests } from "../native/requests";
+import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, TurnDot, providerLetter, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
@@ -22,12 +21,9 @@ import { composingKey } from "../ui/sendsOnReturn";
 import { tipped } from "../ui/tips";
 import { ConnectionProblemLine } from "../ui/ConnectionProblemLine";
 
-// The sidebar's remembered choices, kept in user defaults under the native
-// app's keys: when each finished task was last seen, folded groups, and how many
-// finished tasks a group held when its Archive all line was closed.
-// Nothing is marked seen until they are read, so a mark never overwrites them.
-type Remembered = { seen: Record<string, number>; folded: readonly string[]; tidied: Record<string, number>; loaded: boolean };
-const remembered = new Store<Remembered>({ seen: {}, folded: [], tidied: {}, loaded: false });
+// Group preferences are independent of individual task lifetimes.
+type Remembered = { folded: readonly string[]; tidied: Record<string, number> };
+const remembered = new Store<Remembered>({ folded: [], tidied: {} });
 export async function loadSidebarChoices(): Promise<void> {
   const parse = <T,>(text: string | null, fallback: T): T => {
     try {
@@ -36,33 +32,8 @@ export async function loadSidebarChoices(): Promise<void> {
       return fallback;
     }
   };
-  const [seen, folded, tidied] = await Promise.all(
-    [native.defaultsGet("seenActivity"), native.defaultsGet("foldedGroups"), native.defaultsGet("tidiedGroups")]);
-  remembered.set({ seen: parse(seen, {}), folded: parse(folded, []), tidied: parse(tidied, {}), loaded: true });
-}
-// Home omits older pages, Archive and Trash. Check the stored IDs once
-// after opening, without blocking the sidebar or replacing newer marks.
-export async function pruneSeenActivity(): Promise<void> {
-  const ids = Object.keys(remembered.state.seen).map(Number).filter(Number.isSafeInteger);
-  if (!ids.length) return;
-  const missing = await call(requests.missingTaskIds(ids)).catch(() => []);
-  if (!missing.length) return;
-  const seen = { ...remembered.state.seen };
-  for (const id of missing) delete seen[String(id)];
-  remembered.set({ seen });
-  await native.defaultsSet("seenActivity", JSON.stringify(seen));
-}
-// When each finished task was last seen, as the sidebar keeps it; New task's
-// Since you left reads the same marks.
-export function useSeenActivity(): { seen: Record<string, number>; loaded: boolean } {
-  return useStoreKeys(remembered, ["seen", "loaded"]);
-}
-function markSeen(task: TaskRow): void {
-  const activity = task.last_activity_ms ?? 0;
-  if (!remembered.state.loaded || remembered.state.seen[String(task.id)] === activity) return;
-  const seen = { ...remembered.state.seen, [String(task.id)]: activity };
-  remembered.set({ seen });
-  void native.defaultsSet("seenActivity", JSON.stringify(seen));
+  const [folded, tidied] = await Promise.all([native.defaultsGet("foldedGroups"), native.defaultsGet("tidiedGroups")]);
+  remembered.set({ folded: parse(folded, []), tidied: parse(tidied, {}) });
 }
 function toggleFold(id: string): void {
   const folded = remembered.state.folded.includes(id)
@@ -98,7 +69,7 @@ export function stepTask(model: AppModel, step: 1 | -1): void {
 // page: loaded ones in the sidebar's order, folded groups included, then the
 // rest. `keep` stays in the order whatever it shows, so stepping starts after it.
 function needingYou(model: AppModel, state = model.store.state, keep: number | null = null): { id: number }[] {
-  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => needsAnswer(task.status ?? null)).map((task) => task.id));
+  const waiting = new Set((state.home?.notification_tasks ?? []).filter((task) => task.status?.attention).map((task) => task.id));
   const order: { id: number }[] = [];
   for (const group of sidebarGroups(model.taskRows(state))) {
     for (const { id } of group.members) {
@@ -150,7 +121,7 @@ export function goToTask(model: AppModel): void {
   const rest: Choice[] = [];
   for (const g of sidebarGroups(model.taskRows())) {
     const where = model.projectName(g.project);
-    for (const row of g.members) (needsAnswer(row.status) ? needed : rest).push(task(row, where));
+    for (const row of g.members) (row.status?.attention ? needed : rest).push(task(row, where));
   }
   const action = (id: string, title: string, glyph: GlyphKind, shortcut: string | undefined, pick: () => void): Choice => ({
     id, title, shortcut, leading: <span class="palette-mark"><Glyph kind={glyph} /></span>, pick,
@@ -317,7 +288,7 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "panes", "creation",
-  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted", "firstRun",
+  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted", "seen", "firstRun",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar. Rows sit 8pt in from its edges and
@@ -325,7 +296,7 @@ const SIDEBAR_KEYS = [
 // and no collapse.
 export function Sidebar({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
-  const { seen, folded, tidied, loaded } = useStore(remembered, (state) => state);
+  const { folded, tidied } = useStore(remembered, (state) => state);
   const groups = sidebarGroups(model.taskRows(s));
   // The Go menu names ⌘1–9 after the tasks shown here, told again only on a change.
   const open = openTasks(s);
@@ -343,13 +314,13 @@ export function Sidebar({ model }: { model: AppModel }) {
   // In split view both tasks look selected; the focused pane's row is stronger.
   const shown = new Set(s.panes.map((pane) => pane.id));
   const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"
-    && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
+    && (task.last_activity_ms ?? 0) > (s.seen[String(task.id)] ?? 0);
   // A finish the window shows is read, however the task was opened (the
   // sidebar, a notification, a role row) and whether it finished before or while shown.
   const showing = new Set(model.showing(s));
   const read = groups.flatMap((g) => g.members).filter((task) => showing.has(task.id) && task.status?.kind === "done");
   const readKey = read.map((task) => `${task.id}:${task.last_activity_ms ?? 0}`).join();
-  useEffect(() => read.forEach(markSeen), [readKey, loaded]);
+  useEffect(() => model.markSeen(read), [model, readKey, s.opened]);
   const disabled = s.closing || s.busy;
   const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[], project: string | null = null) => {
     const closed = folded.includes(id);
@@ -496,7 +467,7 @@ function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
 // error, else the dot or pause of one that waits for the user, else the arc if
 // one runs, so folding never hides a question or a failure behind a newer task.
 function urgent(members: readonly TaskRow[]): TaskStatus | null {
-  return (members.find((task) => failed(task.status)) ?? members.find((task) => waits(task.status))
+  return (members.find((task) => task.status?.attention === "error") ?? members.find((task) => task.status?.attention === "turn")
     ?? members.find((task) => runs(task.status)))?.status ?? null;
 }
 
@@ -621,7 +592,7 @@ function TaskRowView({ task, selected, shown, shortcut, unread, drafted, disable
 const PR_TIPS: Record<string, string> = { draft: "Draft PR", open: "PR open", merged: "PR merged", closed: "PR closed" };
 function rowMark(task: TaskRow, drafted: boolean): { icon: preact.JSX.Element; tip: string } | null {
   const status = task.status;
-  if (runs(status) || status?.kind === "stopped" || waits(status)) {
+  if (runs(status) || status?.kind === "stopped" || status?.attention === "turn") {
     return { icon: <StatusIcon status={status} />, tip: statusLabel(status) };
   }
   if (drafted) return { icon: <span class="mark-in" key="draft"><Icon name="pencil" size={11} color="var(--fog)" /></span>, tip: "Unsent draft" };
@@ -640,9 +611,9 @@ function lastPullRequest(task: TaskRow): TaskRow["pull_requests"][number] | unde
 // with a short ease; the first render does not.
 export function StatusIcon({ status }: { status: TaskStatus | null }) {
   if (runs(status)) return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
-  if (failed(status)) return <span class="mark-in" key="error"><ProblemMark size={10} /></span>;
+  if (status?.attention === "error") return <span class="mark-in" key="error"><ProblemMark size={10} /></span>;
   if (status?.kind === "stopped") return <span class="mark-in" key="pause"><Icon name="pause" size={10} color="var(--fog)" /></span>;
-  return waits(status) ? <span class="mark-in" key="dot"><TurnDot /></span> : null;
+  return status?.attention === "turn" ? <span class="mark-in" key="dot"><TurnDot /></span> : null;
 }
 
 // The states that show the arc: work moves, or resumes by itself after a
@@ -651,23 +622,7 @@ function runs(status: TaskStatus | null): boolean {
   return status?.kind === "running" || status?.kind === "stopping" || status?.kind === "waiting";
 }
 
-// The state that shows the triangle: the task stopped on an error.
-function failed(status: TaskStatus | null): boolean {
-  return status?.kind === "stopped" && status.reason === "error";
-}
 
-// The states that wait for the user's answer: the amber dot (a question, an
-// approval, a team proposal, a limit, a direct chat not handed back) and the
-// red triangle, whose failure card asks Hand back, Retry or Stop. ⌥⌘], ⌘K,
-// Needs you and folded groups count these, as the Dock badge does; a task the
-// user stopped (the pause) waits for nothing.
-function needsAnswer(status: TaskStatus | null): boolean {
-  return status?.kind === "response_needed" || failed(status);
-}
-// The amber dot alone.
-function waits(status: TaskStatus | null): boolean {
-  return status?.kind === "response_needed";
-}
 
 
 // The name in place of the row's, as Finder renames: Return or a click

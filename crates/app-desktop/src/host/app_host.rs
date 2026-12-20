@@ -1285,6 +1285,27 @@ impl AppHost {
                 self.store.discard_draft_attachment(&id, &draft_id)?;
                 Ok(json!({}))
             }
+            Request::RecoverAttachments { task_id, files } => {
+                // Message text is not proof of ownership. Only reuse this task's saved copies.
+                let mut saved = self.store.task_attachments(task_id)?;
+                let mut recovered = Vec::new();
+                for file in files {
+                    let index = saved
+                        .iter()
+                        .position(|a| a.name == file.name && a.path == Path::new(&file.path))
+                        .with_context(|| {
+                            format!("Couldn’t find the saved copy of {}.", file.name)
+                        })?;
+                    let attachment = saved.swap_remove(index);
+                    ensure!(
+                        attachment.path.is_file(),
+                        "The saved copy of {} is missing.",
+                        file.name
+                    );
+                    recovered.push(attachment);
+                }
+                Ok(serde_json::to_value(recovered)?)
+            }
             Request::AttachmentInput { task_id, ids } => {
                 Ok(json!({"text":self.store.attachment_input(task_id,&ids)?}))
             }

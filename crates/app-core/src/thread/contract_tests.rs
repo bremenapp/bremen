@@ -117,7 +117,7 @@ fn lead_segments_keep_the_worker_instruction_report_and_changed_files_between_th
     let [request, before, worker, after] = shown.items.as_slice() else {
         panic!()
     };
-    assert!(matches!(request.value, Item::User { .. }));
+    assert!(matches!(request.value, Item::User(_)));
     let (
         Item::Lead { lead: before_lead },
         Item::Branch { branch },

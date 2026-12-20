@@ -111,7 +111,7 @@ export function view(items: unknown[] = [], extra: Record<string, unknown> = {})
 }
 export function userItem(id: string, ordinal: number, text: string, revision = 1): Record<string, unknown> {
   return {
-    id, ordinal, revision, value: { user: { id, text, delivery: null } }, summary_text: null,
+    id, ordinal, revision, value: { user: { id, text, files: [], delivery: null } }, summary_text: null,
     render: { activity: [], work: {}, files: [], streaming: false },
   };
 }

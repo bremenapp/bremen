@@ -837,6 +837,21 @@ export class TaskView {
     })), {}, (value) => this.afterAction(value.control, false));
   }
   // The draft is kept with the task too, so it outlives the pane.
+  async restoreMessage(text: string, files: readonly Pick<TaskAttachment, "name" | "path">[]): Promise<boolean> {
+    const epoch = this.generation;
+    try {
+      const saved = files.length ? await call(requests.recoverAttachments(this.id, files)) : [];
+      if (epoch !== this.generation || this.s.draft || this.s.attachments.length || this.app.pane(this.id) !== this) return false;
+      const attachments = saved.map(({ id, name, path }) => ({ id, name, path }));
+      this.app.drafts.restoreMessage(this.id, text, attachments);
+      this.set({ draft: text, attachments });
+      this.app.markDrafted(this.id);
+      return true;
+    } catch (error) {
+      if (epoch === this.generation) this.failed(error);
+      return false;
+    }
+  }
   setDraft(text: string): void {
     this.set({ draft: text });
     this.app.rememberDraft(this.id, text);

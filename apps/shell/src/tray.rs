@@ -35,7 +35,6 @@ pub struct Entry {
 pub enum Mark {
     Turn,
     Error,
-    Pause,
     Arc,
 }
 
@@ -367,9 +366,6 @@ fn status(mark: Mark) -> Image<'static> {
             // Point up; the base 8 below the center.
             let (top, base) = (c - 9.0, c + 7.0);
             y >= top && y <= base && (x - c).abs() <= (y - top) * 0.6
-        }),
-        Mark::Pause => paint(&mut rgba, ROW, GRAY, 1.0, |x, y| {
-            (y - c).abs() <= 7.0 && ((x - (c - 4.5)).abs() <= 2.0 || (x - (c + 4.5)).abs() <= 2.0)
         }),
         // Three quarters of a ring, open at the upper right, as the sidebar's
         // arc looks between turns.

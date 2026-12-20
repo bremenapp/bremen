@@ -1144,3 +1144,29 @@ test("a pending Trash refresh cannot return a restored row, and an empty page fi
   await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
   assert.equal(model.store.state.trash?.tasks[0]?.task.id, 1);
 });
+
+test("recover only this task’s saved files and keep typing during the read", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(2);
+  await host.reply("open_task", taskView("task-two"));
+  const task = pane(model);
+  const file = { name: "notes", path: "/data/notes" };
+  const record = { ...file, id: "a", task_id: 2, bytes: 8, sha256: "abc" };
+  const first = task.restoreMessage("before", [file]);
+  assert.equal(host.request("recover_attachments").task_id, 2);
+  task.setDraft("new");
+  await host.reply("recover_attachments", [record]);
+  assert.equal(await first, false);
+  assert.equal(task.store.state.draft, "new");
+  task.setDraft("");
+  const missing = task.restoreMessage("before", [file]);
+  await host.fail("recover_attachments", "Missing file");
+  assert.equal(await missing, false);
+  assert.equal(task.store.state.draft, "");
+  const restored = task.restoreMessage("", [file]);
+  await host.reply("recover_attachments", [record]);
+  assert.equal(await restored, true);
+  assert.deepEqual(task.store.state.attachments, [{ ...file, id: "a" }]);
+  assert.equal(host.count("action"), 0);
+});

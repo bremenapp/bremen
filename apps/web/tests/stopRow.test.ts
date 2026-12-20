@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { leadStopLine, requestRetryText, retryClockText, transportStop } from "../src/screens/Composer";
 import type { TaskStatus } from "../src/native/types";
 
-const failed = (status: Partial<TaskStatus>): TaskStatus => ({ kind: "stopped", reason: "error", ...status });
+const failed = (status: Partial<TaskStatus>): TaskStatus => ({ kind: "stopped", attention: "error", reason: "error", ...status });
 
 test("a CLI that stalled before any model request is named, not the network", () => {
   assert.deepEqual(transportStop("unresponsive", "Codex"), { network: false, title: "Codex not responding", text: "" });

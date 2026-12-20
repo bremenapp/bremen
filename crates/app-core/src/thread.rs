@@ -20,7 +20,7 @@ mod item;
 #[cfg(test)]
 mod tests;
 pub use item::{
-    Block, Branch, BranchState, CommandRecord, Item, Lead, LeadKind, ProseAuthor, RoleReply,
-    ThreadItem, ToolTally,
+    Block, Branch, BranchState, CommandRecord, Item, Lead, LeadKind, MessageFile, ProseAuthor,
+    RoleReply, ThreadItem, ToolTally, UserDelivery, UserMessage,
 };
 use item::{Content, Words};

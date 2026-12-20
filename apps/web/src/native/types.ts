@@ -391,6 +391,8 @@ export type StorageStatus = Infer<typeof StorageStatus>;
 export const TaskStatusLabel = lit("worker_exited", "retry_failed", "stop_check_failed", "message_not_started");
 export type TaskStatusLabel = Infer<typeof TaskStatusLabel>;
 export const TaskStatus = obj({
+  // Present exactly for tasks counted by the Dock badge, including errors that need a decision.
+  attention: optional(lit("turn", "error")),
   kind: lit("running", "stopping", "response_needed", "waiting", "stopped", "done"),
   reason: optional(lit(
     "approval", "question", "role_paused", "limit", "stop_confirmation", "recovery", "reset", "workspace_changed", "queued",

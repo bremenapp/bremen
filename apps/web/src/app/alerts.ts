@@ -180,13 +180,10 @@ export class TaskAlerts {
 // task's detail is the newest role at work and for how long, when this page of
 // Home has it.
 export function menuBarTasks(home: HomeReply, now: number): MenuBarTasks {
-  const rows = (...kinds: TaskStatus["kind"][]) => home.notification_tasks
-    .filter((row) => row.status != null && kinds.includes(row.status.kind));
-  const waiting = rows("response_needed", "stopped").map((row): MenuBarTask => ({
-    id: row.id, title: rowTitle(row), detail: statusLabel(row.status),
-    mark: row.status?.kind === "response_needed" ? "turn" : row.status?.reason === "error" ? "error" : "pause",
-  }));
-  const running = rows("running", "stopping").map((row): MenuBarTask => {
+  const waiting = home.notification_tasks.flatMap((row): MenuBarTask[] => row.status?.attention
+    ? [{ id: row.id, title: rowTitle(row), detail: statusLabel(row.status), mark: row.status.attention }]
+    : []);
+  const running = home.notification_tasks.filter(row => row.status?.kind === "running" || row.status?.kind === "stopping").map((row): MenuBarTask => {
     const role = home.working_roles?.[String(row.id)]?.at(-1);
     const minutes = role ? Math.max(1, Math.round((now - role.started_ms) / 60_000)) : 0;
     const detail = role?.role ? `${role.role.name} · ${minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`}` : statusLabel(row.status);
