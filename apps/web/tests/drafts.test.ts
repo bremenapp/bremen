@@ -80,6 +80,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     model.setBase("refs/heads/topic");
     pane(model).openRole("first-call");
     pane(model).setRoleDraft("for one");
+    assert.deepEqual(model.store.state.drafted, [1]);
     pane(model).openRole("second-call");
     assert.equal(pane(model).store.state.roleDraft, "");
     pane(model).setRoleDraft("for two");
@@ -97,6 +98,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     assert.equal(next.store.state.newRequest, "next task");
     assert.equal(next.store.state.base, "refs/heads/topic");
     assert.deepEqual(next.store.state.newChoice, { kind: "team", id: 4 });
+    assert.deepEqual(next.store.state.drafted, [1]);
     next.openTask(1);
     await nextHost.reply("open_task", taskView("again"));
     pane(next).openRole("first-call");
@@ -105,6 +107,10 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     pane(next).openRole("second-call");
     await nextHost.reply("action", { control: taskView("again").control });
     assert.equal(pane(next).store.state.roleDraft, "for two");
+    assert.deepEqual(next.store.state.drafted, [1]);
+    pane(next).sendMessage(43);
+    await nextHost.reply("action", { control: taskView("again").control });
+    assert.deepEqual(next.store.state.drafted, []);
     pane(next).openRole("first-call");
     assert.equal(pane(next).store.state.roleDraft, "");
     next.setNewRequest("");

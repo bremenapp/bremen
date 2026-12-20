@@ -43,15 +43,16 @@ export function usePreview(root: string, path: string, mode: "frame" | "text" | 
   const [failure, fail] = useState("");
   const [value, setValue] = useState<{ url: string; text: string } | null>(null);
   useEffect(() => {
-    let current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     setValue(null);
     fail("");
     void previewURL(root, path).then(async url => {
-      if (!current) return;
+      if (signal.aborted) return;
       if (!url) return fail("Can't access the workspace folder.");
       try {
-        const response = await fetch(mode === "lines" ? url + "?lines" : url, { method: mode === "frame" ? "HEAD" : "GET" });
-        if (!current) return;
+        const response = await fetch(mode === "lines" ? url + "?lines" : url, { signal, method: mode === "frame" ? "HEAD" : "GET" });
+        if (signal.aborted) return;
         if (!response.ok) {
           if (response.status === 413) {
             return fail(mode === "lines" ? "Text view is limited to 2 MiB." : "This file exceeds the 64 MiB preview limit.");
@@ -59,12 +60,12 @@ export function usePreview(root: string, path: string, mode: "frame" | "text" | 
           return fail(response.status === 404 ? "File not found in this workspace." : "Can't read this file.");
         }
         const text = mode === "frame" ? "" : await response.text();
-        if (current) setValue({ url, text });
+        if (!signal.aborted) setValue({ url, text });
       } catch {
-        if (current) fail("Can't read this file.");
+        if (!signal.aborted) fail("Can't read this file.");
       }
     });
-    return () => { current = false; };
+    return () => controller.abort();
   }, [root, path, mode, attempt]);
   return { value, failure, fail, retry: () => setAttempt(n => n + 1) };
 }

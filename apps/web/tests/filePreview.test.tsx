@@ -1,4 +1,5 @@
-import { click, draw, text } from "./support/dom";
+import { click, draw, text, update } from "./support/dom";
+import { render } from "preact";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { waitFor } from "./support/shell";
@@ -43,4 +44,18 @@ test("a missing Markdown file can be read again after it returns", async t => {
   gone = false;
   await click(screen.querySelector("button")!);
   await waitFor(() => text(screen).includes("Back again"));
+});
+
+test("switching files cancels the previous preview without showing a read error", async t => {
+  t.mock.method(native, "allowPreview", async () => "token");
+  const reads = t.mock.method(globalThis, "fetch", async (_url: unknown, options?: RequestInit) => {
+    if (String(_url).endsWith("b.md")) return new Response("New file");
+    return new Promise<Response>((_, reject) => options?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+  });
+  const screen = await draw(<FilePreview root="/switch" path="a.md" />);
+  await waitFor(() => reads.mock.calls.length === 1);
+  await update(() => render(<FilePreview root="/switch" path="b.md" />, screen));
+  await waitFor(() => text(screen).includes("New file"));
+  assert.equal(reads.mock.calls[0]?.arguments[1]?.signal?.aborted, true);
+  assert.equal(screen.querySelector('[role="alert"]'), null);
 });

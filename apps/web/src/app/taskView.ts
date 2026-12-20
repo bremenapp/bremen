@@ -116,6 +116,8 @@ export class TaskView {
   // Counts thread updates, so a move that waits for its first frame never
   // publishes over a newer update.
   private flights = 0;
+  // Both the call lookup and the thread window belong to the last role selection.
+  private roleSelection = 0;
   // A call to open in the role tab once the thread first loads (openCall).
   private callOnOpen: number | null = null;
   // The last team proposal the Lead dealt in this pane, so hiding and showing
@@ -601,9 +603,9 @@ export class TaskView {
   }
   // Loads the items around an ordinal in place of the loaded ones, for a find
   // match or message far from them. Resolves once they are in the thread.
-  around(ordinal: number, count = 40): Promise<boolean> {
+  around(ordinal: number, count = 40, selection?: number): Promise<boolean> {
     if (!this.live || !this.thread.opened) return Promise.resolve(false);
-    return this.page(requests.threadAround(this.id, ordinal, count), "window");
+    return this.page(requests.threadAround(this.id, ordinal, count), "window", false, selection);
   }
   // The thread entry of a role call the Lead cites, loading the items around
   // it first when it is not loaded. Null when the id names no role call of
@@ -615,14 +617,17 @@ export class TaskView {
     if (!this.live || !this.thread.opened) return Promise.resolve(null);
     const epoch = this.generation;
     const place = this.readPlace();
+    const selection = this.roleSelection;
+    const current = () => this.generation === epoch && this.live && selection === this.roleSelection;
     return call(requests.threadCall(this.id, attempt)).then(
-      ({ ordinal }) => ordinal === null || this.generation !== epoch ? false : this.around(ordinal),
+      ({ ordinal }) => ordinal === null || !current() ? false
+        : this.around(ordinal, undefined, selection),
       (error) => {
-        if (this.generation === epoch && this.live) this.failed(error);
+        if (current()) this.failed(error);
         return false;
       },
     ).then((shown) => {
-      if (!shown) return null;
+      if (!shown || !current()) return null;
       const entry = citedCalls(this.thread.items).get(attempt)?.entry ?? null;
       if (entry === null) this.restorePlace(place);
       return entry;
@@ -635,16 +640,23 @@ export class TaskView {
     else this.callOnOpen = attempt;
   }
   private showCall(attempt: number): void {
-    void this.callEntry(attempt).then((entry) => { if (entry !== null) this.openRole(entry); });
+    const selection = ++this.roleSelection;
+    void this.callEntry(attempt).then((entry) => {
+      if (selection === this.roleSelection && entry !== null) this.openRole(entry);
+    });
   }
   // A role conversation, by its thread entry, opens as the panel's role tab.
   // The tab's box is for one call: text typed for another does not carry over.
   openRole(entry: string): void {
+    this.roleSelection++;
+    this.callOnOpen = null;
     if (this.panel.state.role !== entry) this.set({ roleDraft: this.app.drafts.role(this.id, entry) });
     showPaneRole(this.panel, entry);
   }
   // Closing it leaves the Lead conversation where the reader has it.
   closeRole(): void {
+    this.roleSelection++;
+    this.callOnOpen = null;
     closePaneRole(this.panel);
   }
   // The Lead conversation shows a place again, loading its items when they left.
@@ -668,12 +680,13 @@ export class TaskView {
   private reading = false;
   private windowsAsked = 0;
   private windowsShown = 0;
-  private page(request: NativeRequest<ThreadBatch>, delivery: "earlier" | "later" | "window", toLatest = false): Promise<boolean> {
+  private page(request: NativeRequest<ThreadBatch>, delivery: "earlier" | "later" | "window", toLatest = false, selection?: number): Promise<boolean> {
     const epoch = this.generation;
     const asked = delivery === "window" ? ++this.windowsAsked : this.windowsAsked;
     const shown = this.windowsShown;
     if (delivery === "later") this.reading = true;
     const stale = () => this.generation !== epoch
+      || (selection !== undefined && selection !== this.roleSelection)
       || (delivery === "window" ? this.windowsAsked !== asked : this.windowsShown !== shown);
     return call(request).then(
       (page) => {
@@ -695,7 +708,7 @@ export class TaskView {
       },
       (error) => {
         if (delivery === "later") this.reading = false;
-        if (this.generation !== epoch) return false;
+        if (this.generation !== epoch || (delivery === "window" && stale())) return false;
         if (delivery === "earlier") this.set({ historyLoading: false });
         if (this.live) this.failed(error);
         return false;
@@ -817,9 +830,13 @@ export class TaskView {
     this.set({ draft: text });
     this.app.rememberDraft(this.id, text);
   }
+  private rememberRole(entry: string, text: string): void {
+    this.app.drafts.rememberRole(this.id, entry, text);
+    this.app.markDrafted(this.id);
+  }
   setRoleDraft(text: string): void {
     const entry = this.panel.state.role;
-    if (entry !== null) this.app.drafts.rememberRole(this.id, entry, text);
+    if (entry !== null) this.rememberRole(entry, text);
     this.set({ roleDraft: text });
   }
   // `to` is the role call the message goes to directly, from the role tab's
@@ -831,7 +848,7 @@ export class TaskView {
       const text = this.s.roleDraft;
       const entry = this.panel.state.role;
       return this.send(text, { to, sent: () => {
-        if (entry !== null && this.app.drafts.role(this.id, entry) === text) this.app.drafts.rememberRole(this.id, entry, "");
+        if (entry !== null && this.app.drafts.role(this.id, entry) === text) this.rememberRole(entry, "");
         if (this.panel.state.role === entry && this.s.roleDraft === text) this.set({ roleDraft: "" });
       } });
     }

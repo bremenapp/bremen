@@ -98,7 +98,7 @@ test("an unchanged patch reads its writers again after a failed read and reattac
 
 test("Changed by retries a failed file list after reattach and keeps the other completed calls", async () => {
   const { hidden, opened, pane, quiet, setup, shown, taskView } = await import("./support/app");
-  const { useRoleChanges } = await import("../src/screens/panel/Changes");
+  const { useRoleChanges, ChangesList } = await import("../src/screens/panel/Changes");
   const host = quiet(setup());
   const model = await opened(host);
   const report = { tokens: [], attempts: [1, 2].map(id => ({
@@ -109,10 +109,13 @@ test("Changed by retries a failed file list after reattach and keeps the other c
   })) };
   model.openTask(1);
   await host.reply("open_task", taskView("one", {}, { report }));
+  const selected: string[] = [];
   function Probe() {
     const changes = useRoleChanges(pane(model), true);
-    return <span>{changes.flatMap(c => c.files.map(f => f.file.display_path)).join(",")}</span>;
+    return <ChangesList view={pane(model)} changedBy={changes} open={() => {}}
+      select={file => { if (file && "call" in file) selected.push(file.call.display_path); }} />;
   }
+  pane(model).panel.set({ changedBy: "coding" });
   const screen = await draw(<Probe />);
   const files = (id: number) => ({
     attempt_id: id, start_commit: "a", end_commit: "b",
@@ -120,14 +123,36 @@ test("Changed by retries a failed file list after reattach and keeps the other c
   });
   await update(async () => { await host.reply("attempt_file_list", files(1)); });
   await host.fail("attempt_file_list", "View closed");
-  assert.equal(text(screen), "1.ts");
+  assert.deepEqual(all(screen, ".file-name").map(e => text(e)), ["1.ts"]);
   await update(() => hidden(model));
   await update(() => shown(model));
   await update(async () => { await host.reply("open_task", taskView("two", {}, { report })); });
   assert.equal(host.sentCount("attempt_file_list"), 3);
   assert.equal(host.request("attempt_file_list").attempt_id, 2);
   await update(async () => { await host.reply("attempt_file_list", files(2)); });
-  assert.equal(text(screen), "1.ts,2.ts");
+  assert.deepEqual(all(screen, ".file-name").map(e => text(e)), ["1.ts", "2.ts"]);
   assert.equal(host.sentCount("attempt_snapshots"), 0);
   assert.equal(host.sentCount("attempt_diff"), 0);
+  const rows = all(screen, ".file-row");
+  await click(rows[0]);
+  await click(rows[1]);
+  await update(async () => { await host.fail("attempt_snapshots", "Read failed"); });
+  assert.equal(screen.querySelector('[role="alert"]'), null);
+  await update(async () => { await host.fail("attempt_snapshots", "Read failed"); });
+  assert.match(text(screen), /2.ts.*Read failed/);
+  await click(screen.querySelector('[role="alert"] button'));
+  assert.equal(host.request("attempt_snapshots").attempt_id, 2);
+  assert.equal(screen.querySelector('[role="alert"]'), null);
+  const boundary = (phase: string) => ({
+    id: 20, task_id: 1, attempt_id: 2, created_ms: 100, workspace_revision: "fingerprint",
+    workspace_snapshot: { phase, commit: "snapshot", error: null, restore: null },
+  });
+  await update(async () => { await host.reply("attempt_snapshots", {
+    terminal_overlap: false, attempt_id: 2, writes_workspace: true, running: false, checkpoint_id: 10,
+    start: boundary("start"), end: boundary("end"), latest_restore: null,
+  }); });
+  await update(async () => { await host.reply("attempt_diff", {
+    ...files(2), terminal_overlap: false, patch: [], total_bytes: 0, truncated: false,
+  }); });
+  assert.deepEqual(selected, ["2.ts"]);
 });
