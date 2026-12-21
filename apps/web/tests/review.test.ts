@@ -196,3 +196,13 @@ test("a file with no mark is not viewed without fingerprinting its patch", () =>
     get patch(): string { throw new Error("the patch was read"); } } as never;
   assert.equal(isViewed({}, file), false);
 });
+
+test("identical quotes share one reference without dropping comments or merging comparison bases", () => {
+  const a = comment({});
+  const b = comment({ text: "second" });
+  const c = comment({ text: "third", basis: { kind: "task", baseline: "0123456789abffff", baseBranch: "main" } });
+  const result = reviewMessage([a, b, c]);
+  assert.equal(result.match(/\+two!/g)?.length, 2);
+  assert.match(result, /2\. Same target as comment 1:\nsecond/);
+  assert.match(result, /3\. src\/a.rs.*\n[\s\S]*third/);
+});

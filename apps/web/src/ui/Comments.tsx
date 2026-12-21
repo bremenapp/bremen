@@ -1,11 +1,24 @@
 // A comment for the Lead that waits to be sent, and the box that writes one:
 // on a diff's lines, on a row of the plan, or as the reason for a rewind.
 // A card's `label` says what it points at; the box sits where it points.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
+import { editComment, removeComments, writeComment, type PlanComment, type ReviewComment } from "../app/review";
 import { Icon } from "./common";
 import { sendsOnReturn } from "./sendsOnReturn";
 
-export function CommentCard({ label, text, edit, remove }: { label: string; text: string; edit: () => void; remove: () => void }) {
+export function ReviewCard({ comment, label, info }: {
+  comment: ReviewComment | PlanComment; label: string; info?: string;
+}) {
+  const { id, text, draft } = comment;
+  const remove = () => removeComments([id]);
+  return draft != null
+    ? <CommentEditor text={draft} label={label} info={info} action={text ? "Save" : "Add comment"}
+        change={value => writeComment(id, value)} cancel={text ? () => writeComment(id, null) : remove}
+        save={value => editComment(id, value)} />
+    : <CommentCard label={label} text={text} edit={() => writeComment(id, text)} remove={remove} />;
+}
+
+function CommentCard({ label, text, edit, remove }: { label: string; text: string; edit: () => void; remove: () => void }) {
   return (
     <div class="comment-card">
       <div class="comment-card-head">
@@ -24,10 +37,9 @@ export function CommentCard({ label, text, edit, remove }: { label: string; text
 // `info`: a quiet fact at the box's foot, such as which role wrote the line.
 // Product decision: the box is ringed in ink like a focused field, its button
 // at the foot names Return; Cancel stays as quiet text.
-export function CommentEditor({ initial = "", label, info, save, cancel, placeholder = "Comment for the Lead", action = initial ? "Save" : "Add comment", blocked = false }: {
-  initial?: string; label?: string; info?: string; save: (text: string) => void; cancel: () => void; placeholder?: string; action?: string; blocked?: boolean;
+export function CommentEditor({ text, label, info, change, save, cancel, placeholder = "Comment for the Lead", action, blocked = false, readOnly = false }: {
+  text: string; change: (value: string) => void; label?: string; info?: string; save: (text: string) => void; cancel: () => void; placeholder?: string; action: string; blocked?: boolean; readOnly?: boolean;
 }) {
-  const [text, setText] = useState(initial);
   const field = useRef<HTMLTextAreaElement>(null);
   const ready = text.trim() !== "";
   // Reads the field itself: a Hangul syllable committed by Return is not in `text` yet.
@@ -46,8 +58,8 @@ export function CommentEditor({ initial = "", label, info, save, cancel, placeho
   return (
     <div class="comment-card editing">
       {label ? <div class="comment-card-head"><span class="comment-card-label">{label}</span></div> : null}
-      <textarea ref={field} class="comment-card-field" rows={1} value={text} placeholder={placeholder} aria-label={label ?? placeholder}
-        onInput={(event) => setText(event.currentTarget.value)}
+      <textarea ref={field} readOnly={readOnly} class="comment-card-field" rows={1} value={text} placeholder={placeholder} aria-label={label ?? placeholder}
+        onInput={event => change(event.currentTarget.value)}
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }} />
       <div class="comment-card-foot">
         {info ? <span class="comment-card-info">{info}</span> : null}

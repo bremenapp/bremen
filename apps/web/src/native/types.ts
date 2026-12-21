@@ -304,6 +304,8 @@ export const ControlSnapshot = obj({
   quit_stop: optional(nullable(obj({ at_ms: int, lead: bool, roles: arr(RunningRoleData) }))),
   // Stop also cleans up the saved owner after a crash; send its owner and workflow revision.
   can_cancel: bool,
+  // UTF-8 budget for the whole message, including quoted code and Plan items.
+  message_limit_bytes: int,
   question: nullable(str),
   // team_ask choices appear only after provider cleanup and while this question
   // is pending. The recommended choice is first, never selected automatically.

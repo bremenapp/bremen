@@ -23,7 +23,13 @@ export interface QueueEdit {
   text: string;
 }
 
+export interface RewindDraft {
+  checkpoint: number;
+  text: string;
+}
+
 interface Draft {
+  rewind?: RewindDraft;
   queueEdit?: QueueEdit;
   text: string;
   attachments: TaskAttachment[];
@@ -80,6 +86,10 @@ export class TaskDrafts {
           }
         }
       }
+      if (saved.rewind !== undefined && (!Number.isSafeInteger(saved.rewind?.checkpoint) || typeof saved.rewind.text !== "string")) {
+        delete saved.rewind;
+        damaged = true;
+      }
       const edit = saved.queueEdit;
       if (edit !== undefined && (!Number.isSafeInteger(edit?.id) || typeof edit.expectedText !== "string" || typeof edit.text !== "string")) {
         delete saved.queueEdit;
@@ -109,11 +119,11 @@ export class TaskDrafts {
 
   private save(id: number, change: Partial<Draft>): void {
     const entry = { text: "", attachments: [], ...this.entries.get(id), ...change, separateInput: true };
-    const keep = entry.queueEdit || entry.roles || entry.explained || entry.text || entry.attachments.length || entry.direct?.length || entry.pending?.length;
+    const keep = entry.rewind || entry.queueEdit || entry.roles || entry.explained || entry.text || entry.attachments.length || entry.direct?.length || entry.pending?.length;
     if (keep) this.entries.set(id, entry);
     else this.entries.delete(id);
     writeTaskState(`draft:${id}`, keep ? entry : null);
-    if ("queueEdit" in change || "pending" in change) this.onChange?.(id);
+    if ("rewind" in change || "queueEdit" in change || "pending" in change) this.onChange?.(id);
   }
 
   queueEdit(id: number): QueueEdit | null {
@@ -125,11 +135,18 @@ export class TaskDrafts {
 
   // What the user chose and wrote on each task's sheet, while its request stands.
   private sheetDrafts = new Map<number, Map<string, SheetDraft>>();
+  rewind(id: number): RewindDraft | null {
+    return this.entries.get(id)?.rewind ?? null;
+  }
+  writeRewind(id: number, rewind?: RewindDraft): void {
+    this.save(id, { rewind });
+  }
   explainedRewind(id: number): number | null {
     return this.entries.get(id)?.explained ?? null;
   }
   rewindExplained(id: number, explained: number): void {
-    this.save(id, { explained });
+    const current = this.rewind(id);
+    this.save(id, { explained, rewind: current?.checkpoint === explained ? undefined : current ?? undefined });
   }
   text(id: number): string {
     return this.entries.get(id)?.text ?? "";

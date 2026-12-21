@@ -63,6 +63,8 @@ pub struct Snapshot {
     pub paused_for: Option<i64>,
     /// Direct conversations with role calls that the Lead has not received.
     pub direct_exchanges: Vec<flow::DirectExchange>,
+    /// Maximum UTF-8 bytes in a user message including review quotes.
+    pub message_limit_bytes: usize,
     pub question: Option<String>,
     pub question_options: Vec<flow::QuestionOption>,
     /// With the open question: how many rounds the roles went on one point
@@ -166,6 +168,7 @@ impl TaskController {
         let lead_stop =
             lead_stop.filter(|stop| stop.reason != crate::LeadStopReason::SignedOut || signed_out);
         Ok(Snapshot {
+            message_limit_bytes: crate::messages::MESSAGE_LIMIT,
             session: self.session.clone(),
             revision: state.revision,
             workflow_revision: flow.revision,

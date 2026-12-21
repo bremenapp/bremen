@@ -4,7 +4,7 @@
 // screens take a TaskView instead of the app model, and a pane that shows
 // another task gets a new one.
 import { roleMember } from "./teamRoles";
-import type { QueueEdit, Receipt } from "./drafts";
+import type { QueueEdit, Receipt, RewindDraft } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
 import { activeSheet, answerFormat } from "./sheet";
 import { citedCalls } from "./callLinks";
@@ -42,6 +42,7 @@ export interface TaskState {
   // arrives and when the thread is replaced.
   readonly threadVersion: number;
   readonly historyLoading: boolean;
+  readonly rewindDraft: RewindDraft | null;
   readonly queueEdit: QueueEdit | null;
   readonly queued: readonly QueuedMessage[];
   // Where the task works and what it changed. Changes reload only when a
@@ -135,7 +136,7 @@ export class TaskView {
       if (this.panel.state.terminal) app.rememberTerminal(id);
     });
     this.store = new Store<TaskState>({
-      connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queueEdit: app.drafts.queueEdit(id), queued: [],
+      connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, rewindDraft: app.drafts.rewind(id), queueEdit: app.drafts.queueEdit(id), queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
       draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", roleDraftEntries: app.drafts.roleEntries(id), outgoing: app.drafts.outgoing(id), servers: [], pullRequest: null, gitError: null, merge: null, resultChecks: null,
     });
@@ -805,7 +806,7 @@ export class TaskView {
   syncDraft(): void {
     const drafts = this.app.drafts;
     this.set({
-      queueEdit: drafts.queueEdit(this.id), outgoing: drafts.outgoing(this.id),
+      rewindDraft: drafts.rewind(this.id), queueEdit: drafts.queueEdit(this.id), outgoing: drafts.outgoing(this.id),
       draft: drafts.text(this.id), attachments: drafts.attachments(this.id),
     });
   }
@@ -1120,12 +1121,12 @@ export class TaskView {
   canExplainRewind(state = this.s): boolean {
     return this.rewindToExplain(state) !== null && this.canSendReview(state);
   }
-  explainRewind(reason: string, sent: () => void): void {
+  explainRewind(reason: string, sent?: () => void): void {
     const status = this.rewindToExplain();
     if (!status || !this.canExplainRewind()) return;
     this.sendReview(rewindReasonMessage(status, reason, this.app.isAlone(this.id)), () => {
       this.app.drafts.rewindExplained(this.id, status.checkpoint.id);
-      sent();
+      sent?.();
     });
   }
   recoverFiles(): void {
