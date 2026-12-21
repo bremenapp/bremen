@@ -9,6 +9,7 @@ import { pickModel } from "../ui/RoleSettings";
 import { effortForModel, limitWindow } from "../app/effort";
 import { recall, startAction, STATUS_LABEL } from "../app/text";
 import { creationActive } from "../app/creation";
+import { leadMember } from "../app/teamRoles";
 import { canEditQueued, signInFor, type QueuedMessage } from "../app/model";
 import { providers } from "../app/usage";
 import type { TaskView } from "../app/taskView";
@@ -42,7 +43,7 @@ export function Composer({ task, to = null, openCall, back }: {
   if (recovering) return <div class="composer" role="status">Checking whether the last run stopped…</div>;
   return (
     <div class="composer">
-      {queueEdit || queued.length > 0 || (outgoing && !to) ? <QueueTray task={task} queued={queued} outgoing={to ? null : outgoing} /> : null}
+      {queueEdit || queued.length > 0 || (!to && outgoing?.length) ? <QueueTray task={task} queued={queued} outgoing={to ? [] : outgoing ?? []} /> : null}
       <HandBack task={task} to={to} back={back} />
       <MessageField task={task} to={to} openCall={openCall} />
     </div>
@@ -282,12 +283,11 @@ function QueueTray({ task, queued, outgoing }: {
 }) {
   const busy = useStore(task.store, (s) => s.busy);
   const edit = useStore(task.store, s => s.queueEdit);
-  const original = edit?.item;
-  const current = queued.find(q => q.id === original?.id);
-  const stale = original && !canEditQueued(original, current);
+  const current = edit && queued.find(q => canEditQueued(edit, q));
+  const connected = useStore(task.store, s => s.connected);
   return (
     <div class="queue-tray" aria-busy={busy}>
-      {stale && edit ? (
+      {connected && edit && !current ? (
         <div role="status">
           <div>This message changed or left the queue. Copy your edit before dismissing it.</div>
           <div class="queue-edit">
@@ -301,8 +301,8 @@ function QueueTray({ task, queued, outgoing }: {
         // The next message to go carries the name of the reply it becomes.
         <div key={item.id} class="queue-item" style={index === 0 ? replyFlight(item.text) : undefined}>
           <AttachmentChips items={item.files} />
-          {edit && !stale && current === item ? (
-            <QueueEdit task={task} item={edit.item} text={edit.text} busy={busy} />
+          {edit && current === item ? (
+            <QueueEdit task={task} item={item} text={edit.text} busy={busy} />
           ) : (
             <div class="queue-line">
               <QueueRecipient task={task} to={item.to} />
@@ -324,28 +324,33 @@ function QueueTray({ task, queued, outgoing }: {
           )}
         </div>
       ))}
-      {outgoing ? (
-        <div class={`queue-item outgoing${outgoing.error !== null ? " failed" : ""}`}>
-          <div class="queue-line">
-            <span class="queue-mark"><Icon name="queue" size={12} /></span>
-            <span class="queue-text">{outgoing.input?.text.trim() || outgoing.input?.attachments.map(a => a.name).join(", ") || outgoing.text}</span>
-            {outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} uncertain={outgoing.uncertain} /> : null}
+      {outgoing.map(item => {
+        const text = item.input?.text ?? item.text;
+        return (
+          <div key={item.id} class={`queue-item outgoing${item.failure ? " failed" : ""}`}>
+            <AttachmentChips items={item.input?.attachments ?? []} />
+            <div class="queue-line">
+              <span class="queue-mark"><Icon name="queue" size={12} /></span>
+              <span class="queue-text">{text}</span>
+              {item.failure && text && <CopyButton text={() => text} tip="Copy message" />}
+              {item.failure && <OutgoingRetry task={task} id={item.id} {...item.failure} />}
+            </div>
           </div>
-        </div>
-      ) : null}
+        );
+      })}
     </div>
   );
 }
 
 // Retry sends the same id, even if the first reply never arrived.
 // The failure's own words are its tip and its copy button.
-export function OutgoingRetry({ task, error, uncertain }: { task: TaskView; error: string; uncertain: boolean }) {
+export function OutgoingRetry({ task, id, error, uncertain }: { task: TaskView; id: string; error: string; uncertain: boolean }) {
   const canAct = useCanAct(task);
   return (
     <span class="outgoing-failed">
       <span data-tip={error}>{uncertain ? "Delivery unconfirmed" : "Send failed"}</span>
       <CopyButton text={() => error} tip="Copy error" />
-      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} why={task.whyNot()} onClick={() => task.retryOutgoing()}>Retry</Button>
+      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} why={task.whyNot()} onClick={() => task.retryOutgoing(id)}>Retry</Button>
     </span>
   );
 }
@@ -439,7 +444,7 @@ function AloneActions({ task, role }: { task: TaskView; role: RoleIdentity }) {
   const app = useStoreKeys(model.store, ["crews"]);
   const s = useStore(task.store, (state) => state);
   const capabilities = model.modelChoices(app);
-  const lead = s.taskCrew?.members.find(member => member.lead);
+  const lead = leadMember(s.taskCrew);
   const chosen = lead?.model ?? null;
   const idle = s.control?.running !== true;
   return (
@@ -583,8 +588,9 @@ function SignedOutCard({ view, provider: last, account: stopped }: { view: TaskV
   const s = useStoreKeys(model.store, ["home", "busy", "crews"]);
   const crew = useStore(view.store, (state) => state.taskCrew);
   // The account the Lead stopped on; the task's Lead model before its first reply.
-  const provider = last ?? crew?.lead?.provider ?? null;
-  const account = stopped ?? (crew?.lead?.provider === provider ? crew?.lead?.account ?? null : null);
+  const lead = leadMember(crew)?.model;
+  const provider = last ?? lead?.provider ?? null;
+  const account = stopped ?? (lead?.provider === provider ? lead.account ?? null : null);
   const canAct = useCanAct(view);
   useEffect(() => { if (s.crews === null) model.loadCrews(); }, []);
   const info = provider ? providers.info(provider) : undefined;

@@ -8,6 +8,7 @@ import { archiveNote } from "../src/app/text";
 import type { ClientConfiguration, TaskRow, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
 import { AppModel, hidden, shutdownStatus, opened, providers, quiet, setup, shell, track, pane, taskView } from "./support/app";
+import { leadMember } from "../src/app/teamRoles";
 import { execution, savedTeam, field, home, sleep, task, waitFor } from "./support/shell";
 
 const team = (id: number, revision: number) => {
@@ -706,15 +707,18 @@ test("a chat model change supersedes the initial execution read", async () => {
     task_id: 1, revision, model: { provider: "openai", account: "a", product: "p", model }, effort: "medium",
   });
   const saved = reply("new", 2);
+  pane(model).poll();
   pane(model).setChatModel(saved.model, "medium");
   await host.reply("set_chat_model", saved);
+  await host.reply("poll", taskView("one"));
+  await waitFor(() => host.count("poll") === 1, "poll again after the pre-save read");
   await host.reply("poll", taskView("one", { model_change: 1, workflow_revision: 4 }));
   const snapshot = (model: unknown) => execution(null, [{ id: "lead", name: "Coding", model, effort: "medium" }]);
   await host.reply("task_execution", snapshot(reply("old", 1).model));
   assert.equal(pane(model).store.state.taskCrew, null);
   await waitFor(() => host.count("task_execution") > 0, "refresh chat model");
   await host.reply("task_execution", snapshot(saved.model));
-  assert.deepEqual(pane(model).store.state.taskCrew?.lead, saved.model);
+  assert.deepEqual(leadMember(pane(model).store.state.taskCrew)?.model, saved.model);
 });
 
 test("Home updates titles and statuses even when an older page arrives late", async () => {
@@ -914,7 +918,7 @@ test("a new default refreshes an open chat and supersedes an older read", async 
   assert.equal(pane(model).store.state.taskCrew, null);
   await waitFor(() => host.count("task_execution") > 0, "refresh default account");
   await host.reply("task_execution", reply("b"));
-  assert.deepEqual(pane(model).store.state.taskCrew?.lead, reply("b").members[0]?.model);
+  assert.deepEqual(leadMember(pane(model).store.state.taskCrew)?.model, reply("b").members[0]?.model);
   model.refreshHome();
   await host.reply("home", data("b"));
   assert.equal(host.sentCount("task_execution"), 2);

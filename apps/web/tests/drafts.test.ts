@@ -21,6 +21,8 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     before.open("a");
     before.rewindExplained(1, 42);
     setViewed(2, { path: [], display_path: "a", status: "modified", patch_omitted: true, versions: "1:2" }, true);
+    const edit = { id: 7, expectedText: "original", text: "changed" };
+    before.editQueued(1, edit);
     before.remember(1, "one");
     before.attach(1, { name: "a", path: "/a", id: "1" });
     const receipt = before.messageReceipt(1, "one", 7);
@@ -30,6 +32,8 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     assert.deepEqual(marksFor(2), {});
     assert.equal(reviews.state.plan.length, 0);
     assert.deepEqual(after.open("a"), [1]);
+    assert.deepEqual(after.queueEdit(1), edit);
+    after.editQueued(1, null);
     assert.ok(marksFor(2).a);
     assert.equal(after.attachments(1)[0]?.path, "/a");
     assert.equal(reviews.state.plan[0]?.text, "why");
@@ -43,11 +47,12 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     after.forget(2);
     assert.deepEqual(marksFor(2), {});
     after.open("a");
+    assert.equal(after.queueEdit(1), null);
     assert.equal(after.explainedRewind(1), 42);
     assert.equal(after.text(1), "two");
-    assert.equal(after.retry(1)?.uncertain, false);
-    assert.equal(after.retry(1)?.error, "Rejected");
-    assert.equal(after.retry(1)?.id, pending.id);
+    assert.equal(after.outgoing(1)[0]?.failure?.uncertain, false);
+    assert.equal(after.outgoing(1)[0]?.failure?.error, "Rejected");
+    assert.equal(after.outgoing(1)[0]?.id, pending.id);
     const direct = after.messageReceipt(1, "same", null, 1);
     after.messageReceipt(1, "same", null, 2);
     assert.equal(after.messageReceipt(1, "same", null, 1).id, direct.id);
@@ -65,8 +70,9 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     model.openTask(1);
     await host.reply("open_task", taskView("one"));
     assert.equal(pane(model).store.state.draft, "still writing");
-    assert.equal(pane(model).store.state.outgoing?.text, "older");
-    pane(model).retryOutgoing();
+    assert.equal(pane(model).store.state.outgoing[0]?.text, "older");
+    assert.equal(pane(model).store.state.outgoing[0]?.failure?.uncertain, true);
+    pane(model).retryOutgoing(pane(model).store.state.outgoing[0]!.id);
     assert.equal(field(host.request("action"), "action", "message_id"), failed.id);
     await host.reply("action", { control: taskView("one").control });
     assert.equal(pane(model).store.state.draft, "still writing");
@@ -139,7 +145,7 @@ test("one damaged draft does not block startup or hide valid messages and receip
   assert.deepEqual([...model.store.state.drafted].sort(), [1, 3]);
   assert.equal(model.drafts.text(1), "kept");
   assert.equal(model.drafts.role(1, "second"), "ok");
-  assert.equal(model.drafts.retry(1)?.id, "saved");
+  assert.equal(model.drafts.outgoing(1)[0]?.id, "saved");
   assert.deepEqual(entries, before);
 });
 
@@ -205,7 +211,7 @@ test("Trash keeps notes, viewed files and delivery identity across restart until
   assert.equal(next.drafts.text(1), "lead text");
   assert.equal(next.drafts.role(1, "branch-3"), "role text");
   assert.equal(next.drafts.attachments(1)[0]?.id, "a");
-  assert.equal(next.drafts.retry(1)?.id, receipt.id);
+  assert.equal(next.drafts.outgoing(1)[0]?.id, receipt.id);
   assert.ok(marksFor(1).a);
   assert.equal(reviews.state.plan[0]?.text, "why");
   assert.equal(host.sentCount("action"), 0);

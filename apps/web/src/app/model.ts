@@ -52,7 +52,7 @@ export interface QueuedMessage {
   // Waiting for the Lead to wake; it can be sent now instead.
   readonly held: boolean;
 }
-export function canEditQueued(original: QueuedMessage, current: QueuedMessage | undefined): boolean {
+export function canEditQueued(original: Pick<QueuedMessage, "id" | "expectedText">, current: QueuedMessage | undefined): boolean {
   return !!current?.editable && current.id === original.id && current.expectedText === original.expectedText;
 }
 export interface TaskAttachment {
@@ -84,7 +84,6 @@ export interface TaskCrew {
   readonly changed: boolean;
   // The saved team this task's team was saved as, until it changes again.
   readonly savedAs: { readonly teamId: number; readonly name: string } | null;
-  readonly lead: ModelIdentity | null;
   readonly members: readonly {
     id: string; symbol: RoleSymbol; name: string; model: ModelIdentity | null; effort: Effort | null; lead: boolean;
     // Where the model and effort come from: changed in this task, the team's
@@ -296,7 +295,10 @@ export class AppModel {
   private storageRefresh = new RefreshRead();
   private refreshTimer = new RefreshTimer();
   private reattachRequested = false;
-  readonly drafts = new TaskDrafts();
+  readonly drafts = new TaskDrafts(id => {
+    this.pane(id)?.syncDraft();
+    this.markDrafted(id);
+  });
   // Tasks whose terminal the user showed in this run. A pane that moves to
   // another task keeps its terminal hidden there, so no shell starts unasked.
   private shownTerminals = new Set<number>();

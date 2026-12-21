@@ -5,6 +5,14 @@
 import type { AttemptFileList, ControlSnapshot, Effort, FileChange, ModelIdentity, RoleSymbol, TaskUsageReport } from "../native/types";
 import type { TaskCrew } from "./model";
 
+export function leadMember(crew: TaskCrew | null) {
+  return crew?.members.find(member => member.lead) ?? null;
+}
+
+export function roleMember(crew: TaskCrew | null, id: string) {
+  return crew?.members.find(member => member.id === id) ?? null;
+}
+
 export interface TeamCall {
   readonly attempt: number;
   readonly started: number;

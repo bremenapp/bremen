@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef } from "preact/hooks";
 import { effortLevel, level } from "../../app/effort";
 import { effortTitle, modelTitle, tokenCount } from "../../app/format";
 import { useStore, useStoreKeys } from "../../app/store";
-import { sameAttempts, teamRoles, workingAttempts, type TeamRole } from "../../app/teamRoles";
+import { roleMember, sameAttempts, teamRoles, workingAttempts, type TeamRole } from "../../app/teamRoles";
 import type { TaskView } from "../../app/taskView";
 import { rowTitle } from "../../app/text";
 import type { AccountLabel } from "../../native/types";
@@ -68,7 +68,7 @@ export function TeamPanel({ view }: { view: TaskView }) {
             {role.model ? (
               <span class="team-model-line">
                 {changeable(role) ? <ModelChip view={view} role={role} /> : <span class="team-model"><ModelLabel role={role} /></span>}
-                <ModelScope scope={crew?.members.find((m) => m.id === role.id)?.scope} />
+                <ModelScope scope={roleMember(crew, role.id)?.scope} />
               </span>
             ) : null}
           </div>
@@ -140,7 +140,7 @@ function ModelChip({ view, role }: { view: TaskView; role: TeamRole }) {
 // The chip list's foot: the effort levels the role's current model offers
 // and when a change applies.
 function ChipEffort({ view, role }: { view: TaskView; role: string }) {
-  const member = useStore(view.store, (s) => s.taskCrew?.members.find((m) => m.id === role) ?? null);
+  const member = useStore(view.store, (s) => roleMember(s.taskCrew, role));
   const app = useStoreKeys(view.app.store, ["crews"]);
   const model = member?.model ?? null;
   return (

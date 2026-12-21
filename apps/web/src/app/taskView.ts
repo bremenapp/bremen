@@ -3,7 +3,8 @@
 // reading and acting on its own task; the app model owns the panes. Task
 // screens take a TaskView instead of the app model, and a pane that shows
 // another task gets a new one.
-import type { Receipt } from "./drafts";
+import { roleMember } from "./teamRoles";
+import type { QueueEdit, Receipt } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
 import { activeSheet, answerFormat } from "./sheet";
 import { citedCalls } from "./callLinks";
@@ -41,7 +42,7 @@ export interface TaskState {
   // arrives and when the thread is replaced.
   readonly threadVersion: number;
   readonly historyLoading: boolean;
-  readonly queueEdit: { item: QueuedMessage; text: string } | null;
+  readonly queueEdit: QueueEdit | null;
   readonly queued: readonly QueuedMessage[];
   // Where the task works and what it changed. Changes reload only when a
   // chapter ends or the task opens, not on every poll.
@@ -66,7 +67,7 @@ export interface TaskState {
   readonly roleDraft: string;
   readonly roleDraftEntries: readonly string[];
   // A retry carries the original id, queue choice and question revision.
-  readonly outgoing: (Receipt & { error: string | null; uncertain: boolean }) | null;
+  readonly outgoing: readonly Receipt[];
   readonly servers: TaskServersReply["servers"];
   // Open PR's card above the box: what the push sends, and once allowed the
   // job Home reports. Closed by Keep local, Close, an Ask or the PR showing.
@@ -110,7 +111,6 @@ export class TaskView {
   // The team copy the execution snapshot was read for; a team change reads it again.
   private executionLoaded: string | null = null;
   private executionVersion = 0;
-  private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
   private rewindFailureCheckpoint: number | null = null;
   // Counts thread updates, so a move that waits for its first frame never
   // publishes over a newer update.
@@ -135,9 +135,9 @@ export class TaskView {
       if (this.panel.state.terminal) app.rememberTerminal(id);
     });
     this.store = new Store<TaskState>({
-      connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queueEdit: null, queued: [],
+      connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queueEdit: app.drafts.queueEdit(id), queued: [],
       workspace: null, workspaceRestore: null, snapshotless: [], blockingProblems: [], changes: null, changesError: null, taskCrew: null, roleChip: null, taskPlan: null,
-      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", roleDraftEntries: app.drafts.roleEntries(id), outgoing: app.drafts.retry(id), servers: [], pullRequest: null, gitError: null, merge: null, resultChecks: null,
+      draft: app.drafts.text(id), attachments: app.drafts.attachments(id), roleDraft: "", roleDraftEntries: app.drafts.roleEntries(id), outgoing: app.drafts.outgoing(id), servers: [], pullRequest: null, gitError: null, merge: null, resultChecks: null,
     });
   }
   private get s(): TaskState {
@@ -194,8 +194,8 @@ export class TaskView {
     return { name: "Lead", symbol: "compass" };
   }
   roleLabel(id: string): { name: string; symbol: RoleSymbol | null } {
-    const member = this.executionMembers.get(id);
-    if (member) return member;
+    const member = roleMember(this.s.taskCrew, id);
+    if (member) return { name: member.name, symbol: member.symbol };
     for (const entry of this.thread.entries.values()) {
       const role = entry.render.role;
       if (role && role.id === id) return { name: role.name ?? id, symbol: role.symbol ?? null };
@@ -486,13 +486,11 @@ export class TaskView {
           taskCrew: {
             reference, name, changed,
             savedAs: saved_as ? { teamId: saved_as.team_id, name: saved_as.name } : null,
-            lead: members.find(role => role.lead)?.model ?? null,
             members: members.map(({ source, ...role }) => ({
               ...role, scope: source === "task" ? "this task" : source,
             })),
           },
         });
-        this.executionMembers = new Map(members.map(role => [role.id, { name: role.name, symbol: role.symbol }]));
       },
       () => {
         if (!this.acceptRead(this.executionRefresh, epoch)) return;
@@ -722,7 +720,7 @@ export class TaskView {
   // Runs a state-changing request for this task; one runs at a time per pane,
   // and quitting waits for it.
   private submit<Reply>(
-    request: NativeRequest<Reply>, options: { onFailure?: () => void; formError?: (m: string) => void },
+    request: NativeRequest<Reply>, options: { onSaved?: () => void; onFailure?: () => void; formError?: (m: string) => void },
     success: (value: Reply) => void,
   ): void {
     if (this.s.busy || !this.live) return;
@@ -731,6 +729,7 @@ export class TaskView {
     call(request).then(
       (value) => {
         this.finished();
+        options.onSaved?.();
         if (this.generation === epoch && this.live) success(value);
       },
       (error) => {
@@ -803,23 +802,31 @@ export class TaskView {
     }
     this.submit(requests.action(this.id, action), {}, (value) => this.afterAction(value.control, true));
   }
+  syncDraft(): void {
+    const drafts = this.app.drafts;
+    this.set({
+      queueEdit: drafts.queueEdit(this.id), outgoing: drafts.outgoing(this.id),
+      draft: drafts.text(this.id), attachments: drafts.attachments(this.id),
+    });
+  }
   // expected_text makes the core refuse a change to text that moved on meanwhile.
   editQueued(item: QueuedMessage | null, text = item?.text ?? ""): void {
-    this.set({ queueEdit: item && { item, text } });
+    this.app.drafts.editQueued(this.id, item && { id: item.id, expectedText: item.expectedText, text });
   }
   saveQueued(): void {
     const { control, queueEdit, queued } = this.s;
-    if (!control || !queueEdit) return;
-    const { item, text } = queueEdit;
-    if (!queued.some(q => canEditQueued(item, q))
-      || (!item.files.length && !text.trim())) return;
+    if (!control || !queueEdit || !this.canAct()) return;
+    const { text } = queueEdit;
+    const item = queued.find(q => canEditQueued(queueEdit, q));
+    if (!item || (!item.files.length && !text.trim())) return;
     if (text === item.text) return this.editQueued(null);
     this.submit(requests.action(this.id, actions.editPendingMessage({
       session: control.session, id: item.id, expectedText: item.expectedText, text,
-    })), {}, (value) => {
-      if (this.s.queueEdit === queueEdit) this.editQueued(null);
-      this.afterAction(value.control, false);
-    });
+    })), { onSaved: () => {
+      if (this.app.drafts.queueEdit(this.id) === queueEdit) this.editQueued(null);
+      const pane = this.app.pane(this.id);
+      if (pane !== this) pane?.requestRefresh();
+    } }, (value) => this.afterAction(value.control, false));
   }
   // A queued message goes now, as ⌥↩ sends: the Lead reads it at its next safe point.
   sendQueuedNow(item: QueuedMessage): void {
@@ -882,7 +889,8 @@ export class TaskView {
       } });
     }
     if (!this.canAct() || this.app.store.state.importing.includes(this.id)) return;
-    const { draft, attachments } = this.s;
+    const { draft, attachments, control } = this.s;
+    if (!control || control.recovering) return;
     const queue = !now;
     if (attachments.length === 0) return this.send(draft, { shown: true, queue });
     const epoch = this.generation;
@@ -891,7 +899,7 @@ export class TaskView {
     call(requests.attachmentInput(this.id, attachments.map((a) => a.id))).then(
       (input) => {
         this.finished();
-        if (this.generation === epoch) this.send(draft + input.text, { shown: true, queue, input: { text: draft, attachments } });
+        if (this.generation === epoch) this.send(draft + input.text, { shown: true, queue, questionAtSend: control, input: { text: draft, attachments } });
       },
       (error) => {
         this.finished();
@@ -899,9 +907,9 @@ export class TaskView {
       },
     );
   }
-  retryOutgoing(): void {
-    const retry = this.s.outgoing;
-    if (retry?.error != null) this.send(retry.text, { shown: true, retry });
+  retryOutgoing(id: string): void {
+    const retry = this.app.drafts.outgoing(this.id).find(item => item.id === id);
+    if (retry?.failure) this.send(retry.text, { shown: true, retry });
   }
   // A chosen option answers exactly like typing its label; the draft stays as it is.
   answer(option: QuestionOption): void {
@@ -925,6 +933,7 @@ export class TaskView {
     this.send(`Continue with what I discussed with ${role}.`, { sent });
   }
   private send(text: string, options: {
+    questionAtSend?: ControlSnapshot;
     input?: Receipt["input"];
     sent?: () => void;
     to?: number;
@@ -936,17 +945,12 @@ export class TaskView {
     const control = this.s.control;
     if (!this.canAct() || !control || control.recovering || text.trim() === "") return;
     // A message to a role never answers the Lead's question.
-    const reply = to !== undefined || (control.question === null && control.limit_question === null)
-      ? null : control.workflow_revision;
+    // A poll may replace the question while the host prepares attachments.
+    const question = options.questionAtSend ?? control;
+    const reply = to !== undefined || (question.question === null && question.limit_question === null)
+      ? null : question.workflow_revision;
     const receipt = options.retry ?? this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined, input);
-    if (shown) {
-      if (options.retry) this.app.drafts.deliveryStatus(this.id, receipt.id);
-      this.set({
-        outgoing: { ...receipt, error: null, uncertain: false },
-        draft: this.app.drafts.text(this.id), attachments: this.app.drafts.attachments(this.id),
-      });
-      this.app.markDrafted(this.id);
-    }
+    if (options.retry) this.app.drafts.deliveryStatus(this.id, receipt.id);
     this.set({ busy: true });
     const epoch = this.generation;
     call(requests.action(this.id, actions.message({
@@ -955,19 +959,15 @@ export class TaskView {
       (value) => {
         this.finished();
         this.app.drafts.messageDelivered(this.id, receipt.id);
-        if (shown) this.app.markDrafted(this.id);
         sent?.();
         if (this.generation === epoch && this.live) {
           this.applyControl(value.control);
           // A window away from the end would leave the message out of it. A
           // message to a role shows under its call, which the window holds.
-          // The shown message gives way once the thread or the queue holds it.
-          if (to === undefined) {
-            void this.latest().finally(() => {
-              if (shown && this.s.outgoing?.id === receipt.id) this.set({ outgoing: this.app.drafts.retry(this.id) });
-            });
-          }
+          if (to === undefined) void this.latest();
           this.refreshAfterAction(true);
+        } else if (shown) {
+          this.app.pane(this.id)?.requestRefresh();
         }
         this.scheduleRefresh();
       },
@@ -976,19 +976,10 @@ export class TaskView {
         const stale = error instanceof NativeFailure && error.detail.staleQuestion === true;
         // A question that changed first is no failure to retry: the text goes
         // back into the box to answer the new question.
-        const mine = shown && this.s.outgoing?.id === receipt.id;
-        if (stale) {
-          this.app.drafts.messageDelivered(this.id, receipt.id, true);
-          this.app.markDrafted(this.id);
-          if (shown) this.set({
-            draft: this.app.drafts.text(this.id), attachments: this.app.drafts.attachments(this.id),
-            ...(mine ? { outgoing: this.app.drafts.retry(this.id) } : {}),
-          });
-        }
+        if (stale) this.app.drafts.messageDelivered(this.id, receipt.id, true);
         this.failed(error, shown && !stale ? (reason) => {
           const failure = { error: reason, uncertain: !(error instanceof NativeFailure && error.detail.hostReported) };
           this.app.drafts.deliveryStatus(this.id, receipt.id, failure);
-          if (mine) this.set({ outgoing: { ...receipt, ...failure } });
         } : undefined);
         if (stale) this.poll();
         this.scheduleRefresh();
@@ -1203,14 +1194,14 @@ export class TaskView {
     const control = this.s.control;
     if (!control) return;
     this.submit(requests.setChatModel({ taskID: this.id, session: control.session, revision: control.workflow_revision, model, effort }), {},
-      () => this.poll());
+      () => this.refreshAfterAction(false));
   }
   // From the role's next call, in this task only; the saved team keeps its models.
   setRoleModel(role: string, model: ModelIdentity, effort?: Effort): void {
     const control = this.s.control;
     if (!control) return;
     this.submit(requests.setTaskRoleModel({ taskID: this.id, session: control.session, role, model, effort }), {},
-      () => this.poll());
+      () => this.refreshAfterAction(false));
   }
   // Any time: while the task works, the Lead's next turn starts under the new team.
   switchTeam(team: { id: number; revision: number }): void {
