@@ -595,10 +595,10 @@ export function Thread({ task, alone, openRole, result }: {
             return <QueuedView key={index} call={call} card={cards[items.length + index]!} model={member?.model?.model} effort={member?.effort}
               planned={index >= queued.length} />;
           })}
-          {outgoing ? (
-            <UserBubble text={outgoing.input?.text ?? outgoing.text} files={outgoing.input?.attachments} delivery={null} flight={false} outgoing
-              failed={outgoing.error !== null ? <OutgoingRetry task={task} error={outgoing.error} uncertain={outgoing.uncertain} /> : undefined} />
-          ) : null}
+          {outgoing?.map(item => (
+            <UserBubble key={item.id} text={item.input?.text ?? item.text} files={item.input?.attachments} delivery={null} flight={false} outgoing
+              failed={item.failure ? <OutgoingRetry task={task} id={item.id} {...item.failure} /> : undefined} />
+          ))}
           {result}
         </div>
       </div>

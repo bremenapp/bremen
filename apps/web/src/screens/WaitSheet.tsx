@@ -4,6 +4,7 @@
 // one press of its buttons or keys 1–9.
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { leadMember } from "../app/teamRoles";
 import { providers } from "../app/usage";
 import { basename, stamp } from "../app/format";
 import { EASE, stillMotion } from "../app/flight";
@@ -601,7 +602,7 @@ const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 function TeamProposalCard({ task, proposal, whole }: { task: TaskView; proposal: TeamProposal; whole: boolean }) {
   const model = task.app;
   const app = useStoreKeys(model.store, ["crews"]);
-  const lead = useStore(task.store, (s) => s.taskCrew?.members.find((m) => m.lead) ?? null, sameJSON);
+  const lead = useStore(task.store, (s) => leadMember(s.taskCrew), sameJSON);
   useEffect(() => { if (app.crews === null) model.loadCrews(); }, []);
   const [draft, change] = useSheetDraft(task);
   const rows = draft.team ?? proposalRows(proposal);

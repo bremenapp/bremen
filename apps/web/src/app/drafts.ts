@@ -17,7 +17,14 @@ export interface Receipt {
   failure?: { error: string; uncertain: boolean };
 }
 
+export interface QueueEdit {
+  id: number;
+  expectedText: string;
+  text: string;
+}
+
 interface Draft {
+  queueEdit?: QueueEdit;
   text: string;
   attachments: TaskAttachment[];
   explained?: number;
@@ -41,6 +48,7 @@ function receipt(r: Receipt): boolean {
 }
 
 export class TaskDrafts {
+  constructor(private readonly onChange?: (id: number) => void) {}
   // Only the host can distinguish a purged task from a recoverable one.
   private candidates = new Set<number>();
   private entries = new Map<number, Draft>();
@@ -72,7 +80,16 @@ export class TaskDrafts {
           }
         }
       }
-      if (saved.pending !== undefined) saved.pending = validItems(saved.pending, receipt, report);
+      const edit = saved.queueEdit;
+      if (edit !== undefined && (!Number.isSafeInteger(edit?.id) || typeof edit.expectedText !== "string" || typeof edit.text !== "string")) {
+        delete saved.queueEdit;
+        damaged = true;
+      }
+      if (saved.pending !== undefined) {
+        saved.pending = validItems(saved.pending, receipt, report);
+        // Only a page restart loses the in-flight request. Changing panes does not.
+        for (const item of saved.pending) item.failure ??= { error: "Delivery not confirmed", uncertain: true };
+      }
       if (saved.direct !== undefined) saved.direct = validItems(saved.direct, receipt, report);
       if (saved.receipt !== undefined && !receipt(saved.receipt)) { delete saved.receipt; damaged = true; }
       // Older versions kept the last send in the box until confirmation.
@@ -92,10 +109,18 @@ export class TaskDrafts {
 
   private save(id: number, change: Partial<Draft>): void {
     const entry = { text: "", attachments: [], ...this.entries.get(id), ...change, separateInput: true };
-    const keep = entry.roles || entry.explained || entry.text || entry.attachments.length || entry.direct?.length || entry.pending?.length;
+    const keep = entry.queueEdit || entry.roles || entry.explained || entry.text || entry.attachments.length || entry.direct?.length || entry.pending?.length;
     if (keep) this.entries.set(id, entry);
     else this.entries.delete(id);
     writeTaskState(`draft:${id}`, keep ? entry : null);
+    if ("queueEdit" in change || "pending" in change) this.onChange?.(id);
+  }
+
+  queueEdit(id: number): QueueEdit | null {
+    return this.entries.get(id)?.queueEdit ?? null;
+  }
+  editQueued(id: number, edit: QueueEdit | null): void {
+    this.save(id, { queueEdit: edit ?? undefined });
   }
 
   // What the user chose and wrote on each task's sheet, while its request stands.
@@ -126,7 +151,7 @@ export class TaskDrafts {
   }
   hasInput(id: number): boolean {
     const entry = this.entries.get(id);
-    return !!(this.text(id).trim() || this.attachments(id).length || entry?.pending?.length
+    return !!(entry?.queueEdit || this.text(id).trim() || this.attachments(id).length || entry?.pending?.length
       || (entry?.roles && Object.values(entry.roles).some(text => text.trim())));
   }
   restoreMessage(id: number, text: string, attachments: TaskAttachment[]): void {
@@ -168,9 +193,8 @@ export class TaskDrafts {
     return receipt;
   }
 
-  retry(id: number) {
-    const item = this.entries.get(id)?.pending?.[0];
-    return item ? { ...item, ...(item.failure ?? { error: "Delivery not confirmed", uncertain: true }) } : null;
+  outgoing(id: number): readonly Receipt[] {
+    return this.entries.get(id)?.pending ?? [];
   }
 
   deliveryStatus(id: number, delivery: string, failure?: Receipt["failure"]): void {

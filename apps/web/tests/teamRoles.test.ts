@@ -17,7 +17,7 @@ const attempt = (id: number, role: string, tokens: [number, number], ended: numb
 });
 const report = (attempts: ReturnType<typeof attempt>[]) => ({ attempts, tokens: [] }) as unknown as TaskUsageReport;
 const crew = {
-  reference: null, name: null, lead: null,
+  reference: null, name: null,
   members: ["lead", "coding", "review"].map((id) => ({ id, symbol: "code", name: id, model: null, effort: null, lead: id === "lead" })),
 } as unknown as TaskCrew;
 const label = (id: string) => ({ name: id, symbol: null });

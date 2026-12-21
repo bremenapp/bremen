@@ -42,11 +42,11 @@ test("a failed send shows an error and retries with the same message ID; newer t
   pane(model).sendMessage();
   const first = actionOf(host.request("action"));
   await host.fail("action", "temporary failure");
-  assert.equal(pane(model).store.state.outgoing?.text, "follow up");
-  assert.notEqual(pane(model).store.state.outgoing?.error ?? null, null);
+  assert.equal(pane(model).store.state.outgoing[0]?.text, "follow up");
+  assert.notEqual(pane(model).store.state.outgoing[0]?.failure?.error ?? null, null);
   assert.equal(pane(model).store.state.error, null);
   pane(model).setDraft("new unsent input");
-  pane(model).retryOutgoing();
+  pane(model).retryOutgoing(pane(model).store.state.outgoing[0]!.id);
   assert.equal(actionOf(host.request("action")).message_id, first.message_id);
   assert.equal(pane(model).store.state.draft, "new unsent input");
   await host.reply("action", { control: taskView("task-two").control });
@@ -170,7 +170,7 @@ test("a message sent before a question appeared keeps no reply; a stale-question
   const question = withQuestion("one", "Usage limit question", 5);
   pane(model).poll();
   await host.reply("poll", question);
-  pane(model).retryOutgoing();
+  pane(model).retryOutgoing(pane(model).store.state.outgoing[0]!.id);
   const retry = actionOf(host.request("action"));
   assert.equal(retry.message_id, first.message_id);
   assert.equal(retry.reply_to, undefined);
@@ -207,8 +207,8 @@ test("an answer's receipt survives a changed question and another task's send", 
   await host.reply("poll", taskView("two"));
   model.openTask(1);
   await host.reply("open_task", withQuestion("one", null, 4));
-  assert.equal(pane(model).store.state.outgoing?.text, "yes");
-  pane(model).retryOutgoing();
+  assert.equal(pane(model).store.state.outgoing[0]?.text, "yes");
+  pane(model).retryOutgoing(pane(model).store.state.outgoing[0]!.id);
   const retry = actionOf(host.request("action"));
   assert.equal(retry.message_id, first.message_id);
   assert.equal(retry.reply_to, 3);
@@ -260,13 +260,13 @@ test("an invalid reply changes nothing on screen, blocks actions and keeps the d
   await host.reply("action", { control: {} });
   assert.equal(pane(model).canAct(), false);
   // The message shows as not sent; the saved draft brings it back on reopening.
-  assert.equal(pane(model).store.state.outgoing?.text, "keep my input");
-  assert.notEqual(pane(model).store.state.outgoing?.error ?? null, null);
+  assert.equal(pane(model).store.state.outgoing[0]?.text, "keep my input");
+  assert.notEqual(pane(model).store.state.outgoing[0]?.failure?.error ?? null, null);
   assert.equal(pane(model).store.state.error, null);
   model.openTask(1);
   await host.reply("open_task", good);
-  assert.equal(pane(model).store.state.outgoing?.uncertain, true);
-  pane(model).retryOutgoing();
+  assert.equal(pane(model).store.state.outgoing[0]?.failure?.uncertain, true);
+  pane(model).retryOutgoing(pane(model).store.state.outgoing[0]!.id);
   assert.equal(actionOf(host.request("action")).message_id, receipt);
   await host.reply("action", { control: good.control });
   await waitFor(() => host.count("poll") > 0, "poll");
@@ -998,14 +998,14 @@ test("identical new messages get distinct ids and retry only confirms the origin
   task.sendMessage();
   const first = actionOf(host.request("action")).message_id;
   await host.fail("action", "Host failed");
-  assert.equal(task.store.state.outgoing?.uncertain, false);
+  assert.equal(task.store.state.outgoing[0]?.failure?.uncertain, false);
   task.setDraft("yes");
   task.sendMessage();
   assert.notEqual(actionOf(host.request("action")).message_id, first);
   task.setDraft("yes");
   await host.reply("action", { control: view.control });
-  await waitFor(() => task.store.state.outgoing?.id === first, "original receipt");
-  task.retryOutgoing();
+  await waitFor(() => task.store.state.outgoing[0]?.id === first, "original receipt");
+  task.retryOutgoing(task.store.state.outgoing[0]!.id);
   assert.equal(actionOf(host.request("action")).message_id, first);
   await host.reply("action", { control: view.control });
   assert.equal(task.store.state.draft, "yes");
@@ -1051,13 +1051,13 @@ test("attachment retries keep the ID and a stale question restores the files and
   const id = field(host.request("action"), "action", "message_id");
   task.setDraft("next");
   await host.fail("action", "offline");
-  task.retryOutgoing();
+  task.retryOutgoing(task.store.state.outgoing[0]!.id);
   assert.equal(field(host.request("action"), "action", "message_id"), id);
   assert.equal(host.sentCount("attachment_input"), 1);
   await host.fail("action", "Question changed before receipt", { staleQuestion: true });
   assert.equal(task.store.state.draft, "read\n\nnext");
   assert.equal(task.store.state.attachments[0]?.id, "a");
-  assert.equal(task.store.state.outgoing, null);
+  assert.equal(task.store.state.outgoing.length, 0);
 });
 
 test("an attachment started before Trash cannot return after Undo or replace a new copy", async () => {
@@ -1170,4 +1170,70 @@ test("recover only this task’s saved files and keep typing during the read", a
   assert.equal(await restored, true);
   assert.deepEqual(task.store.state.attachments, [{ ...file, id: "a" }]);
   assert.equal(host.count("action"), 0);
+});
+
+test("attachment preparation keeps the question visible when Send was pressed", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", withQuestion("one", "First", 3));
+  const task = pane(model);
+  model.attach("/item", 1);
+  await host.reply("import_attachment", { id: "a", task_id: 1, name: "item", path: "/item", bytes: 10, sha256: "0" });
+  task.setDraft("yes");
+  task.poll();
+  task.sendMessage();
+  await host.reply("poll", withQuestion("one", "Second", 4));
+  await host.reply("attachment_input", { text: " files" });
+  assert.equal(actionOf(host.request("action")).reply_to, 3);
+  await host.fail("action", "Question changed", { staleQuestion: true });
+  assert.equal(task.store.state.draft, "yes");
+  assert.equal(task.store.state.attachments[0]?.id, "a");
+});
+
+test("a queued edit follows its task, including a late save confirmation", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const first = view([], { thread: { items: [], deleted: [], total: 0, head_revision: 1, has_earlier: false, changes_revision: 0,
+    queued: [{ message_id: 7, state: "pending", text: "before", editable: true }] } });
+  const reopen = async () => {
+    model.openTask(2);
+    await host.reply("open_task", taskView("two"));
+    model.openTask(1);
+    await host.reply("open_task", first);
+  };
+  model.openTask(1);
+  await host.reply("open_task", first);
+  pane(model).editQueued(pane(model).store.state.queued[0]!, "after");
+  await reopen();
+  assert.equal(pane(model).store.state.queueEdit?.text, "after");
+  pane(model).saveQueued();
+  await reopen();
+  await host.reply("action", { control: control() });
+  assert.equal(pane(model).store.state.queueEdit, null);
+});
+
+test("a reopened pane reflects the original send without guessing its outcome", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  for (const result of ["success", "failure"]) {
+    pane(model).setDraft(result);
+    pane(model).sendMessage();
+    model.openTask(2);
+    await host.reply("open_task", taskView("two"));
+    model.openTask(1);
+    await host.reply("open_task", taskView("again"));
+    assert.equal(pane(model).store.state.outgoing[0]?.failure, undefined);
+    if (result === "success") {
+      await host.reply("action", { control: taskView("one").control });
+      assert.equal(pane(model).store.state.outgoing.length, 0);
+    } else {
+      await host.fail("action", "Not accepted");
+      assert.equal(pane(model).store.state.outgoing[0]?.failure?.error, "Not accepted");
+    }
+    assert.equal(pane(model).store.state.control?.session, "again");
+  }
+  assert.equal(host.sentCount("action"), 2);
 });

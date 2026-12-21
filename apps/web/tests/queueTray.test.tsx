@@ -4,7 +4,7 @@ import { all, click, draw, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
-import { field, view } from "./support/shell";
+import { control, field, view } from "./support/shell";
 import { Composer } from "../src/screens/Composer";
 
 const queued = (id: number, text: string, held: boolean) =>
@@ -62,4 +62,26 @@ test("queue edits keep files out of the field and survive failure and delivery",
   await update(async () => { await host.reply("poll", batch(3, [])); });
   assert.equal(screen.querySelector<HTMLTextAreaElement>("[aria-label='Unsaved edit']")?.value, "Updated");
   assert.equal(host.sentCount("action"), 2);
+});
+
+test("each failed send keeps its own retry and copy action", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([], { control: control({ running: true }) }));
+  const task = pane(model);
+  const ids = [];
+  for (const text of ["first", "second"]) {
+    task.setDraft(text);
+    task.sendMessage();
+    ids.push(field(host.request("action"), "action", "message_id"));
+    await host.fail("action", "Not accepted");
+  }
+  const screen = await draw(<Composer task={task} openCall={() => {}} back={() => {}} />);
+  assert.deepEqual(all(screen, ".outgoing .queue-text").map(e => e.textContent), ["first", "second"]);
+  assert.equal(all(screen, ".outgoing [aria-label='Copy message']").length, 2);
+  await click(all(screen, ".outgoing-retry")[1]);
+  assert.equal(field(host.request("action"), "action", "message_id"), ids[1]);
+  await update(async () => { await host.reply("action", { control: view([]).control }); });
+  assert.deepEqual(task.store.state.outgoing.map(item => item.id), [ids[0]]);
 });
