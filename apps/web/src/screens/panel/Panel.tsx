@@ -4,16 +4,17 @@
 // the plan and a line of a diff each take comments, which one bar under the
 // Plan and Changes tabs sends to the Lead together.
 import type { ComponentChildren } from "preact";
-import { useMemo } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { basename, counted } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { callByEntry, sameCall, type RoleCallEntry } from "../../app/directChat";
 import { useCanAct } from "../paneHooks";
 import { showPaneTab, toggleTerminal, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
-import { removeComments, reviewMessage, reviews } from "../../app/review";
+import { confirmReview, describeBasis, lineRange, planItemLabel, quotedLines, removeComments, reviewMessage, reviews } from "../../app/review";
 import { useStore } from "../../app/store";
 import { marksFor, nextUnviewed } from "../../app/viewed";
 import { RoleTile } from "../../ui/RoleTile";
+import { ReviewCard } from "../../ui/Comments";
 import { Caught } from "../../ui/Caught";
 import { Button, Glyph, IconAction } from "../../ui/common";
 import { Composer } from "../Composer";
@@ -97,6 +98,7 @@ export function TaskPanel({ view, file, select, panel, terminal, browser }: {
   } else {
     body = <ChangesList view={view} open={(f) => select({ path: f.display_path })} changedBy={changedBy} select={select} />;
   }
+  const content = <Caught key={`${tab}:${tab === "role" ? role : shownPath(file)}`} title="Couldn't show the panel">{body}</Caught>;
   // Escape leaves an open file for the list; outside a text field it closes the
   // role tab and returns to the Lead's message box; then it closes a panel laid
   // over a narrow pane's conversation (screens.css sets it absolute) and returns
@@ -151,8 +153,8 @@ export function TaskPanel({ view, file, select, panel, terminal, browser }: {
         <div class={`panel-part${terminal ? " above" : ""}`}>
           {tab === "changes" ? <ChangedBy view={view} changedBy={changedBy} total={files.length} /> : null}
           {/* The tabs stay usable when a tab fails to draw. */}
-          <Caught key={`${tab}:${tab === "role" ? role : shownPath(file)}`} title="Couldn't show the panel">{body}</Caught>
-          {tab === "plan" || tab === "changes" ? <ReviewBar view={view} /> : null}
+          {tab === "plan" || tab === "changes"
+            ? <ReviewPanel key={tab} view={view}>{content}</ReviewPanel> : content}
         </div>
       ) : null}
       {terminal ? <Caught title="Couldn't show the terminal"><TerminalView view={view} below={panel || browser} /></Caught> : null}
@@ -190,32 +192,60 @@ function shownPath(file: PanelFile): string {
 // Lead as one message. Product decision: the bar says where they are, "2
 // comments · 1 on Plan, 1 on NewTask.tsx"; Discard drops them all. While a
 // sheet waits for an answer, the answer comes first.
-function ReviewBar({ view }: { view: TaskView }) {
-  const all = useStore(reviews, (r) => r);
-  const comments = all.comments.filter((c) => c.task === view.id);
-  const plan = all.plan.filter((c) => c.task === view.id);
-  const ids = [...plan, ...comments].map((c) => c.id);
+function ReviewPanel({ view, children }: { view: TaskView; children: ComponentChildren }) {
+  const [expanded, setExpanded] = useState(false);
+  const all = useStore(reviews, r => r);
+  const { entries, comments, plan, editing, message, bytes } = useMemo(() => {
+    const comments = all.comments.filter(c => c.task === view.id);
+    const plan = all.plan.filter(c => c.task === view.id);
+    const entries = [...plan, ...comments];
+    const editing = entries.some(c => c.draft != null);
+    const message = editing ? "" : reviewMessage(comments, plan);
+    const bytes = message ? new TextEncoder().encode(message).length : 0;
+    return { entries, comments, plan, editing, message, bytes };
+  }, [all, view.id]);
+  const ids = entries.map(c => c.id);
+  const limit = useStore(view.store, s => s.control?.message_limit_bytes);
   const ready = useStore(view.store, (s) => view.canSendReview(s));
   const waits = useStore(view.store, (s) => view.asksInSheet(s));
   useCanAct(view);
-  if (ids.length === 0) return null;
-  const send = () => view.sendReview(reviewMessage(comments, plan), () => {
-    const sent = new Map([...plan, ...comments].map(c => [c.id, c.text]));
-    const current = [...reviews.state.plan, ...reviews.state.comments];
-    removeComments(current.filter(c => sent.get(c.id) === c.text).map(c => c.id));
-  });
+  useEffect(() => { if (!ids.length) setExpanded(false); }, [ids.length]);
+  if (ids.length === 0) return <>{children}</>;
+  const excess = limit == null ? 0 : bytes - limit;
+  const send = () => view.sendReview(message, () => confirmReview(entries));
   const files = new Map<string, number>();
   for (const comment of comments) files.set(comment.path, (files.get(comment.path) ?? 0) + 1);
   const where = [...(plan.length ? [`${plan.length} on Plan`] : []), ...[...files].map(([path, n]) => `${n} on ${basename(path)}`)];
   return (
-    <div class="review-bar">
-      <span class="review-where">{counted(ids.length, "comment")} · {where.join(", ")}</span>
-      <span class="spacer" />
-      <Button tactile="ghost" class="review-discard" onClick={() => removeComments(ids)}>Discard</Button>
-      <Button tactile="solid" class="review-send" disabled={!ready} onClick={send}
-        tip={waits ? "Answer the Lead first" : undefined}>
-        <RoleTile symbol="compass" size={12} bare />Send to Lead
-      </Button>
-    </div>
+    <>
+      {expanded ? (
+        <div class="panel-scroll review-list">
+          {entries.map(comment => (
+            <section key={comment.id}>
+              <pre>{"item" in comment ? comment.item.text : quotedLines(comment.lines)}</pre>
+              <ReviewCard comment={comment} label={"item" in comment ? planItemLabel(comment.item)
+                : `${comment.path} · ${lineRange(comment.lines)} · ${describeBasis(comment.basis)}`} />
+            </section>
+          ))}
+        </div>
+      ) : children}
+      {excess > 0 && (
+        <div role="alert" class="review-warning">
+          Review is {counted(excess, "byte")} over the limit. Shorten a comment or select fewer lines.
+        </div>
+      )}
+      <div class="review-bar">
+        <Button tactile="ghost" class="review-where" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+          tip={expanded ? "Back to panel" : "Review all comments"}>
+          {expanded ? "Back" : `${counted(ids.length, "comment")} · ${where.join(", ")}`}
+        </Button>
+        <span class="spacer" />
+        <Button tactile="ghost" class="review-discard" onClick={() => removeComments(ids)}>Discard</Button>
+        <Button tactile="solid" class="review-send" disabled={!ready || editing || excess > 0} onClick={send}
+          tip={editing ? "Finish editing your comments first" : waits ? "Answer the Lead first" : undefined}>
+          <RoleTile symbol="compass" size={12} bare />Send to Lead
+        </Button>
+      </div>
+    </>
   );
 }

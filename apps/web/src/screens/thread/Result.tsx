@@ -11,7 +11,6 @@ import { restoreAction, restoreFailed, restoreText, type TaskCrew } from "../../
 import { rowTitle } from "../../app/text";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
-import { useState } from "preact/hooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { CallRun, FileChange, LocalMerge, PushResult, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
@@ -335,7 +334,7 @@ function ChangedFiles({ files, branch, shown, open, checked }: {
 }
 
 function WorkspaceRestoreLine({ task }: { task: TaskView }) {
-  const s = useStoreKeys(task.store, ["workspaceRestore", "control", "busy", "connected", "workspace"]);
+  const s = useStoreKeys(task.store, ["workspaceRestore", "control", "busy", "connected", "workspace", "rewindDraft"]);
   useCanAct(task);
   const failure = task.rewindFailure;
   const status = task.workspaceRestoreNotice(s);
@@ -343,15 +342,13 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   const alone = useStore(task.app.store, (a) => task.app.isAlone(task.id, a));
   const point = alone ? "turn" : "call";
   const reader = alone && status ? status.role : "the Lead";
-  // The rewind a reason is being written for, by its checkpoint.
-  const [explaining, setExplaining] = useState<number | null>(null);
   if (!task.restoringFiles && !failure && !status) return null;
   const enabled = task.canRestoreFiles(s);
   // The reason box follows the rewind, not whether a message can go this
   // moment: the words being written stay through a send and a failed one.
   const toExplain = !task.restoringFiles && !failure ? task.rewindToExplain(s) : null;
   const canExplain = toExplain !== null && task.canExplainRewind(s);
-  const writing = toExplain !== null && explaining === toExplain.checkpoint.id;
+  const writing = toExplain && s.rewindDraft?.checkpoint === toExplain.checkpoint.id ? s.rewindDraft : null;
   let body;
   if (task.restoringFiles) {
     body = <><Spinner size={10} color="var(--quiet)" /><span>Restoring files…</span></>;
@@ -391,13 +388,14 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
       <div class="restore-line">{body}</div>
       {explainable ? (
         <Button tactile="ghost" class="restore-reason" tip={`Tell ${reader} why you rewound`}
-          onClick={() => setExplaining(status.checkpoint.id)}>Add reason for Lead</Button>
+          onClick={() => task.app.drafts.writeRewind(task.id, { checkpoint: status.checkpoint.id, text: "" })}>Add reason for Lead</Button>
       ) : null}
       {writing ? (
         <>
           <div class="restore-reason-label">Add reason · {reader === "the Lead" ? "Lead" : reader} reads it once, with which {point} was rewound</div>
-          <CommentEditor placeholder={`Reason for ${reader}`} action={alone ? "Send" : "Send to Lead"} blocked={!canExplain}
-            cancel={() => setExplaining(null)} save={(text) => task.explainRewind(text, () => setExplaining(null))} />
+          <CommentEditor key={writing.checkpoint} text={writing.text} change={text => task.app.drafts.writeRewind(task.id, { ...writing, text })}
+            placeholder={`Reason for ${reader}`} action={alone ? "Send" : "Send to Lead"} blocked={!canExplain} readOnly={s.busy}
+            cancel={() => task.app.drafts.writeRewind(task.id)} save={text => task.explainRewind(text)} />
         </>
       ) : null}
     </div>

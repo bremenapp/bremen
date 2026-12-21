@@ -4,14 +4,14 @@
 // to-do or a decision with a comment under it, which waits there until the bar
 // under the panel sends it.
 import { Fragment } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo } from "preact/hooks";
 import {
-  addPlanComment, decisionTarget, editComment, looseLabel, loosePlanComments, removeComments, reviews, samePlanItem,
+  addPlanComment, decisionTarget, looseLabel, loosePlanComments, reviews, samePlanItem,
   todoTarget, type PlanTarget,
 } from "../../app/review";
-import { useStore } from "../../app/store";
+import { sameJSON, useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
-import { CommentCard, CommentEditor } from "../../ui/Comments";
+import { ReviewCard } from "../../ui/Comments";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Copyable, CopyButton, Icon, Spinner } from "../../ui/common";
 import { dayTime } from "../../app/format";
@@ -32,14 +32,6 @@ export function PlanPanel({ view }: { view: TaskView }) {
   const decisions = useMemo(() => (plan?.decisions ?? []).map(decisionTarget), [plan]);
   const all = useStore(reviews, (r) => r.plan);
   const mine = useMemo(() => all.filter((c) => c.task === view.id), [all, view.id]);
-  // The row a new comment is being written under, or the comment being edited.
-  const [writing, setWriting] = useState<PlanTarget | null>(null);
-  const [editing, setEditing] = useState<string | null>(null);
-  const card = (comment: (typeof mine)[number], label: string) => editing === comment.id
-    ? <CommentEditor key={comment.id} initial={comment.text} cancel={() => setEditing(null)}
-        save={(text) => { editComment(comment.id, text); setEditing(null); }} />
-    : <CommentCard key={comment.id} label={label} text={comment.text}
-        edit={() => { setWriting(null); setEditing(comment.id); }} remove={() => removeComments([comment.id])} />;
   // `notes`: whether the row carries its comments. A decision has only its
   // text, so the first of two that read the same carries them for both.
   // `n`: a to-do's number in the plan.
@@ -54,22 +46,22 @@ export function PlanPanel({ view }: { view: TaskView }) {
         {target.state === "in progress" ? <Spinner size={11} /> : null}
         <Button tactile="ghost" class="copy-button reveal corner plan-comment-button" tip="Comment for the Lead"
           aria-label={`Comment on ${target.kind === "todo" ? "to-do" : "decision"}: ${target.text}`}
-          onClick={() => { setEditing(null); setWriting(target); }}>
+          onClick={() => addPlanComment({ task: view.id, item: target, text: "", draft: "" })}>
           <Icon name="plus" size={12} />
         </Button>
         <CopyButton text={() => target.text} reveal corner />
       </div>
-      {notes ? mine.filter((c) => samePlanItem(c.item, target)).map((c) => card(c, "Your comment")) : null}
-      {notes && writing && samePlanItem(writing, target) ? (
-        <CommentEditor cancel={() => setWriting(null)}
-          save={(text) => { addPlanComment({ task: view.id, item: target, text }); setWriting(null); }} />
-      ) : null}
+      {notes && mine.filter(c => samePlanItem(c.item, target)).map(c => (
+        <ReviewCard key={c.id} comment={c} label={sameJSON(c.item, target) ? "Your comment" : `Plan changed · originally: ${c.item.text}`} />
+      ))}
     </Fragment>
   );
   return (
     <div class="panel-scroll plan selectable">
       {/* A comment whose row the Lead has since taken out of the plan names the row it was on. */}
-      {loosePlanComments([...todos, ...decisions], mine).map((c) => card(c, looseLabel(c.item, plan !== null)))}
+      {loosePlanComments([...todos, ...decisions], mine).map(c => (
+        <ReviewCard key={c.id} comment={c} label={`${looseLabel(c.item, plan !== null)} · ${c.item.text}`} />
+      ))}
       <div class="plan-head">
         <Copyable class="plan-goal" text={goal} />
         {saved ? <span class="plan-saved">{saved}</span> : null}

@@ -4,7 +4,7 @@ import { test, type TestContext } from "node:test";
 import { every, Scope, opened, pane, quiet, setup, shell, taskView } from "./support/app";
 import { marksFor, setViewed } from "../src/app/viewed";
 import { TaskDrafts } from "../src/app/drafts";
-import { addPlanComment, reviews } from "../src/app/review";
+import { addComment, addPlanComment, reviews } from "../src/app/review";
 
 test("draft recovery isolates stores and keeps a pending receipt until delivery", async () => {
   const data = new Map<string, string>();
@@ -20,6 +20,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     const before = new TaskDrafts();
     before.open("a");
     before.rewindExplained(1, 42);
+    before.writeRewind(1, { checkpoint: 43, text: "Another approach" });
     setViewed(2, { path: [], display_path: "a", status: "modified", patch_omitted: true, versions: "1:2" }, true);
     const edit = { id: 7, expectedText: "original", text: "changed" };
     before.editQueued(1, edit);
@@ -49,6 +50,9 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     after.open("a");
     assert.equal(after.queueEdit(1), null);
     assert.equal(after.explainedRewind(1), 42);
+    assert.deepEqual(after.rewind(1), { checkpoint: 43, text: "Another approach" });
+    after.rewindExplained(1, 43);
+    assert.equal(after.rewind(1), null);
     assert.equal(after.text(1), "two");
     assert.equal(after.outgoing(1)[0]?.failure?.uncertain, false);
     assert.equal(after.outgoing(1)[0]?.failure?.error, "Rejected");
@@ -193,6 +197,10 @@ test("Trash keeps notes, viewed files and delivery identity across restart until
   model.drafts.rememberRole(1, "branch-3", "role text");
   const receipt = model.drafts.messageReceipt(1, "uncertain", null, null, true);
   model.drafts.remember(1, "lead text");
+  model.drafts.writeRewind(1, { checkpoint: 3, text: "Wrong approach" });
+  model.drafts.editQueued(1, { id: 4, expectedText: "old", text: "new" });
+  addComment({ task: 1, path: "gone", basis: { kind: "task", baseline: null, baseBranch: null },
+    lines: [{ id: 1, old: null, new: 1, text: "code", kind: "added" }], text: "", draft: "in progress" });
   model.drafts.attach(1, { id: "a", name: "a.txt", path: "/a" });
   setViewed(1, { path: [], display_path: "a", status: "modified", patch_omitted: true, versions: "1:2" }, true);
   addPlanComment({ task: 1, text: "why", item: { kind: "decision", text: "go", role: null, id: null, state: null } });
@@ -209,6 +217,9 @@ test("Trash keeps notes, viewed files and delivery identity across restart until
   next.restoreTask(1);
   await host.reply("restore_task", home({ tasks: [task(1)] }));
   assert.equal(next.drafts.text(1), "lead text");
+  assert.equal(next.drafts.rewind(1)?.text, "Wrong approach");
+  assert.equal(next.drafts.queueEdit(1)?.text, "new");
+  assert.equal(reviews.state.comments[0]?.draft, "in progress");
   assert.equal(next.drafts.role(1, "branch-3"), "role text");
   assert.equal(next.drafts.attachments(1)[0]?.id, "a");
   assert.equal(next.drafts.outgoing(1)[0]?.id, receipt.id);
@@ -222,6 +233,11 @@ test("Trash keeps notes, viewed files and delivery identity across restart until
   await host.reply("missing_task_ids", [1]);
   assert.deepEqual(next.store.state.seen, { 2: 20 });
   assert.equal(next.drafts.hasInput(1), false);
+  assert.equal(next.drafts.rewind(1), null);
+  assert.equal(next.drafts.queueEdit(1), null);
+  assert.equal(next.drafts.outgoing(1).length, 0);
+  assert.equal(next.drafts.attachments(1).length, 0);
+  assert.equal(reviews.state.comments.length, 0);
   assert.equal(reviews.state.plan.length, 0);
   assert.deepEqual(marksFor(1), {});
   assert.equal(entries.has('task:"/data":draft:1'), false);

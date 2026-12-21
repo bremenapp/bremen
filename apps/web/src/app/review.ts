@@ -1,10 +1,11 @@
 // Comments on diff lines and on the plan's to-dos and decisions, sent to the
-// Lead together as one ordinary message. The code writes where each comment
+// Lead together as one ordinary message. Drafts keep the original selection
+// across panel changes and restarts. The code writes where each comment
 // points (a file's old and new lines, the lines themselves and what the diff
 // compares; a plan item's id, role, state and text as it read); which role
 // acts on it, and how, is the Lead's call. A sent comment leaves the diff or
 // the plan: the message in the conversation is its record.
-import { arr, int, lit, nullable, obj, oneOf, str, type Infer } from "../native/schema";
+import { arr, int, lit, nullable, obj, oneOf, optional, str, type Infer } from "../native/schema";
 import { RoleIdentity, type TaskPlanData } from "../native/types";
 import type { DiffLine } from "./diff";
 import { Store } from "./store";
@@ -17,7 +18,9 @@ const basis = oneOf(
 );
 export type ReviewBasis = Infer<typeof basis>;
 
-const comment = { id: str, task: int, text: str };
+// The target is captured on the first click. A draft never replaces the
+// last saved comment until Add or Save, so Cancel can restore it.
+const comment = { id: str, task: int, text: str, draft: optional(str) };
 // The diff rows the comment covers, in order.
 const line = obj({ id: int, kind: lit("hunk", "added", "removed", "context"), old: nullable(int), new: nullable(int), text: str });
 const reviewComment = obj({ ...comment, path: str, basis, lines: arr(line) });
@@ -80,8 +83,10 @@ export function forgetReviews(task: number): void {
   removeComments([...comments, ...plan].filter(c => c.task === task).map(c => c.id));
 }
 
-export function addComment(comment: Omit<ReviewComment, "id">): void {
-  reviews.set((s) => ({ comments: [...s.comments, { ...comment, id: crypto.randomUUID() }] }));
+export function addComment(comment: Omit<ReviewComment, "id">): string {
+  const id = crypto.randomUUID();
+  reviews.set((s) => ({ comments: [...s.comments, { ...comment, id }] }));
+  return id;
 }
 export function addPlanComment(comment: Omit<PlanComment, "id">): void {
   reviews.set((s) => ({ plan: [...s.plan, { ...comment, id: crypto.randomUUID() }] }));
@@ -91,9 +96,32 @@ export function addPlanComment(comment: Omit<PlanComment, "id">): void {
 function change<C extends { id: string }>(list: readonly C[], ids: ReadonlySet<string>, to: (comment: C) => C | null): readonly C[] {
   return list.some((c) => ids.has(c.id)) ? list.flatMap((c) => (ids.has(c.id) ? to(c) ?? [] : c)) : list;
 }
-export function editComment(id: string, text: string): void {
+function updateComment(id: string, patch: { text?: string; draft?: string | null }): void {
   const ids = new Set([id]);
-  reviews.set((s) => ({ comments: change(s.comments, ids, (c) => ({ ...c, text })), plan: change(s.plan, ids, (c) => ({ ...c, text })) }));
+  reviews.set(s => ({
+    comments: change(s.comments, ids, c => ({ ...c, ...patch })),
+    plan: change(s.plan, ids, c => ({ ...c, ...patch })),
+  }));
+}
+export function editComment(id: string, text: string): void {
+  updateComment(id, { text, draft: null });
+}
+export function writeComment(id: string, draft: string | null): void {
+  updateComment(id, { draft });
+}
+export function extendComment(id: string, lines: readonly DiffLine[]): void {
+  reviews.set(s => ({ comments: change(s.comments, new Set([id]), c => ({ ...c, lines })) }));
+}
+// Delivery can finish after another edit starts. Keep that draft, but
+// cancelling it must not bring the already sent comment back.
+export function confirmReview(sent: readonly (ReviewComment | PlanComment)[]): void {
+  const saved = new Map(sent.map(c => [c.id, c.text]));
+  const ids = new Set(saved.keys());
+  const keep = <C extends ReviewComment | PlanComment>(c: C) => {
+    if (saved.get(c.id) !== c.text) return c;
+    return c.draft == null ? null : { ...c, text: "" };
+  };
+  reviews.set(s => ({ comments: change(s.comments, ids, keep), plan: change(s.plan, ids, keep) }));
 }
 export function removeComments(ids: readonly string[]): void {
   const gone = new Set(ids);
@@ -104,8 +132,8 @@ export function removeComments(ids: readonly string[]): void {
 export function lineRange(lines: readonly DiffLine[]): string {
   const span = (numbers: number[], side: string) => {
     if (numbers.length === 0) return null;
-    const low = Math.min(...numbers);
-    const high = Math.max(...numbers);
+    const low = numbers.reduce((a, b) => Math.min(a, b));
+    const high = numbers.reduce((a, b) => Math.max(a, b));
     return low === high ? `${side} line ${low}` : `${side} lines ${low}–${high}`;
   };
   const added = span(lines.flatMap((l) => l.new === null ? [] : [l.new]), "new");
@@ -114,7 +142,7 @@ export function lineRange(lines: readonly DiffLine[]): string {
   return added ?? removed ?? "";
 }
 
-function describeBasis(basis: ReviewBasis): string {
+export function describeBasis(basis: ReviewBasis): string {
   if (basis.kind === "call") {
     return `${basis.role}'s call ${basis.attempt}, from ${basis.start.slice(0, 12)} to ${basis.end.slice(0, 12)}`;
   }
@@ -123,9 +151,14 @@ function describeBasis(basis: ReviewBasis): string {
   return `the task's changes${from}${branch}`;
 }
 
+export function quotedLines(lines: readonly DiffLine[]): string {
+  return lines.map(l => (l.kind === "added" ? "+" : l.kind === "removed" ? "-" : " ") + l.text).join("\n");
+}
+
 // A fence longer than any run of backticks in the lines, so they cannot close it.
 function fence(body: string): string {
-  const longest = Math.max(0, ...(body.match(/`+/g) ?? []).map((run) => run.length));
+  let longest = 0;
+  for (const run of body.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
   return "`".repeat(Math.max(3, longest + 1));
 }
 
@@ -142,24 +175,32 @@ export function planItemLabel(item: PlanTarget): string {
 export function reviewMessage(comments: readonly ReviewComment[], plan: readonly PlanComment[] = []): string {
   const groups = new Map<string, ReviewComment[]>();
   for (const comment of comments) {
-    const key = describeBasis(comment.basis);
-    groups.set(key, [...(groups.get(key) ?? []), comment]);
+    const key = JSON.stringify(comment.basis);
+    const group = groups.get(key);
+    if (group) group.push(comment);
+    else groups.set(key, [comment]);
   }
   const parts: string[] = [];
   let number = 0;
+  const references = new Map<string, number>();
+  function append(target: string, text: string) {
+    number++;
+    const earlier = references.get(target);
+    if (!earlier) references.set(target, number);
+    parts.push(`${number}. ${earlier ? `Same target as comment ${earlier}:` : target}\n${text.trim()}`);
+  }
   if (plan.length > 0) parts.push("Comments on the plan:");
   for (const comment of plan) {
-    number += 1;
     const quoted = comment.item.text.split("\n").map((line) => `> ${line}`).join("\n");
-    parts.push(`${number}. ${planItemLabel(comment.item)}:\n${quoted}\n${comment.text.trim()}`);
+    append(`${planItemLabel(comment.item)}:\n${quoted}`, comment.text);
   }
-  for (const [basis, group] of groups) {
-    parts.push(`Review comments on ${basis}:`);
+  for (const group of groups.values()) {
+    references.clear();
+    parts.push(`Review comments on ${describeBasis(group[0]!.basis)}:`);
     for (const comment of group) {
-      number += 1;
-      const body = comment.lines.map((l) => (l.kind === "added" ? "+" : l.kind === "removed" ? "-" : " ") + l.text).join("\n");
+      const body = quotedLines(comment.lines);
       const marks = fence(body);
-      parts.push(`${number}. ${comment.path}, ${lineRange(comment.lines)}\n${marks}diff\n${body}\n${marks}\n${comment.text.trim()}`);
+      append(`${comment.path}, ${lineRange(comment.lines)}\n${marks}diff\n${body}\n${marks}`, comment.text);
     }
   }
   return parts.join("\n\n");

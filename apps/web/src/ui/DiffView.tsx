@@ -11,10 +11,10 @@ import { Fragment, type JSX } from "preact";
 import { memo } from "preact/compat";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { chunkHeight, diffLines, hangColumns, wordRuns, type DiffLine, type DiffMetrics } from "../app/diff";
-import { addComment, editComment, lineRange, removeComments, reviews, type ReviewBasis, type ReviewComment } from "../app/review";
+import { addComment, extendComment, lineRange, reviews, type ReviewBasis, type ReviewComment } from "../app/review";
 import { useStore } from "../app/store";
 import type { RoleSymbol } from "../native/types";
-import { CommentCard, CommentEditor } from "./Comments";
+import { ReviewCard } from "./Comments";
 import { RoleTile } from "./RoleTile";
 
 export interface DiffReview {
@@ -31,6 +31,21 @@ const sameBasis = (a: ReviewBasis, b: ReviewBasis) => a.kind === "call"
 
 export interface LineRole { readonly name: string; readonly symbol: RoleSymbol }
 
+// All selected lines must still match. The last line alone cannot identify a range.
+function locate(lines: readonly DiffLine[], picked: readonly DiffLine[]) {
+  const first = picked[0];
+  if (!first) return null;
+  const from = lines.findIndex(row => sameLine(row, first));
+  if (from < 0) return null;
+  let at = from;
+  for (const saved of picked) {
+    while (lines[at]?.kind === "hunk") at++;
+    if (!lines[at] || !sameLine(lines[at]!, saved)) return null;
+    at++;
+  }
+  return { from, to: at - 1 };
+}
+
 // `by`: the role whose call this diff is; its hunks and the comment box name it.
 // `owners`: in the task's diff, the role that wrote each new-file line a role
 // call wrote, by line number.
@@ -44,23 +59,21 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
   const all = useStore(reviews, (s) => s.comments);
   // This file's comments by the index of the row they end on; one whose rows
   // left the diff goes first.
-  const { placed, loose } = useMemo(() => {
+  const [selected, setSelected] = useState<string | null>(null);
+  const { placed, loose, range } = useMemo(() => {
+    let range: ReturnType<typeof locate> = null;
     const placed = new Map<number, ReviewComment[]>();
     const loose: ReviewComment[] = [];
-    if (!review) return { placed, loose };
+    if (!review) return { placed, loose, range };
     for (const comment of all) {
       if (comment.task !== review.task || comment.path !== review.path || !sameBasis(comment.basis, review.basis)) continue;
-      const last = comment.lines[comment.lines.length - 1];
-      const index = last ? lines.findIndex((l) => sameLine(l, last)) : -1;
-      if (index < 0) loose.push(comment);
-      else placed.set(index, [...(placed.get(index) ?? []), comment]);
+      const match = locate(lines, comment.lines);
+      if (comment.id === selected && comment.draft != null && !comment.text) range = match;
+      if (!match) loose.push(comment);
+      else placed.set(match.to, [...(placed.get(match.to) ?? []), comment]);
     }
-    return { placed, loose };
-  }, [all, review, lines]);
-  // The comment being written: the rows chosen, by index into `lines`.
-  const [range, setRange] = useState<{ from: number; to: number } | null>(null);
-  const [editing, setEditing] = useState<string | null>(null);
-  const picked = range ? lines.slice(range.from, range.to + 1).filter((l) => l.kind !== "hunk") : [];
+    return { placed, loose, range };
+  }, [all, review, lines, selected]);
   const target = useRef<HTMLDivElement>(null);
   useEffect(() => target.current?.scrollIntoView({ block: "center" }), [line, patch]);
   // The row a path:line link names.
@@ -68,20 +81,19 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
     : lines.findIndex((row) => row.kind !== "hunk" && (row.new ?? row.old) === line && (row.new !== null || row.kind === "removed"))), [lines, line]);
   // What the chunks do, the same object every render, so a chunk redraws only
   // when its own lines, choice or comments change.
-  const act = useRef({ press: (_index: number, _extend: boolean) => {}, card: (_comment: ReviewComment) => null as JSX.Element | null, editor: () => null as JSX.Element | null });
+  const act = useRef<ChunkActions>({ press: () => {}, card: () => null });
   act.current.press = (index, extend) => {
-    setEditing(null);
-    setRange(extend && range ? { from: Math.min(range.from, index), to: Math.max(range.from, index) } : { from: index, to: index });
+    if (!review) return;
+    if (extend && range && selected) {
+      extendComment(selected, lines.slice(Math.min(index, range.from), Math.max(index, range.to) + 1).filter(l => l.kind !== "hunk"));
+    } else {
+      setSelected(addComment({ ...review, lines: [lines[index]!], text: "", draft: "" }));
+    }
   };
-  act.current.card = (comment) => editing === comment.id
-    ? <CommentEditor key={comment.id} initial={comment.text} cancel={() => setEditing(null)}
-        save={(text) => { editComment(comment.id, text); setEditing(null); }} />
-    : <CommentCard key={comment.id} label={lineRange(comment.lines)} text={comment.text}
-        edit={() => { setRange(null); setEditing(comment.id); }} remove={() => removeComments([comment.id])} />;
-  act.current.editor = () => (review ? (
-    <CommentEditor info={by ? wroteBy(by, picked) : owners ? wroteByOwner(owners, picked) : undefined} cancel={() => setRange(null)}
-      save={(text) => { addComment({ ...review, lines: picked, text }); setRange(null); }} />
-  ) : null);
+  act.current.card = comment => (
+    <ReviewCard key={comment.id} comment={comment} label={lineRange(comment.lines)}
+      info={by ? wroteBy(by, comment.lines) : owners ? wroteByOwner(owners, comment.lines) : undefined} />
+  );
   // Lines go in chunks the browser lays out only near the view, so a large
   // patch shows its first screen without laying out every line.
   const chunks = useMemo(() => {
@@ -117,17 +129,17 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
   }, [chunks]);
   return (
     <div ref={root} class={`diff selectable${review ? " reviewable" : ""}`}>
-      {loose.map((comment) => act.current.card(comment))}
+      {loose.map(comment => <ReviewCard key={comment.id} comment={comment}
+        label={`Diff changed · original ${lineRange(comment.lines)}`} />)}
       {chunks.map(({ from, rows }) => {
         const to = from + rows.length - 1;
         const inside = (index: number) => index >= from && index <= to;
         const comments = new Map([...placed].filter(([index]) => inside(index)));
-        const writing = editing !== null && [...comments.values()].some((list) => list.some((c) => c.id === editing));
         return (
           <DiffChunk key={from} rows={rows} from={from} words={words} first={first} review={review !== undefined} by={by} hunkBy={hunkBy}
             chosen={range && range.from <= to && range.to >= from ? `${Math.max(range.from, from)}-${Math.min(range.to, to)}` : null}
-            ends={range && inside(range.to) ? range.to : null} comments={comments.size > 0 ? comments : NO_COMMENTS}
-            commentKey={comments.size > 0 ? [...comments.values()].flat().map((c) => `${c.id}:${c.text}`).join() + (writing ? editing : "") : ""}
+            comments={comments.size > 0 ? comments : NO_COMMENTS}
+            commentKey={comments.size ? JSON.stringify([...comments.values()].flat().map(c => [c.id, c.text, c.draft])) : ""}
             here={inside(here) ? here : null} target={target} act={act.current} />
         );
       })}
@@ -136,15 +148,15 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
 });
 
 const NO_COMMENTS: ReadonlyMap<number, ReviewComment[]> = new Map();
-type ChunkActions = { press: (index: number, extend: boolean) => void; card: (comment: ReviewComment) => JSX.Element | null; editor: () => JSX.Element | null };
+type ChunkActions = { press: (index: number, extend: boolean) => void; card: (comment: ReviewComment) => JSX.Element | null };
 
 // One chunk of a diff's lines. `chosen` is the part of the chosen rows in this
-// chunk ("from-to"), `ends` the chosen row the comment editor follows, and
+// chunk ("from-to"), and
 // `commentKey` names its comments, so an unchanged chunk skips its redraw.
-const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, chosen, ends, comments, here, target, act, by, hunkBy }: {
+const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, chosen, comments, here, target, act, by, hunkBy }: {
   rows: readonly DiffLine[]; from: number; words: ReturnType<typeof wordRuns>; first: number; review: boolean; chosen: string | null;
   by: LineRole | undefined; hunkBy: ReadonlyMap<number, LineRole>;
-  ends: number | null; comments: ReadonlyMap<number, ReviewComment[]>; commentKey: string; here: number | null;
+  comments: ReadonlyMap<number, ReviewComment[]>; commentKey: string; here: number | null;
   target: { current: HTMLDivElement | null }; act: ChunkActions;
 }) {
   const [low, high] = chosen ? chosen.split("-").map(Number) as [number, number] : [-1, -2];
@@ -178,7 +190,6 @@ const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, ch
                 ? <mark key={at} class="diff-word">{run.text}</mark> : run.text) : row.text || " "}</span>
             </div>
             {comments.get(index)?.map(act.card)}
-            {ends === index ? act.editor() : null}
           </Fragment>
         );
       })}
@@ -186,7 +197,7 @@ const DiffChunk = memo(function DiffChunk({ rows, from, words, first, review, ch
   );
 // The comments map is new each render; its key says whether they changed.
 }, (a, b) => a.rows === b.rows && a.from === b.from && a.words === b.words && a.first === b.first && a.review === b.review && a.by?.name === b.by?.name && a.hunkBy === b.hunkBy
-  && a.chosen === b.chosen && a.ends === b.ends && a.commentKey === b.commentKey && a.here === b.here);
+  && a.chosen === b.chosen && a.commentKey === b.commentKey && a.here === b.here);
 
 // The diff's measures at its width, read from unseen sample lines drawn with
 // its own styles. The line numbers, sign and gaps take 56px, the line's end 16px.
