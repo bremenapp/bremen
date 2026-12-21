@@ -27,6 +27,7 @@ export function Result({ task, openFile }: { task: TaskView; openFile: (path: st
     <div class="result">
       <ResultCard task={task} openFile={openFile} />
       <WorkspaceRestoreLine task={task} />
+      <RewindRecovery task={task} />
     </div>
   );
 }
@@ -333,6 +334,27 @@ function ChangedFiles({ files, branch, shown, open, checked }: {
   );
 }
 
+// A later run or rewind can retire the original checkpoint. Never attach
+// the old explanation to a new one or replace a message in progress.
+function RewindRecovery({ task }: { task: TaskView }) {
+  const s = useStoreKeys(task.store, ["workspaceRestore", "control", "busy", "connected", "rewindDraft", "draft"]);
+  const draft = s.rewindDraft;
+  if (!draft?.text.trim() || !s.connected || !s.control || task.rewindToExplain(s)?.checkpoint.id === draft.checkpoint) return null;
+  return (
+    <div class="restore-card rewind-recovery">
+      <div>This reason belongs to an earlier rewind.</div>
+      <div class="queue-edit">
+        <textarea readOnly aria-label="Earlier rewind reason" value={draft.text} />
+        <CopyButton text={() => draft.text} tip="Copy reason" />
+        <Button tactile="ghost" disabled={s.busy} onClick={() => task.app.drafts.recoverRewind(task.id, draft)}>
+          {s.draft ? "Append to draft" : "Move to draft"}
+        </Button>
+        <Button tactile="ghost" disabled={s.busy} onClick={() => task.app.drafts.writeRewind(task.id)}>Dismiss</Button>
+      </div>
+    </div>
+  );
+}
+
 function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   const s = useStoreKeys(task.store, ["workspaceRestore", "control", "busy", "connected", "workspace", "rewindDraft"]);
   useCanAct(task);
@@ -382,7 +404,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
       </>
     );
   }
-  const explainable = status && canExplain && !writing && !task.restoringFiles && !failure;
+  const explainable = status && canExplain && !writing && !s.rewindDraft?.text.trim() && !task.restoringFiles && !failure;
   return (
     <div class="restore-card">
       <div class="restore-line">{body}</div>

@@ -1,6 +1,11 @@
 // How times, counts and names read on screen.
 import type { ModelIdentity, ProviderUsage } from "../native/types";
 
+// Count the final message, including any attachment metadata, as Rust does.
+export function messageExcess(text: string, limit: number): number {
+  return Math.max(0, new TextEncoder().encode(text).length - limit);
+}
+
 // `total` small units as "1h 4m", or "1h" when the small unit is zero.
 function twoUnits(total: number, perBig: number, bigUnit: string, smallUnit: string): string {
   const big = `${Math.floor(total / perBig)}${bigUnit}`, small = total % perBig;

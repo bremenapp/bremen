@@ -11,7 +11,7 @@ function unavailable(): void {
   notify?.();
 }
 
-export function openTaskStorage(directory: string, reset: boolean, onError?: () => void, viewed?: Set<number>): number[] {
+export function openTaskStorage(directory: string, reset: boolean, onError?: () => void, viewed?: Set<number>, reviewTasks?: number[]): number[] {
   prefix = "task:" + JSON.stringify(directory) + ":";
   warn = onError;
   const drafts: number[] = [];
@@ -33,6 +33,7 @@ export function openTaskStorage(directory: string, reset: boolean, onError?: () 
       const name = key.slice(prefix.length);
       if (reset) localStorage.removeItem(key);
       else if (/^viewed:[0-9]+$/.test(name)) viewed?.add(Number(name.slice(7)));
+      else if (/^reviews:[0-9]+$/.test(name)) reviewTasks?.push(Number(name.slice(8)));
       else if (/^draft:[0-9]+$/.test(name)) drafts.push(Number(name.slice(6)));
     }
   } catch {
@@ -51,13 +52,16 @@ export function readTaskState<T>(key: string): T | null {
   }
 }
 
-export function writeTaskState(key: string, value: unknown): void {
-  if (!prefix) return;
+export function writeTaskState(key: string, value: unknown): boolean {
+  if (!prefix) return false;
   try {
+    if (!globalThis.localStorage) return false;
     if (value == null) globalThis.localStorage?.removeItem(prefix + key);
     else globalThis.localStorage?.setItem(prefix + key, JSON.stringify(value));
+    return true;
   } catch {
     unavailable();
+    return false;
   }
 }
 

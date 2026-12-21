@@ -3,16 +3,18 @@
 // the terminal or both. Split view shows two, side by side, each with its own.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { callByEntry } from "../app/directChat";
-import { showMenu } from "../ui/menu";
+import { reviews, hasReview } from "../app/review";
+import { showMenu, type MenuAction } from "../ui/menu";
 import { citedCalls, sameCalls } from "../app/callLinks";
 import type { AppModel } from "../app/model";
 import { showPaneChanges, showPaneFile, type PanelFile } from "../app/pane";
 import { pathMatcher } from "../app/paths";
 import { activeSheet } from "../app/sheet";
-import { Store, useStore } from "../app/store";
+import { Store, useStore, useStoreKeys } from "../app/store";
 import type { TaskView } from "../app/taskView";
 import { rowTitle } from "../app/text";
 import { Caught } from "../ui/Caught";
+import { dismiss, present } from "../ui/Modal";
 import { Button, Glyph, Icon } from "../ui/common";
 import { CallLinksContext, PathLinksContext, type CallLinks, type PathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
@@ -50,20 +52,44 @@ export function TaskPanes({ model }: { model: AppModel }) {
   );
 }
 
-export function RoleDraftButton({ task }: { task: TaskView }) {
-  const entries = useStore(task.store, s => s.roleDraftEntries);
-  if (!entries.length) return null;
-  const label = entries.length === 1 ? "Open unsent role draft" : `Unsent role drafts (${entries.length})`;
+export function DraftButton({ task }: { task: TaskView }) {
+  useStoreKeys(task.store, ["draft", "attachments", "roleDraftEntries", "queueEdit", "rewindDraft"]);
+  useStore(reviews, () => hasReview(task.id));
+  const { lead, queue, roles, review, rewind } = task.app.drafts.destinations(task.id);
+  const screen = useRef<HTMLSpanElement>(null);
+  const actions: MenuAction[] = [];
+  const focus = (selector: string, title: string, text: string) => {
+    const center = screen.current?.closest(".task-center");
+    const field = center?.querySelector<HTMLElement>(selector);
+    if (field) field.focus();
+    // A question or merge card can temporarily replace the composer.
+    else present(
+      <div class="dialog" role="dialog" aria-label={title}>
+        <div class="dialog-title">{title}</div>
+        <div class="queue-edit"><textarea readOnly value={text} aria-label={title} /></div>
+        <div class="dialog-buttons"><Button onClick={dismiss}>Close</Button></div>
+      </div>
+    );
+  };
+  if (lead) actions.push({ title: "Message", run: () => focus("[data-attach] textarea", "Message",
+    [task.store.state.draft, ...task.store.state.attachments.map(a => a.name)].filter(Boolean).join("\n")) });
+  if (queue) actions.push({ title: "Queued edit", run: () => focus(".task-bottom .queue-edit textarea", "Queued edit", task.store.state.queueEdit?.text ?? "") });
+  for (const entry of roles) {
+    const role = callByEntry(task, entry)?.role ?? "Role";
+    const preview = task.app.drafts.role(task.id, entry).trim().replace(/\s+/g, " ").slice(0, 60);
+    actions.push({ title: `${role} · ${preview}`, run: () => task.openRoleDraft(entry) });
+  }
+  if (review) actions.push({ title: "Review comments", run: () =>
+    task.panel.set({ open: true, browser: false, file: null, tab: "changes", reviewList: true }) });
+  if (rewind) actions.push({ title: "Rewind reason", run: () => focus(".restore-card textarea", "Rewind reason", task.store.state.rewindDraft?.text ?? "") });
+  if (!actions.length) return null;
+  const label = actions.length === 1 ? `Open draft · ${actions[0]!.title}` : `Unsent drafts (${actions.length})`;
   return (
     <Button tactile="ghost" class="screen-bar-action" aria-label={label} tip={label} onClick={(event: MouseEvent) => {
-      if (entries.length === 1) return task.openRoleDraft(entries[0]!);
-      showMenu(event, entries.map(entry => {
-        const role = callByEntry(task, entry)?.role ?? "Role";
-        const preview = task.app.drafts.role(task.id, entry).trim().replace(/\s+/g, " ").slice(0, 60);
-        return { title: `${role} · ${preview}`, run: () => task.openRoleDraft(entry) };
-      }));
+      if (actions.length === 1) actions[0]!.run();
+      else showMenu(event, actions);
     }}>
-      <Icon name="pencil" size={13} />
+      <span ref={screen}><Icon name="pencil" size={13} /></span>
     </Button>
   );
 }
@@ -97,7 +123,7 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
               <header class="screen-bar">
                 <span class="task-title">{title}</span>
                 <span class="spacer" />
-                <RoleDraftButton task={task} />
+                <DraftButton task={task} />
                 {bare ? null : (
                   <Button tactile="row" class={`pane-button${browser ? " open" : ""}`}
                     tip={browser ? "Hide browser ⇧⌘B" : "Show browser ⇧⌘B"} aria-label={browser ? "Hide Browser" : "Show Browser"}

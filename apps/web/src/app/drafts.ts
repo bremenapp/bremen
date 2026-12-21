@@ -2,7 +2,7 @@
 // the host confirms delivery, and each sheet draft while its request stands.
 import type { ControlSnapshot } from "../native/types";
 import type { TaskAttachment } from "./model";
-import { forgetReviews, restoreReviews, reviews } from "./review";
+import { forgetReviews, hasReview, restoreReviews, reviews } from "./review";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { openTaskStorage, readTaskState, validItems, writeTaskState } from "./taskStorage";
 import { forgetViewed, resetViewed } from "./viewed";
@@ -61,7 +61,8 @@ export class TaskDrafts {
 
   open(directory: string, reset = false, onError?: () => void, onDamage?: () => void, seen: readonly number[] = []): number[] {
     this.candidates = new Set(reset ? [] : seen);
-    const ids = openTaskStorage(directory, reset, onError, this.candidates);
+    const reviewTasks: number[] = [];
+    const ids = openTaskStorage(directory, reset, onError, this.candidates, reviewTasks);
     for (const id of ids) this.candidates.add(id);
     this.entries.clear();
     this.sheetDrafts.clear();
@@ -110,11 +111,11 @@ export class TaskDrafts {
       }
       this.entries.set(id, saved);
     }
-    restoreReviews(report);
+    restoreReviews(report, task => this.onChange?.(task), reviewTasks);
     for (const item of [...reviews.state.comments, ...reviews.state.plan]) this.candidates.add(item.task);
     if (damaged) onDamage?.();
     resetViewed();
-    return ids.filter(id => this.hasInput(id));
+    return [...this.candidates].filter(id => this.hasInput(id));
   }
 
   private save(id: number, change: Partial<Draft>): void {
@@ -141,6 +142,10 @@ export class TaskDrafts {
   writeRewind(id: number, rewind?: RewindDraft): void {
     this.save(id, { rewind });
   }
+  recoverRewind(id: number, draft: RewindDraft): void {
+    if (this.rewind(id) !== draft) return;
+    this.save(id, { text: [this.text(id), draft.text].filter(Boolean).join("\n\n"), rewind: undefined });
+  }
   explainedRewind(id: number): number | null {
     return this.entries.get(id)?.explained ?? null;
   }
@@ -166,10 +171,19 @@ export class TaskDrafts {
   attachments(id: number): TaskAttachment[] {
     return this.entries.get(id)?.attachments ?? [];
   }
-  hasInput(id: number): boolean {
+  destinations(id: number) {
     const entry = this.entries.get(id);
-    return !!(entry?.queueEdit || this.text(id).trim() || this.attachments(id).length || entry?.pending?.length
-      || (entry?.roles && Object.values(entry.roles).some(text => text.trim())));
+    return {
+      lead: !!(this.text(id).trim() || this.attachments(id).length),
+      queue: !!entry?.queueEdit,
+      roles: this.roleEntries(id),
+      review: hasReview(id),
+      rewind: !!entry?.rewind?.text.trim(),
+    };
+  }
+  hasInput(id: number): boolean {
+    const { lead, queue, roles, review, rewind } = this.destinations(id);
+    return !!(lead || queue || roles.length || review || rewind || this.outgoing(id).length);
   }
   restoreMessage(id: number, text: string, attachments: TaskAttachment[]): void {
     this.save(id, { text, attachments });

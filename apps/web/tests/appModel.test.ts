@@ -1237,3 +1237,29 @@ test("a reopened pane reflects the original send without guessing its outcome", 
   }
   assert.equal(host.sentCount("action"), 2);
 });
+
+test("the final UTF-8 size is checked before creating a receipt or saving a queued edit", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const first = taskView("one", { message_limit_bytes: 6 });
+  await host.reply("open_task", { ...first, thread: { items: [], deleted: [], total: 0, head_revision: 1, has_earlier: false, changes_revision: 0,
+    queued: [{ message_id: 7, state: "pending", text: "a", expected_text: "a!", editable: true }] } });
+  const task = pane(model);
+  task.setDraft("한글!");
+  task.sendMessage();
+  assert.match(task.store.state.error!, /1 byte over/);
+  assert.equal(task.store.state.draft, "한글!");
+  assert.equal(task.store.state.outgoing.length, 0);
+  task.editQueued(task.store.state.queued[0]!, "한글");
+  task.saveQueued();
+  assert.equal(task.store.state.queueEdit?.text, "한글");
+  model.attach("/item", 1);
+  await host.reply("import_attachment", { id: "a", task_id: 1, name: "item", path: "/item", bytes: 10, sha256: "0" });
+  task.setDraft("한글");
+  task.sendMessage();
+  await host.reply("attachment_input", { text: "!" });
+  assert.equal(host.sentCount("action"), 0);
+  assert.equal(task.store.state.attachments.length, 1);
+  assert.equal(task.store.state.draft, "한글");
+});

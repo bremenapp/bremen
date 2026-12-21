@@ -4,7 +4,7 @@ import { test, type TestContext } from "node:test";
 import { every, Scope, opened, pane, quiet, setup, shell, taskView } from "./support/app";
 import { marksFor, setViewed } from "../src/app/viewed";
 import { TaskDrafts } from "../src/app/drafts";
-import { addComment, addPlanComment, reviews } from "../src/app/review";
+import { addComment, addPlanComment, editComment, reviews } from "../src/app/review";
 
 test("draft recovery isolates stores and keeps a pending receipt until delivery", async () => {
   const data = new Map<string, string>();
@@ -32,7 +32,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     assert.deepEqual(after.open("b"), []);
     assert.deepEqual(marksFor(2), {});
     assert.equal(reviews.state.plan.length, 0);
-    assert.deepEqual(after.open("a"), [1]);
+    assert.deepEqual(after.open("a").sort(), [1, 2]);
     assert.deepEqual(after.queueEdit(1), edit);
     after.editQueued(1, null);
     assert.ok(marksFor(2).a);
@@ -241,4 +241,32 @@ test("Trash keeps notes, viewed files and delivery identity across restart until
   assert.equal(reviews.state.plan.length, 0);
   assert.deepEqual(marksFor(1), {});
   assert.equal(entries.has('task:"/data":draft:1'), false);
+  assert.equal(entries.has('task:"/data":reviews:1'), false);
+});
+
+test("review migration survives an interrupted move and never resurrects discarded comments", t => {
+  const key = 'task:"/data":reviews';
+  const item = { kind: "decision", id: null, role: null, state: null, text: "go" };
+  const plan = [1, 2].map(task => ({ id: String(task), task, text: "old", item }));
+  const old = JSON.stringify({ plan, comments: [] });
+  const data = new Map([[key, old]]);
+  localDrafts(t, data);
+  const drafts = new TaskDrafts();
+  assert.deepEqual(drafts.open("/data").sort(), [1, 2]);
+  editComment("1", "revised");
+  assert.equal(JSON.parse(data.get(key)!).plan.length, 1);
+  const other = data.get(key);
+  editComment("1", "latest");
+  assert.equal(data.get(key), other);
+  data.set(key, old);
+  drafts.open("/data");
+  assert.deepEqual(reviews.state.plan.map(c => c.text), ["latest", "old"]);
+  drafts.forget(1);
+  assert.deepEqual(drafts.open("/data"), [2]);
+  assert.equal(data.has(key + ":1"), false);
+  editComment("2", "moved");
+  assert.equal(data.has(key), false);
+  assert.equal(data.has(key + ":2"), true);
+  assert.deepEqual(drafts.open("/data", true), []);
+  assert.equal(data.size, 0);
 });

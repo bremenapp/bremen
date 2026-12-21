@@ -17,6 +17,7 @@ export type PanelFile =
 
 export interface PanelState {
   readonly open: boolean;
+  readonly reviewList?: boolean;
   readonly tab: PaneTab;
   readonly file: PanelFile;
   // The role whose changes Changes lists, or null for the task's; it stays
@@ -45,7 +46,7 @@ export function togglePane(panel: Panel): void {
 }
 // A tab chosen from the menu or the panel shows that tab, not an open file.
 export function showPaneTab(panel: Panel, tab: PaneTab): void {
-  panel.set({ open: true, tab, file: null, browser: false });
+  panel.set({ open: true, tab, file: null, browser: false, reviewList: false });
 }
 // A role conversation opens as the panel's last tab, beside the Lead's.
 export function showPaneRole(panel: Panel, entry: string): void {
@@ -56,7 +57,7 @@ export function closePaneRole(panel: Panel): void {
   panel.set({ role: null, ...(panel.state.tab === "role" ? { tab: "team" as const } : {}) });
 }
 export function showPaneFile(panel: Panel, file: PanelFile): void {
-  panel.set({ open: true, file, browser: false });
+  panel.set({ open: true, file, browser: false, reviewList: false });
 }
 // A count of changed files opens that one file's diff, or the Changes tab.
 export function showPaneChanges(panel: Panel, path: string | null): void {
