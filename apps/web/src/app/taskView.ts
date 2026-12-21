@@ -16,7 +16,7 @@ import type {
   BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
   MergeOutcome, MergePlan, PullRequestPlan, ResultChecks, WorkspaceRestoreStatus,
 } from "../native/types";
-import { sameModel } from "./format";
+import { counted, messageExcess, sameModel } from "./format";
 import {
   message, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
   canEditQueued, type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
@@ -821,6 +821,7 @@ export class TaskView {
     const item = queued.find(q => canEditQueued(queueEdit, q));
     if (!item || (!item.files.length && !text.trim())) return;
     if (text === item.text) return this.editQueued(null);
+    if (this.overLimit(text + item.expectedText.slice(item.text.length), control)) return;
     this.submit(requests.action(this.id, actions.editPendingMessage({
       session: control.session, id: item.id, expectedText: item.expectedText, text,
     })), { onSaved: () => {
@@ -933,6 +934,12 @@ export class TaskView {
   sendToLead(role: string, sent?: () => void): void {
     this.send(`Continue with what I discussed with ${role}.`, { sent });
   }
+  private overLimit(text: string, control: ControlSnapshot): boolean {
+    const excess = messageExcess(text, control.message_limit_bytes);
+    if (!excess) return false;
+    this.set({ error: `Message is ${counted(excess, "byte")} over the limit. Shorten it before sending.`, errorOpensSettings: false });
+    return true;
+  }
   private send(text: string, options: {
     questionAtSend?: ControlSnapshot;
     input?: Receipt["input"];
@@ -945,6 +952,7 @@ export class TaskView {
     const { input, sent, to, shown, queue } = options;
     const control = this.s.control;
     if (!this.canAct() || !control || control.recovering || text.trim() === "") return;
+    if (this.overLimit(text, control)) return;
     // A message to a role never answers the Lead's question.
     // A poll may replace the question while the host prepares attachments.
     const question = options.questionAtSend ?? control;

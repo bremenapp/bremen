@@ -57,6 +57,7 @@ test("a draft follows the file and cancelling an edit restores the saved comment
 });
 
 test("a missing file's comment remains reachable from the count, including edits during delivery", async () => {
+  localStorage.clear();
   const { TaskPanel } = await import("../src/screens/panel/Panel");
   const host = quiet(setup());
   const model = await opened(host);
@@ -66,10 +67,13 @@ test("a missing file's comment remains reachable from the count, including edits
   task.panel.set({ open: true, tab: "changes" });
   const screen = await draw(diff("original"));
   await click(screen.querySelector(".diff-number"));
+  assert.deepEqual(model.store.state.drafted, []);
   await type(screen.querySelector("textarea"), "Save this");
-  await update(() => render(<TaskPanel view={task} file={null} select={() => {}} panel terminal={false} browser={false} />, screen));
+  assert.deepEqual(model.store.state.drafted, [1]);
+  const { DraftButton } = await import("../src/screens/TaskScreen");
+  await update(() => render(<><DraftButton task={task} /><TaskPanel view={task} file={null} select={() => {}} panel terminal={false} browser={false} /></>, screen));
   assert.ok(screen.querySelector<HTMLButtonElement>(".review-send")?.disabled);
-  await click(screen.querySelector(".review-where"));
+  await click(screen.querySelector("[aria-label='Open draft · Review comments']"));
   assert.match(text(screen.querySelector(".review-list")), /original.*a.ts/);
   await click(screen.querySelector(".comment-card-add"));
   await click(screen.querySelector(".review-send"));
@@ -81,6 +85,7 @@ test("a missing file's comment remains reachable from the count, including edits
   await click(screen.querySelector(".comment-card-add"));
   await click(all(screen, ".comment-card-action")[1]);
   assert.equal(reviews.state.comments.length, 0);
+  assert.deepEqual(model.store.state.drafted, []);
 });
 
 test("the review limit uses the full UTF-8 message and never sends a partial review", async () => {
@@ -101,6 +106,16 @@ test("the review limit uses the full UTF-8 message and never sends a partial rev
   assert.equal(screen.querySelector<HTMLButtonElement>(".review-send")?.disabled, true);
   assert.equal(host.sentCount("action"), 0);
   assert.equal(reviews.state.plan.length, 1);
+  const { ModalHost } = await import("../src/ui/Modal");
+  await update(() => render(<><TaskPanel view={task} file={null} select={() => {}} panel terminal={false} browser={false} /><ModalHost /></>, screen));
+  await click(screen.querySelector(".review-discard"));
+  assert.match(text(screen), /Discard 1 comment/);
+  await click(screen.querySelector(".dialog-button.secondary"));
+  assert.equal(reviews.state.plan.length, 1);
+  await click(screen.querySelector(".review-discard"));
+  await click(screen.querySelector(".dialog-button.destructive"));
+  assert.equal(reviews.state.plan.length, 0);
+  await update(() => addPlanComment({ task: 1, item, text: "수정해" }));
   await update(() => editComment(reviews.state.plan[0]!.id, "수정"));
   assert.equal(screen.querySelector(".review-warning"), null);
   await click(screen.querySelector(".review-send"));
@@ -122,4 +137,24 @@ test("extending a draft keeps the text and checks every line when the last line 
   assert.equal(screen.querySelector("textarea")?.value, "Review both");
   await click(screen.querySelector(".comment-card-add"));
   assert.deepEqual(reviews.state.comments[0]?.lines.map(line => line.text), ["original", "last"]);
+});
+
+test("an earlier rewind reason can join a newer draft without sending or replacing it", async () => {
+  const { Result } = await import("../src/screens/thread/Result");
+  localStorage.clear();
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one", { running: true }));
+  const task = pane(model);
+  model.drafts.writeRewind(1, { checkpoint: 10, text: "Wrong approach" });
+  assert.deepEqual(model.store.state.drafted, [1]);
+  task.setDraft("Keep this");
+  const screen = await draw(<Result task={task} openFile={() => {}} />);
+  assert.equal(screen.querySelector("textarea")?.value, "Wrong approach");
+  await click(all(screen, ".rewind-recovery button").find(b => text(b) === "Append to draft"));
+  assert.equal(task.store.state.draft, "Keep this\n\nWrong approach");
+  assert.equal(model.drafts.rewind(1), null);
+  assert.equal(screen.querySelector(".rewind-recovery"), null);
+  assert.equal(host.sentCount("action"), 0);
 });

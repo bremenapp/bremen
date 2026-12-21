@@ -4,8 +4,8 @@
 // the plan and a line of a diff each take comments, which one bar under the
 // Plan and Changes tabs sends to the Lead together.
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
-import { basename, counted } from "../../app/format";
+import { useEffect, useMemo } from "preact/hooks";
+import { basename, counted, messageExcess } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { callByEntry, sameCall, type RoleCallEntry } from "../../app/directChat";
 import { useCanAct } from "../paneHooks";
@@ -14,6 +14,7 @@ import { confirmReview, describeBasis, lineRange, planItemLabel, quotedLines, re
 import { useStore } from "../../app/store";
 import { marksFor, nextUnviewed } from "../../app/viewed";
 import { RoleTile } from "../../ui/RoleTile";
+import { confirm } from "../../ui/Modal";
 import { ReviewCard } from "../../ui/Comments";
 import { Caught } from "../../ui/Caught";
 import { Button, Glyph, IconAction } from "../../ui/common";
@@ -193,25 +194,24 @@ function shownPath(file: PanelFile): string {
 // comments · 1 on Plan, 1 on NewTask.tsx"; Discard drops them all. While a
 // sheet waits for an answer, the answer comes first.
 function ReviewPanel({ view, children }: { view: TaskView; children: ComponentChildren }) {
-  const [expanded, setExpanded] = useState(false);
+  const expanded = useStore(view.panel, s => !!s.reviewList);
   const all = useStore(reviews, r => r);
-  const { entries, comments, plan, editing, message, bytes } = useMemo(() => {
+  const limit = useStore(view.store, s => s.control?.message_limit_bytes);
+  const { entries, comments, plan, editing, message, excess } = useMemo(() => {
     const comments = all.comments.filter(c => c.task === view.id);
     const plan = all.plan.filter(c => c.task === view.id);
     const entries = [...plan, ...comments];
     const editing = entries.some(c => c.draft != null);
     const message = editing ? "" : reviewMessage(comments, plan);
-    const bytes = message ? new TextEncoder().encode(message).length : 0;
-    return { entries, comments, plan, editing, message, bytes };
-  }, [all, view.id]);
+    const excess = limit == null ? 0 : messageExcess(message, limit);
+    return { entries, comments, plan, editing, message, excess };
+  }, [all, view.id, limit]);
   const ids = entries.map(c => c.id);
-  const limit = useStore(view.store, s => s.control?.message_limit_bytes);
   const ready = useStore(view.store, (s) => view.canSendReview(s));
   const waits = useStore(view.store, (s) => view.asksInSheet(s));
   useCanAct(view);
-  useEffect(() => { if (!ids.length) setExpanded(false); }, [ids.length]);
+  useEffect(() => { if (expanded && !ids.length) view.panel.set({ reviewList: false }); }, [view, expanded, ids.length]);
   if (ids.length === 0) return <>{children}</>;
-  const excess = limit == null ? 0 : bytes - limit;
   const send = () => view.sendReview(message, () => confirmReview(entries));
   const files = new Map<string, number>();
   for (const comment of comments) files.set(comment.path, (files.get(comment.path) ?? 0) + 1);
@@ -235,12 +235,15 @@ function ReviewPanel({ view, children }: { view: TaskView; children: ComponentCh
         </div>
       )}
       <div class="review-bar">
-        <Button tactile="ghost" class="review-where" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+        <Button tactile="ghost" class="review-where" aria-expanded={expanded} onClick={() => view.panel.set({ reviewList: !expanded })}
           tip={expanded ? "Back to panel" : "Review all comments"}>
           {expanded ? "Back" : `${counted(ids.length, "comment")} · ${where.join(", ")}`}
         </Button>
         <span class="spacer" />
-        <Button tactile="ghost" class="review-discard" onClick={() => removeComments(ids)}>Discard</Button>
+        <Button tactile="ghost" class="review-discard" onClick={() => confirm(
+          `Discard ${counted(ids.length, "comment")}?`, "This removes the listed comments and drafts from Plan and Changes. You can’t undo this.",
+          "Discard", () => removeComments(ids),
+        )}>Discard…</Button>
         <Button tactile="solid" class="review-send" disabled={!ready || editing || excess > 0} onClick={send}
           tip={editing ? "Finish editing your comments first" : waits ? "Answer the Lead first" : undefined}>
           <RoleTile symbol="compass" size={12} bare />Send to Lead

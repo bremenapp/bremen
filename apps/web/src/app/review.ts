@@ -65,16 +65,62 @@ export function looseLabel(item: PlanTarget, loaded: boolean): string {
 export const reviews = new Store<{ comments: readonly ReviewComment[]; plan: readonly PlanComment[] }>({ comments: [], plan: [] });
 
 let stopSaving: (() => void) | undefined;
-export function restoreReviews(damaged: () => void): void {
+export function hasReview(task: number): boolean {
+  const written = (c: ReviewComment | PlanComment) => c.task === task && !!(c.text || c.draft?.trim());
+  return reviews.state.comments.some(written) || reviews.state.plan.some(written);
+}
+
+// Older installations stored all tasks together. Move each task on its
+// first change. A completed task write wins if cleanup was interrupted.
+export function restoreReviews(damaged: () => void, changed: (task: number) => void, reviewTasks: number[]): void {
   stopSaving?.();
-  const saved = readTaskState<typeof reviews.state>("reviews");
-  reviews.set(saved === null ? { comments: [], plan: [] } : {
-    comments: validItems(saved.comments, c => matches(reviewComment, c), damaged),
-    plan: validItems(saved.plan, c => matches(planComment, c), damaged),
-  });
+  const comments: ReviewComment[] = [];
+  const plan: PlanComment[] = [];
+  const migrated = new Set<number>();
+  const legacy = new Set<number>();
+  function load(key: string, task?: number) {
+    const saved = readTaskState<typeof reviews.state>(key);
+    if (!saved) return;
+    const belongs = (id: number) => {
+      if (task !== undefined) return id === task;
+      legacy.add(id);
+      return !migrated.has(id);
+    };
+    for (const c of validItems(saved.comments, c => matches(reviewComment, c), damaged)) if (belongs(c.task)) comments.push(c);
+    for (const c of validItems(saved.plan, c => matches(planComment, c), damaged)) if (belongs(c.task)) plan.push(c);
+    if (task !== undefined) migrated.add(task);
+  }
+  for (const task of reviewTasks) load(`reviews:${task}`, task);
+  load("reviews");
+  reviews.set({ comments, plan });
+  let previous = reviews.state;
   stopSaving = reviews.subscribe(() => {
-    const { comments, plan } = reviews.state;
-    writeTaskState("reviews", comments.length || plan.length ? reviews.state : null);
+    const before = new Set([...previous.comments, ...previous.plan]);
+    const after = new Set([...reviews.state.comments, ...reviews.state.plan]);
+    previous = reviews.state;
+    const tasks = new Set<number>();
+    for (const c of before) if (!after.has(c)) tasks.add(c.task);
+    for (const c of after) if (!before.has(c)) tasks.add(c.task);
+    for (const task of tasks) {
+      changed(task);
+      const key = `reviews:${task}`;
+      const comments = reviews.state.comments.filter(c => c.task === task);
+      const plan = reviews.state.plan.filter(c => c.task === task);
+      if (comments.length || plan.length) {
+        if (!writeTaskState(key, { comments, plan })) continue;
+      }
+      if (legacy.delete(task)) {
+        const saved = legacy.size ? {
+          comments: reviews.state.comments.filter(c => legacy.has(c.task)),
+          plan: reviews.state.plan.filter(c => legacy.has(c.task)),
+        } : null;
+        if (!writeTaskState("reviews", saved)) {
+          legacy.add(task);
+          continue;
+        }
+      }
+      if (!comments.length && !plan.length) writeTaskState(key, null);
+    }
   });
 }
 

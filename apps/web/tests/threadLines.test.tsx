@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
 import { control, execution, userItem, view, waitFor } from "./support/shell";
-import { RoleDraftButton } from "../src/screens/TaskScreen";
+import { DraftButton } from "../src/screens/TaskScreen";
 import { Thread } from "../src/screens/thread/Thread";
 import { PaneContext } from "../src/screens/paneHooks";
 
@@ -286,14 +286,18 @@ test("only the unsent role has a pencil and its shortcut leaves the Lead draft a
   task.setRoleDraft("For the second call");
   task.closeRole();
   const screen = await draw(<PaneContext.Provider value={task}>
-    <RoleDraftButton task={task} /><Thread task={task} alone={null} openRole={() => {}} />
+    <DraftButton task={task} /><Thread task={task} alone={null} openRole={() => {}} />
   </PaneContext.Provider>);
   assert.equal(all(screen, ".relay-ask [title='Unsent draft']").length, 1);
-  await click(screen.querySelector("[aria-label='Open unsent role draft']"));
+  assert.ok(screen.querySelector("[aria-label='Unsent drafts (2)']"));
+  task.setDraft("");
+  await waitFor(() => !!screen.querySelector("[aria-label^='Open draft']"));
+  await click(screen.querySelector("[aria-label^='Open draft']"));
+  task.setDraft("Lead only");
   assert.equal(task.panel.state.role, "branch-3");
   assert.equal(task.store.state.roleDraft, "For the second call");
   task.setRoleDraft("");
-  await waitFor(() => !screen.querySelector("[aria-label='Open unsent role draft']"));
+  await waitFor(() => !!screen.querySelector("[aria-label='Open draft · Message']"));
   assert.equal(task.store.state.draft, "Lead only");
 });
 
