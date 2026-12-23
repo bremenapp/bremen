@@ -414,3 +414,87 @@ test("two worktree offers keep their own tokens and a separate retry leaves the 
   assert.equal(model.store.state.newRequest, "Unrelated draft");
   assert.deepEqual([...model.store.state.workspaceRetries.keys()], [10]);
 });
+
+for (const close of [false, true]) test(`retry completion preserves the other pane when the retry pane is ${close ? "closed" : "unfocused"}`, async () => {
+  const host = quiet(setup());
+  const data = home({ tasks: [task(9), task(10)] });
+  host.auto.home = () => data;
+  const model = await opened(host, data);
+  model.openTask(9);
+  await host.reply("open_task", taskView("old"));
+  model.openInSplit(10);
+  await host.reply("open_task", taskView("other"));
+  const other = pane(model);
+  model.focusPane(0);
+  const read = model.loadWorkspaceRetry(9);
+  await host.reply("workspace_retry_info", { retry: { token: "t", checkout_commit: "abc" } });
+  await read;
+  model.retryWorkspace(9, "t");
+  await host.reply("retry_workspace", creation("retry", "creating"));
+  if (close) model.closePane(0);
+  else model.focusPane(1);
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", creation("retry", "ready", {
+    result: { task_id: 9, view: taskView("fresh"), home: data, run_error: null },
+  }));
+  assert.deepEqual(model.store.state.panes.map(p => p.id), close ? [10] : [9, 10]);
+  assert.equal(model.focused(), other);
+  if (close) assert.deepEqual(model.store.state.note?.ids, [9]);
+  else assert.equal(model.pane(9)?.store.state.control?.session, "fresh");
+});
+
+test("New task inherits No folder, never the internal workspace or a replacement for a draft", async () => {
+  const host = quiet(setup());
+  const data = home({ tasks: [task(9, { no_folder: true, project: "/data/chats/task-9" })],
+    clients: [{ provider: "claude", executable: "claude", account: "account" }] });
+  const model = await opened(host, data);
+  model.openTask(9);
+  await host.reply("open_task", taskView("nine"));
+  model.startNewTask();
+  assert.equal(model.store.state.project, "");
+  assert.equal(host.sentCount("project_info"), 0);
+  model.closeNewTask();
+  model.startNewTask("/explicit");
+  model.setNewRequest("Keep this folder");
+  model.closeNewTask();
+  model.startNewTask();
+  assert.equal(model.store.state.project, "/explicit");
+});
+
+test("a creation that finishes after navigation leaves Settings open and offers Open", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.setScreen("newTask");
+  model.setNewRequest("Create in the background");
+  model.createTask(() => {});
+  model.openSettings();
+  await host.reply("new_task", creation("late", "creating"));
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", creation("late", "ready", {
+    result: { task_id: 9, view: taskView("nine"), home: home({ tasks: [task(9)] }), run_error: null },
+  }));
+  assert.equal(model.store.state.screen, "settings");
+  assert.equal(model.focused(), null);
+  assert.equal(model.store.state.newRequest, "");
+  assert.deepEqual(model.store.state.note?.ids, [9]);
+});
+
+test("a late lookup cannot replace the task behind New task, even after the box closes", async () => {
+  const host = quiet(setup());
+  const data = home({ tasks: [task(9)], next_before: 9,
+    clients: [{ provider: "claude", executable: "claude", account: "account" }],
+    notification_tasks: [9, 8].map(id => ({ id, request: "Task" })) });
+  host.auto.home = () => data;
+  const model = await opened(host, data);
+  model.openTask(9);
+  await host.reply("open_task", taskView("nine"));
+  const lookup = model.openListedTask(8);
+  model.startNewTask();
+  model.setNewRequest("Keep writing");
+  model.closeNewTask();
+  await host.reply("older_tasks", { tasks: [task(8)], next_before: null });
+  await lookup;
+  assert.equal(model.currentTaskId(), 9);
+  assert.equal(host.sentCount("open_task"), 1);
+  assert.equal(model.store.state.newRequest, "Keep writing");
+});

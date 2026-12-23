@@ -220,7 +220,10 @@ const MENTION_FILES_FRESH = 10_000;
 // Product decision: past 70% of a window the usage dots turn amber.
 const USAGE_WARN_FROM = 70;
 
-type SubmittedDraft = Pick<AppState, "newRequest" | "newAttachments"> & { done: () => void };
+type SubmittedDraft = Pick<AppState, "newRequest" | "newAttachments" | "floatNew"> & {
+  selection: number;
+  done: () => void;
+};
 
 type NewDraft = Pick<AppState, "newRequest" | "newAttachments" | "newChoice" | "project" | "base"> & {
   attachmentDraftID: ReturnType<typeof crypto.randomUUID>;
@@ -243,6 +246,9 @@ export class AppModel {
   }
   private set(patch: Partial<AppState>): void {
     const before = this.s;
+    // A delayed response may navigate only until the next change of destination.
+    if ((["screen", "panes", "focus", "floatNew", "newTaskAsked"] as const)
+      .some(key => key in patch && patch[key] !== before[key])) this.selection++;
     this.store.set(patch);
     if (before.opened && (before.newRequest !== this.s.newRequest || before.newAttachments !== this.s.newAttachments
       || before.project !== this.s.project || before.base !== this.s.base || before.newChoice !== this.s.newChoice)) {
@@ -314,8 +320,8 @@ export class AppModel {
   private whoChosen = false;
   // Who the user picked in each folder this session, before any task starts there.
   private readonly pickedWho = new Map<string, Who>();
-  // stay: the task was asked for from the floating composer, so the task on screen stays.
-  private creationDone: { draft?: SubmittedDraft; stay: boolean } | null = null;
+  // A workspace retry may have no submitted draft.
+  private creationDone: { draft?: SubmittedDraft } | null = null;
   private creationPoll = new CreationPoll(
     () => this.s.opened && !this.s.closing ? this.s.creation : null,
     (value) => this.applyCreation(value),
@@ -341,28 +347,29 @@ export class AppModel {
   // A shortcut, notification or search can name a task beyond the sidebar.
   // The last selection wins if two reads cross. Keep the scroll cursor intact.
   private selection = 0;
-  async openListedTask(id: number, split = false): Promise<void> {
-    if (this.s.closing || this.s.busy) return;
+  async openListedTask(id: number, split = false): Promise<boolean> {
+    if (this.s.closing || this.s.busy) return false;
     const selection = ++this.selection;
     let row = this.taskRow(id);
     if (!row && this.s.home?.next_before != null) {
-      const { panes, screen, focus, home } = this.s;
-      const current = () => selection === this.selection && this.s.panes === panes
-        && this.s.screen === screen && this.s.focus === focus && !this.s.closing;
+      const { home } = this.s;
+      const current = () => selection === this.selection && !this.s.closing;
       try {
         [row] = (await call(requests.olderTasks(id + 1))).tasks;
       } catch (error) {
         if (current()) this.failed(error);
-        return;
+        return false;
       }
-      if (!current() || row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return;
+      if (!current() || row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return false;
       const { older } = this.s;
       const incoming = home === this.s.home ? [row] : currentRows([row], this.s.home);
       this.set({ older: { ...older, rows: mergeRows(older.rows, incoming) } });
     }
+    if (this.s.closing || this.s.busy) return false;
     const prepare = row?.prepared === false;
     if (split) this.openInSplit(id, prepare);
     else this.openTask(id, prepare);
+    return true;
   }
   // Tasks, newest page first, then any older pages the user loaded. A task
   // still being created cannot be opened or trashed yet.
@@ -958,7 +965,8 @@ export class AppModel {
     const writing = this.s.newRequest !== "" || this.s.newAttachments.length > 0;
     const over = this.currentTaskId();
     this.set({ ...(writing ? {} : { base: "" }), ...(over !== null ? { floatNew: true } : { screen: "newTask" as const }) });
-    const folder = project ?? (!writing && over !== null ? this.taskRow(over)?.project : undefined);
+    const current = writing ? undefined : this.taskRow(over);
+    const folder = project ?? (current?.no_folder ? "" : current?.project);
     if (folder !== undefined && folder !== this.s.project) this.selectProject(folder);
   }
   // A new task is being written: its screen, the empty window's, or the floating composer.
@@ -1408,13 +1416,14 @@ export class AppModel {
     if (this.s.importing.includes("new") || (this.s.creation && creationActive(this.s.creation))) return;
     const who = this.whoChoice();
     if (!who) return;
-    const { newRequest: request, project, base, newAttachments, floatNew: stay } = this.s;
+    const { newRequest: request, project, base, newAttachments, floatNew } = this.s;
+    const draft = { newRequest: request, newAttachments, floatNew, selection: this.selection, done };
     this.submit(requests.newTask({
       project: project === "" ? undefined : project, base: project === "" ? "" : base, who,
       request, attachments: newAttachments.map((a) => a.id),
     }), {}, (value) => {
       this.set({ creation: null });
-      this.creationDone = { draft: { newRequest: request, newAttachments, done }, stay };
+      this.creationDone = { draft };
       this.applyCreation(value);
     });
   }
@@ -1449,7 +1458,7 @@ export class AppModel {
           this.set({ startNotices: { ...this.s.startNotices, [value.result.task_id]:
             `Couldn't fetch ${start.base_branch} from the remote, so this started from the local ${start.base_branch}.` } });
         }
-        this.adoptCreated(value.result, { show: !pending.stay, draft: pending.draft });
+        this.adoptCreated(value.result, { draft: pending.draft });
         // Cleared once the task screen has taken over, so the new task question
         // and its large mark do not come back for a frame.
         this.set({ creation: null });
@@ -1465,19 +1474,23 @@ export class AppModel {
         if (creationActive(value)) this.creationPoll.schedule();
     }
   }
-  // A created task shows in the focused pane, or in the pane whose chat was
-  // handed to a team. One asked for from the floating composer (show false)
-  // only joins the sidebar, and the composer closes. VoiceOver hears the start
-  // either way: here, or through the sidebar note.
+  // Keep retries and handoffs in their own pane. A floating composer or
+  // navigation after Send leaves the new task in the sidebar with Open.
   adoptCreated(value: CreatedTaskReply,
-    { from, show = true, draft }: { from?: TaskView; show?: boolean; draft?: SubmittedDraft }): void {
+    { from, draft }: { from?: TaskView; draft?: SubmittedDraft }): void {
     const index = from ? this.s.panes.indexOf(from) : this.s.focus;
     if (from && index === -1) return;
     // Home first: the pane reads from it whether a role still works alone.
     this.updateHome(value.home);
     const row = this.taskRow(value.task_id);
     const name = row ? rowTitle(row) : "New task";
-    if (show) {
+    // A retry follows its task across pane swaps and never takes another pane.
+    const current = draft?.selection === this.selection;
+    const existing = !from && this.pane(value.task_id);
+    if (existing) {
+      existing.adopt(value.view);
+      this.announce(`Started ${name}`);
+    } else if (from || (current && !draft?.floatNew)) {
       this.showInPane(index, value.task_id, false, value.view);
       this.announce(`Started ${name}`);
     } else this.setNote({ kind: "started", ids: [value.task_id], name });
@@ -1492,7 +1505,7 @@ export class AppModel {
       return;
     }
     this.attachmentDraftID = crypto.randomUUID();
-    this.set({ newRequest, newAttachments, ...(show ? { screen: "work" as const } : { floatNew: false }) });
+    this.set({ newRequest, newAttachments, ...(current ? { floatNew: false } : {}) });
     draft.done();
   }
   private readonly retryReads = new Map<number, Promise<WorkspaceRetryInfoData>>();
@@ -1545,7 +1558,7 @@ export class AppModel {
       const workspaceRetries = new Map(this.s.workspaceRetries);
       workspaceRetries.delete(id);
       this.set({ workspaceRetries, creation: null });
-      this.creationDone = pending ?? { stay: this.s.floatNew };
+      this.creationDone = pending ?? {};
       this.applyCreation(value);
     });
   }
@@ -1778,8 +1791,8 @@ export class AppModel {
   }
   // The host commits each task separately. Even on partial failure, read
   // Home once and offer Undo only for tasks that actually moved.
-  archiveTasks(ids: readonly number[], archived = true): void {
-    if (!ids.length) return;
+  archiveTasks(ids: readonly number[], archived = true): boolean {
+    if (!ids.length) return false;
     const first = this.taskRow(ids[0]!);
     const moved: number[] = [];
     const each = async () => {
@@ -1799,7 +1812,7 @@ export class AppModel {
         this.setNote({ kind: "archived", ids: moved, name });
       }
     };
-    this.submit(each, { settled }, () => {});
+    return this.submit(each, { settled }, () => {});
   }
   // Archive and Trash stop the shell. Restoring a task must not start another
   // just because the previous pane had its terminal open.
@@ -1829,8 +1842,8 @@ export class AppModel {
       this.refreshTrash(undefined, trash);
     });
   }
-  restoreTask(id: number): void {
-    this.submit(requests.restoreTask(id), {}, (home) => {
+  restoreTask(id: number): boolean {
+    return this.submit(requests.restoreTask(id), {}, (home) => {
       this.updateHome(home);
       this.reloadOlderTasks();
       const trash = this.s.trash;

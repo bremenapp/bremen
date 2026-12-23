@@ -3,7 +3,7 @@ import { all, click, draw, text, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AppModel, opened, quiet, Scope, setup, track } from "./support/app";
-import { home, task, waitFor } from "./support/shell";
+import { home, pageClock, task, waitFor } from "./support/shell";
 import { ChooserHost } from "../src/ui/Chooser";
 import { Sidebar, goToTask, nextTaskNeedingYou } from "../src/screens/Sidebar";
 
@@ -144,4 +144,38 @@ test("returning to a visible window rechecks missing and restored project folder
   assert.equal(model.taskRows().length, 3);
   assert.equal(host.sentCount("home"), 3);
   assert.equal(host.sentCount("detach"), 0);
+});
+
+test("Undo keeps its remaining time while another request is busy", async t => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(1)] }));
+  const screen = await draw(<Sidebar model={model} />);
+  const advance = pageClock(t);
+  const undo = () => screen.querySelector<HTMLButtonElement>(".sidebar-note-button");
+  await update(() => model.setNote({ kind: "trashed", ids: [2], name: "Two" }));
+  await advance(3000);
+  await update(() => model.renameTask(1, "One"));
+  assert.equal(undo()?.disabled, true);
+  await advance(9000);
+  assert.ok(undo());
+  await update(async () => { await host.reply("rename_task", home({ tasks: [task(1)] })); });
+  assert.equal(undo()?.disabled, false);
+  await advance(4999);
+  assert.ok(undo());
+  await update(async () => { await advance(1); });
+  assert.equal(undo(), null);
+});
+
+test("Open remains available after an older task lookup fails", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(9)], next_before: 9, notification_tasks: [{ id: 8, request: "Eight" }] }));
+  model.setNote({ kind: "started", ids: [8], name: "Eight" });
+  const screen = await draw(<Sidebar model={model} />);
+  await click(screen.querySelector(".sidebar-note-button"));
+  await update(async () => { await host.fail("older_tasks", "Try later"); });
+  assert.ok(screen.querySelector(".sidebar-note-button"));
+  await click(screen.querySelector(".sidebar-note-button"));
+  await update(async () => { await host.reply("older_tasks", { tasks: [task(8)], next_before: null }); });
+  assert.equal(model.currentTaskId(), 8);
+  assert.equal(model.store.state.note, null);
 });

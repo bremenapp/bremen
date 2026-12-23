@@ -269,10 +269,11 @@ export class TaskView {
   private finished(): void {
     this.set({ busy: false });
   }
-  // A task the core opened while creating it, or after a chat was handed to a team.
+  // Creation, retry and handoff all return a fresh view, not a thread delta.
   adopt(view: TaskViewReply): void {
     this.generation++;
-    this.applyView(view, this.app.beginRead());
+    this.changesKey = null;
+    this.applyView(view, this.app.beginRead(), true);
   }
   // The window hid: the core drops every view, so this one reattaches when shown.
   // A page on its way no longer applies, so the history spinner goes with it.
