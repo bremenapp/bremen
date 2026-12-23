@@ -224,7 +224,7 @@ function defaultAccountAction(model: AppModel): Choice | null {
 
 // Product decision: tasks archived or moved to Trash from the sidebar, or a
 // task started from the floating New task, leave a line above Usage for 8
-// seconds with Undo or Open; a rule along its top drains over that time, so the
+// usable seconds with Undo or Open; a rule along its top drains over that time, so the
 // line shows how long the button stays. The newest line replaces the one
 // before. Reduce Motion keeps the rule still.
 const NOTE_MS = 8000;
@@ -232,20 +232,36 @@ const NOTES = {
   archived: { text: (name: string) => <>Archived <span class="sidebar-note-name">{name}</span></>, action: "Undo",
     run: (model: AppModel, ids: readonly number[]) => model.archiveTasks(ids, false) },
   trashed: { text: (name: string) => <><span class="sidebar-note-name">{name}</span> moved to Trash</>, action: "Undo",
-    run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) model.restoreTask(id); } },
+    run: (model: AppModel, [id]: readonly number[]) => id !== undefined && model.restoreTask(id) },
   started: { text: (name: string) => <>Started <span class="sidebar-note-name">{name}</span></>, action: "Open",
-    run: (model: AppModel, [id]: readonly number[]) => { if (id !== undefined) void model.openListedTask(id); } },
+    run: (model: AppModel, [id]: readonly number[]) => id !== undefined && model.openListedTask(id) },
 } as const;
 function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
   const gone = () => { if (model.store.state.note === note) model.setNote(null); };
-  // Once per note: its key gives each one its own line and time.
-  useEffect(() => { const timer = setTimeout(gone, NOTE_MS); return () => clearTimeout(timer); }, []);
+  const [opening, setOpening] = useState(false);
+  const blocked = useStore(model.store, s => model.whyNot(s)) ?? (opening ? "Opening task" : undefined);
+  const remaining = useRef(NOTE_MS);
+  useEffect(() => {
+    if (blocked) return;
+    const start = performance.now();
+    const timer = setTimeout(gone, remaining.current);
+    return () => {
+      clearTimeout(timer);
+      remaining.current -= performance.now() - start;
+    };
+  }, [blocked, note]);
   const kind = NOTES[note.kind];
+  const run = async () => {
+    if (opening || !model.canAct() || model.store.state.note !== note) return;
+    setOpening(true);
+    if (await kind.run(model, note.ids)) gone();
+    setOpening(false);
+  };
   return (
     <div class="sidebar-note">
-      <span class="sidebar-note-time" style={{ animationDuration: `${NOTE_MS}ms` }} />
+      <span class="sidebar-note-time" style={{ animationDuration: `${NOTE_MS}ms`, animationPlayState: blocked ? "paused" : "running" }} />
       <span class="sidebar-note-text">{kind.text(note.name)}</span>
-      <Button tactile="ghost" class="sidebar-note-button" onClick={() => { kind.run(model, note.ids); gone(); }}>{kind.action}</Button>
+      <Button tactile="ghost" class="sidebar-note-button" disabled={!!blocked} why={blocked} onClick={run}>{kind.action}</Button>
     </div>
   );
 }
