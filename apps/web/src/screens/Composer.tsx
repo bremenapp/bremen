@@ -489,15 +489,16 @@ export function UsageStrip({ task }: { task: TaskView }) {
 // quiet and does not count as needing them.
 export function LeadStopRow({ task: view }: { task: TaskView }) {
   const model = view.app;
-  const s = useStoreKeys(model.store, ["home", "older", "busy", "creation", "retryingTask", "workspaceRetry"]);
+  const s = useStoreKeys(model.store, ["home", "older", "busy", "creation", "workspaceRetries"]);
   const control = useStore(view.store, (state) => state.control);
   const waits = useStore(view.store, (state) => view.waitsForUser(state));
   const canAct = useCanAct(view);
   const id = view.id;
   const task = model.taskRow(id, s);
   useEffect(() => {
+    if (s.creation && creationActive(s.creation) && s.creation.progress?.task_id === id) return;
     if (task?.prepared === false || task?.status?.kind === "stopped") model.loadWorkspaceRetry(id);
-  }, [task?.status?.kind, s.creation?.state]);
+  }, [id, task?.prepared, task?.status?.kind, s.creation?.state]);
   const limit = control?.waiting_limit ?? control?.limit_question;
   const waitingUntil = control?.waiting_until ?? null;
   const provider = limit?.model.provider ?? view.chatModel()?.provider ?? null;
@@ -514,17 +515,18 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const resume = (title: "Run" | "Resume" | "Try again") => (
     <IconAction icon={title === "Try again" ? "refresh" : "play"} title={title} disabled={!canAct || !start} why={view.whyNot()} onClick={go} />
   );
-  if (s.creation && creationActive(s.creation) && s.retryingTask === id) {
+  const creation = s.creation;
+  if (creation && creationActive(creation) && creation.progress?.task_id === id) {
     return (
       <StopRow line={<><Spinner size={10.5} color="var(--quiet)" /><b>Creating a worktree</b></>}
-        action={<IconAction icon="stop" title="Stop" onClick={() => model.cancelCreation()} />} />
+        action={<IconAction icon="stop" title="Stop" onClick={() => model.cancelCreation(creation.operation_id)} />} />
     );
   }
-  if (s.workspaceRetry && s.workspaceRetry.task === id) {
-    const retry = s.workspaceRetry.info;
+  const offer = s.workspaceRetries.get(id);
+  if (offer) {
     return (
-      <StopCard failure head={<b>Couldn't create a worktree</b>} meta={<RetryNote retry={retry} />}>
-        <Button tactile="solid" class="card-primary" disabled={s.busy} onClick={() => model.retryWorkspace()}>Try again</Button>
+      <StopCard failure head={<b>Couldn't create a worktree</b>} meta={<RetryNote retry={offer} />}>
+        <Button tactile="solid" class="card-primary" disabled={s.busy || !!(creation && creationActive(creation))} onClick={() => model.retryWorkspace(id, offer.token)}>Try again</Button>
       </StopCard>
     );
   }

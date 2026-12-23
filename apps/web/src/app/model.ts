@@ -164,9 +164,9 @@ export interface AppState {
   // shortcuts and links act on.
   readonly panes: readonly TaskView[];
   readonly focus: number;
-  readonly workspaceRetry: { task: number; info: NonNullable<WorkspaceRetryInfoData["retry"]> } | null;
-  readonly retryingTask: number | null;
+  readonly workspaceRetries: ReadonlyMap<number, NonNullable<WorkspaceRetryInfoData["retry"]>>;
   readonly crews: CrewsReply | null;
+  readonly crewLoadFailed: boolean;
   // Teams' record of what roles and teams have done; read when Teams opens.
   readonly records: RecordBook | null;
   // New task draft: the request, who works, the folder and the starting branch.
@@ -220,6 +220,8 @@ const MENTION_FILES_FRESH = 10_000;
 // Product decision: past 70% of a window the usage dots turn amber.
 const USAGE_WARN_FROM = 70;
 
+type SubmittedDraft = Pick<AppState, "newRequest" | "newAttachments"> & { done: () => void };
+
 type NewDraft = Pick<AppState, "newRequest" | "newAttachments" | "newChoice" | "project" | "base"> & {
   attachmentDraftID: ReturnType<typeof crypto.randomUUID>;
 };
@@ -232,7 +234,7 @@ export class AppModel {
     home: null, older: { rows: [], cursor: null, pages: 0, pending: null },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], seen: {}, panes: [], focus: 0,
-    workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
+    workspaceRetries: new Map(), crews: null, crewLoadFailed: false, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, archiveFailed: false, trashFailed: false, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
@@ -313,7 +315,7 @@ export class AppModel {
   // Who the user picked in each folder this session, before any task starts there.
   private readonly pickedWho = new Map<string, Who>();
   // stay: the task was asked for from the floating composer, so the task on screen stays.
-  private creationDone: { request: string | null; done: () => void; stay: boolean } | null = null;
+  private creationDone: { draft?: SubmittedDraft; stay: boolean } | null = null;
   private creationPoll = new CreationPoll(
     () => this.s.opened && !this.s.closing ? this.s.creation : null,
     (value) => this.applyCreation(value),
@@ -422,9 +424,9 @@ export class AppModel {
   }
   // Who works on a new task. A remembered team or role that no longer exists
   // falls back to Auto, the default when nothing was chosen.
-  whoChoice(state = this.s): Who {
+  whoChoice(state = this.s): Who | null {
     const who = state.newChoice;
-    if (state.crews === null) return who;
+    if (state.crews === null && who.kind !== "auto") return null;
     if (who.kind === "team" && !this.savedTeams(state).some((t) => t.reference.id === who.id)) return AUTO;
     if (who.kind === "role" && !this.roleList(state).some((r) => r.reference.id === who.id)) return AUTO;
     return who;
@@ -1404,24 +1406,29 @@ export class AppModel {
   // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
     if (this.s.importing.includes("new") || (this.s.creation && creationActive(this.s.creation))) return;
+    const who = this.whoChoice();
+    if (!who) return;
     const { newRequest: request, project, base, newAttachments, floatNew: stay } = this.s;
     this.submit(requests.newTask({
-      project: project === "" ? undefined : project, base: project === "" ? "" : base, who: this.whoChoice(),
+      project: project === "" ? undefined : project, base: project === "" ? "" : base, who,
       request, attachments: newAttachments.map((a) => a.id),
     }), {}, (value) => {
       this.set({ creation: null });
-      this.creationDone = { request, done, stay };
+      this.creationDone = { draft: { newRequest: request, newAttachments, done }, stay };
       this.applyCreation(value);
     });
   }
-  cancelCreation(): void {
+  cancelCreation(operation: string): void {
     const creation = this.s.creation;
-    if (!creation || !creationActive(creation) || creation.state === "stopping") return;
+    if (creation?.operation_id !== operation || !creationActive(creation) || creation.state === "stopping") return;
     this.submit(requests.cancelTaskCreation(creation.operation_id), {}, (value) => this.applyCreation(value));
   }
   // A failed creation stays on screen until the user closes it.
   dismissCreation(): void {
-    if (this.s.creation && !creationActive(this.s.creation)) this.set({ creation: null });
+    if (this.s.creation && !creationActive(this.s.creation)) {
+      this.creationDone = null;
+      this.set({ creation: null });
+    }
   }
   private applyCreation(value: TaskCreation): void {
     const current = this.s.creation;
@@ -1442,7 +1449,7 @@ export class AppModel {
           this.set({ startNotices: { ...this.s.startNotices, [value.result.task_id]:
             `Couldn't fetch ${start.base_branch} from the remote, so this started from the local ${start.base_branch}.` } });
         }
-        this.adoptCreated(value.result, pending.request, pending.done, { show: !pending.stay });
+        this.adoptCreated(value.result, { show: !pending.stay, draft: pending.draft });
         // Cleared once the task screen has taken over, so the new task question
         // and its large mark do not come back for a frame.
         this.set({ creation: null });
@@ -1462,8 +1469,8 @@ export class AppModel {
   // handed to a team. One asked for from the floating composer (show false)
   // only joins the sidebar, and the composer closes. VoiceOver hears the start
   // either way: here, or through the sidebar note.
-  adoptCreated(value: CreatedTaskReply, request: string | null, done: () => void,
-    { from, show = true }: { from?: TaskView; show?: boolean } = {}): void {
+  adoptCreated(value: CreatedTaskReply,
+    { from, show = true, draft }: { from?: TaskView; show?: boolean; draft?: SubmittedDraft }): void {
     const index = from ? this.s.panes.indexOf(from) : this.s.focus;
     if (from && index === -1) return;
     // Home first: the pane reads from it whether a role still works alone.
@@ -1475,20 +1482,35 @@ export class AppModel {
       this.announce(`Started ${name}`);
     } else this.setNote({ kind: "started", ids: [value.task_id], name });
     if (value.run_error) this.set({ error: "Couldn't start the task: " + value.run_error, errorOpensSettings: false });
-    if (this.s.newRequest === request) {
-      this.attachmentDraftID = crypto.randomUUID();
-      this.set({ newRequest: "", newAttachments: [], ...(show ? { screen: "work" as const } : { floatNew: false }) });
-      done();
+    if (!draft) return;
+    // A copy started after Send still belongs to the open draft.
+    const sent = new Set(draft.newAttachments.map(a => a.id));
+    const newAttachments = this.s.newAttachments.filter(a => !sent.has(a.id));
+    const newRequest = this.s.newRequest === draft.newRequest ? "" : this.s.newRequest;
+    if (newRequest || newAttachments.length || this.s.importing.includes("new")) {
+      this.set({ newRequest, newAttachments });
+      return;
     }
+    this.attachmentDraftID = crypto.randomUUID();
+    this.set({ newRequest, newAttachments, ...(show ? { screen: "work" as const } : { floatNew: false }) });
+    draft.done();
   }
+  private readonly retryReads = new Map<number, Promise<WorkspaceRetryInfoData>>();
   // A checkout that stopped partway can start over in a new folder; the old files stay.
   // Resolves to the retry on offer, null when there is none, or the read's error.
   loadWorkspaceRetry(id: number): Promise<NonNullable<WorkspaceRetryInfoData["retry"]> | null | { error: unknown }> {
-    return call(requests.workspaceRetryInfo(id)).then((value) => {
-      if (value.retry) this.set({ workspaceRetry: { task: id, info: value.retry } });
-      else if (this.s.workspaceRetry?.task === id) this.set({ workspaceRetry: null });
+    const read = this.retryReads.get(id) ?? call(requests.workspaceRetryInfo(id));
+    this.retryReads.set(id, read);
+    return read.then((value) => {
+      if (this.retryReads.get(id) !== read) return this.s.workspaceRetries.get(id) ?? null;
+      const workspaceRetries = new Map(this.s.workspaceRetries);
+      if (value.retry) workspaceRetries.set(id, value.retry);
+      else if (!workspaceRetries.delete(id)) return null;
+      this.set({ workspaceRetries });
       return value.retry ?? null;
-    }, (error: unknown) => ({ error }));
+    }, (error: unknown) => ({ error })).finally(() => {
+      if (this.retryReads.get(id) === read) this.retryReads.delete(id);
+    });
   }
   // Try again on a creation that stopped. A task the creation kept is retried
   // in place and never created again; a retry that cannot start says why.
@@ -1501,24 +1523,29 @@ export class AppModel {
       send();
       return;
     }
-    const loaded = this.s.workspaceRetry?.task === id ? Promise.resolve(this.s.workspaceRetry.info) : this.loadWorkspaceRetry(id);
+    const loaded = Promise.resolve(this.s.workspaceRetries.get(id) ?? this.loadWorkspaceRetry(id));
     void loaded.then((retry) => {
       if (this.s.creation !== creation) return;
       if (retry && "error" in retry) {
         this.failed(retry.error);
         return;
       }
-      this.dismissCreation();
-      if (retry) this.retryWorkspace();
-      else this.openTask(id);
+      if (retry) this.retryWorkspace(id, retry.token);
+      else {
+        this.dismissCreation();
+        this.openTask(id);
+      }
     });
   }
-  retryWorkspace(): void {
-    const retry = this.s.workspaceRetry;
-    if (!retry) return;
-    this.submit(requests.retryWorkspace(retry.task, retry.info.token), {}, (value) => {
-      this.set({ workspaceRetry: null, retryingTask: retry.task, creation: null });
-      this.creationDone = { request: null, done: () => {}, stay: this.s.floatNew };
+  retryWorkspace(id: number, token: string): void {
+    if (this.s.workspaceRetries.get(id)?.token !== token || (this.s.creation && creationActive(this.s.creation))) return;
+    const pending = this.s.creation?.retained_task_id === id ? this.creationDone : null;
+    this.submit(requests.retryWorkspace(id, token), {}, (value) => {
+      this.retryReads.delete(id);
+      const workspaceRetries = new Map(this.s.workspaceRetries);
+      workspaceRetries.delete(id);
+      this.set({ workspaceRetries, creation: null });
+      this.creationDone = pending ?? { stay: this.s.floatNew };
       this.applyCreation(value);
     });
   }
@@ -1532,9 +1559,14 @@ export class AppModel {
     if (!this.s.opened || this.s.closing || this.crewRead) return;
     const read = call(requests.crews());
     this.crewRead = read;
+    if (this.s.crewLoadFailed) this.set({ crewLoadFailed: false });
     void read.then(
       value => { if (this.crewRead === read) this.replaceCrews(value); },
-      () => { if (this.crewRead === read) this.crewRead = null; },
+      () => {
+        if (this.crewRead !== read) return;
+        this.crewRead = null;
+        if (!this.s.closing && !this.s.crews) this.set({ crewLoadFailed: true });
+      },
     );
   }
   private refreshCrews(): void {
@@ -1543,7 +1575,7 @@ export class AppModel {
   }
   private replaceCrews(crews: CrewsReply): void {
     this.crewRead = null;
-    if (!this.s.closing) this.set({ crews });
+    if (!this.s.closing) this.set({ crews, crewLoadFailed: false });
   }
   private readingRecords = false;
   loadRecords(): void {

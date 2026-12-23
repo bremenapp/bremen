@@ -23,16 +23,13 @@ import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { MarkLine } from "../ui/MarkLine";
 
-function sendable(state: AppState): boolean {
-  return state.opened && !state.busy && !state.importing.includes("new") && state.home !== null && state.home.clients.length !== 0
-    && (state.project === "" || state.projectInfo?.git != null) && state.newRequest.trim() !== "";
-}
-// Why Send is off, for its tip (E82).
+// The button and Return use the same readiness check.
 function whyNotSend(model: AppModel, state: AppState): string | undefined {
   if (state.importing.includes("new")) return "Waiting for attachments";
   const app = model.whyNot(state);
   if (app) return app;
   if (state.home === null || state.home.clients.length === 0) return "Connect Claude Code or Codex in Settings first";
+  if (!model.whoChoice(state)) return state.crewLoadFailed ? "Reload teams and roles or choose Auto" : "Loading teams and roles";
   if (state.project !== "" && state.projectInfo?.git == null) return "Choose a Git repository";
   return state.newRequest.trim() === "" ? "Write the task first" : undefined;
 }
@@ -41,7 +38,8 @@ function whyNotSend(model: AppModel, state: AppState): string | undefined {
 export function NewTaskScreen({ model, floating = false }: { model: AppModel; floating?: boolean }) {
   const s = useStore(model.store, (state) => state);
   const field = useRef<HTMLTextAreaElement>(null);
-  const send = () => { if (sendable(model.store.state)) model.createTask(() => {}); };
+  const blocked = whyNotSend(model, s);
+  const send = () => { if (!whyNotSend(model, model.store.state)) model.createTask(() => {}); };
   // @ lists the chosen folder, once it is known to be a repository.
   const mentions = useMentions(model, s.projectInfo?.git ? s.project : null, field, (text) => model.setNewRequest(text), true);
   const mentionsNow = useRef(mentions);
@@ -75,9 +73,9 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
   const teams = model.savedTeams(s);
   const roles = model.roleList(s);
   const who = model.whoChoice(s);
-  const team = who.kind === "team" ? teams.find((t) => t.reference.id === who.id) : undefined;
-  const role = who.kind === "role" ? roles.find((r) => r.reference.id === who.id) : undefined;
-  const whoName = team?.config.name ?? role?.definition.name ?? "Auto";
+  const team = who?.kind === "team" ? teams.find((t) => t.reference.id === who.id) : undefined;
+  const role = who?.kind === "role" ? roles.find((r) => r.reference.id === who.id) : undefined;
+  const whoName = team?.config.name ?? role?.definition.name ?? (who ? "Auto" : s.crewLoadFailed ? "Selection unavailable" : "Loading selection…");
   // The folder's remembered team reads "Last used in" in the list, other
   // teams the day they were saved (E07), or their roles when that is unknown.
   const remembered = s.project === "" ? null : s.home?.project_preferences[s.project]?.who ?? null;
@@ -90,7 +88,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
           id: `role-${r.reference.id}`, title: r.definition.name, leading: <RoleTile symbol={r.definition.symbol} size={22} />,
           trailing: chosen ? <ModelLabel model={chosen} /> : undefined,
           detail: chosen ? undefined : "No model", enabled: chosen != null && r.definition.effort != null,
-          selected: who.kind === "role" && who.id === r.reference.id,
+          selected: who?.kind === "role" && who.id === r.reference.id,
           pick: () => model.setNewChoice({ kind: "role", id: r.reference.id }),
         };
       }),
@@ -102,16 +100,17 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
     {
       choices: [{
         id: "auto", title: "Auto", note: "Lead proposes a team for each task", plate: true,
-        selected: who.kind === "auto", pick: () => { setGlint((n) => n + 1); model.setNewChoice(AUTO); },
+        selected: who?.kind === "auto", pick: () => { setGlint((n) => n + 1); model.setNewChoice(AUTO); },
       }],
     },
+    ...(s.crewLoadFailed ? [{ choices: [{ id: "reload", title: "Reload teams and roles", pick: () => model.loadCrews() }] }] : []),
     ...(teams.length > 0 ? [{
       title: "Saved teams",
       choices: teams.map((t) => ({
         id: `team-${t.reference.id}`, title: t.config.name, leading: <Glyph kind="people" size={13} />,
         note: remembered?.kind === "team" && remembered.id === t.reference.id ? `Last used in ${model.projectName(s.project)}`
           : t.saved_ms != null ? `Saved ${day(t.saved_ms)}` : teamMembers(t.config),
-        selected: who.kind === "team" && who.id === t.reference.id,
+        selected: who?.kind === "team" && who.id === t.reference.id,
         pick: () => model.setNewChoice({ kind: "team", id: t.reference.id }),
       })),
     }] : []),
@@ -119,7 +118,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
       choices: [{
         id: "roles", title: role ? `${role.definition.name} alone…` : "One role…", leading: <Glyph kind="person" size={13} />,
         note: `${roles.slice(0, 3).map((r) => r.definition.name).join(", ")}${roles.length > 3 ? "…" : ""} on its own`,
-        selected: who.kind === "role",
+        selected: who?.kind === "role",
         pick: () => openNext({ width: 340, sections: roleChoices(), filterPrompt: "Find a role" }),
       }],
     }] : []),
@@ -141,7 +140,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
   }];
 
   const retryOffer = (creation: TaskCreation) =>
-    creation.retained_task_id != null && s.workspaceRetry?.task === creation.retained_task_id ? s.workspaceRetry.info : null;
+    creation.retained_task_id == null ? null : s.workspaceRetries.get(creation.retained_task_id);
   return (
     <div class={floating ? "new-task floating" : "new-task sheet-screen"} data-drop-zone>
       <div class="new-task-stack">
@@ -156,7 +155,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
               </span>
               <IconAction icon={creationActive(s.creation) ? "stop" : "refresh"} title={creationActive(s.creation) ? "Stop" : "Try again"} onClick={() => {
                 const creation = s.creation!;
-                if (creationActive(creation)) model.cancelCreation();
+                if (creationActive(creation)) model.cancelCreation(creation.operation_id);
                 else model.tryCreationAgain(send);
               }} />
             </div>
@@ -188,7 +187,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
               </div>
               <div class="message-row">
                 <Chooser width={340} sections={whoChoices} label={`Who works, ${whoName}`}>
-                  {team ? <TeamChip name={team.config.name} />
+                  {!who ? <span>{whoName}</span> : team ? <TeamChip name={team.config.name} />
                     : role ? <RoleChip symbol={role.definition.symbol} name={role.definition.name} model={role.definition.model ?? null} />
                     : <AutoChip key={glint} glint={glint > 0} />}
                 </Chooser>
@@ -205,8 +204,8 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                   ) : null}
                 </span>
                 <span class="spacer" />
-                <Button tactile="solid" class="send" disabled={!sendable(s)} why={whyNotSend(model, s)} aria-label="Send" onClick={send}>
-                  <SendButton on={sendable(s)} />
+                <Button tactile="solid" class="send" disabled={!!blocked} why={blocked} aria-label="Send" onClick={send}>
+                  <SendButton on={!blocked} />
                 </Button>
               </div>
             </div>
