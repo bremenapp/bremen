@@ -1233,7 +1233,7 @@ export class TaskView {
     if (!control) return;
     this.submit(requests.promoteChat({ taskID: this.id, session: control.session, revision: control.workflow_revision, project }), {},
       (value) => {
-        this.app.adoptCreated(value, null, () => {}, { from: this });
+        this.app.adoptCreated(value, { from: this });
       });
   }
 

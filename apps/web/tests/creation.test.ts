@@ -49,7 +49,7 @@ test("a new task is created in the background and opens only when it is ready", 
   // Cancel keeps the draft for another try.
   model.createTask(() => { dismissed = true; });
   await host.reply("new_task", creation("c2", "creating"));
-  model.cancelCreation();
+  model.cancelCreation(model.store.state.creation!.operation_id);
   await host.reply("cancel_task_creation", creation("c2", "stopping"));
   assert.equal(state().creation?.state, "stopping");
   model.changed(every(Scope.task));
@@ -88,12 +88,24 @@ test("a new task is created in the background and opens only when it is ready", 
   assert.equal(model.isAlone(1), false);
   assert.equal(model.taskRows().some((row) => row.id === 5), true);
   model.createTask(() => {});
+  assert.equal(host.count("new_task"), 0, "the saved role is still loading");
+  model.loadCrews();
+  await host.fail("crews", "Offline");
+  assert.equal(model.whoChoice(), null);
+  model.createTask(() => {});
+  assert.equal(host.count("new_task"), 0);
+  model.loadCrews();
+  await host.reply("crews", { crews: [{ kind: "role", value: {
+    reference: { id: 3, revision: 1 },
+    definition: { name: "Research", instructions: "", speed: "standard", symbol: "flask", functions: [] },
+  } }], models: [] });
+  model.createTask(() => {});
   const chat = host.request("new_task");
   assert.equal("project" in chat, false);
   assert.equal(chat.base, "");
   assert.deepEqual(chat.who, { kind: "role", id: 3 });
   await host.reply("new_task", creation("c5", "creating"));
-  model.cancelCreation();
+  model.cancelCreation(model.store.state.creation!.operation_id);
   await host.reply("cancel_task_creation", creation("c5", "cancelled"));
 });
 
@@ -114,12 +126,25 @@ test("Try again on a creation that kept its task never creates another", async (
   const retry = { token: "t", preserved_path: "/data/task-old", checkout_commit: "abc", previous_branch: "task/old" };
   model.loadWorkspaceRetry(9);
   await host.reply("workspace_retry_info", { retry, preserved_paths: [] });
-  await waitFor(() => model.store.state.workspaceRetry !== null, "the retry offer");
+  await waitFor(() => model.store.state.workspaceRetries.has(9), "the retry offer");
   model.tryCreationAgain(() => model.createTask(() => {}));
   await waitFor(() => host.count("retry_workspace") === 1, "the retry");
   assert.equal(host.request("retry_workspace").token, "t");
   assert.equal(host.sentCount("workspace_retry_info"), 2);
+  await host.reply("retry_workspace", creation("retry", "creating"));
+  const previous = model.store.state.creation!;
+  model.changed(every(Scope.task));
+  await host.reply("poll_task_creation", creation("retry", "ready", {
+    result: { task_id: 9, view: taskView("nine"), home: home({ tasks: [task(9)] }), run_error: null },
+  }));
+  assert.equal(model.store.state.newRequest, "");
   assert.equal(host.sentCount("new_task"), 1);
+  model.setNewRequest("Next task");
+  model.createTask(() => {});
+  await host.reply("new_task", creation("next", "preparing", { progress: null }));
+  model.cancelCreation(previous.operation_id);
+  assert.equal(host.sentCount("cancel_task_creation"), 0);
+  assert.equal(host.sentCount("new_task"), 2);
 });
 
 test("a failed creation read retries on its own, once, after a pause, even with the window hidden", async t => {
@@ -278,7 +303,7 @@ test("VoiceOver hears each step once, an interrupting failure and the start, not
   heard.length = 0;
   model.createTask(() => {});
   await host.reply("new_task", creation("c3", "creating"));
-  model.cancelCreation();
+  model.cancelCreation(model.store.state.creation!.operation_id);
   await host.reply("cancel_task_creation", creation("c3", "stopping"));
   model.changed(every(Scope.task));
   await host.reply("poll_task_creation", creation("c3", "cancelled"));
@@ -322,7 +347,7 @@ test("a late creation poll cannot reopen a cancelled task", async () => {
   await host.reply("new_task", creation("late", "creating"));
   model.changed(every(Scope.task));
   assert.equal(host.count("poll_task_creation"), 1);
-  model.cancelCreation();
+  model.cancelCreation(model.store.state.creation!.operation_id);
   await host.reply("cancel_task_creation", creation("late", "cancelled"));
   await host.reply("poll_task_creation", creation("late", "creating"));
   assert.equal(model.store.state.creation, null);
@@ -345,4 +370,47 @@ test("a new task waits for every attachment and keeps the text after a failed co
   model.createTask(() => {});
   assert.deepEqual(host.request("new_task").attachments, ["first"]);
   await host.reply("new_task", creation("c", "preparing"));
+});
+
+test("creation confirms only submitted attachments and keeps a later copy in flight", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const file = (id: string) => ({ id, task_id: null, name: id, path: "/" + id, bytes: 1, sha256: "a" });
+  model.setNewRequest("Review");
+  model.attach("/one", "new");
+  await host.reply("import_attachment", file("one"));
+  model.createTask(() => assert.fail("keep the newer draft open"));
+  assert.deepEqual(host.request("new_task").attachments, ["one"]);
+  model.attach("/two", "new");
+  await host.reply("import_attachment", file("two"));
+  model.attach("/three", "new");
+  await host.reply("new_task", creation("create", "ready", {
+    result: { task_id: 9, view: taskView("nine"), home: home({ tasks: [task(9)] }), run_error: null },
+  }));
+  await host.reply("import_attachment", file("three"));
+  assert.equal(model.store.state.newRequest, "");
+  assert.deepEqual(model.store.state.newAttachments.map(a => a.id), ["two", "three"]);
+});
+
+test("two worktree offers keep their own tokens and a separate retry leaves the composer alone", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.setNewRequest("Unrelated draft");
+  for (const id of [9, 10]) {
+    const read = model.loadWorkspaceRetry(id);
+    await host.reply("workspace_retry_info", { retry: { token: String(id), preserved_path: "/old", checkout_commit: "abc", previous_branch: "old" }, preserved_paths: [] });
+    await read;
+  }
+  model.retryWorkspace(9, "10");
+  assert.equal(host.sentCount("retry_workspace"), 0);
+  const stale = model.loadWorkspaceRetry(9);
+  model.retryWorkspace(9, "9");
+  assert.equal(host.request("retry_workspace").task_id, 9);
+  await host.reply("retry_workspace", creation("retry", "ready", {
+    result: { task_id: 9, view: taskView("nine"), home: home({ tasks: [task(9)] }), run_error: null },
+  }));
+  await host.reply("workspace_retry_info", { retry: { token: "9", checkout_commit: "abc" } });
+  await stale;
+  assert.equal(model.store.state.newRequest, "Unrelated draft");
+  assert.deepEqual([...model.store.state.workspaceRetries.keys()], [10]);
 });

@@ -68,3 +68,24 @@ test("read marks survive a failed check and only purged task IDs are forgotten",
   await waitFor(() => !("2" in model.store.state.seen));
   assert.deepEqual(JSON.parse(saved), { 1: 42 });
 });
+
+test("a saved role never appears as Auto while its catalog is unavailable", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ clients: [{ provider: "claude", executable: "claude", account: "account" }] }));
+  model.selectNoFolder();
+  model.setNewRequest("Review");
+  model.setNewChoice({ kind: "role", id: 3 });
+  const screen = await draw(<NewTaskScreen model={model} floating />);
+  const send = () => screen.querySelector<HTMLButtonElement>("button.send")!;
+  assert.match(text(screen), /Loading selection/);
+  assert.ok(send().disabled);
+  await host.fail("crews", "Offline");
+  await waitFor(() => text(screen).includes("Selection unavailable"));
+  assert.ok(send().disabled);
+  model.loadCrews();
+  await host.reply("crews", { crews: [], models: [] });
+  await waitFor(() => !send().disabled);
+  assert.match(text(screen), /Auto/);
+  send().click();
+  assert.deepEqual(host.request("new_task").who, { kind: "auto" });
+});

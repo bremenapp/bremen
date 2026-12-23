@@ -288,7 +288,7 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "panes", "creation",
-  "workspaceRetry", "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted", "seen", "firstRun",
+  "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted", "seen", "firstRun",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar. Rows sit 8pt in from its edges and
