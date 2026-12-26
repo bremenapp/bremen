@@ -153,6 +153,7 @@ export interface AppState {
   readonly error: string | null;
   // The error is about folder access, which System Settings grants.
   readonly errorOpensSettings: boolean;
+  readonly projectError: boolean;
   readonly screen: Screen;
   // The sidebar is hidden (⌘\); the window remembers it across launches.
   readonly sidebarHidden: boolean;
@@ -175,6 +176,8 @@ export interface AppState {
   readonly records: RecordBook | null;
   // New task draft: the request, who works, the folder and the starting branch.
   readonly newRequest: string;
+  // An explicit choice belongs to the draft even before the first keystroke.
+  readonly choicesMade: boolean;
   readonly newChoice: Who;
   readonly project: string;
   // Empty means the repository's default branch, resolved when the task is created.
@@ -224,12 +227,12 @@ const MENTION_FILES_FRESH = 10_000;
 // Product decision: past 70% of a window the usage dots turn amber.
 const USAGE_WARN_FROM = 70;
 
-type SubmittedDraft = Pick<AppState, "newRequest" | "newAttachments" | "floatNew"> & {
+type SubmittedDraft = Pick<AppState, "newRequest" | "newAttachments" | "floatNew" | "project" | "base" | "newChoice"> & {
   selection: number;
   done: () => void;
 };
 
-type NewDraft = Pick<AppState, "newRequest" | "newAttachments" | "newChoice" | "project" | "base"> & {
+type NewDraft = Pick<AppState, "choicesMade" | "newRequest" | "newAttachments" | "newChoice" | "project" | "base"> & {
   attachmentDraftID: ReturnType<typeof crypto.randomUUID>;
 };
 
@@ -244,8 +247,8 @@ export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, pending: null },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], seen: {}, panes: [], focus: 0,
-    workspaceRetries: new Map(), crews: null, crewLoadFailed: false, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
+    errorOpensSettings: false, projectError: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], seen: {}, panes: [], focus: 0,
+    workspaceRetries: new Map(), crews: null, crewLoadFailed: false, records: null, newRequest: "", choicesMade: false, newChoice: AUTO, project: "", base: "",
     projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, archiveFailed: false, trashFailed: false, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
@@ -257,13 +260,14 @@ export class AppModel {
     // A delayed response may navigate only until the next change of destination.
     if ((["screen", "panes", "focus", "floatNew", "newTaskAsked"] as const)
       .some(key => key in patch && patch[key] !== before[key])) this.selection++;
-    this.store.set(patch);
-    if (before.opened && (before.newRequest !== this.s.newRequest || before.newAttachments !== this.s.newAttachments
+    // A later error owns the banner even when its message is identical.
+    this.store.set("error" in patch ? { projectError: false, ...patch } : patch);
+    if (before.opened && (before.choicesMade !== this.s.choicesMade || before.newRequest !== this.s.newRequest || before.newAttachments !== this.s.newAttachments
       || before.project !== this.s.project || before.base !== this.s.base || before.newChoice !== this.s.newChoice)) {
-      const { newRequest, newAttachments, newChoice, project, base } = this.s;
-      if (newRequest || newAttachments.length) {
-        writeTaskState("new", { newRequest, newAttachments, newChoice, project, base, attachmentDraftID: this.attachmentDraftID } satisfies NewDraft);
-      } else if (before.newRequest || before.newAttachments.length) writeTaskState("new", null);
+      const { choicesMade, newRequest, newAttachments, newChoice, project, base } = this.s;
+      if (this.hasNewDraft()) {
+        writeTaskState("new", { choicesMade, newRequest, newAttachments, newChoice, project, base, attachmentDraftID: this.attachmentDraftID } satisfies NewDraft);
+      } else if (this.hasNewDraft(before)) writeTaskState("new", null);
     }
     // Going anywhere else ends the first run's step: Subscriptions for
     // another place to work, the folder step for anything but New task.
@@ -321,14 +325,7 @@ export class AppModel {
   // Tasks whose terminal the user showed in this run. A pane that moves to
   // another task keeps its terminal hidden there, so no shell starts unasked.
   private shownTerminals = new Set<number>();
-  // Set once the user picks a folder or No folder, or who runs the task. Until
-  // then Home's last choice is used, and each choice is kept apart from the other.
-  private projectChosen = false;
   private projectRead: { path: string } | null = null;
-  // The error a failed folder read left, so a Home that finds the folder
-  // gone can take it back: the folder chip says so instead.
-  private projectReadFailed: { path: string; error: string | null } | null = null;
-  private whoChosen = false;
   // Who the user picked in each folder this session, before any task starts there.
   private readonly pickedWho = new Map<string, Who>();
   // A workspace retry may have no submitted draft.
@@ -624,8 +621,9 @@ export class AppModel {
         const choice = matches(Who, newChoice);
         if (!folder || !draft || !choice || typeof newRequest !== "string" || typeof base !== "string") damaged();
         if (draft) this.attachmentDraftID = attachmentDraftID;
-        this.projectChosen = this.whoChosen = true;
+        if (folder && choice) this.pickedWho.set(project, newChoice);
         this.set({
+          choicesMade: saved.choicesMade === true || (saved.choicesMade === undefined && !!base),
           newRequest: typeof newRequest === "string" ? newRequest : "",
           newAttachments: draft ? validItems(saved.newAttachments, attachment, damaged) : [],
           newChoice: choice ? newChoice : AUTO, project: folder ? project : "",
@@ -636,7 +634,6 @@ export class AppModel {
       this.prunePurgedTasks();
       if (this.s.newAttachments.length) this.checkDraftAttachments();
       this.updateHome(home);
-      if (this.projectChosen && this.s.project) this.selectProject(this.s.project, false);
       if (home.clients.length === 0) this.set({ firstRun: "subscriptions", screen: "settings", settingsSection: "subscriptions", floatNew: false });
       this.refreshUsage(this.usage.scheduled(this.s), true);
       // The reply is Home, storage included; only a task being created reads on.
@@ -817,6 +814,12 @@ export class AppModel {
     const home = await call(request);
     if (!this.s.closing) this.updateHome(home, order);
   }
+  private hasNewDraft(state = this.s): boolean {
+    return !!(state.choicesMade || state.newRequest || state.newAttachments.length);
+  }
+  private writingTask(): boolean {
+    return this.hasNewDraft() || this.s.importing.includes("new");
+  }
   private updateHome(home: HomeReply, order = this.beginRead()): void {
     if (order < this.homeOrder) return;
     this.homeOrder = order;
@@ -825,19 +828,16 @@ export class AppModel {
     providers.connections = home.connections ?? [];
     this.set({ home, storage: this.storageSnapshot(home.storage, order), older: this.olderAfterHome(home) });
     this.continueConnections();
-    const who = home.new_task_defaults?.who;
-    if (!this.whoChosen && who) this.set({ newChoice: who });
+    const writing = this.writingTask();
     // Invalidate the old Git information when a folder disappears, even if
     // the user explicitly selected it. A returning folder needs a fresh read.
-    const project = this.projectChosen ? this.s.project : home.new_task_defaults?.project ?? this.s.project;
-    if (project !== this.s.project || wasMissing !== this.folderMissing(project)
-        || (!this.projectChosen && project && !this.s.projectInfo && !this.folderMissing(project))) {
-      this.selectProject(project, false);
+    const project = writing || this.newTaskFloats() ? this.s.project : home.new_task_defaults?.project ?? this.s.project;
+    if (!writing && project === this.s.project) {
+      this.set({ newChoice: this.choiceForProject(project) });
     }
-    const failed = this.projectReadFailed;
-    if (failed && failed.path === this.s.project && this.folderMissing(failed.path) && this.s.error === failed.error) {
-      this.projectReadFailed = null;
-      this.dismissError();
+    if (project !== this.s.project || wasMissing !== this.folderMissing(project)
+        || (project && !this.s.projectInfo && !this.s.projectError && !this.folderMissing(project))) {
+      this.selectProject(project, false);
     }
     if (defaultsChanged) for (const pane of this.s.panes) pane.refreshTeam();
     // The Dock badge and the menu bar item count tasks waiting for the user;
@@ -983,16 +983,16 @@ export class AppModel {
       return;
     }
     if (this.newTaskOpen()) {
-      if (project !== undefined && project !== this.s.project) this.selectProject(project);
+      if (project !== undefined) this.selectProject(project);
       this.set({ newTaskAsked: this.s.newTaskAsked + 1 });
       return;
     }
-    const writing = this.s.newRequest !== "" || this.s.newAttachments.length > 0;
+    const writing = this.writingTask();
     const over = this.currentTaskId();
     this.set({ ...(writing ? {} : { base: "" }), ...(over !== null ? { floatNew: true } : { screen: "newTask" as const }) });
     const current = writing ? undefined : this.taskRow(over);
     const folder = project ?? (current?.no_folder ? "" : current?.project);
-    if (folder !== undefined && folder !== this.s.project) this.selectProject(folder);
+    if (folder !== undefined && (project !== undefined || folder !== this.s.project)) this.selectProject(folder, project !== undefined);
   }
   // A new task is being written: its screen, the empty window's, or the floating composer.
   newTaskOpen(state = this.s): boolean {
@@ -1015,25 +1015,35 @@ export class AppModel {
     this.set({ newRequest: text });
   }
   setNewChoice(choice: Who): void {
-    this.whoChosen = true;
     this.pickedWho.set(this.s.project, choice);
-    this.set({ newChoice: choice });
+    this.set({ newChoice: choice, choicesMade: true });
+  }
+  startingBranch(state = this.s) {
+    return state.projectInfo?.git?.branches.find(b => state.base ? b.reference === state.base : b.default);
+  }
+  missingBase(state = this.s): boolean {
+    return !!(state.projectInfo?.git && state.base && !this.startingBranch(state));
   }
   setBase(base: string): void {
-    this.set({ base });
+    this.set({ base, choicesMade: true });
   }
 
+  private choiceForProject(path: string): Who {
+    const home = this.s.home;
+    return this.pickedWho.get(path) ?? home?.project_preferences[path]?.who ?? home?.new_task_defaults?.who ?? AUTO;
+  }
   // Read the project's branches; a new project starts from its default branch.
   selectProject(path: string, chosen = true): void {
-    if (chosen) this.projectChosen = true;
-    // Product decision: moving to a folder brings back who the user picked
-    // there this session, else who worked on its last task; a folder with
-    // neither keeps the current choice.
-    const remembered = this.s.project === path ? null
-      : this.pickedWho.get(path) ?? (path === "" ? null : this.s.home?.project_preferences[path]?.who ?? null);
-    if (this.projectRead?.path === path && !this.folderMissing(path)) return;
+    if (this.projectRead?.path === path && !this.folderMissing(path)) {
+      if (chosen) this.set({ choicesMade: true });
+      return;
+    }
     this.projectRead = null;
-    this.set({ project: path, projectInfo: null, ...(this.s.project !== path ? { base: "" } : {}), ...(remembered ? { newChoice: remembered } : {}) });
+    if (this.s.projectError && (this.s.project !== path || this.folderMissing(path))) this.dismissError();
+    this.set({
+      project: path, choicesMade: chosen || this.s.choicesMade, projectInfo: null,
+      ...(this.s.project !== path ? { base: "", newChoice: this.choiceForProject(path) } : {}),
+    });
     // A folder that is gone has nothing to read; the folder chip says so.
     if (!this.s.opened || this.s.closing || path === "" || this.folderMissing(path)) return;
     // A → B → A must not let the first A overwrite the new choice.
@@ -1044,15 +1054,12 @@ export class AppModel {
       (info) => {
         if (!current()) return;
         this.projectRead = null;
-        this.projectReadFailed = null;
-        if (this.s.errorOpensSettings) this.set({ error: null, errorOpensSettings: false });
+        if (this.s.projectError) this.dismissError();
         this.set({ projectInfo: info });
-        if (info.git && !info.git.branches.some((b) => b.reference === this.s.base)) this.set({ base: "" });
       },
       (error) => {
         if (!current()) return;
-        this.failed(error);
-        this.projectReadFailed = { path, error: this.s.error };
+        showFailure(error, patch => this.set({ ...patch, projectError: true }));
         // Ask again once the user has answered macOS.
         if (error instanceof NativeFailure && error.detail.folderAccess === "pending") {
           setTimeout(() => {
@@ -1069,7 +1076,7 @@ export class AppModel {
     if (this.s.project !== path || this.s.busy) return;
     this.set({ busy: true });
     call(requests.setUpGit(path)).then(
-      (info) => { if (this.s.project === path) this.set({ projectInfo: info, base: "" }); },
+      (info) => { if (this.s.project === path) this.set({ projectInfo: info }); },
       (error) => this.failed(error),
     ).finally(() => this.set({ busy: false }));
   }
@@ -1100,8 +1107,14 @@ export class AppModel {
     const to = await this.askForFolder();
     if (!to) return;
     this.submit(requests.relocateProject(project, to), {}, (home) => {
+      const picked = this.pickedWho.get(project);
+      if (picked) {
+        this.pickedWho.delete(project);
+        this.pickedWho.set(to, picked);
+      }
+      // Locate moves the same draft. Validate its branch at the new path.
+      if (this.s.project === project) this.set({ project: to, projectInfo: null });
       this.updateHome(home);
-      if (this.s.project === project) this.selectProject(to, false);
     });
   }
   // Takes a folder out of New task's list; its tasks stay in the sidebar.
@@ -1438,11 +1451,11 @@ export class AppModel {
 
   // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
-    if (this.s.importing.includes("new") || (this.s.creation && creationActive(this.s.creation))) return;
+    if (this.missingBase() || this.s.importing.includes("new") || (this.s.creation && creationActive(this.s.creation))) return;
     const who = this.whoChoice();
     if (!who) return;
     const { newRequest: request, project, base, newAttachments, floatNew } = this.s;
-    const draft = { newRequest: request, newAttachments, floatNew, selection: this.selection, done };
+    const draft = { newRequest: request, newAttachments, project, base, newChoice: this.s.newChoice, floatNew, selection: this.selection, done };
     this.submit(requests.newTask({
       project: project === "" ? undefined : project, base: project === "" ? "" : base, who,
       request, attachments: newAttachments.map((a) => a.id),
@@ -1525,12 +1538,13 @@ export class AppModel {
     const sent = new Set(draft.newAttachments.map(a => a.id));
     const newAttachments = this.s.newAttachments.filter(a => !sent.has(a.id));
     const newRequest = this.s.newRequest === draft.newRequest ? "" : this.s.newRequest;
-    if (newRequest || newAttachments.length || this.s.importing.includes("new")) {
+    const changed = this.s.project !== draft.project || this.s.base !== draft.base || !sameJSON(this.s.newChoice, draft.newChoice);
+    if (changed || newRequest || newAttachments.length || this.s.importing.includes("new")) {
       this.set({ newRequest, newAttachments });
       return;
     }
     this.attachmentDraftID = crypto.randomUUID();
-    this.set({ newRequest, newAttachments, ...(current ? { floatNew: false } : {}) });
+    this.set({ newRequest, newAttachments, choicesMade: false, base: "", ...(current ? { floatNew: false } : {}) });
     draft.done();
   }
   private readonly retryReads = new Map<number, Promise<WorkspaceRetryInfoData>>();

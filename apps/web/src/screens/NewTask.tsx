@@ -31,6 +31,7 @@ function whyNotSend(model: AppModel, state: AppState): string | undefined {
   if (state.home === null || state.home.clients.length === 0) return "Connect Claude Code or Codex in Settings first";
   if (!model.whoChoice(state)) return state.crewLoadFailed ? "Reload teams and roles or choose Auto" : "Loading teams and roles";
   if (state.project !== "" && state.projectInfo?.git == null) return "Choose a Git repository";
+  if (model.missingBase(state)) return "Choose another starting branch";
   return state.newRequest.trim() === "" ? "Write the task first" : undefined;
 }
 
@@ -134,9 +135,10 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
     { choices: [{ id: "pick", title: "Choose folder…", pick: () => void model.pickFolder() }] },
   ];
   const branches = s.projectInfo?.git?.branches ?? [];
-  const branch = (s.base === "" ? branches.find((b) => b.default) : branches.find((b) => b.reference === s.base))?.name ?? "Default branch";
+  const selected = model.startingBranch(s);
+  const branch = selected?.name ?? (s.base ? "Choose branch" : "Default branch");
   const branchChoices = (): ChoiceSection[] => [{
-    choices: branches.map((b) => ({ id: b.reference, title: b.name, selected: b.name === branch, pick: () => model.setBase(b.reference) })),
+    choices: branches.map((b) => ({ id: b.reference, title: b.name, selected: b === selected, pick: () => model.setBase(b.reference) })),
   }];
 
   const retryOffer = (creation: TaskCreation) =>
@@ -146,7 +148,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
       <div class="new-task-stack">
         <div class="new-task-column">
           {floating ? null : <h1 class="new-task-question">New task</h1>}
-          <ErrorLine model={model} />
+          <ErrorLine model={model} retry={s.projectError ? () => model.selectProject(s.project, false) : undefined} />
           {s.creation ? (
             <div class="input-card creation">
               <span class="creation-words">
@@ -208,6 +210,11 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                   <SendButton on={!blocked} />
                 </Button>
               </div>
+            </div>
+          )}
+          {!s.creation && model.missingBase(s) && (
+            <div class="folder-setup" role="alert">
+              <span>Starting branch {s.base} is no longer available. Choose another branch.</span>
             </div>
           )}
           {s.home && !s.home.clients.some(workingAccount) ? (

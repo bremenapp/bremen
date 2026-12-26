@@ -498,3 +498,58 @@ test("a late lookup cannot replace the task behind New task, even after the box 
   assert.equal(host.sentCount("open_task"), 1);
   assert.equal(model.store.state.newRequest, "Keep writing");
 });
+
+const repository = (...names: string[]) => ({
+  git: { uncommitted: 0, branches: names.map((name, i) => ({
+    name, reference: "refs/heads/" + name, commit: "abc", default: i === 0, current: i === 0,
+  })) }, setup: null,
+});
+
+test("a Home refresh cannot move a draft to another folder or team", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ new_task_defaults: { project: "/a", who: { kind: "auto" } } }));
+  await host.reply("project_info", repository("main"));
+  model.setNewRequest("Keep the original context");
+  const changed = home({ new_task_defaults: { project: "/b", who: { kind: "team", id: 4 } } });
+  delete host.auto.home;
+  model.refreshHome();
+  await host.reply("home", changed);
+  model.createTask(() => {});
+  const sent = host.request("new_task");
+  assert.equal(sent.project, "/a");
+  assert.deepEqual(sent.who, { kind: "auto" });
+});
+
+test("a missing starting branch needs a new choice before submission", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.selectProject("/a");
+  await host.reply("project_info", repository("main", "topic"));
+  model.setBase("refs/heads/topic");
+  model.setNewRequest("test");
+  model.selectProject("/a");
+  await host.reply("project_info", repository("main"));
+  assert.equal(model.store.state.base, "refs/heads/topic");
+  assert.ok(model.missingBase());
+  model.createTask(() => {});
+  assert.equal(host.count("new_task"), 0);
+  model.setBase("refs/heads/main");
+  model.createTask(() => {});
+  assert.equal(host.request("new_task").base, "refs/heads/main");
+});
+
+test("creation does not clear choices made for the next request", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.setNewRequest("first");
+  model.createTask(() => assert.fail("keep the updated selection"));
+  model.selectProject("/next");
+  await host.reply("project_info", repository("main", "topic"));
+  model.setBase("refs/heads/topic");
+  await host.reply("new_task", creation("create", "ready", {
+    result: { task_id: 9, view: taskView("nine"), home: home({ tasks: [task(9)] }), run_error: null },
+  }));
+  assert.equal(model.store.state.newRequest, "");
+  assert.equal(model.store.state.project, "/next");
+  assert.equal(model.store.state.base, "refs/heads/topic");
+});
