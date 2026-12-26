@@ -43,7 +43,8 @@ export function Composer({ task, to = null, openCall, back }: {
   if (recovering) return <div class="composer" role="status">Checking whether the last run stopped…</div>;
   return (
     <div class="composer">
-      {queueEdit || queued.length > 0 || (!to && outgoing?.length) ? <QueueTray task={task} queued={queued} outgoing={to ? [] : outgoing ?? []} /> : null}
+      {/* One task-wide queue, including messages addressed to a role. */}
+      {!to && (queueEdit || queued.length > 0 || outgoing?.length) ? <QueueTray task={task} queued={queued} outgoing={outgoing ?? []} /> : null}
       <HandBack task={task} to={to} back={back} />
       <MessageField task={task} to={to} openCall={openCall} />
     </div>
@@ -171,7 +172,7 @@ function MessageField({ task, to, openCall }: {
     const element = event.currentTarget as HTMLTextAreaElement;
     if ((event.key === "ArrowUp" || event.key === "ArrowDown") && (element.value === "" || recalled.current !== null) && !event.shiftKey && !event.altKey && !event.metaKey
       && !event.ctrlKey && !composingKey(event)) {
-      const step = recall(sentMessages(task), element.value, recalled.current, event.key === "ArrowUp" ? "up" : "down");
+      const step = recall(sentMessages(task, to), element.value, recalled.current, event.key === "ArrowUp" ? "up" : "down");
       if (step) {
         event.preventDefault();
         recalled.current = step.at;
@@ -834,14 +835,19 @@ function endpoints(server: { endpoints: readonly { address: string; port: number
   return serverEndpoints(server.endpoints);
 }
 
-// The messages the user sent in this task, oldest first, without their
-// attachment lists; a message sent twice in a row counts once.
-function sentMessages(task: TaskView): string[] {
+// Recall only messages sent to this recipient, oldest first.
+function sentMessages(task: TaskView, to: RoleCallEntry | null): string[] {
   const sent: string[] = [];
-  for (const entry of task.thread.items) {
-    if (!("user" in entry.value)) continue;
-    const body = entry.value.user.text.trim();
+  const add = (text: string) => {
+    const body = text.trim();
     if (body !== "" && body !== sent.at(-1)) sent.push(body);
+  };
+  for (const { id, value } of task.thread.items) {
+    if (!to && "user" in value) add(value.user.text);
+    if (to?.entry === id && "branch" in value) {
+      for (const reply of value.branch._0.replies ?? []) add(reply.question);
+      break;
+    }
   }
   return sent;
 }

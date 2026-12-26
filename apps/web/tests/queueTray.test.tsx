@@ -30,6 +30,29 @@ test("a held queued message shows Send now; one already on its way does not", as
   assert.deepEqual([action.action, action.message_id, action.expected_text], ["send_queued_now", 7, "Also check the prices"]);
 });
 
+test("a role tab leaves the task queue and its edit focus in the Lead column", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(102);
+  await host.reply("open_task", view([], {
+    thread: { items: [], deleted: [], total: 0, head_revision: 1, has_earlier: false, changes_revision: 0,
+      queued: [queued(7, "Lead queued", true)] },
+  }));
+  const task = pane(model);
+  task.openRole("branch-2");
+  const props = { task, openCall: () => {}, back: () => {} };
+  const screen = await draw(<>
+    <Composer {...props} />
+    <Composer {...props} to={{ entry: "branch-2", attempt: 2, role: "Coding", symbol: "code" }} />
+  </>);
+  assert.equal(all(screen, ".queue-line").length, 1);
+  await click(screen.querySelector("[aria-label='Edit queued message']"));
+  const edits = all(screen, ".queue-edit textarea");
+  assert.equal(edits.length, 1);
+  assert.equal(document.activeElement, edits[0]);
+  assert.equal(screen.querySelector(".composer")?.contains(edits[0]!), true);
+});
+
 test("queue edits keep files out of the field and survive failure and delivery", async () => {
   const host = quiet(setup());
   const model = await opened(host);

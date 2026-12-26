@@ -1,9 +1,11 @@
 // System lines in the conversation, drawn from what the host sends.
-import { all, click, draw, roughLayout, text } from "./support/dom";
+import { all, click, draw, roughLayout, text, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { opened, pane, quiet, setup } from "./support/app";
+import { opened, pane, quiet, setup, shell } from "./support/app";
 import { control, execution, userItem, view, waitFor } from "./support/shell";
+import { ModalHost, dismiss } from "../src/ui/Modal";
+import { Composer } from "../src/screens/Composer";
 import { DraftButton } from "../src/screens/TaskScreen";
 import { Thread } from "../src/screens/thread/Thread";
 import { PaneContext } from "../src/screens/paneHooks";
@@ -275,6 +277,24 @@ test("a question the sheet asks is not repeated in the conversation", async () =
   }
 });
 
+test("Up recalls only the messages sent to this call or to the Lead", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(101);
+  const call = failedCall("branch-2", 2, null);
+  Object.assign(call.value.branch._0, { replies: [{ id: 1, question: "For Coding", attempts: [] }] });
+  await host.reply("open_task", view([userItem("u1", 1, "Lead only"), call, failedCall("branch-3", 3, null)]));
+  const task = pane(model);
+  for (const attempt of [3, 2, null]) {
+    const to = attempt ? { entry: `branch-${attempt}`, attempt, role: "Coding", symbol: "code" as const } : null;
+    if (to) task.openRole(to.entry);
+    const screen = await draw(<Composer task={task} to={to} openCall={() => {}} back={() => {}} />);
+    const field = screen.querySelector("textarea")!;
+    await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", cancelable: true })); });
+    assert.equal(field.value, attempt === 3 ? "" : attempt === 2 ? "For Coding" : "Lead only");
+  }
+});
+
 test("only the unsent role has a pencil and its shortcut leaves the Lead draft alone", async () => {
   const host = quiet(setup());
   const model = await opened(host);
@@ -299,6 +319,27 @@ test("only the unsent role has a pencil and its shortcut leaves the Lead draft a
   task.setRoleDraft("");
   await waitFor(() => !!screen.querySelector("[aria-label='Open draft · Message']"));
   assert.equal(task.store.state.draft, "Lead only");
+});
+
+test("a missing role call leaves the original draft available to read and copy", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(103);
+  await host.reply("open_task", view([userItem("u", 5, "Latest")]));
+  const task = pane(model);
+  task.openRole("branch-2");
+  task.setRoleDraft("Keep this\nexact text");
+  task.closeRole();
+  const screen = await draw(<><DraftButton task={task} /><ModalHost /></>);
+  await click(screen.querySelector("[aria-label^='Open draft']"));
+  await host.reply("thread_call", { ordinal: null });
+  await waitFor(() => !!screen.querySelector(".dialog textarea"));
+  assert.equal(screen.querySelector<HTMLTextAreaElement>(".dialog textarea")?.value, "Keep this\nexact text");
+  await click(screen.querySelector("[aria-label='Copy draft']"));
+  assert.deepEqual(shell.calls.filter(c => c.cmd === "copy_text").at(-1)?.args, { text: "Keep this\nexact text" });
+  await update(dismiss);
+  assert.equal(model.drafts.role(103, "branch-2"), "Keep this\nexact text");
+  assert.equal(task.panel.state.role, null);
 });
 
 test("an unloaded draft opens only its own task's call after paging", async () => {

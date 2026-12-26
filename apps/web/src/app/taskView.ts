@@ -116,10 +116,10 @@ export class TaskView {
   // Counts thread updates, so a move that waits for its first frame never
   // publishes over a newer update.
   private flights = 0;
-  // Both the call lookup and the thread window belong to the last role selection.
-  private roleSelection = 0;
+  // Both the call lookup and the thread window belong to the last panel selection.
+  private panelSelection = 0;
   // A call to open in the role tab once the thread first loads (openCall).
-  private callOnOpen: number | null = null;
+  private callOnOpen: (() => void) | null = null;
   // The last team proposal the Lead dealt in this pane, so hiding and showing
   // the sheet does not deal it again.
   dealtProposal: number | null = null;
@@ -132,8 +132,17 @@ export class TaskView {
 
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
     this.panel = newPanel(panel, app.terminalShown(id));
+    let previous = this.panel.state;
     this.panel.subscribe(() => {
-      if (this.panel.state.terminal) app.rememberTerminal(id);
+      const next = this.panel.state;
+      // The terminal can stay alongside a role. A new panel destination
+      // supersedes both a pending call lookup and its thread page.
+      if (next.open !== previous.open || next.tab !== previous.tab || next.file !== previous.file
+        || next.browser !== previous.browser || next.reviewList !== previous.reviewList) {
+        this.selectPanel();
+      }
+      previous = next;
+      if (next.terminal) app.rememberTerminal(id);
     });
     this.store = new Store<TaskState>({
       connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, rewindDraft: app.drafts.rewind(id), queueEdit: app.drafts.queueEdit(id), queued: [],
@@ -384,7 +393,7 @@ export class TaskView {
     this.thread.apply(batch, fresh || !this.thread.opened ? "open" : "changes");
     const call = this.callOnOpen;
     this.callOnOpen = null;
-    if (call !== null) this.showCall(call);
+    call?.();
     // An unchanged poll wakes no screen.
     const publish = () => this.set({
       queued: same ? this.s.queued : next,
@@ -610,8 +619,8 @@ export class TaskView {
     if (!this.live || !this.thread.opened) return Promise.resolve(null);
     const epoch = this.generation;
     const place = this.readPlace();
-    const selection = this.roleSelection;
-    const current = () => this.generation === epoch && this.live && selection === this.roleSelection;
+    const selection = this.panelSelection;
+    const current = () => this.generation === epoch && this.live && selection === this.panelSelection;
     return call(requests.threadCall(this.id, attempt)).then(
       ({ ordinal }) => ordinal === null || !current() ? false
         : this.around(ordinal, undefined, selection),
@@ -626,38 +635,44 @@ export class TaskView {
       return entry;
     });
   }
+  private selectPanel(): number {
+    this.callOnOpen = null;
+    return ++this.panelSelection;
+  }
   // A role call by its attempt, as a sidebar line under the task names it: its
   // tab opens once the call is found, after the thread's first items load.
-  openCall(attempt: number): void {
-    if (this.thread.opened) this.showCall(attempt);
-    else this.callOnOpen = attempt;
-  }
-  private showCall(attempt: number): void {
-    const selection = ++this.roleSelection;
+  openCall(attempt: number, unavailable?: () => void): void {
+    if (!this.thread.opened) {
+      this.callOnOpen = () => this.openCall(attempt, unavailable);
+      return;
+    }
+    const selection = this.selectPanel();
+    const epoch = this.generation;
     void this.callEntry(attempt).then((entry) => {
-      if (selection === this.roleSelection && entry !== null) this.openRole(entry);
+      if (!this.live || epoch !== this.generation || selection !== this.panelSelection) return;
+      if (entry !== null) this.openRole(entry);
+      else unavailable?.();
     });
   }
   // A role conversation, by its thread entry, opens as the panel's role tab.
   // The tab's box is for one call: text typed for another does not carry over.
   openRole(entry: string): void {
-    this.roleSelection++;
-    this.callOnOpen = null;
+    this.selectPanel();
     if (this.panel.state.role !== entry) this.set({ roleDraft: this.app.drafts.role(this.id, entry) });
     showPaneRole(this.panel, entry);
   }
   // Persisted branch keys are branch-<attempt_id> (TrunkItem in the core).
   // For an unloaded page, use the same task-scoped lookup as a citation.
-  openRoleDraft(entry: string): void {
+  openRoleDraft(entry: string, unavailable?: () => void): void {
     if (!this.s.roleDraftEntries.includes(entry)) return;
     if (this.thread.items.some(item => item.id === entry && "branch" in item.value)) return this.openRole(entry);
     const match = /^branch-(\d+)$/.exec(entry);
-    if (match && Number.isSafeInteger(Number(match[1]))) this.openCall(Number(match[1]));
+    if (match && Number.isSafeInteger(Number(match[1]))) this.openCall(Number(match[1]), unavailable);
+    else unavailable?.();
   }
   // Closing it leaves the Lead conversation where the reader has it.
   closeRole(): void {
-    this.roleSelection++;
-    this.callOnOpen = null;
+    this.selectPanel();
     closePaneRole(this.panel);
   }
   // The Lead conversation shows a place again, loading its items when they left.
@@ -687,7 +702,7 @@ export class TaskView {
     const shown = this.windowsShown;
     if (delivery === "later") this.reading = true;
     const stale = () => this.generation !== epoch
-      || (selection !== undefined && selection !== this.roleSelection)
+      || (selection !== undefined && selection !== this.panelSelection)
       || (delivery === "window" ? this.windowsAsked !== asked : this.windowsShown !== shown);
     return call(request).then(
       (page) => {
@@ -1316,8 +1331,9 @@ export class TaskView {
   // The browser opens in this pane's column, in place of the panel; one in a
   // window of its own comes forward there instead.
   openBrowser(port?: number): void {
+    const selection = this.selectPanel();
     void this.app.openBrowser(this.id, port).then((label) => {
-      if (label !== null && !browsers.state.byLabel[label]?.detached) this.panel.set({ browser: true });
+      if (this.live && selection === this.panelSelection && label !== null && !browsers.state.byLabel[label]?.detached) this.panel.set({ browser: true });
     });
   }
 }
