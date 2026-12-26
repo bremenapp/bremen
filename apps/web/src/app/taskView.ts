@@ -821,7 +821,10 @@ export class TaskView {
   }
   syncDraft(): void {
     const drafts = this.app.drafts;
+    const entry = this.panel.state.role;
     this.set({
+      roleDraft: entry === null ? "" : drafts.role(this.id, entry),
+      roleDraftEntries: drafts.roleEntries(this.id),
       rewindDraft: drafts.rewind(this.id), queueEdit: drafts.queueEdit(this.id), outgoing: drafts.outgoing(this.id),
       draft: drafts.text(this.id), attachments: drafts.attachments(this.id),
     });
@@ -881,31 +884,17 @@ export class TaskView {
     this.set({ draft: text });
     this.app.rememberDraft(this.id, text);
   }
-  private rememberRole(entry: string, text: string): void {
-    this.app.drafts.rememberRole(this.id, entry, text);
-    if (this.s.roleDraftEntries.includes(entry) !== !!text.trim()) {
-      this.set({ roleDraftEntries: this.app.drafts.roleEntries(this.id) });
-    }
-    this.app.markDrafted(this.id);
-  }
   setRoleDraft(text: string): void {
     const entry = this.panel.state.role;
-    if (entry !== null) this.rememberRole(entry, text);
-    this.set({ roleDraft: text });
+    if (entry !== null) this.app.drafts.rememberRole(this.id, entry, text);
+    else this.set({ roleDraft: text });
   }
   // `to` is the role call the message goes to directly, from the role tab's
   // box; none is the Lead, from the box under the Lead conversation.
   // `now` sends a message to the Lead at once while the task works (⌥↩);
   // otherwise it waits for the Lead to wake.
   sendMessage(to?: number, now = false): void {
-    if (to !== undefined) {
-      const text = this.s.roleDraft;
-      const entry = this.panel.state.role;
-      return this.send(text, { to, sent: () => {
-        if (entry !== null && this.app.drafts.role(this.id, entry) === text) this.rememberRole(entry, "");
-        if (this.panel.state.role === entry && this.s.roleDraft === text) this.set({ roleDraft: "" });
-      } });
-    }
+    if (to !== undefined) return this.send(this.s.roleDraft, { to, shown: true });
     if (!this.canAct() || this.app.store.state.importing.includes(this.id)) return;
     const { draft, attachments, control } = this.s;
     if (!control || control.recovering) return;
@@ -965,7 +954,8 @@ export class TaskView {
     retry?: Receipt;
     queue?: boolean;
   } = {}): void {
-    const { input, sent, to, shown, queue } = options;
+    const { input, sent, shown, queue } = options;
+    const to = options.retry?.to ?? options.to;
     const control = this.s.control;
     if (!this.canAct() || !control || control.recovering || text.trim() === "") return;
     if (this.overLimit(text, control)) return;
@@ -974,7 +964,7 @@ export class TaskView {
     const question = options.questionAtSend ?? control;
     const reply = to !== undefined || (question.question === null && question.limit_question === null)
       ? null : question.workflow_revision;
-    const receipt = options.retry ?? this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined, input);
+    const receipt = options.retry ?? this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined, input, this.panel.state.role);
     if (options.retry) this.app.drafts.deliveryStatus(this.id, receipt.id);
     this.set({ busy: true });
     const epoch = this.generation;
@@ -1149,7 +1139,7 @@ export class TaskView {
     const status = this.rewindToExplain();
     if (!status || !this.canExplainRewind()) return;
     this.sendReview(rewindReasonMessage(status, reason, this.app.isAlone(this.id)), () => {
-      this.app.drafts.rewindExplained(this.id, status.checkpoint.id);
+      this.app.drafts.rewindExplained(this.id, status.checkpoint.id, reason);
       sent?.();
     });
   }

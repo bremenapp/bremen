@@ -98,8 +98,6 @@ export class TaskDrafts {
       }
       if (saved.pending !== undefined) {
         saved.pending = validItems(saved.pending, receipt, report);
-        // Only a page restart loses the in-flight request. Changing panes does not.
-        for (const item of saved.pending) item.failure ??= { error: "Delivery not confirmed", uncertain: true };
       }
       if (saved.direct !== undefined) saved.direct = validItems(saved.direct, receipt, report);
       if (saved.receipt !== undefined && !receipt(saved.receipt)) { delete saved.receipt; damaged = true; }
@@ -109,6 +107,16 @@ export class TaskDrafts {
         saved.direct = [saved.receipt];
         delete saved.receipt;
       }
+      // Older role sends stayed in the box. Keep a newer draft separate.
+      for (const item of saved.direct ?? []) {
+        if (item.to === null) continue;
+        const key = `branch-${item.to}`;
+        if (saved.roles?.[key] === item.text) delete saved.roles[key];
+        (saved.pending ??= []).push(item);
+      }
+      saved.direct = saved.direct?.filter(item => item.to === null);
+      // Only a page restart loses the in-flight request. Changing panes does not.
+      for (const item of saved.pending ?? []) item.failure ??= { error: "Delivery not confirmed", uncertain: true };
       this.entries.set(id, saved);
     }
     restoreReviews(report, task => this.onChange?.(task), reviewTasks);
@@ -124,7 +132,7 @@ export class TaskDrafts {
     if (keep) this.entries.set(id, entry);
     else this.entries.delete(id);
     writeTaskState(`draft:${id}`, keep ? entry : null);
-    if ("rewind" in change || "queueEdit" in change || "pending" in change) this.onChange?.(id);
+    if ("rewind" in change || "queueEdit" in change || "roles" in change || "pending" in change) this.onChange?.(id);
   }
 
   queueEdit(id: number): QueueEdit | null {
@@ -149,9 +157,9 @@ export class TaskDrafts {
   explainedRewind(id: number): number | null {
     return this.entries.get(id)?.explained ?? null;
   }
-  rewindExplained(id: number, explained: number): void {
+  rewindExplained(id: number, explained: number, reason: string): void {
     const current = this.rewind(id);
-    this.save(id, { explained, rewind: current?.checkpoint === explained ? undefined : current ?? undefined });
+    this.save(id, { explained, rewind: current?.checkpoint === explained && current.text.trim() === reason.trim() ? undefined : current ?? undefined });
   }
   text(id: number): string {
     return this.entries.get(id)?.text ?? "";
@@ -163,10 +171,13 @@ export class TaskDrafts {
     return this.entries.get(id)?.roles?.[entry] ?? "";
   }
   rememberRole(id: number, entry: string, text: string): void {
+    this.save(id, { roles: this.updatedRoles(id, entry, text) });
+  }
+  private updatedRoles(id: number, entry: string, text: string) {
     const roles = { ...this.entries.get(id)?.roles };
     if (text) roles[entry] = text;
     else delete roles[entry];
-    this.save(id, { roles: Object.keys(roles).length ? roles : undefined });
+    return Object.keys(roles).length ? roles : undefined;
   }
   attachments(id: number): TaskAttachment[] {
     return this.entries.get(id)?.attachments ?? [];
@@ -177,13 +188,14 @@ export class TaskDrafts {
       lead: !!(this.text(id).trim() || this.attachments(id).length),
       queue: !!entry?.queueEdit,
       roles: this.roleEntries(id),
+      outgoing: this.outgoing(id),
       review: hasReview(id),
       rewind: !!entry?.rewind?.text.trim(),
     };
   }
   hasInput(id: number): boolean {
-    const { lead, queue, roles, review, rewind } = this.destinations(id);
-    return !!(lead || queue || roles.length || review || rewind || this.outgoing(id).length);
+    const { lead, queue, roles, review, rewind, outgoing } = this.destinations(id);
+    return !!(lead || queue || roles.length || review || rewind || outgoing.length);
   }
   restoreMessage(id: number, text: string, attachments: TaskAttachment[]): void {
     this.save(id, { text, attachments });
@@ -203,7 +215,7 @@ export class TaskDrafts {
   }
   // A failed response may follow a committed answer. Keep its original
   // question and identity even after a refresh shows the next workflow state.
-  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null, queue?: boolean, input?: Receipt["input"]): Receipt {
+  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null, queue?: boolean, input?: Receipt["input"], role?: string | null): Receipt {
     const entry = this.entries.get(id);
     const direct = entry?.direct ?? [];
     const saved = direct.find(item => item.to === to && item.text === text);
@@ -214,12 +226,17 @@ export class TaskDrafts {
     } else {
       receipt.queue = queue;
       if (input) receipt.input = input;
-      this.save(id, {
+      const change: Partial<Draft> = {
         direct: direct.filter(item => item.id !== receipt.id),
         pending: [...(entry?.pending ?? []), receipt],
-        text: this.text(id) === (input?.text ?? text) ? "" : this.text(id),
-        attachments: this.attachments(id).filter(a => !input?.attachments.some(sent => sent.id === a.id)),
-      });
+      };
+      if (to === null) {
+        if (this.text(id) === (input?.text ?? text)) change.text = "";
+        if (input) change.attachments = this.attachments(id).filter(a => !input.attachments.some(sent => sent.id === a.id));
+      } else if (role && this.role(id, role) === text) {
+        change.roles = this.updatedRoles(id, role, "");
+      }
+      this.save(id, change);
     }
     return receipt;
   }
@@ -233,6 +250,13 @@ export class TaskDrafts {
     if (pending?.some(item => item.id === delivery)) {
       this.save(id, { pending: pending.map(item => item.id === delivery ? { ...item, failure } : item) });
     }
+  }
+
+  restoreRejected(id: number, delivery: string): boolean {
+    const item = this.outgoing(id).find(r => r.id === delivery);
+    if (item?.to !== null || item.failure?.uncertain !== false || this.text(id) || this.attachments(id).length) return false;
+    this.messageDelivered(id, delivery, true);
+    return true;
   }
 
   messageDelivered(id: number, delivery: string, restore = false): void {

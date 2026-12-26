@@ -2,7 +2,7 @@
 // column beside it with the panel (where a role's conversation opens as a tab),
 // the terminal or both. Split view shows two, side by side, each with its own.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { callByEntry } from "../app/directChat";
+import { callByAttempt, callByEntry } from "../app/directChat";
 import { reviews, hasReview } from "../app/review";
 import { showMenu, type MenuAction } from "../ui/menu";
 import { citedCalls, sameCalls } from "../app/callLinks";
@@ -17,10 +17,10 @@ import { Caught } from "../ui/Caught";
 import { dismiss, modal, present } from "../ui/Modal";
 import { Button, CopyButton, Glyph, Icon } from "../ui/common";
 import { CallLinksContext, PathLinksContext, type CallLinks, type PathLinks } from "../ui/Markdown";
-import { ErrorLine } from "../ui/messageBox";
+import { AttachmentChips, ErrorLine } from "../ui/messageBox";
 import { MergeCard, useMergeAsks } from "./MergeCard";
 import { PushCard } from "./PushCard";
-import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
+import { Composer, LeadStopRow, OutgoingRetry, ServerStrip, UsageStrip } from "./Composer";
 import { ColumnButtons, TaskPanel } from "./panel/Panel";
 import { Result } from "./thread/Result";
 import { Thread } from "./thread/Thread";
@@ -52,10 +52,29 @@ export function TaskPanes({ model }: { model: AppModel }) {
   );
 }
 
+function OutgoingDialog({ task, id, recipient }: { task: TaskView; id: string; recipient: string }) {
+  const item = useStore(task.store, s => s.outgoing.find(r => r.id === id));
+  useEffect(() => { if (!item) dismiss(); }, [item]);
+  if (!item) return null;
+  const text = item.input?.text ?? item.text;
+  return (
+    <div class="dialog" role="dialog" aria-label={recipient}>
+      <div class="dialog-title">{recipient}</div>
+      <AttachmentChips items={item.input?.attachments ?? []} />
+      <div class="queue-edit"><textarea readOnly value={text} aria-label="Message" /></div>
+      {item.failure ? <OutgoingRetry task={task} item={item} done={dismiss} /> : <div role="status">Sending…</div>}
+      <div class="dialog-buttons">
+        {text && <CopyButton text={() => text} tip="Copy message">Copy</CopyButton>}
+        <Button onClick={dismiss}>Close</Button>
+      </div>
+    </div>
+  );
+}
+
 export function DraftButton({ task }: { task: TaskView }) {
-  useStoreKeys(task.store, ["draft", "attachments", "roleDraftEntries", "queueEdit", "rewindDraft"]);
+  useStoreKeys(task.store, ["draft", "attachments", "roleDraftEntries", "queueEdit", "rewindDraft", "outgoing"]);
   useStore(reviews, () => hasReview(task.id));
-  const { lead, queue, roles, review, rewind } = task.app.drafts.destinations(task.id);
+  const { lead, queue, roles, review, rewind, outgoing } = task.app.drafts.destinations(task.id);
   const screen = useRef<HTMLSpanElement>(null);
   const actions: MenuAction[] = [];
   const focus = (selector: string, title: string, text: string) => {
@@ -91,6 +110,13 @@ export function DraftButton({ task }: { task: TaskView }) {
   if (review) actions.push({ title: "Review comments", run: () =>
     task.panel.set({ open: true, browser: false, file: null, tab: "changes", reviewList: true }) });
   if (rewind) actions.push({ title: "Rewind reason", run: () => focus(".restore-card textarea", "Rewind reason", task.store.state.rewindDraft?.text ?? "") });
+  for (const item of outgoing) {
+    const recipient = item.to === null ? "Lead" : callByAttempt(task, item.to)?.role ?? `Role call ${item.to}`;
+    const preview = (item.input?.text || item.input?.attachments[0]?.name || item.text).trim().replace(/\s+/g, " ").slice(0, 60);
+    const status = !item.failure ? "Sending" : item.failure.uncertain ? "Delivery unconfirmed" : "Send failed";
+    actions.push({ title: `${status} · ${recipient} · ${preview}`, run: () =>
+      present(<OutgoingDialog task={task} id={item.id} recipient={recipient} />) });
+  }
   if (!actions.length) return null;
   const label = actions.length === 1 ? `Open draft · ${actions[0]!.title}` : `Unsent drafts (${actions.length})`;
   return (

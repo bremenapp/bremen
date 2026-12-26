@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, quiet, setup } from "./support/app";
 import { control, field, view } from "./support/shell";
+import { DraftButton } from "../src/screens/TaskScreen";
+import { ModalHost } from "../src/ui/Modal";
 import { Composer } from "../src/screens/Composer";
 
 const queued = (id: number, text: string, held: boolean) =>
@@ -107,4 +109,52 @@ test("each failed send keeps its own retry and copy action", async () => {
   assert.equal(field(host.request("action"), "action", "message_id"), ids[1]);
   await update(async () => { await host.reply("action", { control: view([]).control }); });
   assert.deepEqual(task.store.state.outgoing.map(item => item.id), [ids[0]]);
+});
+
+test("a failed role message stays with its call and retries with the original recipient and ID", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(103);
+  await host.reply("open_task", view([], { control: control({ running: true }) }));
+  const task = pane(model);
+  task.openRole("branch-2");
+  task.setDraft("same");
+  task.setRoleDraft("same");
+  task.sendMessage(2);
+  const id = field(host.request("action"), "action", "message_id");
+  task.setRoleDraft("next");
+  await host.fail("action", "Rejected");
+  const props = { task, openCall: () => {}, back: () => {} };
+  const screen = await draw(<>
+    <Composer {...props} />
+    <Composer {...props} to={{ entry: "branch-2", attempt: 2, role: "Coding", symbol: "code" }} />
+  </>);
+  assert.equal(all(screen, ".outgoing").length, 1);
+  assert.equal(screen.querySelector(".composer .outgoing")?.closest(".composer"), all(screen, ".composer")[1]);
+  await click(screen.querySelector(".outgoing-retry"));
+  const action = host.request("action");
+  assert.equal(field(action, "action", "message_id"), id);
+  assert.equal(field(action, "action", "to_attempt"), 2);
+  await update(async () => { await host.reply("action", { control: control() }); });
+  assert.equal(task.store.state.roleDraft, "next");
+  assert.equal(task.store.state.draft, "same");
+  assert.equal(task.store.state.outgoing.length, 0);
+});
+
+test("a failed message opens from the header even without a composer", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(104);
+  await host.reply("open_task", view([]));
+  const task = pane(model);
+  task.setDraft("Try this");
+  task.sendMessage();
+  await host.fail("action", "Rejected");
+  const screen = await draw(<><DraftButton task={task} /><ModalHost /></>);
+  await click(screen.querySelector("[aria-label*='Send failed']"));
+  assert.equal(screen.querySelector("textarea")?.value, "Try this");
+  await click(screen.querySelector(".outgoing-back"));
+  assert.equal(task.store.state.draft, "Try this");
+  assert.equal(task.store.state.outgoing.length, 0);
+  assert.equal(host.sentCount("action"), 1);
 });
