@@ -41,7 +41,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
   const blocked = whyNotSend(model, s);
   const send = () => { if (!whyNotSend(model, model.store.state)) model.createTask(() => {}); };
   // @ lists the chosen folder, once it is known to be a repository.
-  const mentions = useMentions(model, s.projectInfo?.git ? s.project : null, field, (text) => model.setNewRequest(text), true);
+  const mentions = useMentions(model, s.projectInfo?.git ? s.project : null, field, s.newRequest, (text) => model.setNewRequest(text), true);
   const mentionsNow = useRef(mentions);
   mentionsNow.current = mentions;
   useEffect(() => {
@@ -183,7 +183,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
                     }
                   }}
                   onPaste={(event) => pasteAttachments(event, model, "new")} />
-                {mentions.pills(s.newRequest)}
+                {mentions.pills}
               </div>
               <div class="message-row">
                 <Chooser width={340} sections={whoChoices} label={`Who works, ${whoName}`}>
@@ -231,54 +231,48 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
 type RecentTask = Pick<TaskRow, "id" | "request" | "title" | "status" | "last_activity_ms"> &
   Partial<Pick<TaskRow, "alone" | "pull_requests">>;
 
-function useOlderActivity(model: AppModel, home: AppState["home"]): RecentTask[] | null {
-  const candidates = useMemo(() => {
-    const before = home?.next_before;
-    if (!home || before == null) return [];
-    return home.notification_tasks.filter(t => t.id < before && (t.status?.attention || t.status?.kind === "done"));
-  }, [home]);
-  const [result, setResult] = useState<{ home: AppState["home"]; rows: RecentTask[] }>();
+// Each lookup belongs to one Home snapshot. Retry only the failed read,
+// keeping the fallback visible until its replacement arrives.
+function useHomeRead<T>(home: AppState["home"], needed: boolean, read: () => Promise<T>) {
+  const [result, setResult] = useState<{ home: AppState["home"]; value?: T; failed: boolean }>();
+  const [attempt, retry] = useState(0);
   useEffect(() => {
-    if (!candidates.length) return;
+    if (!needed) return;
     let live = true;
-    model.olderActivity(home, candidates.map(t => t.id)).then(times => {
-      if (live) setResult({ home, rows: candidates.map(t => ({
-        ...t, title: t.title ?? null, status: t.status ?? null, last_activity_ms: times[t.id] ?? null,
-      })) });
-    }, () => { if (live) setResult({ home, rows: [] }); });
+    read().then(
+      value => { if (live) setResult({ home, value, failed: false }); },
+      () => { if (live) setResult(last => ({ home, value: last?.value, failed: true })); },
+    );
     return () => { live = false; };
-  }, [model, home, candidates]);
-  return !candidates.length ? [] : result?.home === home ? result.rows : null;
-}
-
-// Only offer first tries after confirming the folder has no older tasks.
-function useFirstTries(home: AppState["home"], project: string): boolean | null {
-  const missing = !!project && !!home && !home.tasks.some(row => row.project === project);
-  const [older, setOlder] = useState<{ home: AppState["home"]; folders: Set<string | null> | null }>();
-  useEffect(() => {
-    if (!missing || home?.next_before == null) return;
-    let live = true;
-    call(requests.taskFolders(home.next_before)).then(folders => {
-      if (live) setOlder({ home, folders: new Set(Object.values(folders)) });
-    }, () => { if (live) setOlder({ home, folders: null }); });
-    return () => { live = false; };
-  }, [home, missing]);
-  if (!missing || home.next_before == null) return missing;
-  if (older?.home !== home) return null;
-  return !!older.folders && !older.folders.has(project);
+  }, [home, needed, attempt]);
+  const current = needed && result?.home === home ? result : undefined;
+  return { value: current?.value, pending: needed && !current, retry: current?.failed ? () => retry(n => n + 1) : null };
 }
 
 function HomeBelow({ model }: { model: AppModel }) {
-  const s = useStoreKeys(model.store, ["home", "project"]);
-  const seen = useStore(model.store, state => state.seen);
-  const rows = s.home?.tasks ?? [];
-  const firstTries = useFirstTries(s.home, s.project);
-  const older = useOlderActivity(model, firstTries === false ? s.home : null);
+  const { home, project, seen, older } = useStoreKeys(model.store, ["home", "project", "seen", "older"]);
+  const rows = home?.tasks ?? [];
+  const before = home?.next_before;
+  const missing = !!home && !!project && !rows.some(row => row.project === project)
+    && !older.rows.some(row => row.project === project);
+  const folders = useHomeRead(home, missing && before != null, async () =>
+    new Set(Object.values(await call(requests.taskFolders(before!)))));
+  const firstTries = missing && (before == null || (!folders.retry && folders.value && !folders.value.has(project)));
+  const candidates = useMemo(() => before == null || !home ? [] : home.notification_tasks.filter(t =>
+    t.id < before && (t.status?.attention || t.status?.kind === "done")), [home, before]);
+  const activity = useHomeRead(home, !firstTries && !folders.pending && candidates.length > 0,
+    () => model.olderActivity(home, candidates.map(t => t.id)));
+  // On failure the global snapshot still knows who needs attention.
+  const loaded = activity.retry ? new Map(older.rows.map(row => [row.id, row.last_activity_ms])) : null;
+  const earlier: RecentTask[] = candidates.map(t => ({
+    ...t, title: t.title ?? null, status: t.status ?? null,
+    last_activity_ms: Math.max(activity.value?.[t.id] ?? 0, loaded?.get(t.id) ?? 0) || null,
+  }));
   const kind = (row: RecentTask) => row.status?.attention === "turn" ? "turn"
     : row.status?.attention === "error" ? "failed"
       : unreadFinish(row, seen) ? "done" : null;
   // Wait for the final five before reading any detailed recaps.
-  const listed = firstTries !== false || !older ? [] : [...rows, ...older].filter((row) => kind(row) !== null)
+  const listed = firstTries || folders.pending || activity.pending ? [] : [...rows, ...earlier].filter((row) => kind(row) !== null)
     .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN);
   const recaps = useRecaps(listed);
   if (firstTries) {
@@ -297,13 +291,17 @@ function HomeBelow({ model }: { model: AppModel }) {
       </div>
     );
   }
-  if (listed.length === 0) return null;
+  if (!listed.length && !folders.retry && !activity.retry) return null;
   const counts = (["done", "turn", "failed"] as const).map((k) => [k, listed.filter((row) => kind(row) === k).length] as const)
     .filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k === "turn" ? "your turn" : k}`).join(" · ");
   return (
     <div class="home-list">
-      <div class="home-list-head">Since you left<span class="home-list-counts">{counts}</span></div>
-      <div class="home-card">
+      {folders.retry ? <div class="home-list-head" role="status">Couldn’t check this folder for older tasks.
+        <Button tactile="ghost" onClick={folders.retry}>Try again</Button></div> : null}
+      {activity.retry ? <div class="home-list-head" role="status">Recent activity may be incomplete.
+        <Button tactile="ghost" onClick={activity.retry}>Try again</Button></div> : null}
+      {listed.length > 0 && <div class="home-list-head">Since you left<span class="home-list-counts">{counts}</span></div>}
+      {listed.length > 0 && <div class="home-card">
         {listed.map((row) => {
           const k = kind(row);
           const pr = row.pull_requests?.at(-1);
@@ -328,7 +326,7 @@ function HomeBelow({ model }: { model: AppModel }) {
             </button>
           );
         })}
-      </div>
+      </div>}
     </div>
   );
 }

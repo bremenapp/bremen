@@ -29,10 +29,18 @@ interface Shown {
   readonly rows: readonly WorkspaceEntry[];
   readonly active: number;
   readonly hint?: string;
-  readonly searching?: boolean;
   // A complete search can answer narrower queries until the list closes
   // or the model replaces the folder's initial page.
   readonly complete?: { initial: WorkspaceFilesReply; query: string; result: WorkspaceFilesReply };
+}
+
+function currentMention(element: HTMLTextAreaElement): Mention | null {
+  return element.selectionStart === element.selectionEnd ? mentionAt(element.value, element.selectionStart) : null;
+}
+
+function stillEditing(element: HTMLTextAreaElement, mention: Mention): boolean {
+  const current = currentMention(element);
+  return current?.start === mention.start && current.query === mention.query;
 }
 
 export interface Mentions {
@@ -43,7 +51,7 @@ export interface Mentions {
   // Takes ↑↓, ↩, Tab and esc while the list is open; returns whether it did.
   readonly keydown: (event: KeyboardEvent) => boolean;
   // The pills over the box's text.
-  readonly pills: (text: string) => preact.JSX.Element | null;
+  readonly pills: preact.JSX.Element | null;
   readonly open: () => boolean;
   readonly close: () => void;
   readonly list: preact.JSX.Element | null;
@@ -57,7 +65,7 @@ function useKnownPaths(entries: readonly WorkspaceEntry[], picked: readonly Work
 
 // `below` opens the list under the box, for a box near the top of the window.
 export function useMentions(model: AppModel, folder: string | null, field: RefObject<HTMLTextAreaElement>,
-  apply: (text: string) => void, below = false): Mentions {
+  text: string, apply: (text: string) => void, below = false): Mentions {
   const [shown, setShown] = useState<Shown | null>(null);
   const latest = useRef(shown);
   latest.current = shown;
@@ -72,10 +80,17 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
   useEffect(() => {
     setEntries([]);
     setShown(null);
-    let current = true;
-    if (visible && folder) void model.mentionFiles(folder).then((reply) => { if (current) setEntries(reply.entries); }, () => {});
-    return () => { current = false; asked.current++; };
+    return () => { asked.current++; };
   }, [folder, visible]);
+  // Typed queries load the list in update. Restored or pasted paths also
+  // need entries for their pills, even when the picker never opens.
+  const needsPaths = text.includes("@");
+  useEffect(() => {
+    if (!needsPaths || !visible || !folder) return;
+    let current = true;
+    void model.mentionFiles(folder).then(reply => { if (current) setEntries(reply.entries); }, () => {});
+    return () => { current = false; };
+  }, [model, folder, visible, needsPaths]);
   // The pill listeners outlive a render, so they read the entries through a ref.
   const knownNow = useRef(known);
   knownNow.current = known;
@@ -94,11 +109,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
   const update = () => {
     const ask = ++asked.current;
     const element = field.current;
-    if (!element || element.selectionStart !== element.selectionEnd) {
-      if (latest.current) setShown(null);
-      return;
-    }
-    const mention = visible && folder ? mentionAt(element.value, element.selectionStart) : null;
+    const mention = element && visible && folder ? currentMention(element) : null;
     if (!mention) {
       if (latest.current) setShown(null);
       return;
@@ -137,16 +148,27 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     });
     // Return and Escape belong to the list even while the first page loads.
     // A cached reply can replace this state before the next render.
-    setShown({ mention, rows: [], active: 0, searching: true, hint: "Searching…" });
+    setShown({ mention, rows: [], active: 0, hint: "Searching…" });
   };
   const close = () => {
     asked.current++;
     setShown(null);
   };
+  // Selection can change without input or a click, including Select All.
+  useEffect(() => {
+    const element = field.current;
+    if (!element || !shown) return;
+    const check = () => {
+      if (latest.current?.mention === shown.mention && !stillEditing(element, shown.mention)) close();
+    };
+    element.addEventListener("selectionchange", check);
+    return () => element.removeEventListener("selectionchange", check);
+  }, [shown?.mention]);
+
   const pick = (entry: WorkspaceEntry) => {
     const element = field.current;
     const now = latest.current;
-    if (!element || !now) return;
+    if (!element || !now || !stillEditing(element, now.mention)) return close();
     if (!knownNow.current.paths.has(mentionPath(entry))) setPicked((old) => [...old, entry]);
     const next = insertMention(element.value, now.mention, element.selectionStart, entry);
     // Typed in as an edit, so Undo takes the path out again.
@@ -163,7 +185,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     if (event.key === "Escape") {
       close();
     } else if (now.rows.length === 0) {
-      if (now.searching && event.key === "Enter" && !event.shiftKey) {
+      if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         return true;
       }
@@ -201,7 +223,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       })}
     </div>
   ) : null;
-  const pills = (text: string) => <MentionPills field={field} text={text} ranges={mentionRanges(text, knownNow.current)} />;
+  const pills = needsPaths && visible && folder ? <MentionPills field={field} text={text} ranges={mentionRanges(text, known)} /> : null;
   const keyup = (event: KeyboardEvent) => {
     const lines = event.key === "ArrowUp" || event.key === "ArrowDown";
     if (CARET_KEYS.has(event.key) || (lines && !latest.current)) update();

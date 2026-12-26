@@ -1,7 +1,7 @@
 // Since you left (E14): each row says what happened from the task's records,
 // "PR #631 · tests pass · 2 Review blocks fixed", the Lead's question, or the
 // role that failed, with the marks of the roles that worked under the time.
-import { all, draw, text } from "./support/dom";
+import { all, click, draw, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { every, opened, quiet, Scope, setup, shell } from "./support/app";
@@ -102,6 +102,59 @@ test("opening a loaded older result marks the activity shown in Since you left",
   await waitFor(() => all(screen, ".home-since").length === 1);
   await model.openListedTask(1);
   assert.equal(model.store.state.seen[1], 20);
+});
+
+test("failed activity reads keep known work and retry without reloading folders", async () => {
+  const host = quiet(setup());
+  const status = { kind: "response_needed", attention: "turn", reason: "question", label: null, detail: "Continue?" };
+  const done = { kind: "done", reason: "pull_request_open", label: null, detail: null };
+  const model = await opened(host, home({ tasks: [task(3)], next_before: 3,
+    notification_tasks: [{ id: 2, request: "Finished", status: done }, { id: 1, request: "Waiting", status }],
+  }));
+  model.loadOlderTasks();
+  await host.reply("older_tasks", { tasks: [task(2, { status: done, last_activity_ms: 10 })], next_before: 2 });
+  const screen = await draw(<NewTaskScreen model={model} />);
+  await host.fail("task_activity", "Offline");
+  await waitFor(() => all(screen, ".home-since").length === 2);
+  assert.match(text(screen), /Waiting/);
+  await click(screen.querySelector(".home-list button"));
+  assert.equal(all(screen, ".home-since").length, 2);
+  await host.reply("task_activity", { 1: 20, 2: 10 });
+  await waitFor(() => !text(screen).includes("Try again"));
+  assert.match(text(all(screen, ".home-since")[0]), /Waiting/);
+  assert.equal(host.sentCount("task_folders"), 0);
+});
+
+test("an activity refresh failure retains the last confirmed finish until it is read", async () => {
+  const host = quiet(setup());
+  const status = { kind: "done", reason: "pull_request_open", label: null, detail: null };
+  const snapshot = () => home({ tasks: [task(2)], next_before: 2, notification_tasks: [{ id: 1, request: "Finished", status }] });
+  const model = await opened(host, snapshot());
+  const screen = await draw(<NewTaskScreen model={model} />);
+  await host.reply("task_activity", { 1: 30 });
+  await waitFor(() => all(screen, ".home-since").length === 1);
+  host.auto.home = snapshot;
+  model.refreshHome();
+  await waitFor(() => host.count("task_activity") === 1);
+  await host.fail("task_activity", "Offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  assert.match(text(screen), /Finished/);
+  model.store.set({ seen: { 1: 30 } });
+  await waitFor(() => all(screen, ".home-since").length === 0);
+});
+
+test("a failed folder read only offers first tries after retry confirms an empty folder", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(2)], next_before: 2 }));
+  model.selectProject("/empty");
+  const screen = await draw(<NewTaskScreen model={model} />);
+  await host.fail("task_folders", "Offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  assert.equal(all(screen, ".home-try").length, 0);
+  await click(screen.querySelector(".home-list button"));
+  await host.reply("task_folders", { 1: "/other" });
+  await waitFor(() => all(screen, ".home-try").length === 3);
+  assert.equal(host.sentCount("task_activity"), 0);
 });
 
 test("first tries wait for older folders and never replace an existing project", async () => {
