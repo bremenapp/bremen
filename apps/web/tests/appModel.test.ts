@@ -1367,3 +1367,25 @@ test("partial unarchive leaves Undo only for the tasks still archived", async ()
   await host.fail("archive_task", "Unavailable");
   assert.deepEqual(model.store.state.note, { kind: "archived", ids: [2, 3], name: "2 tasks" });
 });
+
+test("a reopened role shows only the new draft after the original send completes", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  pane(model).openRole("branch-7");
+  pane(model).setRoleDraft("first");
+  pane(model).sendMessage(7);
+  model.openTask(2);
+  model.openTask(1);
+  await host.reply("action", { control: taskView("one").control });
+  await host.reply("open_task", taskView("two"));
+  await host.reply("open_task", taskView("one"));
+  const task = pane(model);
+  task.openRole("branch-7");
+  assert.deepEqual(task.store.state.roleDraftEntries, []);
+  assert.equal(task.store.state.roleDraft, "");
+  model.drafts.rememberRole(1, "branch-7", "new");
+  assert.deepEqual(task.store.state.roleDraftEntries, ["branch-7"]);
+  assert.equal(task.store.state.roleDraft, "new");
+});

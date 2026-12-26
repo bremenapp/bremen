@@ -329,3 +329,16 @@ test("an open role call reads its files again when the workflow moves while the 
   assert.notEqual(attemptFilesKey({ control: { session: "s", running: false, workflow_revision: 3 } } as never), key);
   assert.notEqual(attemptFilesKey({ control: { session: "t", running: true, workflow_revision: 3 } } as never), key);
 });
+
+test("a late rewind confirmation leaves a newer reason available for recovery", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", restoreView(receipt()));
+  model.drafts.writeRewind(1, { checkpoint: 20, text: "first" });
+  pane(model).explainRewind("first");
+  model.drafts.writeRewind(1, { checkpoint: 20, text: "new" });
+  await host.reply("action", { control: control() });
+  assert.equal(pane(model).rewindToExplain(), null);
+  assert.equal(pane(model).store.state.rewindDraft?.text, "new");
+});

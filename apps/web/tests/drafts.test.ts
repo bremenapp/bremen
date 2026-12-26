@@ -19,7 +19,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
   try {
     const before = new TaskDrafts();
     before.open("a");
-    before.rewindExplained(1, 42);
+    before.rewindExplained(1, 42, "Initial");
     before.writeRewind(1, { checkpoint: 43, text: "Another approach" });
     setViewed(2, { path: [], display_path: "a", status: "modified", patch_omitted: true, versions: "1:2" }, true);
     const edit = { id: 7, expectedText: "original", text: "changed" };
@@ -51,7 +51,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     assert.equal(after.queueEdit(1), null);
     assert.equal(after.explainedRewind(1), 42);
     assert.deepEqual(after.rewind(1), { checkpoint: 43, text: "Another approach" });
-    after.rewindExplained(1, 43);
+    after.rewindExplained(1, 43, "Another approach");
     assert.equal(after.rewind(1), null);
     assert.equal(after.text(1), "two");
     assert.equal(after.outgoing(1)[0]?.failure?.uncertain, false);
@@ -269,4 +269,31 @@ test("review migration survives an interrupted move and never resurrects discard
   assert.equal(data.has(key + ":2"), true);
   assert.deepEqual(drafts.open("/data", true), []);
   assert.equal(data.size, 0);
+});
+
+test("only a rejected message can return to an empty composer with its original files", () => {
+  const drafts = new TaskDrafts();
+  const input = { text: "edit", attachments: [{ id: "file", name: "a", path: "/a" }] };
+  const { id } = drafts.messageReceipt(104, "edit + files", null, null, true, input);
+  drafts.deliveryStatus(104, id, { error: "Lost", uncertain: true });
+  assert.equal(drafts.restoreRejected(104, id), false);
+  drafts.deliveryStatus(104, id, { error: "Rejected", uncertain: false });
+  drafts.remember(104, "new");
+  assert.equal(drafts.restoreRejected(104, id), false);
+  drafts.remember(104, "");
+  assert.equal(drafts.restoreRejected(104, id), true);
+  assert.equal(drafts.text(104), input.text);
+  assert.deepEqual(drafts.attachments(104), input.attachments);
+  assert.equal(drafts.outgoing(104).length, 0);
+});
+
+test("opening older role sends recovers the original IDs without replacing later input", async t => {
+  const direct = [2, 3].map(to => ({ id: String(to), to, text: "sent", reply: null }));
+  const saved = { text: "sent", attachments: [], roles: { "branch-2": "sent", "branch-3": "new" }, direct };
+  localDrafts(t, new Map([['task:"/data":draft:1', JSON.stringify(saved)]]));
+  const model = await opened(quiet(setup()));
+  assert.equal(model.drafts.text(1), "sent");
+  assert.equal(model.drafts.role(1, "branch-2"), "");
+  assert.equal(model.drafts.role(1, "branch-3"), "new");
+  assert.deepEqual(model.drafts.outgoing(1).map(r => [r.id, r.to, r.failure?.uncertain]), [["2", 2, true], ["3", 3, true]]);
 });

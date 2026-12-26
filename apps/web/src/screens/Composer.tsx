@@ -12,6 +12,7 @@ import { creationActive } from "../app/creation";
 import { leadMember } from "../app/teamRoles";
 import { canEditQueued, signInFor, type QueuedMessage } from "../app/model";
 import { providers } from "../app/usage";
+import type { Receipt } from "../app/drafts";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections } from "../ui/Chooser";
@@ -38,13 +39,14 @@ export function Composer({ task, to = null, openCall, back }: {
 }) {
   const { queued, queueEdit } = useStoreKeys(task.store, ["queued", "queueEdit"]);
   const recovering = useStore(task.store, (s) => s.control?.recovering);
-  // While the task runs, a message on its way joins the queue it is headed for.
-  const outgoing = useStore(task.store, (s) => s.control?.running ? s.outgoing : null);
+  const pending = useStore(task.store, s => s.outgoing);
+  const running = useStore(task.store, s => s.control?.running);
+  const outgoing = pending.filter(item => to ? item.to === to.attempt : running && item.to === null);
   if (recovering) return <div class="composer" role="status">Checking whether the last run stopped…</div>;
   return (
     <div class="composer">
-      {/* One task-wide queue, including messages addressed to a role. */}
-      {!to && (queueEdit || queued.length > 0 || outgoing?.length) ? <QueueTray task={task} queued={queued} outgoing={outgoing ?? []} /> : null}
+      {to && outgoing.length > 0 && <div class="queue-tray"><OutgoingMessages task={task} outgoing={outgoing} /></div>}
+      {!to && (queueEdit || queued.length > 0 || outgoing.length) ? <QueueTray task={task} queued={queued} outgoing={outgoing} /> : null}
       <HandBack task={task} to={to} back={back} />
       <MessageField task={task} to={to} openCall={openCall} />
     </div>
@@ -325,33 +327,48 @@ function QueueTray({ task, queued, outgoing }: {
           )}
         </div>
       ))}
-      {outgoing.map(item => {
-        const text = item.input?.text ?? item.text;
-        return (
-          <div key={item.id} class={`queue-item outgoing${item.failure ? " failed" : ""}`}>
-            <AttachmentChips items={item.input?.attachments ?? []} />
-            <div class="queue-line">
-              <span class="queue-mark"><Icon name="queue" size={12} /></span>
-              <span class="queue-text">{text}</span>
-              {item.failure && text && <CopyButton text={() => text} tip="Copy message" />}
-              {item.failure && <OutgoingRetry task={task} id={item.id} {...item.failure} />}
-            </div>
-          </div>
-        );
-      })}
+      <OutgoingMessages task={task} outgoing={outgoing} />
     </div>
   );
 }
 
+function OutgoingMessages({ task, outgoing }: { task: TaskView; outgoing: TaskView["store"]["state"]["outgoing"] }) {
+  return outgoing.map(item => {
+    const text = item.input?.text ?? item.text;
+    return (
+      <div key={item.id} class={`queue-item outgoing${item.failure ? " failed" : ""}`}>
+        <AttachmentChips items={item.input?.attachments ?? []} />
+        <div class="queue-line">
+          <span class="queue-mark"><Icon name="queue" size={12} /></span>
+          <span class="queue-text">{text}</span>
+          {item.failure && text && <CopyButton text={() => text} tip="Copy message" />}
+          {item.failure && <OutgoingRetry task={task} item={item} />}
+        </div>
+      </div>
+    );
+  });
+}
+
 // Retry sends the same id, even if the first reply never arrived.
 // The failure's own words are its tip and its copy button.
-export function OutgoingRetry({ task, id, error, uncertain }: { task: TaskView; id: string; error: string; uncertain: boolean }) {
+export function OutgoingRetry({ task, item, done }: { task: TaskView; item: Receipt; done?: () => void }) {
   const canAct = useCanAct(task);
+  const occupied = useStore(task.store, s => !!s.draft || s.attachments.length > 0);
+  if (!item.failure) return null;
+  const { error, uncertain } = item.failure;
+  const back = () => {
+    if (!task.app.drafts.restoreRejected(task.id, item.id)) return;
+    done?.();
+    const pane = task.app.store.state.panes.findIndex(shown => shown.id === task.id);
+    if (pane >= 0) focusMessageBox(pane);
+  };
   return (
     <span class="outgoing-failed">
       <span data-tip={error}>{uncertain ? "Delivery unconfirmed" : "Send failed"}</span>
       <CopyButton text={() => error} tip="Copy error" />
-      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} why={task.whyNot()} onClick={() => task.retryOutgoing(id)}>Retry</Button>
+      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} why={task.whyNot()} onClick={() => { task.retryOutgoing(item.id); done?.(); }}>Retry</Button>
+      {!uncertain && item.to === null && <Button tactile="ghost" class="outgoing-back" disabled={occupied}
+        tip={occupied ? "Finish your current draft first" : undefined} onClick={back}>Back to composer</Button>}
     </span>
   );
 }
