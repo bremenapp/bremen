@@ -248,9 +248,11 @@ function ChoiceList({ open }: { open: Open }) {
     return sections;
   }, [open, words, results]);
   const pickable = shown.flatMap((s) => s.choices).filter((c) => c.enabled !== false);
-  const [active, setActive] = useState<string | undefined>(
+  const [selectedId, setActive] = useState<string | undefined>(
     () => (pickable.find((c) => c.selected) ?? pickable[0])?.id,
   );
+  // Loading older matches must not move the keyboard to another task.
+  const active = selectedId && pickable.some(c => c.id === selectedId) ? selectedId : pickable[0]?.id;
   const more = results && results.choices.length > limit;
   const list = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -278,16 +280,10 @@ function ChoiceList({ open }: { open: Open }) {
   // filter's row stays in view; a row the pointer is on is already visible.
   const reveal = useRef(true);
   useEffect(() => {
-    if (query) {
-      reveal.current = true;
-      setActive(pickable[0]?.id);
-    }
-  }, [query, extra]);
-  useEffect(() => {
     if (!reveal.current || active === undefined) return;
     reveal.current = false;
     list.current?.querySelector(`[data-choice="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+  }, [active, query]);
   const choose = (choice: Choice | undefined) => {
     if (!choice) return;
     // The opener has the keyboard before the pick runs, so a dialog the pick
@@ -335,7 +331,12 @@ function ChoiceList({ open }: { open: Open }) {
       {filters ? (
         <label class="chooser-filter">
           <Icon name="magnifier" size={open.palette ? 13 : 11} />
-          <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => { setQuery(e.currentTarget.value); setLimit(RESULT_PAGE); }}
+          <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => {
+            reveal.current = true;
+            setActive(undefined);
+            setQuery(e.currentTarget.value);
+            setLimit(RESULT_PAGE);
+          }}
             role="combobox" aria-expanded aria-controls={`${uid}-rows`} aria-activedescendant={activeId} aria-label={open.filterPrompt} />
           {open.palette ? <span class="palette-key">esc</span> : null}
         </label>

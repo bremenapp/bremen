@@ -65,7 +65,7 @@ pub(crate) enum Request {
         project: PathBuf,
     },
     Trash {
-        before: Option<i64>,
+        before: Option<app_core::trash::TrashCursor>,
     },
     SetChatModel {
         task_id: i64,

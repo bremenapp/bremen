@@ -1636,9 +1636,9 @@ fn trash_only_offers_another_page_when_it_has_more_tasks() -> Result<()> {
     let newest = host.store.create_task("new", &p.workspace)?;
     host.store.trash_task(newest.id)?;
     let first = host.dispatch(Request::Trash { before: None })?;
-    assert_eq!(first["next_before"], ids[1]);
+    assert_eq!(first["next_before"]["task_id"], ids[1]);
     let last = host.dispatch(Request::Trash {
-        before: Some(ids[1]),
+        before: Some(serde_json::from_value(first["next_before"].clone())?),
     })?;
     assert_eq!(last["tasks"].as_array().unwrap().len(), 1);
     assert_eq!(last["tasks"][0]["task"]["id"], ids[0]);

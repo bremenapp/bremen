@@ -654,12 +654,16 @@ export type HomeReply = Infer<typeof HomeReply>;
 // Home refreshes connections/usage/teams. Reload Roles or Crews for their new refs.
 export const AccountRemovalReply = obj({ removed: bool, uses: arr(AccountUse), home: HomeReply });
 
+// Trash sorts by deletion time, then task ID, both descending.
+export const TrashCursor = obj({ deleted_ms: int, task_id: int });
+export type TrashCursor = Infer<typeof TrashCursor>;
+
 export const TrashReply = obj({
   // Worktrees that permanent deletion left in place since the app started.
   // These are the paths at deletion time, not a fresh scan of the folders.
   kept_worktrees: optional(arr(str)),
-  // As on Home, only a non-null cursor means there are older tasks.
-  next_before: nullable(int),
+  // The last visible sort key stays valid after restoring that task.
+  next_before: nullable(TrashCursor),
   tasks: arr(obj({
     task: obj({ id: int, request: str }),
     // Same saved lead title used in the sidebar; the request is the fallback.

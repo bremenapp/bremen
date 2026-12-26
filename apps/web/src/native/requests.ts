@@ -6,7 +6,7 @@ import {
   MissingModelChoice, AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptFileList, AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, TaskExecution, FolderHead, HomeReply, MergeOutcome, MergePlan, OpenPullRequestReply, PullRequestPlan, ProjectInfoReply, RecordBook, RepoFiles, RoleRevision, ShutdownReply, ShutdownStatus,
-  StartEmptyReply, StorageStatus, TaskCreation, TaskRecap, TaskRow, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashReply,
+  StartEmptyReply, StorageStatus, TaskCreation, TaskRecap, TaskRow, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadCall, ThreadMarkdown, ThreadMatches, TrashCursor, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type Effort, type ElicitationDecision, type ExecutionReference,
   type ModelIdentity, type NotificationPreferences, type ProcessOwner, type RoleDefinition, type RoleOverride, type RoleReference, type ServerReference,
@@ -249,7 +249,7 @@ export const requests = {
   // An empty override returns the role to its shared values in this team.
   setTeamRole: (expected: ExecutionReference, role: number, custom: RoleOverride) =>
     request("set_team_role", ExecutionSnapshot, { expected, role, custom }),
-  trash: (before?: number) => request("trash", TrashReply, { before }),
+  trash: (before?: TrashCursor) => request("trash", TrashReply, { before }),
   trashTask: (taskID: number) => request("trash_task", HomeReply, { task_id: taskID }),
   restoreTask: (taskID: number) => request("restore_task", HomeReply, { task_id: taskID }),
   // Deletes a trashed task now, or every one with no task ID.

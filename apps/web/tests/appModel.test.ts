@@ -405,7 +405,7 @@ test("old Archive and Trash replies cannot overwrite a later visit", async () =>
   const model = await opened(host);
   model.openSettings("archive");
   model.refreshArchive();
-  model.refreshTrash(5);
+  model.refreshTrash(trashCursor(5));
   model.releaseArchive();
   model.refreshTrash();
   await host.reply("trash", { next_before: null, tasks: [] }, (r) => r.before == null);
@@ -1083,6 +1083,20 @@ test("an attachment started before Trash cannot return after Undo or replace a n
   assert.deepEqual(model.store.state.importing, []);
 });
 
+function trashCursor(task_id: number, deleted_ms = 1) {
+  return { task_id, deleted_ms };
+}
+
+test("Trash search can advance to a higher task ID deleted earlier", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const results = model.olderTrash(trashCursor(2, 3), new AbortController().signal);
+  await host.reply("trash", { tasks: [{ ...trashRow(9), deleted_ms: 2 }], next_before: trashCursor(9, 2) });
+  assert.deepEqual(host.request("trash").before, trashCursor(9, 2));
+  await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
+  assert.deepEqual((await results).map(row => row.task.id), [9, 1]);
+});
+
 function trashRow(id: number) {
   return {
     task: { id, request: "Task" }, project: "/demo", no_folder: false, deleted_ms: 1, expires_ms: 2, purging: false,
@@ -1095,17 +1109,17 @@ test("restoring from Trash preserves older rows through the next refresh", async
   model.openSettings("archive");
   const ids = () => model.store.state.trash?.tasks.map(row => row.task.id);
   model.refreshTrash();
-  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: 3 });
-  model.refreshTrash(3);
+  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: trashCursor(3) });
+  model.refreshTrash(trashCursor(3));
   await host.reply("trash", { tasks: [trashRow(2), trashRow(1)], next_before: null });
   model.restoreTask(2);
   await host.reply("restore_task", home({ tasks: [task(2)] }));
   assert.deepEqual(ids(), [4, 3, 1]);
   assert.equal(host.sentCount("trash"), 2, "restore does not reread all pages");
   model.refreshTrash();
-  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: 3 });
+  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: trashCursor(3) });
   assert.deepEqual(ids(), [4, 3, 1]);
-  assert.equal(host.request("trash").before, 3);
+  assert.deepEqual(host.request("trash").before, trashCursor(3));
   await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
   assert.deepEqual(ids(), [4, 3, 1]);
 });
@@ -1116,13 +1130,13 @@ test("permanent deletion keeps older Trash rows and reuses the returned first pa
   model.openSettings("archive");
   const ids = () => model.store.state.trash?.tasks.map(row => row.task.id);
   model.refreshTrash();
-  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: 3 });
-  model.refreshTrash(3);
+  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: trashCursor(3) });
+  model.refreshTrash(trashCursor(3));
   await host.reply("trash", { tasks: [trashRow(2), trashRow(1)], next_before: null });
   model.deleteTrashed(2);
-  await host.reply("delete_trashed", { tasks: [trashRow(4), trashRow(3)], next_before: 3 });
+  await host.reply("delete_trashed", { tasks: [trashRow(4), trashRow(3)], next_before: trashCursor(3) });
   assert.deepEqual(ids(), [4, 3, 2, 1]);
-  assert.equal(host.request("trash").before, 3);
+  assert.deepEqual(host.request("trash").before, trashCursor(3));
   await host.reply("trash", { tasks: [{ ...trashRow(2), purging: true }, trashRow(1)], next_before: null });
   assert.equal(model.store.state.trash?.tasks[2]?.purging, true);
   assert.deepEqual(ids(), [4, 3, 2, 1]);
@@ -1136,11 +1150,11 @@ test("a pending Trash refresh cannot return a restored row, and an empty page fi
   const model = await opened(host);
   model.openSettings("archive");
   model.refreshTrash();
-  await host.reply("trash", { tasks: [trashRow(2)], next_before: 2 });
+  await host.reply("trash", { tasks: [trashRow(2)], next_before: trashCursor(2) });
   model.refreshTrash();
   model.restoreTask(2);
   await host.reply("restore_task", home({ tasks: [task(2)] }));
-  await host.reply("trash", { tasks: [trashRow(2)], next_before: 2 });
+  await host.reply("trash", { tasks: [trashRow(2)], next_before: trashCursor(2) });
   assert.equal(model.store.state.trash?.tasks.length, 0);
   await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
   assert.equal(model.store.state.trash?.tasks[0]?.task.id, 1);
@@ -1262,4 +1276,25 @@ test("the final UTF-8 size is checked before creating a receipt or saving a queu
   assert.equal(host.sentCount("action"), 0);
   assert.equal(task.store.state.attachments.length, 1);
   assert.equal(task.store.state.draft, "한글");
+});
+
+test("restoring an archived task refreshes Archive without reopening it in Home", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openSettings("archive");
+  model.refreshArchive();
+  await host.reply("archive", { tasks: [task(5, { title: "Review" })], archived_ms: { 5: 100 } });
+  model.trashTask(5);
+  assert.equal(model.store.state.note, null);
+  await host.reply("trash_task", home());
+  assert.deepEqual(model.store.state.note, { kind: "trashed", ids: [5], name: "Review" });
+  await host.reply("archive", { tasks: [], archived_ms: {} });
+  await host.reply("trash", { tasks: [trashRow(5)], next_before: null });
+  model.restoreTask(5);
+  await host.reply("restore_task", home());
+  assert.equal(host.count("archive"), 1);
+  await host.reply("archive", { tasks: [task(5)], archived_ms: { 5: 100 } });
+  assert.deepEqual(model.store.state.archive?.tasks.map(row => row.id), [5]);
+  assert.equal(model.store.state.trash?.tasks.length, 0);
+  assert.equal(model.taskRow(5), undefined);
 });

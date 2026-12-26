@@ -576,7 +576,7 @@ function Trash({ model, matches, trash, searching }: { searching: boolean; model
         <span class="spacer" />
         {!searching && !failed && rows.length > 0 ? (
           <Button tactile="ghost" class="archive-empty-trash" disabled={blocked}
-            onClick={() => confirm("Empty Trash?", PERMANENT_DELETION, "Empty Trash", () => model.deleteTrashed())}>Empty Trash…</Button>
+            onClick={() => confirm("Empty Trash?", `This deletes every task in Trash, including tasks you haven’t loaded. ${PERMANENT_DELETION}`, "Empty Trash", () => model.deleteTrashed())}>Empty Trash…</Button>
         ) : null}
       </div>
       {body}
@@ -606,6 +606,8 @@ function Trash({ model, matches, trash, searching }: { searching: boolean; model
 
 function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks"][number]; now: number }) {
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
+  const title = rowTitle({ title: row.title, request: row.task.request });
+  const folder = folderName(model, row);
   const expired = row.expires_ms <= now;
   const removing = row.purging || expired;
   const daysLeft = Math.max(0, Math.ceil((row.expires_ms - now) / 86_400_000));
@@ -617,12 +619,12 @@ function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks
     <div class="settings-line archive-row">
       <span class="archive-mark"><Icon name="trash" size={12} /></span>
       <span class="settings-line-text">
-        <span class="settings-line-title" {...tipped(row.title ?? row.task.request)}>{rowTitle({ title: row.title, request: row.task.request })}</span>
-        <span class="settings-line-note">{folderName(model, row)} · Moved to Trash {day(row.deleted_ms)} · {left}</span>
+        <span class="settings-line-title" {...tipped(row.title ?? row.task.request)}>{title}</span>
+        <span class="settings-line-note">{folder} · Moved to Trash {day(row.deleted_ms)} · {left}</span>
       </span>
       <IconAction icon="refresh" title="Restore" disabled={blocked || removing} onClick={() => model.restoreTask(row.task.id)} />
       <Button tactile="ghost" class="settings-quiet-action" disabled={blocked || removing}
-        onClick={() => confirm("Delete the task permanently?", PERMANENT_DELETION, "Delete", () => model.deleteTrashed(row.task.id))}>Delete…</Button>
+        onClick={() => confirm(`Delete “${title}” permanently?`, `Folder: ${folder}. ${PERMANENT_DELETION}`, "Delete", () => model.deleteTrashed(row.task.id))}>Delete…</Button>
     </div>
   );
 }

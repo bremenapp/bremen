@@ -15,7 +15,7 @@ import type {
   MissingModelChoice, CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, FolderHead, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderUsage, RecordBook, RepoFiles, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   SignInProgress, StartupFailure, StorageStatus, TaskCreation, TaskRow, TaskViewReply,
-  TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData,
+  TrashCursor, TrashReply, WorkspaceRestoreStatus, WorkspaceRetryInfoData,
   NotificationPreferences, WorkspaceFilesReply,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
@@ -68,6 +68,10 @@ export const AUTO: Who = { kind: "auto" };
 const SIDEBAR_HIDDEN = "sidebarHidden";
 // Set once a task's team was first saved; Save team then drops its hint (E57).
 const TEAM_SAVED = "teamSaved";
+function compareTrash(a: TrashCursor, b: TrashCursor): number {
+  return a.deleted_ms - b.deleted_ms || a.task_id - b.task_id;
+}
+
 function remembered(key: string): boolean {
   try { return globalThis.localStorage?.getItem(key) === "1"; } catch { return false; }
 }
@@ -1754,30 +1758,31 @@ export class AppModel {
     this.readArchiveList("archive", requests.archive(), (archive) => this.set({ archive }));
   }
   // Search reads past the visible pages without changing the browsing cursor.
-  async olderTrash(before: number, signal: AbortSignal): Promise<TrashReply["tasks"]> {
+  async olderTrash(before: TrashCursor, signal: AbortSignal): Promise<TrashReply["tasks"]> {
     const rows: TrashReply["tasks"][number][] = [];
     while (!signal.aborted) {
       const page = await call(requests.trash(before));
       rows.push(...page.tasks);
       if (page.next_before == null) break;
-      if (page.next_before >= before) throw new Error("Couldn’t load older tasks.");
+      if (compareTrash(page.next_before, before) >= 0) throw new Error("Couldn’t load older tasks.");
       before = page.next_before;
     }
     return rows;
   }
-  refreshTrash(before?: number, first?: TrashReply): void {
+  refreshTrash(before?: TrashCursor, first?: TrashReply): void {
     if (!this.viewingArchive) return;
     this.set({ trashFailed: false });
     const previous = this.s.trash;
     // Refresh through the oldest row in view. Publish once so a refresh
     // never shrinks the list to page one while the user is browsing it.
-    const oldest = before === undefined ? previous?.tasks.at(-1)?.task.id : undefined;
+    const last = before === undefined ? previous?.tasks.at(-1) : undefined;
+    const oldest = last && { deleted_ms: last.deleted_ms, task_id: last.task.id };
     const tasks = before === undefined ? [] : [...(previous?.tasks ?? [])];
     const append = (page: TrashReply) => {
-      if (before !== undefined && previous?.next_before !== before) return;
+      if (before && (!previous?.next_before || compareTrash(previous.next_before, before) !== 0)) return;
       tasks.push(...page.tasks);
       const next = page.next_before;
-      if (oldest !== undefined && next != null && next > oldest) {
+      if (oldest !== undefined && next != null && compareTrash(next, oldest) > 0) {
         this.readArchiveList("trash", requests.trash(next), append);
       } else {
         this.set({ trash: { ...page, tasks } });
@@ -1821,7 +1826,7 @@ export class AppModel {
     this.dropPane(id);
   }
   trashTask(id: number): void {
-    const row = this.taskRow(id);
+    const row = this.taskRow(id) ?? this.s.archive?.tasks.find(task => task.id === id);
     this.submit(requests.trashTask(id), {}, (home) => {
       this.leaveTask(id);
       if (this.attachmentOwners.delete(id)) {
@@ -1846,9 +1851,11 @@ export class AppModel {
     return this.submit(requests.restoreTask(id), {}, (home) => {
       this.updateHome(home);
       this.reloadOlderTasks();
+      // Restoring a task keeps its archive flag. Home omits archived rows.
+      if (!home.tasks.some(row => row.id === id)) this.refreshArchive();
       const trash = this.s.trash;
       if (!trash) return this.refreshTrash();
-      // Restore removes exactly one row. The ID cursor still works even
+      // Restore removes exactly one row. The sort key still works even
       // when that row was the last on the page. Replace an in-flight read
       // so it cannot bring the restored row back.
       const tasks = trash.tasks.filter(row => row.task.id !== id);

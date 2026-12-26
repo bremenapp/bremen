@@ -58,6 +58,8 @@ test("both deletion prompts explain cleanup and Trash shows paths even when the 
   for (const action of ["Empty Trash…", "Delete…"]) {
     await click(button(action));
     const message = text(screen.querySelector(".dialog"));
+    if (action === "Delete…") assert.match(message, /Notes.*demo/);
+    else assert.match(message, /every task in Trash, including tasks you haven’t loaded/);
     assert.match(message, /clean worktrees/);
     assert.match(message, /unfinished checkouts/);
     assert.match(message, /files it can't verify/);
@@ -88,7 +90,7 @@ test("Trash searches unread pages, retries failures and restores the browsing cu
     deleted_ms: 1, expires_ms: Date.now() + 86400000, purging: false,
   });
   host.auto.trash = ({ before }) => before == null
-    ? { next_before: 2, tasks: [row(2, "Recent")] }
+    ? { next_before: { task_id: 2, deleted_ms: 1 }, tasks: [row(2, "Recent")] }
     : { next_before: null, tasks: [row(1, "Earlier")] };
   const model = await opened(host);
   model.openSettings("archive");
