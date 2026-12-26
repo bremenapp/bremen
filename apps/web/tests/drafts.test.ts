@@ -127,7 +127,10 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     assert.equal(data.has('task:"/data":new'), true);
     next.removeNewAttachment("kept");
     await nextHost.reply("discard_draft_attachment", {});
-    assert.equal(data.has('task:"/data":new'), false);
+    const selection = JSON.parse(data.get('task:"/data":new')!);
+    assert.deepEqual(selection.newAttachments, []);
+    assert.equal(selection.newRequest, "");
+    assert.equal(selection.base, "refs/heads/topic");
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");
@@ -296,4 +299,36 @@ test("opening older role sends recovers the original IDs without replacing later
   assert.equal(model.drafts.role(1, "branch-2"), "");
   assert.equal(model.drafts.role(1, "branch-3"), "new");
   assert.deepEqual(model.drafts.outgoing(1).map(r => [r.id, r.to, r.failure?.uncertain]), [["2", 2, true], ["3", 3, true]]);
+});
+
+test("explicit choices survive closing and restarting before typing, and clear on success", async t => {
+  const entries = new Map<string, string>();
+  localDrafts(t, entries);
+  const info = { git: { uncommitted: 0, branches: [
+    { name: "topic", reference: "refs/heads/topic", commit: "abc", current: true, default: false },
+  ] }, setup: null };
+  const data = home({ clients: [{ provider: "claude", executable: "claude", account: "account" }] });
+  const host = quiet(setup());
+  const model = await opened(host, data);
+  assert.equal(entries.has('task:"/data":new'), false);
+  model.selectProject("/work");
+  await host.reply("project_info", info);
+  model.setBase("refs/heads/topic");
+  model.setNewChoice({ kind: "auto" });
+  model.openSettings();
+  model.startNewTask();
+  assert.equal(model.store.state.base, "refs/heads/topic");
+  const nextHost = quiet(setup());
+  const next = await opened(nextHost, home({ new_task_defaults: { project: "/else", who: { kind: "team", id: 7 } } }));
+  await nextHost.reply("project_info", info);
+  next.setNewRequest("start");
+  next.createTask(() => {});
+  const request = nextHost.request("new_task");
+  assert.equal(request.project, "/work");
+  assert.equal(request.base, "refs/heads/topic");
+  assert.deepEqual(request.who, { kind: "auto" });
+  await nextHost.reply("new_task", { operation_id: "done", state: "ready", result: {
+    task_id: 1, home: data, view: taskView("created"), run_error: null,
+  } });
+  assert.equal(entries.has('task:"/data":new'), false);
 });

@@ -85,7 +85,8 @@ function AttachmentThumb({ path }: { path: string }) {
 }
 
 // The latest failure of the app, or of one task under its own conversation.
-export function ErrorLine({ model }: {
+export function ErrorLine({ model, retry }: {
+  retry?: () => void;
   model: { store: Store<{ error: string | null; errorOpensSettings: boolean }>; dismissError: () => void };
 }) {
   const error = useStore(model.store, (s) => s.error);
@@ -95,6 +96,7 @@ export function ErrorLine({ model }: {
     <div class="error-banner" role="alert">
       <span class="selectable">{error}</span>
       <CopyButton text={() => error} tip="Copy error" />
+      {retry && !settings && <Button tactile="ghost" class="error-settings" onClick={retry}>Retry</Button>}
       {/* Privacy & Security › Files & Folders, where macOS grants folder access. */}
       {settings ? <Button tactile="ghost" class="error-settings" onClick={() => void native.openPrivacySettings()}>Open Settings</Button> : null}
       <button type="button" class="error-close" aria-label="Dismiss" onClick={() => model.dismissError()}>

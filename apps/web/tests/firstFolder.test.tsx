@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, setup } from "./support/app";
 import { field, home, waitFor } from "./support/shell";
+import { ChooserHost } from "../src/ui/Chooser";
+import { NewTaskScreen } from "../src/screens/NewTask";
 import { FirstFolderScreen } from "../src/screens/FirstFolder";
 
 test("folder rows show Git and the branch for Git folders only", async () => {
@@ -32,4 +34,29 @@ test("the first task can start without picking a local folder", async () => {
   assert.equal(model.store.state.project, "");
   assert.equal(model.store.state.screen, "newTask");
   assert.equal(host.sentCount("project_info"), 0);
+});
+
+test("retrying a folder read reveals a missing branch and keeps Send disabled until a choice", async () => {
+  const host = setup();
+  const model = await opened(host, home({ clients: [{ provider: "claude", executable: "claude", account: "account" }] }));
+  model.selectProject("/work");
+  model.setBase("refs/heads/topic");
+  model.setNewRequest("Continue");
+  await host.fail("project_info", "Unavailable");
+  const screen = await draw(<><NewTaskScreen model={model} floating /><ChooserHost /></>);
+  await click(all(screen, "button").find(b => b.textContent === "Retry"));
+  await update(async () => {
+    await host.reply("project_info", { git: { uncommitted: 0, branches: [
+      { name: "main", reference: "refs/heads/main", commit: "abc", current: true, default: true },
+    ] }, setup: null });
+  });
+  assert.ok(!text(screen).includes("Unavailable"));
+  assert.ok(text(screen).includes("refs/heads/topic"));
+  const send = screen.querySelector<HTMLButtonElement>("[aria-label='Send']")!;
+  assert.ok(send.disabled);
+  await click(screen.querySelector("[aria-label^='Starting branch']"));
+  await click(all(document.body, "[role='option']").find(b => b.textContent?.includes("main")));
+  assert.equal(send.disabled, false);
+  await click(send);
+  assert.equal(host.request("new_task").base, "refs/heads/main");
 });

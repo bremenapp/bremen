@@ -480,12 +480,16 @@ test("locating or removing the folder New task has chosen moves the choice with 
   host.auto.project_info = () => ({ git: null, setup: null });
   const model = await opened(host, home({ projects: ["/old"], folder_missing: ["/old"] }));
   model.selectProject("/old");
+  model.setBase("refs/heads/feature");
+  model.setNewChoice({ kind: "team", id: 4 });
   shell.commands.pick_folder = () => "/new";
   void model.locateProject("/old");
   await waitFor(() => host.count("relocate_project") === 1, "the relocate request");
   assert.deepEqual([field(host.request("relocate_project"), "project"), field(host.request("relocate_project"), "to")], ["/old", "/new"]);
   await host.reply("relocate_project", home({ projects: ["/new"] }));
   await waitFor(() => model.store.state.project === "/new", "the choice following the folder");
+  assert.equal(model.store.state.base, "refs/heads/feature");
+  assert.deepEqual(model.store.state.newChoice, { kind: "team", id: 4 });
   model.removeProject("/new");
   await host.reply("remove_project", home({ projects: [] }));
   assert.equal(model.store.state.project, "");
@@ -923,4 +927,41 @@ test("a new default refreshes an open chat and supersedes an older read", async 
   await host.reply("home", data("b"));
   assert.equal(host.sentCount("task_execution"), 2);
   assert.equal(host.sentCount("chat_settings"), 0);
+});
+
+test("a refresh keeps the folder team and a manual choice wins on return", async () => {
+  const host = quiet(setup());
+  const data = home({
+    new_task_defaults: { project: "/a", who: { kind: "auto" } },
+    project_preferences: { "/b": { hidden: false, who: { kind: "team", id: 4 } } },
+  });
+  host.auto.project_info = () => ({ git: null, setup: null });
+  const model = await opened(host, data);
+  model.loadCrews();
+  await host.reply("crews", crews([4, 7], 1));
+  model.selectProject("/b");
+  delete host.auto.home;
+  model.refreshHome();
+  await host.reply("home", data);
+  assert.deepEqual(model.whoChoice(), { kind: "team", id: 4 });
+  model.setNewChoice({ kind: "team", id: 7 });
+  model.selectProject("/a");
+  assert.deepEqual(model.whoChoice(), { kind: "auto" });
+  model.selectProject("/b");
+  assert.deepEqual(model.whoChoice(), { kind: "team", id: 7 });
+});
+
+test("a successful folder retry clears only its own error, even when the text matches", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  for (const replaced of [false, true]) {
+    model.selectProject("/work");
+    await host.fail("project_info", "Unavailable");
+    assert.equal(model.store.state.projectError, true);
+    model.selectProject("/work", false);
+    if (replaced) model.failed(new Error("Unavailable"));
+    await host.reply("project_info", { git: null, setup: null });
+    assert.equal(model.store.state.projectError, false);
+    assert.equal(model.store.state.error, replaced ? "Unavailable" : null);
+  }
 });
