@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { runCommand } from "../app/commands";
 import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
-import { AppModel, type AppState, type SidebarNote } from "../app/model";
+import { AppModel, unreadFinish, type AppState, type SidebarNote } from "../app/model";
 import { providers } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
@@ -254,7 +254,7 @@ function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
   const run = async () => {
     if (opening || !model.canAct() || model.store.state.note !== note) return;
     setOpening(true);
-    if (await kind.run(model, note.ids)) gone();
+    if (await kind.run(model, note.ids) && note.kind === "started") gone();
     setOpening(false);
   };
   return (
@@ -329,14 +329,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   const selected = model.currentTaskId(s);
   // In split view both tasks look selected; the focused pane's row is stronger.
   const shown = new Set(s.panes.map((pane) => pane.id));
-  const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"
-    && (task.last_activity_ms ?? 0) > (s.seen[String(task.id)] ?? 0);
-  // A finish the window shows is read, however the task was opened (the
-  // sidebar, a notification, a role row) and whether it finished before or while shown.
-  const showing = new Set(model.showing(s));
-  const read = groups.flatMap((g) => g.members).filter((task) => showing.has(task.id) && task.status?.kind === "done");
-  const readKey = read.map((task) => `${task.id}:${task.last_activity_ms ?? 0}`).join();
-  useEffect(() => model.markSeen(read), [model, readKey, s.opened]);
+  const unread = (task: TaskRow) => !shown.has(task.id) && unreadFinish(task, s.seen);
   const disabled = s.closing || s.busy;
   const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[], project: string | null = null) => {
     const closed = folded.includes(id);

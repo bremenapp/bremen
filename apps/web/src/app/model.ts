@@ -233,6 +233,10 @@ type NewDraft = Pick<AppState, "newRequest" | "newAttachments" | "newChoice" | "
   attachmentDraftID: ReturnType<typeof crypto.randomUUID>;
 };
 
+export function unreadFinish(task: Pick<TaskRow, "id" | "status" | "last_activity_ms">, seen: AppState["seen"]): boolean {
+  return task.status?.kind === "done" && (task.last_activity_ms ?? 0) > (seen[task.id] ?? 0);
+}
+
 export class AppModel {
   // `announce` reads text to VoiceOver, interrupting it when urgent; the page
   // passes it, as the model draws nothing.
@@ -271,6 +275,9 @@ export class AppModel {
     // soon as they show, not at the next Home read.
     const seen = (["visible", "screen", "panes", "active"] as const).some((key) => before[key] !== this.s[key]);
     if (seen && this.s.home) this.notificationsSeen(this.s.home);
+    if (this.s.opened && (seen || before.home !== this.s.home || before.older !== this.s.older)) {
+      this.markShownFinishes();
+    }
   }
   private notificationsSeen(home: HomeReply): void {
     const prefs = home.notifications;
@@ -336,6 +343,20 @@ export class AppModel {
   private alerts = new TaskAlerts((provider) => providers.name(provider));
   attachmentDraftID = crypto.randomUUID();
   // ---- Derived values ------------------------------------------------------
+
+  // Keep already loaded sidebar rows on the same clock as Since you left.
+  async olderActivity(home: AppState["home"], ids: readonly number[]) {
+    const times = await call(requests.taskActivity(ids));
+    const { older } = this.s;
+    if (this.s.home === home && !this.s.closing && older.rows.length) {
+      const rows = older.rows.map(row => {
+        const time = times[row.id];
+        return time == null || time <= (row.last_activity_ms ?? 0) ? row : { ...row, last_activity_ms: time };
+      });
+      if (rows.some((row, i) => row !== older.rows[i])) this.set({ older: { ...older, rows } });
+    }
+    return times;
+  }
 
   // The palette already has every title in Home, but only loaded rows have folders.
   async olderSearchRows(state = this.s) {
@@ -736,9 +757,9 @@ export class AppModel {
     this.set({ seen });
     void native.defaultsSet("seenActivity", JSON.stringify(seen));
   }
-  markSeen(tasks: readonly TaskRow[]): void {
-    if (!this.s.opened) return;
-    const changes = tasks.filter(task => this.s.seen[task.id] !== (task.last_activity_ms ?? 0));
+  private markShownFinishes(): void {
+    const changes = this.showing().map(id => this.taskRow(id))
+      .filter((task): task is TaskRow => !!task && unreadFinish(task, this.s.seen));
     if (!changes.length) return;
     const seen = { ...this.s.seen };
     for (const task of changes) seen[task.id] = task.last_activity_ms ?? 0;
@@ -1794,6 +1815,17 @@ export class AppModel {
   renameTask(id: number, title: string): void {
     this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
   }
+  // Keep Undo until the host confirms which operations succeeded.
+  private retireUndo(kind: "archived" | "trashed", moved?: readonly number[]): void {
+    const note = this.s.note;
+    if (note?.kind !== kind) return;
+    const ids = moved ? note.ids.filter(id => !moved.includes(id)) : [];
+    if (ids.length === note.ids.length) return;
+    const row = ids.length === 1 && this.s.archive?.tasks.find(task => task.id === ids[0]);
+    const name = row ? rowTitle(row) : ids.length === 1 ? "1 task" : `${ids.length} tasks`;
+    this.set({ note: ids.length ? { kind, ids, name } : null });
+  }
+
   // The host commits each task separately. Even on partial failure, read
   // Home once and offer Undo only for tasks that actually moved.
   archiveTasks(ids: readonly number[], archived = true): boolean {
@@ -1809,6 +1841,7 @@ export class AppModel {
     };
     const settled = () => {
       if (!moved.length) return;
+      if (!archived) this.retireUndo("archived", moved);
       this.reloadPages = true;
       this.refreshHome();
       this.refreshArchive();
@@ -1843,12 +1876,14 @@ export class AppModel {
   // No ID empties Trash.
   deleteTrashed(id?: number): void {
     this.submit(requests.deleteTrashed(id), {}, (trash) => {
+      this.retireUndo("trashed", id === undefined ? undefined : [id]);
       delete this.archiveReads.trash;
       this.refreshTrash(undefined, trash);
     });
   }
   restoreTask(id: number): boolean {
     return this.submit(requests.restoreTask(id), {}, (home) => {
+      this.retireUndo("trashed", [id]);
       this.updateHome(home);
       this.reloadOlderTasks();
       // Restoring a task keeps its archive flag. Home omits archived rows.

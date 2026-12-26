@@ -139,6 +139,8 @@ export const requests = {
   // Only after `open` of the same directory failed with damaged_store or newer_store.
   startEmpty: (directory: string) => request("start_empty", StartEmptyReply, { directory }),
   home: () => request("home", HomeReply),
+  // Last activity by task ID for Since you left candidates outside Home's first page.
+  taskActivity: (task_ids: readonly number[]) => request("task_activity", record(nullable(int)), { task_ids }),
   // By task id. A null project means No folder. Titles and statuses come from Home.
   taskFolders: (before: number) => request("task_folders", record(nullable(str)), { before }),
   // Scrolling changes only the sidebar rows. Home owns global counts and alerts.
