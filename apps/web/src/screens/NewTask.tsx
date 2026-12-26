@@ -2,9 +2,9 @@
 // independent: Auto, a saved team or one saved role, with or without a folder.
 // Under the box, Since you left lists finishes not yet seen, tasks waiting on
 // the user and failures; a folder with no tasks yet offers small first tries.
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { creationActive } from "../app/creation";
-import { AppModel, AUTO, checkForAccount, signInFor, workingAccount, connectionCheck, connectionProblem, connectionRunning, type AppState } from "../app/model";
+import { AppModel, unreadFinish, AUTO, checkForAccount, signInFor, workingAccount, connectionCheck, connectionProblem, connectionRunning, type AppState } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
 import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
@@ -228,17 +228,60 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
 // A row says what happened from the task's records (E14): the PR, the tests
 // and Review's fixes; the question and who asks; the role that failed. The
 // marks of the roles that worked sit under the time.
+type RecentTask = Pick<TaskRow, "id" | "request" | "title" | "status" | "last_activity_ms"> &
+  Partial<Pick<TaskRow, "alone" | "pull_requests">>;
+
+function useOlderActivity(model: AppModel, home: AppState["home"]): RecentTask[] | null {
+  const candidates = useMemo(() => {
+    const before = home?.next_before;
+    if (!home || before == null) return [];
+    return home.notification_tasks.filter(t => t.id < before && (t.status?.attention || t.status?.kind === "done"));
+  }, [home]);
+  const [result, setResult] = useState<{ home: AppState["home"]; rows: RecentTask[] }>();
+  useEffect(() => {
+    if (!candidates.length) return;
+    let live = true;
+    model.olderActivity(home, candidates.map(t => t.id)).then(times => {
+      if (live) setResult({ home, rows: candidates.map(t => ({
+        ...t, title: t.title ?? null, status: t.status ?? null, last_activity_ms: times[t.id] ?? null,
+      })) });
+    }, () => { if (live) setResult({ home, rows: [] }); });
+    return () => { live = false; };
+  }, [model, home, candidates]);
+  return !candidates.length ? [] : result?.home === home ? result.rows : null;
+}
+
+// Only offer first tries after confirming the folder has no older tasks.
+function useFirstTries(home: AppState["home"], project: string): boolean | null {
+  const missing = !!project && !!home && !home.tasks.some(row => row.project === project);
+  const [older, setOlder] = useState<{ home: AppState["home"]; folders: Set<string | null> | null }>();
+  useEffect(() => {
+    if (!missing || home?.next_before == null) return;
+    let live = true;
+    call(requests.taskFolders(home.next_before)).then(folders => {
+      if (live) setOlder({ home, folders: new Set(Object.values(folders)) });
+    }, () => { if (live) setOlder({ home, folders: null }); });
+    return () => { live = false; };
+  }, [home, missing]);
+  if (!missing || home.next_before == null) return missing;
+  if (older?.home !== home) return null;
+  return !!older.folders && !older.folders.has(project);
+}
+
 function HomeBelow({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, ["home", "project"]);
   const seen = useStore(model.store, state => state.seen);
   const rows = s.home?.tasks ?? [];
-  const kind = (row: TaskRow) => row.status?.attention === "turn" ? "turn"
+  const firstTries = useFirstTries(s.home, s.project);
+  const older = useOlderActivity(model, firstTries === false ? s.home : null);
+  const kind = (row: RecentTask) => row.status?.attention === "turn" ? "turn"
     : row.status?.attention === "error" ? "failed"
-      : row.status?.kind === "done" && (row.last_activity_ms ?? 0) > (seen[String(row.id)] ?? 0) ? "done" : null;
-  const listed = rows.filter((row) => kind(row) !== null)
+      : unreadFinish(row, seen) ? "done" : null;
+  // Wait for the final five before reading any detailed recaps.
+  const listed = firstTries !== false || !older ? [] : [...rows, ...older].filter((row) => kind(row) !== null)
     .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN);
   const recaps = useRecaps(listed);
-  if (s.project !== "" && !rows.some((row) => row.project === s.project)) {
+  if (firstTries) {
     return (
       <div class="home-list">
         <div class="home-list-head">Small ones are a good first try</div>
@@ -263,7 +306,7 @@ function HomeBelow({ model }: { model: AppModel }) {
       <div class="home-card">
         {listed.map((row) => {
           const k = kind(row);
-          const pr = row.pull_requests.at(-1);
+          const pr = row.pull_requests?.at(-1);
           const recap = recaps.get(row.id) ?? null;
           return (
             <button key={row.id} type="button" class="tactile row home-since" onClick={() => model.openListedTask(row.id)}>
@@ -293,29 +336,29 @@ function HomeBelow({ model }: { model: AppModel }) {
 const SINCE_SHOWN = 5;
 
 // The listed tasks' recaps, read again when the list or a task's activity changes.
-function useRecaps(listed: readonly TaskRow[]): ReadonlyMap<number, TaskRecap> {
-  const [recaps, setRecaps] = useState<ReadonlyMap<number, TaskRecap>>(new Map());
+function useRecaps(listed: readonly RecentTask[]): ReadonlyMap<number, TaskRecap> {
+  const [recaps, setRecaps] = useState<{ key: string; rows: Map<number, TaskRecap> }>();
   const key = listed.map((row) => `${row.id}:${row.last_activity_ms ?? 0}`).join(",");
   useEffect(() => {
     if (listed.length === 0) return;
     let live = true;
     call(requests.taskRecaps(listed.map((row) => row.id))).then(
-      (list) => { if (live) setRecaps(new Map(list.map((recap) => [recap.task_id, recap]))); },
+      (list) => { if (live) setRecaps({ key, rows: new Map(list.map((recap) => [recap.task_id, recap])) }); },
       () => {},
     );
     return () => { live = false; };
   }, [key]);
-  return recaps;
+  return recaps?.key === key ? recaps.rows : new Map();
 }
 
 // A Since you left row's line: what the records say, else the status.
-function sinceSummary(row: TaskRow, kind: "done" | "turn" | "failed" | null, recap: TaskRecap | null): string {
+function sinceSummary(row: RecentTask, kind: "done" | "turn" | "failed" | null, recap: TaskRecap | null): string {
   if (kind === "done") {
-    const parts = resultParts(row.pull_requests.at(-1)?.number ?? null, recap);
+    const parts = resultParts(row.pull_requests?.at(-1)?.number ?? recap?.pull_request ?? null, recap);
     if (parts.length > 0) return parts.join(" · ");
   }
   if (kind === "turn" && row.status?.reason === "question" && row.status.detail) {
-    return `${row.alone?.name ?? "Lead"}: ${row.status.detail}`;
+    return `${row.alone?.name ?? recap?.alone?.name ?? "Lead"}: ${row.status.detail}`;
   }
   const failed = kind === "failed" && recap ? failedLine(recap) : null;
   if (failed) return failed;

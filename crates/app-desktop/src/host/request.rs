@@ -23,6 +23,9 @@ pub(crate) enum Request {
     Home {
         before: Option<i64>,
     },
+    TaskActivity {
+        task_ids: Vec<i64>,
+    },
     TaskFolders {
         before: i64,
     },

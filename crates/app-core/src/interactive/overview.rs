@@ -5,7 +5,7 @@ use super::{
     ensure, CrewRef, Deserialize, Prompt, PullRequestObservation, Result, Serialize, TaskRuntime,
     TaskState,
 };
-use rusqlite::OptionalExtension;
+
 #[cfg(test)]
 use serde_json::json;
 use std::collections::HashMap;
@@ -274,6 +274,15 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     })
 }
 
+// Both the sidebar and Since you left use the same activity clock.
+fn last_activity(db: &rusqlite::Connection, id: i64, live: Option<&Live>) -> Result<Option<i64>> {
+    let (journal, audit): (Option<i64>, Option<i64>) = db.prepare_cached(
+        "SELECT (SELECT at_ms FROM timeline_entries WHERE task_id=?1 ORDER BY seq DESC LIMIT 1),
+                (SELECT at_ms FROM events WHERE task_id=?1 ORDER BY id DESC LIMIT 1)"
+    )?.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(journal.max(audit).max(live.and_then(|s| s.changed_ms)))
+}
+
 const UNARCHIVED: &str = "coalesce(d.archived,0)=0";
 
 impl TaskRuntime {
@@ -315,6 +324,15 @@ impl TaskRuntime {
         ))?;
         let rows = query.query_map([before], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Only New task needs activity times for candidates outside the first page.
+    pub fn task_activity(&self, ids: &[i64]) -> Result<HashMap<i64, Option<i64>>> {
+        let live = self.live_tasks();
+        let tx = self.store.db.unchecked_transaction()?;
+        ids.iter()
+            .map(|&id| Ok((id, last_activity(&tx, id, live.get(&id))?)))
+            .collect()
     }
 
     /// Older sidebar pages need no new global badge or notification snapshot.
@@ -431,20 +449,6 @@ impl TaskRuntime {
             [id],
             |r| r.get(0),
         )?;
-        let journal: Option<i64> = tx
-            .query_row(
-                "SELECT at_ms FROM timeline_entries WHERE task_id=?1 ORDER BY seq DESC LIMIT 1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let audit: Option<i64> = tx
-            .query_row(
-                "SELECT at_ms FROM events WHERE task_id=?1 ORDER BY id DESC LIMIT 1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
         Ok(TaskListItem {
             id,
             request: task.request.chars().take(180).collect(),
@@ -488,7 +492,7 @@ impl TaskRuntime {
                     })
                 })
                 .collect::<Result<_>>()?,
-            last_activity_ms: journal.max(audit).max(live.and_then(|s| s.changed_ms)),
+            last_activity_ms: last_activity(tx, id, live)?,
         })
     }
 
@@ -795,6 +799,11 @@ mod tests {
             serde_json::to_value(&second.notification_tasks)?
         );
         assert!(second.tasks[0].id < first.tasks[1].id);
+        let older = &second.tasks[0];
+        assert_eq!(
+            app.task_activity(&[older.id])?[&older.id],
+            older.last_activity_ms
+        );
         app.store.trash_task(newest)?;
         assert_eq!(app.overview(None, 1)?.response_needed, 53);
         let view = app.open_task(original.task_id)?;

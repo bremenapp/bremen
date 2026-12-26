@@ -1133,8 +1133,10 @@ test("permanent deletion keeps older Trash rows and reuses the returned first pa
   await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: trashCursor(3) });
   model.refreshTrash(trashCursor(3));
   await host.reply("trash", { tasks: [trashRow(2), trashRow(1)], next_before: null });
+  model.setNote({ kind: "trashed", ids: [2], name: "Two" });
   model.deleteTrashed(2);
   await host.reply("delete_trashed", { tasks: [trashRow(4), trashRow(3)], next_before: trashCursor(3) });
+  assert.equal(model.store.state.note, null);
   assert.deepEqual(ids(), [4, 3, 2, 1]);
   assert.deepEqual(host.request("trash").before, trashCursor(3));
   await host.reply("trash", { tasks: [{ ...trashRow(2), purging: true }, trashRow(1)], next_before: null });
@@ -1297,4 +1299,15 @@ test("restoring an archived task refreshes Archive without reopening it in Home"
   assert.deepEqual(model.store.state.archive?.tasks.map(row => row.id), [5]);
   assert.equal(model.store.state.trash?.tasks.length, 0);
   assert.equal(model.taskRow(5), undefined);
+  assert.equal(model.store.state.note, null);
+});
+
+test("partial unarchive leaves Undo only for the tasks still archived", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.setNote({ kind: "archived", ids: [1, 2, 3], name: "3 tasks" });
+  model.archiveTasks([1, 2, 3], false);
+  await host.reply("archive_task", { archived: false });
+  await host.fail("archive_task", "Unavailable");
+  assert.deepEqual(model.store.state.note, { kind: "archived", ids: [2, 3], name: "2 tasks" });
 });

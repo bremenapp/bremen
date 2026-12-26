@@ -1029,6 +1029,9 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
+            Request::TaskActivity { task_ids } => Ok(serde_json::to_value(
+                self.runtime.task_activity(&task_ids)?,
+            )?),
             Request::TaskFolders { before } => {
                 Ok(serde_json::to_value(self.runtime.task_folders(before)?)?)
             }
