@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, execution, savedTeam, field, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
+import { showPaneTab, showPaneFile } from "../src/app/pane";
 import { sheetKey } from "../src/app/sheet";
 import { AppModel, Scope, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport, pane } from "./support/app";
 
@@ -540,7 +541,8 @@ test("a notification click waits for the window, a running request and chained w
   model.setScreen("settings");
   model.openNotificationTask(100);
   assert.equal(model.store.state.screen, "work");
-  await host.reply("open_task", taskView("hundred-again"));
+  assert.equal(host.count("open_task"), 0);
+  assert.equal(pane(model).store.state.control?.session, "hundred");
   // A click waits for chained writes, such as adding a new role to a team.
   const team = savedTeam();
   const definition = { name: "New role", instructions: "", speed: "standard", symbol: "sparkles", functions: [] } as const;
@@ -609,6 +611,33 @@ test("reading back asks for the page before once at a time, joins it above, and 
   await host.reply("open_task", view([], { thread: page([userItem("c", 3, "three")], 5, true) }));
   assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["c"]);
   assert.equal(pane(model).store.state.historyLoading, false);
+});
+
+test("panel navigation supersedes calls before loading, during lookup and during paging", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const task = pane(model);
+  task.openCall(5);
+  showPaneTab(task.panel, "changes");
+  await host.reply("open_task", view([userItem("u", 9, "latest")]));
+  assert.equal(host.sentCount("thread_call"), 0);
+  task.openCall(6);
+  showPaneTab(task.panel, "plan");
+  await host.reply("thread_call", { ordinal: 3 });
+  assert.equal(host.sentCount("thread_around"), 0);
+  task.openCall(7);
+  await host.reply("thread_call", { ordinal: 4 });
+  showPaneFile(task.panel, { path: "main.rs" });
+  await host.reply("thread_around", { items: [userItem("old", 4, "old")], deleted: [], total: 9,
+    head_revision: 5, has_later: true, queued: [], changes_revision: 0 });
+  assert.deepEqual(task.thread.items.map(e => e.id), ["u"]);
+  assert.deepEqual(task.panel.state.file, { path: "main.rs" });
+  model.openBrowser = async () => "preview";
+  task.openBrowser();
+  showPaneTab(task.panel, "team");
+  await Promise.resolve();
+  assert.equal(task.panel.state.browser, false);
 });
 
 test("a late call lookup or window cannot move the thread after another selection or close", async () => {
@@ -817,6 +846,33 @@ test("split view: each pane opens, polls and sends for its own task; the sidebar
   assert.deepEqual(model.store.state.panes, [right]);
   assert.equal(model.focused()?.id, 2);
   assert.equal(split(), false);
+});
+
+test("returning from Settings or Teams reuses either open pane and its draft", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(1), task(2)] }));
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  const left = pane(model);
+  left.openRole("branch-7");
+  left.setRoleDraft("Still editing");
+  model.openInSplit(2);
+  await host.reply("open_task", taskView("two"));
+  const right = pane(model);
+  showPaneFile(right.panel, { path: "notes.md" });
+  model.openSettings("general");
+  await model.openListedTask(1);
+  assert.equal(model.currentTaskId(), 1);
+  assert.equal(model.focused(), left);
+  assert.equal(left.panel.state.role, "branch-7");
+  assert.equal(left.store.state.roleDraft, "Still editing");
+  model.setScreen("teams");
+  await model.openListedTask(1);
+  assert.equal(model.focused(), left);
+  assert.deepEqual(right.panel.state.file, { path: "notes.md" });
+  assert.equal(host.sentCount("open_task"), 2);
+  assert.equal(host.sentCount("close_view"), 0);
+  left.setRoleDraft("");
 });
 
 test("split view: a change to one task polls only its pane; a change for every task polls both", async () => {

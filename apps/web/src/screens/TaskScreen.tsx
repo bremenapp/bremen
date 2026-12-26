@@ -14,8 +14,8 @@ import { Store, useStore, useStoreKeys } from "../app/store";
 import type { TaskView } from "../app/taskView";
 import { rowTitle } from "../app/text";
 import { Caught } from "../ui/Caught";
-import { dismiss, present } from "../ui/Modal";
-import { Button, Glyph, Icon } from "../ui/common";
+import { dismiss, modal, present } from "../ui/Modal";
+import { Button, CopyButton, Glyph, Icon } from "../ui/common";
 import { CallLinksContext, PathLinksContext, type CallLinks, type PathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
 import { MergeCard, useMergeAsks } from "./MergeCard";
@@ -63,11 +63,17 @@ export function DraftButton({ task }: { task: TaskView }) {
     const field = center?.querySelector<HTMLElement>(selector);
     if (field) field.focus();
     // A question or merge card can temporarily replace the composer.
-    else present(
+    else readDraft(title, text);
+  };
+  const readDraft = (title: string, text: string) => {
+    present(
       <div class="dialog" role="dialog" aria-label={title}>
         <div class="dialog-title">{title}</div>
         <div class="queue-edit"><textarea readOnly value={text} aria-label={title} /></div>
-        <div class="dialog-buttons"><Button onClick={dismiss}>Close</Button></div>
+        <div class="dialog-buttons">
+          <CopyButton text={() => text} tip="Copy draft">Copy</CopyButton>
+          <Button onClick={dismiss}>Close</Button>
+        </div>
       </div>
     );
   };
@@ -77,7 +83,10 @@ export function DraftButton({ task }: { task: TaskView }) {
   for (const entry of roles) {
     const role = callByEntry(task, entry)?.role ?? "Role";
     const preview = task.app.drafts.role(task.id, entry).trim().replace(/\s+/g, " ").slice(0, 60);
-    actions.push({ title: `${role} · ${preview}`, run: () => task.openRoleDraft(entry) });
+    actions.push({ title: `${role} · ${preview}`, run: () => task.openRoleDraft(entry, () => {
+      const text = task.app.drafts.role(task.id, entry);
+      if (text && screen.current && !modal.state.card && task.app.focused() === task) readDraft(`${role} draft`, text);
+    }) });
   }
   if (review) actions.push({ title: "Review comments", run: () =>
     task.panel.set({ open: true, browser: false, file: null, tab: "changes", reviewList: true }) });

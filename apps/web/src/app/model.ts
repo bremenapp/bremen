@@ -1130,13 +1130,13 @@ export class AppModel {
     return true;
   }
   // Opens a task from the sidebar, a shortcut or a link. A pane already
-  // showing it takes the focus; otherwise the focused pane shows it. Opening
-  // the focused pane's task again starts it fresh at the Lead conversation.
+  // showing it takes focus, including on return from another screen. Only
+  // reselecting the currently visible task starts fresh at the Lead conversation.
   openTask(id: number, prepare = false): void {
     if (this.s.busy || this.s.closing) return;
     const shown = this.s.panes.findIndex((pane) => pane.id === id);
-    if (shown !== -1 && shown !== this.s.focus && this.s.screen === "work") return this.focusPane(shown);
-    this.showInPane(shown !== -1 ? shown : this.s.focus, id, prepare);
+    if (shown !== -1 && this.currentTaskId() !== id) return this.focusPane(shown);
+    this.showInPane(this.s.focus, id, prepare);
   }
   // A role line under a task in the sidebar: the task, with that call's tab.
   openTaskCall(id: number, attempt: number): void {
