@@ -32,6 +32,14 @@ test("picking puts the relative path in, a folder with a slash, and a space afte
   assert.deepEqual(insertMention("@ap", mentionAt("@ap", 3)!, 3, entries[0]!), { text: "@apps/ ", caret: 7, replaced: 3 });
 });
 
+test("picking keeps everything after the query, including punctuation and Korean text", () => {
+  for (const rest of [", please", ":결과", "입니다", "\nnext", "  next"]) {
+    const next = insertMention("see @abc" + rest, { start: 4, query: "abc" }, 8, { path: "abc.ts", folder: false });
+    assert.equal(next.text, "see @abc.ts" + rest);
+    assert.equal(next.caret, rest.startsWith(" ") ? 12 : 11);
+  }
+});
+
 const known = knownPaths(entries);
 
 test("picked paths are found by their @ and only when the folder has them", () => {

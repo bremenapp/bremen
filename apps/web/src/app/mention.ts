@@ -45,14 +45,14 @@ export function mentionPath(entry: WorkspaceEntry): string {
   return entry.folder ? `${entry.path}/` : entry.path;
 }
 
-// The text with the mention replaced by the path, a folder ending in /, and
-// a space after so typing goes on. Returns the new text and caret, and where
-// the replaced old text ended.
+// Replace only the query. Reuse a following space, or add one at the end
+// of the draft. Punctuation and other text after the caret stay in place.
 export function insertMention(text: string, mention: Mention, caret: number, entry: WorkspaceEntry):
   { text: string; caret: number; replaced: number } {
-  const inserted = `@${mentionPath(entry)} `;
-  const rest = text.slice(caret).replace(/^\S*/, "").replace(/^ /, "");
-  return { text: text.slice(0, mention.start) + inserted + rest, caret: mention.start + inserted.length, replaced: text.length - rest.length };
+  const replaced = text[caret] === " " ? caret + 1 : caret;
+  const space = caret === text.length || replaced > caret ? " " : "";
+  const inserted = `@${mentionPath(entry)}${space}`;
+  return { text: text.slice(0, mention.start) + inserted + text.slice(replaced), caret: mention.start + inserted.length, replaced };
 }
 
 // A picked path in the text, drawn as one piece: from its @ to its end.

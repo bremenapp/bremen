@@ -124,7 +124,7 @@ function MessageField({ task, to, openCall }: {
   // @ lists the task's work folder.
   const toNow = useRef(to);
   toNow.current = to;
-  const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, setDraft);
+  const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, draft, setDraft);
   const mentionsNow = useRef(mentions);
   mentionsNow.current = mentions;
 
@@ -221,7 +221,7 @@ function MessageField({ task, to, openCall }: {
         onBlur={mentions.close}
         onPaste={to ? undefined : (event) => pasteAttachments(event, model, task.id)}
       />
-      {mentions.pills(draft)}
+      {mentions.pills}
     </div>
   );
   // Product decision (E18, R2): while work can be stopped, a quiet Stop sits
