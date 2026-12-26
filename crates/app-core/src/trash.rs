@@ -9,7 +9,7 @@ use crate::store::Store;
 use crate::Task;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
@@ -36,6 +36,12 @@ pub struct Purge {
     pub purged: bool,
     /// Checkouts left behind by tasks whose records were permanently deleted.
     pub kept_worktrees: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub struct TrashCursor {
+    pub deleted_ms: i64,
+    pub task_id: i64,
 }
 
 #[derive(Serialize)]
@@ -133,20 +139,31 @@ impl Store {
         Ok(())
     }
 
-    pub fn trashed_tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<TrashedTask>> {
+    pub fn trashed_tasks(
+        &self,
+        before: Option<TrashCursor>,
+        limit: usize,
+    ) -> Result<Vec<TrashedTask>> {
         ensure!((1..=100).contains(&limit), "Invalid Trash page size");
         let tx = self.db.unchecked_transaction()?;
-        let mut q = tx.prepare("SELECT d.task_id,d.deleted_ms,d.expires_ms,d.purging,coalesce(t.title,f.title) FROM task_trash d LEFT JOIN task_details t ON t.task_id=d.task_id LEFT JOIN orchestration_facts f ON f.task_id=d.task_id WHERE d.task_id<?1 ORDER BY d.task_id DESC LIMIT ?2")?;
+        let before = before.unwrap_or(TrashCursor {
+            deleted_ms: i64::MAX,
+            task_id: i64::MAX,
+        });
+        let mut q = tx.prepare("SELECT d.task_id,d.deleted_ms,d.expires_ms,d.purging,coalesce(t.title,f.title) FROM task_trash d LEFT JOIN task_details t ON t.task_id=d.task_id LEFT JOIN orchestration_facts f ON f.task_id=d.task_id WHERE (d.deleted_ms,d.task_id)<(?1,?2) ORDER BY d.deleted_ms DESC,d.task_id DESC LIMIT ?3")?;
         let result = q
-            .query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                ))
-            })?
+            .query_map(
+                params![before.deleted_ms, before.task_id, limit as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                    ))
+                },
+            )?
             .map(|row| {
                 let (id, deleted_ms, expires_ms, purging, title) = row?;
                 let task = store::task_including_trash(&tx, id)?;
@@ -475,6 +492,36 @@ mod tests {
         let task = store.create_task("user task", &workspace).unwrap();
         (root, store, task)
     }
+    #[test]
+    fn trash_pages_follow_deletion_time_even_after_restoring_the_boundary() {
+        let (_root, mut store, first) = fixture();
+        let second = store.create_task("second", &first.workspace).unwrap();
+        let third = store.create_task("third", &first.workspace).unwrap();
+        for id in [second.id, third.id, first.id] {
+            store.trash_task(id).unwrap();
+        }
+        store
+            .db
+            .execute(
+                "UPDATE task_trash SET deleted_ms=CASE WHEN task_id=?1 THEN 200 ELSE 100 END",
+                [first.id],
+            )
+            .unwrap();
+        let rows = store.trashed_tasks(None, 2).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.task.id).collect::<Vec<_>>(),
+            [first.id, third.id]
+        );
+        let cursor = TrashCursor {
+            deleted_ms: rows[1].deleted_ms,
+            task_id: rows[1].task.id,
+        };
+        store.restore_task(third.id).unwrap();
+        let rest = store.trashed_tasks(Some(cursor), 2).unwrap();
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].task.id, second.id);
+    }
+
     fn expire(store: &Store, id: i64) {
         store
             .db

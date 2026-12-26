@@ -10,6 +10,7 @@ use app_core::interactive::{
 };
 use app_core::orchestration::{self as flow, Provider};
 use app_core::timeline::TimelineReader;
+use app_core::trash::TrashCursor;
 use app_core::{Crew, CrewRevision, CrewSelection, Policy, RoleDefinition, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -467,9 +468,12 @@ impl AppHost {
         .any(|name| path.starts_with(self.directory.join(name)))
     }
 
-    fn trash_page(&self, before: Option<i64>) -> Result<Value> {
+    fn trash_page(&self, before: Option<TrashCursor>) -> Result<Value> {
         let rows = self.store.trashed_tasks(before, TASK_PAGE_SIZE + 1)?;
-        let (tasks, next_before) = task_page(rows, |row| row.task.id);
+        let (tasks, next_before) = task_page(rows, |row| TrashCursor {
+            deleted_ms: row.deleted_ms,
+            task_id: row.task.id,
+        });
         let kept = self
             .maintenance
             .as_ref()
@@ -1898,13 +1902,13 @@ impl AppHost {
 }
 
 // Product decision: Home and Trash show 50 rows. Only an extra row
-// proves there is another page. Its cursor excludes the last visible ID.
+// proves there is another page. Its cursor excludes the last visible sort key.
 const TASK_PAGE_SIZE: usize = 50;
 
-fn task_page<T>(mut rows: Vec<T>, id: impl FnOnce(&T) -> i64) -> (Vec<T>, Option<i64>) {
+fn task_page<T, K>(mut rows: Vec<T>, key: impl FnOnce(&T) -> K) -> (Vec<T>, Option<K>) {
     let more = rows.len() > TASK_PAGE_SIZE;
     rows.truncate(TASK_PAGE_SIZE);
-    let next = rows.last().filter(|_| more).map(id);
+    let next = rows.last().filter(|_| more).map(key);
     (rows, next)
 }
 

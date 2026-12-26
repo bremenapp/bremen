@@ -179,3 +179,22 @@ test("Open remains available after an older task lookup fails", async () => {
   assert.equal(model.currentTaskId(), 8);
   assert.equal(model.store.state.note, null);
 });
+
+test("older search results preserve the keyboard choice until the query changes", async () => {
+  const host = quiet(setup());
+  const data = home({ tasks: [task(9), task(8)], next_before: 8,
+    notification_tasks: [9, 8, 7].map(id => ({ id, request: "Task " + id })) });
+  host.auto.home = () => data;
+  const model = await opened(host, data);
+  const screen = await draw(<ChooserHost />);
+  await update(() => goToTask(model));
+  const field = screen.querySelector(".chooser-filter input")!;
+  const active = () => document.getElementById(field.getAttribute("aria-activedescendant")!)?.dataset.choice;
+  await type(field, "Task");
+  await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  assert.equal(active(), "task 8");
+  await update(async () => { await host.reply("task_folders", { 7: "/old" }); });
+  assert.equal(active(), "task 8");
+  await type(field, "Task 9");
+  assert.equal(active(), "task 9");
+});
