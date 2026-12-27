@@ -326,6 +326,7 @@ pub(crate) enum Request {
         path: PathBuf,
         #[serde(default)]
         query: String,
+        draft: Option<String>,
     },
     Crews {},
     /// What saved roles and teams have done, counted from saved calls.

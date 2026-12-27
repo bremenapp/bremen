@@ -16,6 +16,8 @@ import {
 } from "../app/mention";
 import { useStore } from "../app/store";
 import type { AppModel } from "../app/model";
+import { call } from "../native/host";
+import { requests } from "../native/requests";
 import type { WorkspaceFilesReply } from "../native/types";
 import { Glyph, Icon } from "./common";
 import { pillEditing } from "./pillEditing";
@@ -88,7 +90,18 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
   useEffect(() => {
     if (!needsPaths || !visible || !folder) return;
     let current = true;
-    void model.mentionFiles(folder).then(reply => { if (current) setEntries(reply.entries); }, () => {});
+    void model.mentionFiles(folder).then(async reply => {
+      if (!current) return;
+      setEntries(reply.entries);
+      // Typing already searches through the picker. A restored draft can name
+      // several paths beyond the first page. Resolve them in one local read.
+      if (!reply.truncated || latest.current || !/@\S/.test(text)) return;
+      const restored = await call(requests.workspaceFiles(folder, undefined, text));
+      if (current) setPicked(old => {
+        const paths = new Set(old.map(mentionPath));
+        return [...old, ...restored.entries.filter(entry => !paths.has(mentionPath(entry)))];
+      });
+    }).catch(() => {});
     return () => { current = false; };
   }, [model, folder, visible, needsPaths]);
   // The pill listeners outlive a render, so they read the entries through a ref.

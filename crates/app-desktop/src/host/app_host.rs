@@ -1619,11 +1619,12 @@ impl AppHost {
                 self.store.set_up_git(&project)?;
                 self.project_info(&project)
             }
-            Request::WorkspaceFiles { path, query } => {
+            Request::WorkspaceFiles { path, query, draft } => {
                 ensure!(path.is_absolute(), "workspace path must be absolute");
-                Ok(serde_json::to_value(app_core::WorkspaceFiles::search(
-                    &path, &query,
-                )?)?)
+                Ok(serde_json::to_value(match draft {
+                    Some(text) => app_core::WorkspaceFiles::mentioned(&path, &text)?,
+                    None => app_core::WorkspaceFiles::search(&path, &query)?,
+                })?)
             }
             Request::Crews {} => self.crews(),
             Request::RecordBook {} => Ok(serde_json::to_value(self.store.record_book()?)?),
