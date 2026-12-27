@@ -2,7 +2,8 @@
 import { all, click, draw, text, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppModel, opened, quiet, Scope, setup, track } from "./support/app";
+import { render } from "preact";
+import { AppModel, opened, quiet, Scope, setup, shell, taskView, track } from "./support/app";
 import { home, pageClock, task, waitFor } from "./support/shell";
 import { ChooserHost } from "../src/ui/Chooser";
 import { Sidebar, goToTask, nextTaskNeedingYou } from "../src/screens/Sidebar";
@@ -237,4 +238,96 @@ test("Command-Return cannot open a stale older result in split view", async () =
   assert.match(text(screen), /No matches/);
   assert.equal(host.sentCount("older_tasks"), 0);
   assert.equal(model.store.state.panes.length, 1);
+});
+
+async function renameField() {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(1, { title: "First" }), task(2)] }));
+  const screen = await draw(<Sidebar model={model} />);
+  await update(() => {
+    screen.querySelector(".task-row")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+  });
+  const menu = shell.calls.filter(call => call.cmd === "show_menu").at(-1)!;
+  const items = menu.args.items as { id: string; title: string }[];
+  await update(() => shell.emit("context-menu", items.find(item => item.title === "Rename")!.id));
+  const input = screen.querySelector<HTMLInputElement>(".task-rename")!;
+  const press = (key: string, isComposing = false) => update(() => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing, bubbles: true, cancelable: true }));
+  });
+  return { host, model, input, press };
+}
+
+test("renaming survives a sidebar update and Escape during composition", async () => {
+  const { host, model, input, press } = await renameField();
+  assert.equal(input.value, "First");
+  await type(input, "한글 제목");
+  await update(() => model.setNote({ kind: "trashed", name: "Other", ids: [3] }));
+  await press("Escape", true);
+  assert.ok(input.isConnected);
+  assert.equal(input.value, "한글 제목");
+  await press("Escape");
+  assert.ok(!input.isConnected);
+  assert.equal(host.sentCount("rename_task"), 0);
+});
+
+test("a busy or failed rename keeps the typed name until a retry succeeds", async () => {
+  const { host, model, input, press } = await renameField();
+  await type(input, "New name");
+  await update(() => model.renameTask(2, "Other"));
+  await press("Enter");
+  assert.equal(host.sentCount("rename_task"), 1);
+  const saved = (title: string) => home({ tasks: [task(1, { title }), task(2, { title: "Other" })] });
+  await update(async () => { await host.reply("rename_task", saved("First")); });
+  await press("Enter");
+  await update(() => input.blur());
+  assert.equal(host.sentCount("rename_task"), 2);
+  await update(async () => { await host.fail("rename_task", "Save failed"); });
+  assert.ok(input.isConnected);
+  assert.equal(input.value, "New name");
+  input.focus();
+  await press("Enter");
+  assert.equal(host.request("rename_task").title, "New name");
+  await update(async () => { await host.reply("rename_task", saved("New name")); });
+  assert.ok(!input.isConnected);
+  assert.equal(host.sentCount("rename_task"), 3);
+});
+
+test("Undo counts only visible time across window hides and sidebar remounts", async t => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const screen = await draw(<Sidebar model={model} />);
+  const advance = pageClock(t);
+  await update(() => model.setNote({ kind: "trashed", ids: [2], name: "Two" }));
+  await advance(3000);
+  await update(() => model.visibility(false, false));
+  await advance(9000);
+  assert.ok(model.store.state.note);
+  await update(() => render(null, screen));
+  await update(() => model.visibility(true, true));
+  await advance(9000);
+  await update(() => render(<Sidebar model={model} obscured />, screen));
+  await advance(9000);
+  await update(() => render(<Sidebar model={model} />, screen));
+  assert.equal(screen.querySelector<HTMLElement>(".sidebar-note-time")?.style.animationDelay, "-3000ms");
+  await advance(4999);
+  assert.ok(model.store.state.note);
+  await advance(1);
+  assert.equal(model.store.state.note, null);
+});
+
+test("New task follows the floating composer without another sidebar update", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({
+    clients: [{ provider: "claude", executable: "claude", account: "account" }],
+    tasks: [task(1)],
+  }));
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  const screen = await draw(<Sidebar model={model} />);
+  const current = () => screen.querySelector(".nav-row")?.getAttribute("aria-current");
+  assert.equal(current(), null);
+  await update(() => model.startNewTask());
+  assert.equal(current(), "page");
+  await update(() => model.closeNewTask());
+  assert.equal(current(), null);
 });

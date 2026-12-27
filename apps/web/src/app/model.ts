@@ -1844,8 +1844,11 @@ export class AppModel {
     if (first) append(first);
     else this.readArchiveList("trash", requests.trash(before), append);
   }
-  renameTask(id: number, title: string): void {
-    this.submit(requests.renameTask(id, title), {}, (home) => this.updateHome(home));
+  renameTask(id: number, title: string, saved?: () => void): void {
+    this.submit(requests.renameTask(id, title), {}, (home) => {
+      this.updateHome(home);
+      saved?.();
+    });
   }
   // Keep Undo until the host confirms which operations succeeded.
   private retireUndo(kind: "archived" | "trashed", moved?: readonly number[]): void {

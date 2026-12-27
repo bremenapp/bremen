@@ -229,6 +229,8 @@ function defaultAccountAction(model: AppModel): Choice | null {
 // line shows how long the button stays. The newest line replaces the one
 // before. Reduce Motion keeps the rule still.
 const NOTE_MS = 8000;
+// Hiding the sidebar unmounts the line. Only its own note can resume it.
+const timeLeft = new WeakMap<SidebarNote, number>();
 const NOTES = {
   archived: { text: (name: string) => <>Archived <span class="sidebar-note-name">{name}</span></>, action: "Undo",
     run: (model: AppModel, ids: readonly number[]) => model.archiveTasks(ids, false) },
@@ -237,20 +239,22 @@ const NOTES = {
   started: { text: (name: string) => <>Started <span class="sidebar-note-name">{name}</span></>, action: "Open",
     run: (model: AppModel, [id]: readonly number[]) => id !== undefined && model.openListedTask(id) },
 } as const;
-function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
+function NoteLine({ model, note, visible }: { model: AppModel; note: SidebarNote; visible: boolean }) {
   const gone = () => { if (model.store.state.note === note) model.setNote(null); };
   const [opening, setOpening] = useState(false);
   const blocked = useStore(model.store, s => model.whyNot(s)) ?? (opening ? "Opening task" : undefined);
-  const remaining = useRef(NOTE_MS);
+  const paused = !visible || !!blocked;
+  const [initial] = useState(() => timeLeft.get(note) ?? NOTE_MS);
   useEffect(() => {
-    if (blocked) return;
+    if (paused) return;
+    const remaining = timeLeft.get(note) ?? NOTE_MS;
     const start = performance.now();
-    const timer = setTimeout(gone, remaining.current);
+    const timer = setTimeout(gone, remaining);
     return () => {
       clearTimeout(timer);
-      remaining.current -= performance.now() - start;
+      timeLeft.set(note, Math.max(0, remaining - (performance.now() - start)));
     };
-  }, [blocked, note]);
+  }, [paused, note]);
   const kind = NOTES[note.kind];
   const run = async () => {
     if (opening || !model.canAct() || model.store.state.note !== note) return;
@@ -260,7 +264,7 @@ function NoteLine({ model, note }: { model: AppModel; note: SidebarNote }) {
   };
   return (
     <div class="sidebar-note">
-      <span class="sidebar-note-time" style={{ animationDuration: `${NOTE_MS}ms`, animationPlayState: blocked ? "paused" : "running" }} />
+      <span class="sidebar-note-time" style={{ animationDuration: `${NOTE_MS}ms`, animationDelay: `${initial - NOTE_MS}ms`, animationPlayState: paused ? "paused" : "running" }} />
       <span class="sidebar-note-text">{kind.text(note.name)}</span>
       <Button tactile="ghost" class="sidebar-note-button" disabled={!!blocked} why={blocked} onClick={run}>{kind.action}</Button>
     </div>
@@ -304,14 +308,14 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // What the sidebar and the model helpers it calls (taskRows,
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
-  "busy", "closing", "home", "older", "opened", "screen", "panes", "creation",
+  "busy", "closing", "home", "older", "opened", "screen", "floatNew", "panes", "creation",
   "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted", "seen", "firstRun",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar. Rows sit 8pt in from its edges and
 // their text 12pt into the row; ⌘K finds a task, so there is no search field
 // and no collapse.
-export function Sidebar({ model }: { model: AppModel }) {
+export function Sidebar({ model, obscured = false }: { model: AppModel; obscured?: boolean }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
   const { folded, tidied } = useStore(remembered, (state) => state);
   const groups = sidebarGroups(model.taskRows(s));
@@ -358,7 +362,7 @@ export function Sidebar({ model }: { model: AppModel }) {
             disabled={disabled}
             open={(split) => model.openListedTask(task.id, split)}
             drop={(side) => dropTask(model, task, side)}
-            rename={(title) => model.renameTask(task.id, title)}
+            rename={(title, saved) => model.renameTask(task.id, title, saved)}
             archive={() => model.archiveTasks([task.id])}
             trash={() => model.trashTask(task.id)}
           />
@@ -413,7 +417,7 @@ export function Sidebar({ model }: { model: AppModel }) {
           ? <OlderLoader key={s.older.pages} loading={s.older.pending !== null} load={() => model.loadOlderTasks()} />
           : null}
       </div>
-      {s.note ? <NoteLine key={`${s.note.kind}-${s.note.ids.join()}`} model={model} note={s.note} /> : null}
+      {s.note ? <NoteLine key={`${s.note.kind}-${s.note.ids.join()}`} model={model} note={s.note} visible={s.visible && !obscured} /> : null}
       {usage.length > 0 ? <UsageMeters model={model} usage={usage} visible={s.visible} /> : null}
     </nav>
   );
@@ -537,7 +541,7 @@ function GroupHeader({ name, tile, folded, mark, newLabel, add, fold, missing }:
 // a right-click, or the menu key on a focused row, opens the row's menu.
 function TaskRowView({ task, selected, shown, shortcut, unread, drafted, disabled, open, drop, rename, archive, trash }: {
   task: TaskRow; selected: boolean; shown: boolean; shortcut?: string; unread: boolean; drafted: boolean; disabled: boolean;
-  open: (split: boolean) => void; drop: (side: Side) => void; rename: (title: string) => void; archive: () => void; trash: () => void;
+  open: (split: boolean) => void; drop: (side: Side) => void; rename: (title: string, saved: () => void) => void; archive: () => void; trash: () => void;
 }) {
   const name = rowTitle(task);
   const [renaming, setRenaming] = useState(false);
@@ -558,7 +562,7 @@ function TaskRowView({ task, selected, shown, shortcut, unread, drafted, disable
     return (
       <div class="task-row-wrap" ref={wrap}>
         <div class="task-row selected">
-          <RenameField current={name} done={(title) => { setRenaming(false); if (title !== null) rename(title); }} />
+          <RenameField current={name} busy={disabled} save={rename} close={() => setRenaming(false)} />
         </div>
       </div>
     );
@@ -637,26 +641,36 @@ function runs(status: TaskStatus | null): boolean {
 
 // The name in place of the row's, as Finder renames: Return or a click
 // elsewhere saves, Escape cancels, and an empty or unchanged name keeps the old.
-function RenameField({ current, done }: { current: string; done: (title: string | null) => void }) {
+function RenameField({ current, busy, save, close }: {
+  current: string; busy: boolean; save: (title: string, saved: () => void) => void; close: () => void;
+}) {
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => { field.current?.focus(); field.current?.select(); }, []);
-  // Return saves and the field goes away, which blurs it; save only once.
+  // Keep the field until the host confirms the save. Closing can also blur it.
   const finished = useRef(false);
-  const finish = (title: string | null) => {
-    if (finished.current) return;
+  const finish = () => {
     finished.current = true;
-    done(title === null || title.trim() === "" || title.trim() === current ? null : title.trim());
+    close();
+  };
+  const submit = (value: string) => {
+    if (finished.current || busy) return;
+    const title = value.trim();
+    if (!title || title === current) finish();
+    else save(title, finish);
   };
   return (
     <input
       class="task-rename"
       aria-label="Task name"
-      value={current}
+      readOnly={busy}
+      defaultValue={current}
       ref={field}
-      onBlur={(event) => finish(event.currentTarget.value)}
+      onBlur={(event) => submit(event.currentTarget.value)}
       onKeyDown={(event) => {
-        if (event.key === "Enter" && !composingKey(event)) finish(event.currentTarget.value);
-        else if (event.key === "Escape") { event.stopPropagation(); finish(null); }
+        if (event.key === "Escape") event.stopPropagation();
+        if (busy || composingKey(event)) return;
+        if (event.key === "Enter") submit(event.currentTarget.value);
+        else if (event.key === "Escape") finish();
       }}
     />
   );
