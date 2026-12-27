@@ -11,7 +11,7 @@ import {
 } from "../../app/review";
 import { sameJSON, useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
-import { ReviewCard } from "../../ui/Comments";
+import { focusEmptyComment, ReviewCard } from "../../ui/Comments";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Copyable, CopyButton, Icon, Spinner } from "../../ui/common";
 import { dayTime } from "../../app/format";
@@ -46,7 +46,11 @@ export function PlanPanel({ view }: { view: TaskView }) {
         {target.state === "in progress" ? <Spinner size={11} /> : null}
         <Button tactile="ghost" class="copy-button reveal corner plan-comment-button" tip="Comment for the Lead"
           aria-label={`Comment on ${target.kind === "todo" ? "to-do" : "decision"}: ${target.text}`}
-          onClick={() => addPlanComment({ task: view.id, item: target, text: "", draft: "" })}>
+          onClick={() => {
+            if (!focusEmptyComment(mine.filter(c => sameJSON(c.item, target)))) {
+              addPlanComment({ task: view.id, item: target, text: "", draft: "" });
+            }
+          }}>
           <Icon name="plus" size={12} />
         </Button>
         <CopyButton text={() => target.text} reveal corner />

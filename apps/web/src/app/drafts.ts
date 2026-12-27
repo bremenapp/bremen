@@ -2,7 +2,7 @@
 // the host confirms delivery, and each sheet draft while its request stands.
 import type { ControlSnapshot } from "../native/types";
 import type { TaskAttachment } from "./model";
-import { forgetReviews, hasReview, restoreReviews, reviews } from "./review";
+import { forgetReviews, hasReview, restoreReviews, reviewMessage, reviews, taskReview } from "./review";
 import { SheetDraft, sheetKeys } from "./sheet";
 import { openTaskStorage, readTaskState, validItems, writeTaskState } from "./taskStorage";
 import { forgetViewed, resetViewed } from "./viewed";
@@ -12,6 +12,7 @@ export interface Receipt {
   reply: number | null;
   to: number | null;
   id: string;
+  purpose?: "review" | "rewind";
   queue?: boolean;
   input?: { text: string; attachments: readonly TaskAttachment[] };
   failure?: { error: string; uncertain: boolean };
@@ -48,6 +49,7 @@ export function attachment(a: TaskAttachment): boolean {
 function receipt(r: Receipt): boolean {
   return typeof r?.id === "string" && !!r.id && typeof r.text === "string"
     && (r.reply === null || Number.isSafeInteger(r.reply)) && (r.to === null || Number.isSafeInteger(r.to))
+    && (r.purpose === undefined || r.purpose === "review" || r.purpose === "rewind")
     && (r.queue === undefined || typeof r.queue === "boolean")
     && (r.input === undefined || (typeof r.input?.text === "string" && Array.isArray(r.input.attachments) && r.input.attachments.every(attachment)))
     && (r.failure === undefined || (typeof r.failure?.error === "string" && typeof r.failure.uncertain === "boolean"));
@@ -121,6 +123,13 @@ export class TaskDrafts {
     }
     restoreReviews(report, task => this.onChange?.(task), reviewTasks);
     for (const item of [...reviews.state.comments, ...reviews.state.plan]) this.candidates.add(item.task);
+    // Before receipts recorded their purpose, a review shared the Lead's slot.
+    for (const [id, draft] of this.entries) {
+      const old = draft.direct?.find(r => !r.purpose);
+      if (!old || !hasReview(id) || draft.direct?.some(r => r.purpose === "review")) continue;
+      const { comments, plan } = taskReview(id);
+      if (old.text === reviewMessage(comments, plan)) old.purpose = "review";
+    }
     if (damaged) onDamage?.();
     resetViewed();
     return [...this.candidates].filter(id => this.hasInput(id));
@@ -215,14 +224,20 @@ export class TaskDrafts {
   }
   // A failed response may follow a committed answer. Keep its original
   // question and identity even after a refresh shows the next workflow state.
-  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null, queue?: boolean, input?: Receipt["input"], role?: string | null): Receipt {
+  messageReceipt(id: number, text: string, reply: number | null, options: {
+    to?: number; queue?: boolean; input?: Receipt["input"]; role?: string | null; purpose?: Receipt["purpose"];
+  } = {}): Receipt {
+    const { to = null, queue, input, role, purpose } = options;
     const entry = this.entries.get(id);
     const direct = entry?.direct ?? [];
-    const saved = direct.find(item => item.to === to && item.text === text);
+    // A handoff or answer must not replace an unconfirmed review or rewind.
+    const same = (item: Receipt) => item.to === to && item.purpose === purpose;
+    const saved = direct.find(item => same(item) && item.text === text);
     if (queue === undefined && saved) return saved;
     const receipt: Receipt = input && saved ? { ...saved } : { text, reply, to, id: crypto.randomUUID().toUpperCase() };
     if (queue === undefined) {
-      this.save(id, { direct: [...direct.filter(item => item.to !== to), receipt] });
+      if (purpose) receipt.purpose = purpose;
+      this.save(id, { direct: [...direct.filter(item => !same(item)), receipt] });
     } else {
       receipt.queue = queue;
       if (input) receipt.input = input;

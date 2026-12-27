@@ -14,7 +14,7 @@ import { chunkHeight, diffLines, hangColumns, wordRuns, type DiffLine, type Diff
 import { addComment, extendComment, lineRange, reviews, type ReviewBasis, type ReviewComment } from "../app/review";
 import { useStore } from "../app/store";
 import type { RoleSymbol } from "../native/types";
-import { ReviewCard } from "./Comments";
+import { focusEmptyComment, ReviewCard } from "./Comments";
 import { RoleTile } from "./RoleTile";
 
 export interface DiffReview {
@@ -76,9 +76,13 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
   }, [all, review, lines, selected]);
   const target = useRef<HTMLDivElement>(null);
   useEffect(() => target.current?.scrollIntoView({ block: "center" }), [line, patch]);
-  // The row a path:line link names.
-  const here = useMemo(() => (line === undefined ? -1
-    : lines.findIndex((row) => row.kind !== "hunk" && (row.new ?? row.old) === line && (row.new !== null || row.kind === "removed"))), [lines, line]);
+  // A path:line link names the current file. A replacement can share its
+  // number with an earlier deletion in the same hunk.
+  const here = useMemo(() => {
+    if (line === undefined) return -1;
+    const current = lines.findIndex(row => row.kind !== "hunk" && row.new === line);
+    return current >= 0 ? current : lines.findIndex(row => row.kind === "removed" && row.old === line);
+  }, [lines, line]);
   // What the chunks do, the same object every render, so a chunk redraws only
   // when its own lines, choice or comments change.
   const act = useRef<ChunkActions>({ press: () => {}, card: () => null });
@@ -86,12 +90,12 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
     if (!review) return;
     if (extend && range && selected) {
       extendComment(selected, lines.slice(Math.min(index, range.from), Math.max(index, range.to) + 1).filter(l => l.kind !== "hunk"));
-    } else {
-      setSelected(addComment({ ...review, lines: [lines[index]!], text: "", draft: "" }));
+    } else if (!focusEmptyComment(placed.get(index)?.filter(c => c.lines.length === 1) ?? [])) {
+      addComment({ ...review, lines: [lines[index]!], text: "", draft: "" });
     }
   };
   act.current.card = comment => (
-    <ReviewCard key={comment.id} comment={comment} label={lineRange(comment.lines)}
+    <ReviewCard key={comment.id} comment={comment} onFocus={() => setSelected(comment.id)} label={lineRange(comment.lines)}
       info={by ? wroteBy(by, comment.lines) : owners ? wroteByOwner(owners, comment.lines) : undefined} />
   );
   // Lines go in chunks the browser lays out only near the view, so a large
@@ -129,7 +133,7 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
   }, [chunks]);
   return (
     <div ref={root} class={`diff selectable${review ? " reviewable" : ""}`}>
-      {loose.map(comment => <ReviewCard key={comment.id} comment={comment}
+      {loose.map(comment => <ReviewCard key={comment.id} comment={comment} onFocus={() => setSelected(null)}
         label={`Diff changed · original ${lineRange(comment.lines)}`} />)}
       {chunks.map(({ from, rows }) => {
         const to = from + rows.length - 1;
