@@ -28,7 +28,7 @@ import type { ControlSnapshot, Effort, LeadStopReason, ModelIdentity, RoleIdenti
 import { canRewind } from "../app/attemptFiles";
 import { useAttemptFiles } from "./thread/RoleConversation";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
-import { useCanAct, useClock, useFocusedKey } from "./paneHooks";
+import { useCanAct, useClock, useFocusedKey, usePushing } from "./paneHooks";
 import { tipped } from "../ui/tips";
 import { ContextMeter } from "./ContextMeter";
 
@@ -60,6 +60,7 @@ export function Composer({ task, to = null, openCall, back }: {
 function HandBack({ task, to, back }: { task: TaskView; to: RoleCallEntry | null; back: () => void }) {
   const control = useStore(task.store, (s) => s.control);
   const canAct = useCanAct(task);
+  const pushing = usePushing(task);
   const paused = control?.paused_for ?? null;
   const call = to ?? (paused === null ? null : callByAttempt(task, paused));
   if (!control || !call) return null;
@@ -75,7 +76,7 @@ function HandBack({ task, to, back }: { task: TaskView; to: RoleCallEntry | null
           ? <>Lead paused for {call.role} and waits until you send this conversation.</>
           : <>{counted(messages, "message")} Lead hasn't seen.</>}
       </span>
-      <Button tactile="ghost" class="hand-back-send" disabled={!canAct} why={task.whyNot()}
+      <Button tactile="ghost" class="hand-back-send" disabled={!canAct || pushing} why={pushing ? "Opening PR" : task.whyNot()}
         onClick={() => task.sendToLead(call.role, back)}><RoleTile symbol="compass" size={12} bare />Send to Lead</Button>
     </div>
   );
@@ -113,13 +114,14 @@ function MessageField({ task, to, openCall }: {
   const bare = useStore(model.store, (state) => model.isBare(task.id, state));
   const field = useRef<HTMLTextAreaElement>(null);
   const canAct = useCanAct(task);
+  const pushing = usePushing(task);
   // The role tab's box keeps its own text and takes no attachments.
   const draft = to ? s.roleDraft : s.draft;
   const setDraft = (text: string) => (toNow.current ? task.setRoleDraft(text) : task.setDraft(text));
   const importing = useStore(model.store, (state) => !to && state.importing.includes(task.id));
-  const sendable = canAct && !importing && (draft.trim() !== "" || (!to && s.attachments.length > 0));
+  const sendable = canAct && !pushing && !importing && (draft.trim() !== "" || (!to && s.attachments.length > 0));
   // Why the send buttons are off, for their tips (E82).
-  const why = importing ? "Waiting for attachments" : canAct ? "Write a message first" : task.whyNot();
+  const why = pushing ? "Opening PR" : importing ? "Waiting for attachments" : canAct ? "Write a message first" : task.whyNot();
   const stoppable = s.control?.can_cancel === true;
   // The Lead's suggested next message takes the placeholder's place; Tab fills
   // it in. A message to one role's call is not the Lead's to suggest.
@@ -359,6 +361,7 @@ function OutgoingMessages({ task, outgoing }: { task: TaskView; outgoing: TaskVi
 // The failure's own words are its tip and its copy button.
 export function OutgoingRetry({ task, item, done }: { task: TaskView; item: Receipt; done?: () => void }) {
   const canAct = useCanAct(task);
+  const pushing = usePushing(task);
   const occupied = useStore(task.store, s => !!s.draft || s.attachments.length > 0);
   if (!item.failure) return null;
   const { error, uncertain } = item.failure;
@@ -372,7 +375,7 @@ export function OutgoingRetry({ task, item, done }: { task: TaskView; item: Rece
     <span class="outgoing-failed">
       <span data-tip={error}>{uncertain ? "Delivery unconfirmed" : "Send failed"}</span>
       <CopyButton text={() => error} tip="Copy error" />
-      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct} why={task.whyNot()} onClick={() => { task.retryOutgoing(item.id); done?.(); }}>Retry</Button>
+      <Button tactile="ghost" class="outgoing-retry" disabled={!canAct || pushing} why={pushing ? "Opening PR" : task.whyNot()} onClick={() => { task.retryOutgoing(item.id); done?.(); }}>Retry</Button>
       {!uncertain && item.to === null && <Button tactile="ghost" class="outgoing-back" disabled={occupied}
         tip={occupied ? "Finish your current draft first" : undefined} onClick={back}>Back to composer</Button>}
     </span>

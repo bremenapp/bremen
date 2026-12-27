@@ -204,6 +204,8 @@ export interface AppState {
   readonly startNotices: Readonly<Record<number, string>>;
   // Search-only rows never move the browsing cursor.
   readonly trash: (TrashReply & { extra?: TrashReply["tasks"] }) | null;
+  // Close applies only to the last observed failure, even across pane changes.
+  readonly dismissedPush: Readonly<Record<number, number>>;
   readonly archiveFailed: boolean;
   // A failed read keeps its page and the rows collected before it for retry.
   readonly trashRead: { search: boolean; retry?: () => void } | null;
@@ -251,7 +253,7 @@ export class AppModel {
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, projectError: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], seen: {}, panes: [], focus: 0,
     workspaceRetries: new Map(), crews: null, crewLoadFailed: false, records: null, newRequest: "", choicesMade: false, newChoice: AUTO, project: "", base: "",
-    projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, archiveFailed: false, trashRead: null, archive: null, detail: null,
+    projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, dismissedPush: {}, archiveFailed: false, trashRead: null, archive: null, detail: null,
     usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
   private get s(): AppState {
@@ -2044,6 +2046,12 @@ export class AppModel {
   removeNewAttachment(id: string): void {
     this.set({ newAttachments: this.s.newAttachments.filter((a) => a.id !== id) });
     void call(requests.discardDraftAttachment(id, this.attachmentDraftID)).catch(() => {});
+  }
+  dismissPush(id: number, job: number): void {
+    this.set({ dismissedPush: { ...this.s.dismissedPush, [id]: job } });
+  }
+  pullRequestJob(id: number) {
+    return this.s.home?.pull_request_jobs?.find(job => job.task_id === id);
   }
   // The pane showing a task.
   pane(id: number): TaskView | undefined {

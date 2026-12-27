@@ -9,16 +9,18 @@ export const PullRequestPlan = obj({
   branch: str,
   base: str,
   remote: nullable(str),
+  // Fingerprint of the approved push URLs. Never expose the URLs to the page.
+  push_target: nullable(str),
   head: str,
   commits: arr(str),
   uncommitted: arr(str),
 });
 export type PullRequestPlan = Infer<typeof PullRequestPlan>;
-// Where Open PR stopped. no_remote: nothing pushed. push_rejected: the remote
+// no_remote or destination_changed: nothing pushed. push_rejected: the remote
 // refused the branch (it is ahead, or a rule). push_failed: any other push
 // failure. gh_missing, gh_signed_out: pushed, but no GitHub CLI or no account
 // signed in to it. create_failed: pushed, but gh could not open or read the PR.
-export const PullRequestStop = lit("no_remote", "push_rejected", "push_failed", "gh_missing", "gh_signed_out", "create_failed");
+export const PullRequestStop = lit("no_remote", "destination_changed", "push_rejected", "push_failed", "gh_missing", "gh_signed_out", "create_failed");
 export type PullRequestStop = Infer<typeof PullRequestStop>;
 // A task's latest Open PR, until the next starts. working while Git and gh
 // run; then stop and Git's or gh's last lines, or no stop once the PR shows

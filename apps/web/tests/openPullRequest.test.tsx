@@ -8,11 +8,12 @@ import { test } from "node:test";
 import { opened, pane, setup, changes } from "./support/app";
 import { execution, field, home, storage, task, view, waitFor } from "./support/shell";
 import { Result } from "../src/screens/thread/Result";
+import { Composer } from "../src/screens/Composer";
 import { PushCard } from "../src/screens/PushCard";
 
 const done = { kind: "done", reason: "completed", label: null, detail: null, resets_ms: null };
 const quick = { id: "role-1", name: "Quick", symbol: "cursor" };
-const plan = { branch: "bremen/1", base: "main", remote: "origin", head: "abc123", commits: [], uncommitted: ["README.md", "notes.txt"] };
+const plan = { branch: "bremen/1", base: "main", remote: "origin", push_target: "target", head: "abc123", commits: [], uncommitted: ["README.md", "notes.txt"] };
 const job = (extra: Record<string, unknown>) => ({ id: 4, task_id: 1, branch: "bremen/1", remote: "origin", working: false, stop: null, text: null, ...extra });
 
 async function screen(homeExtra: () => Record<string, unknown>) {
@@ -41,8 +42,8 @@ test("Open PR asks to push the branch, lists the files Bremen commits, and follo
   await host.reply("pull_request_plan", plan);
   const push = card.querySelector(".push-card");
   assert.match(text(push), /Push to origin and open a PR/);
-  assert.match(text(push), /Pushes 1 commit and opens a PR\./);
-  assert.match(text(push), /git push -u origin bremen\/1/);
+  assert.match(text(push), /Pushes 1 commit and opens a PR into main\./);
+  assert.match(text(push), /git push --porcelain origin HEAD:refs\/heads\/bremen\/1/);
   // The uncommitted files are one line that opens to their paths.
   assert.match(text(push), /2 files not committed · Bremen commits them as “Add a greeting”/);
   assert.equal(all(card, ".push-file").length, 0);
@@ -50,6 +51,12 @@ test("Open PR asks to push the branch, lists the files Bremen commits, and follo
   assert.deepEqual(all(card, ".push-file").map(text), ["README.md", "notes.txt"]);
 
   await click([...all(card, "button")].find((b) => text(b) === "Allow push"));
+  assert.match(text(card), /Opening PR/);
+  assert.doesNotMatch(text(card), /Keep local|Allow push/);
+  pane(model).closePullRequest();
+  assert.equal(pane(model).store.state.pullRequest, "submitting");
+  pane(model).allowPush("Duplicate");
+  assert.equal(host.sentCount("open_pull_request"), 1);
   const sent = host.request("open_pull_request");
   assert.deepEqual([field(sent, "plan", "head"), field(sent, "title")], ["abc123", "Add a greeting"]);
   extra = { ...extra, pull_request_jobs: [job({ working: true })] };
@@ -70,11 +77,12 @@ test("Open PR asks to push the branch, lists the files Bremen commits, and follo
 });
 
 test("without GitHub CLI's sign-in the branch is pushed and the card offers the command and Try again", async () => {
-  const extra = { tasks: [task(1, { alone: quick, status: done, title: "Add a greeting" })], pull_request_jobs: [job({ stop: "gh_signed_out" })] };
+  let extra: Record<string, unknown> = { tasks: [task(1, { alone: quick, status: done, title: "Add a greeting" })] };
   const { host, card } = await screen(() => extra);
   await click(card.querySelector(".result-open-pr"));
   await host.reply("pull_request_plan", plan);
   await click([...all(card, "button")].find((b) => text(b) === "Allow push"));
+  extra = { ...extra, pull_request_jobs: [job({ stop: "gh_signed_out" })] };
   await host.reply("open_pull_request", { job: 4 });
   await waitFor(() => /Pushed bremen\/1 to origin/.test(text(card.querySelector(".push-card"))), "pushed");
   assert.match(text(card.querySelector(".push-card")), /gh auth login/);
@@ -126,4 +134,79 @@ test("a PR merged on GitHub says where it went and, with GitHub's merge time, ho
   assert.match(text(timed.card.querySelector(".result-foot")), /Merged into main · 2m ago\s*Archive/);
   const untimed = await screen(() => ({ tasks: [task(1, { status: done, pull_requests: [{ ...pr, merged_ms: null }] })] }));
   assert.match(text(untimed.card.querySelector(".result-foot")), /^Merged into main\s*Archive/);
+});
+
+test("a refused plan cannot be approved while refreshing or after a failed read", async () => {
+  const { host, card } = await screen(() => ({ tasks: [task(1, { alone: quick, status: done })] }));
+  const button = (label: string) => all(card, "button").find(b => text(b) === label);
+  await click(card.querySelector(".result-open-pr"));
+  await host.reply("pull_request_plan", plan);
+  await click(button("Allow push"));
+  await host.fail("open_pull_request", "Files changed");
+  assert.equal(button("Allow push"), undefined);
+  await host.fail("pull_request_plan", "offline");
+  assert.equal(button("Allow push"), undefined);
+  await click(button("Try again"));
+  await host.reply("pull_request_plan", { ...plan, base: "release", uncommitted: [] });
+  assert.match(text(card), /opens a PR into release/);
+  assert.match(text(card), /abc123:refs\/heads/);
+  assert.ok(button("Allow push"));
+  assert.equal(host.sentCount("open_pull_request"), 1);
+});
+
+test("a working PR keeps the draft in the composer until Home reports completion", async () => {
+  let working = true;
+  const { host, model } = await screen(() => ({
+    tasks: [task(1, { alone: quick, status: done })], pull_request_jobs: [job({ working })],
+  }));
+  const view = pane(model);
+  view.setDraft("Next change");
+  const box = await draw(<Composer task={view} openCall={() => {}} back={() => {}} />);
+  const send = () => box.querySelector<HTMLButtonElement>(".send")!;
+  assert.equal(send().disabled, true);
+  view.sendMessage();
+  assert.equal(host.sentCount("action"), 0);
+  assert.equal(view.store.state.draft, "Next change");
+  assert.equal(view.store.state.outgoing.length, 0);
+  model.attach("/item", 1);
+  await host.reply("import_attachment", { id: "a", task_id: 1, name: "item", path: "/item", bytes: 10, sha256: "0" });
+  view.sendMessage();
+  assert.equal(host.sentCount("attachment_input"), 0);
+  assert.equal(view.store.state.attachments[0]?.id, "a");
+  working = false;
+  await update(() => model.refreshHome());
+  await waitFor(() => !send().disabled);
+  assert.equal(view.store.state.draft, "Next change");
+  assert.equal(host.sentCount("action"), 0);
+});
+
+test("reopening a task shows its last PR stop until closed, and only for that branch and job", async () => {
+  let latest = job({ stop: "gh_signed_out" });
+  const { card, model } = await screen(() => ({
+    tasks: [task(1, { alone: quick, status: done })], pull_request_jobs: [latest],
+  }));
+  assert.match(text(card), /gh auth login/);
+  await click(all(card, "button").find(b => text(b) === "Close"));
+  assert.equal(card.querySelector(".push-card"), null);
+  await update(() => model.refreshHome());
+  assert.equal(card.querySelector(".push-card"), null);
+  latest = job({ id: 5, stop: "gh_signed_out", branch: "old" });
+  await update(() => model.refreshHome());
+  await waitFor(() => model.pullRequestJob(1)?.id === 5);
+  assert.equal(card.querySelector(".push-card"), null);
+  latest = job({ id: 6, stop: "gh_signed_out" });
+  await update(() => model.refreshHome());
+  await waitFor(() => text(card).includes("gh auth login"));
+  assert.match(text(card), /Try again/);
+});
+
+test("an unconfirmed destination requires a fresh plan before another push", async () => {
+  const { host, card } = await screen(() => ({
+    tasks: [task(1, { alone: quick, status: done })], pull_request_jobs: [job({ stop: "destination_changed" })],
+  }));
+  assert.match(text(card), /Nothing was pushed/);
+  await click(all(card, "button").find(b => text(b) === "Try again"));
+  await host.reply("pull_request_plan", { ...plan, remote: "fork" });
+  assert.match(text(card), /Push to fork/);
+  assert.equal(host.sentCount("open_pull_request"), 0);
 });
