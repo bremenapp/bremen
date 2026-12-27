@@ -31,7 +31,7 @@ impl WorkspaceFiles {
         Self::search(workspace, "")
     }
 
-    pub fn search(workspace: &Path, query: &str) -> Result<Self> {
+    fn paths(workspace: &Path) -> Result<Vec<u8>> {
         let output = git_ignoring(
             workspace,
             &[
@@ -43,9 +43,75 @@ impl WorkspaceFiles {
             ],
         )?;
         ensure!(output.status.success(), "cannot list the workspace's files");
+        Ok(output.stdout)
+    }
+
+    /// Restore all pills in one local Git read, including names containing spaces.
+    /// Only paths from Git are looked up on disk. The draft stays in memory.
+    pub fn mentioned(workspace: &Path, draft: &str) -> Result<Self> {
+        let paths = Self::paths(workspace)?;
+        // Bound comparisons for pasted logs with long runs of @ characters.
+        let longest = paths
+            .split(|byte| *byte == 0)
+            .map(<[u8]>::len)
+            .max()
+            .unwrap_or(0);
+        let mut suffixes: Vec<_> = draft
+            .match_indices('@')
+            .map(|(i, _)| {
+                let suffix = &draft[i + 1..];
+                &suffix[..suffix.floor_char_boundary(longest)]
+            })
+            .collect();
+        suffixes.sort_unstable();
+        let named = |path: &str| {
+            let pos = suffixes.partition_point(|suffix| *suffix < path);
+            suffixes
+                .get(pos)
+                .is_some_and(|suffix| suffix.starts_with(path))
+        };
+        let mut found = BTreeSet::new();
+        let mut truncated = false;
+        'files: for raw in paths.split(|byte| *byte == 0) {
+            let Ok(file) = std::str::from_utf8(raw) else {
+                continue;
+            };
+            if file.is_empty() {
+                continue;
+            }
+            let mut exists = None;
+            for end in file
+                .match_indices('/')
+                .map(|(i, _)| i + 1)
+                .chain([file.len()])
+            {
+                let path = &file[..end];
+                if !found.contains(path)
+                    && named(path)
+                    && *exists.get_or_insert_with(|| workspace.join(file).exists())
+                {
+                    if found.len() == WORKSPACE_FILES_LIMIT {
+                        truncated = true;
+                        break 'files;
+                    }
+                    found.insert(path.to_owned());
+                }
+            }
+        }
+        let entries = found
+            .into_iter()
+            .map(|path| WorkspaceEntry {
+                folder: path.ends_with('/'),
+                path: path.trim_end_matches('/').to_owned(),
+            })
+            .collect();
+        Ok(Self { entries, truncated })
+    }
+
+    pub fn search(workspace: &Path, query: &str) -> Result<Self> {
         Ok(Self::matching(
             workspace,
-            &output.stdout,
+            &Self::paths(workspace)?,
             query,
             WORKSPACE_FILES_LIMIT,
         ))
@@ -147,6 +213,26 @@ mod tests {
             .unwrap()
             .entries
             .is_empty());
+        let restored =
+            WorkspaceFiles::mentioned(root, "@src/app/ @src/lib.rs, @gone.txt @target/out")
+                .expect("restore mentions");
+        assert_eq!(
+            restored.entries,
+            [
+                WorkspaceEntry {
+                    path: "src".into(),
+                    folder: true
+                },
+                WorkspaceEntry {
+                    path: "src/app".into(),
+                    folder: true
+                },
+                WorkspaceEntry {
+                    path: "src/lib.rs".into(),
+                    folder: false
+                },
+            ]
+        );
         let listed = WorkspaceFiles::read(root).expect("listed");
         let paths: Vec<(&str, bool)> = listed
             .entries

@@ -360,3 +360,26 @@ test("an unloaded draft opens only its own task's call after paging", async () =
   await waitFor(() => task.panel.state.role === "branch-2");
   assert.equal(task.store.state.roleDraft, "Still here");
 });
+
+test("opening a draft for the visible role focuses its existing editor", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(109);
+  await host.reply("open_task", view([failedCall("branch-2", 2, null)]));
+  const task = pane(model);
+  task.openRole("branch-2");
+  task.setRoleDraft("Continue here");
+  const screen = await draw(<div class="task-screen">
+    <DraftButton task={task} />
+    <div class="panel-role-bottom">
+      <Composer task={task} to={{ entry: "branch-2", attempt: 2, role: "Coding", symbol: "code" }}
+        openCall={() => {}} back={() => {}} />
+    </div>
+  </div>);
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  const button = screen.querySelector<HTMLButtonElement>("[aria-label^='Open draft']")!;
+  button.focus();
+  await click(button);
+  assert.equal(document.activeElement, screen.querySelector("textarea"));
+  assert.equal(host.sentCount("thread_call"), 0);
+});

@@ -3,6 +3,7 @@
 import { all, click, draw, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { render } from "preact";
 import { opened, pane, quiet, setup } from "./support/app";
 import { control, field, view } from "./support/shell";
 import { DraftButton } from "../src/screens/TaskScreen";
@@ -65,12 +66,21 @@ test("queue edits keep files out of the field and survive failure and delivery",
   });
   await host.reply("open_task", batch(1, [message]));
   const task = pane(model);
-  const screen = await draw(<Composer task={task} openCall={() => {}} back={() => {}} />);
-  await click(screen.querySelector("[aria-label='Edit queued message']"));
+  const composer = () => <Composer task={task} openCall={() => {}} back={() => {}} />;
+  const first = await draw(composer());
+  await click(first.querySelector("[aria-label='Edit queued message']"));
+  render(null, first);
+  const screen = await draw(composer());
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  assert.equal(document.activeElement, screen.querySelector(".queue-edit textarea"));
   const input = () => screen.querySelector<HTMLTextAreaElement>(".queue-edit textarea");
   assert.equal(input()?.value, "Review");
   assert.match(screen.textContent ?? "", /note/);
   await type(input(), "Updated");
+  await update(() => {
+    input()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true }));
+  });
+  assert.equal(model.drafts.queueEdit(1)?.text, "Updated");
   await click(screen.querySelector(".queue-save"));
   const action = field(host.request("action"), "action") as Record<string, unknown>;
   assert.deepEqual([action.expected_text, action.text], ["original input", "Updated"]);
@@ -157,4 +167,27 @@ test("a failed message opens from the header even without a composer", async () 
   assert.equal(task.store.state.draft, "Try this");
   assert.equal(task.store.state.outgoing.length, 0);
   assert.equal(host.sentCount("action"), 1);
+});
+
+test("a delayed Return belongs only to the role that composed it", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(110);
+  await host.reply("open_task", view([]));
+  const task = pane(model);
+  task.openRole("branch-3");
+  task.setRoleDraft("Keep this");
+  task.openRole("branch-2");
+  task.setRoleDraft("이전");
+  const screen = await draw(<Composer task={task} to={{ entry: "branch-2", attempt: 2, role: "Coding", symbol: "code" }}
+    openCall={() => {}} back={() => {}} />);
+  const box = screen.querySelector("textarea")!;
+  box.dispatchEvent(new window.Event("compositionstart"));
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true }));
+  box.dispatchEvent(new window.Event("compositionend"));
+  task.openRole("branch-3");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(model.drafts.role(110, "branch-3"), "Keep this");
+  assert.equal(model.drafts.role(110, "branch-2"), "이전");
+  assert.equal(host.sentCount("action"), 0);
 });

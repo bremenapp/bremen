@@ -26,6 +26,7 @@ export function composing(field: HTMLElement): boolean {
 // Return that commits a syllable only commits it.
 export function sendsOnReturn(field: HTMLTextAreaElement, send: (option: boolean) => void, held: () => boolean = () => false,
   { optionSends = false }: { optionSends?: boolean } = {}): () => void {
+  let attached = true;
   let pending = false;
   let option = false;
   const keydown = (event: KeyboardEvent) => {
@@ -55,13 +56,14 @@ export function sendsOnReturn(field: HTMLTextAreaElement, send: (option: boolean
     if (held()) return;
     // Let the committed text reach the field before reading it.
     const now = option;
-    setTimeout(() => send(now), 0);
+    setTimeout(() => { if (attached) send(now); }, 0);
   };
   field.addEventListener("keydown", keydown);
   field.addEventListener("beforeinput", beforeinput);
   field.addEventListener("compositionstart", compositionstart);
   field.addEventListener("compositionend", compositionend);
   return () => {
+    attached = false;
     field.removeEventListener("keydown", keydown);
     field.removeEventListener("beforeinput", beforeinput);
     field.removeEventListener("compositionstart", compositionstart);

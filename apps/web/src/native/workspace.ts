@@ -102,6 +102,7 @@ export type ProjectInfoReply = Infer<typeof ProjectInfoReply>;
 // Files and folders for an @ mention: Git's tracked and untracked files that
 // still exist, without ignored ones, a folder before what it holds. Paths are
 // relative with / and no trailing /. truncated means the cap was reached after filtering by query.
+// A draft lookup includes matching parent folders. The editor picks the longest path.
 export const WorkspaceFilesReply = obj({
   entries: arr(obj({ path: str, folder: bool })),
   truncated: bool,

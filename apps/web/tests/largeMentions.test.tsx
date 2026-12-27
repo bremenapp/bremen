@@ -191,3 +191,18 @@ test("a pause while the first @ page loads counts toward searching the latest in
   assert.equal(host.request("workspace_files").query, "zo");
   await host.reply("workspace_files", { entries: [], truncated: false });
 });
+
+test("restoring several paths past the first page takes one extra read and no picker", async () => {
+  const draft = "Review @deep/zoom.rs and @내 작업/ and @deep/zoom.rs";
+  const { host, screen } = await openMentions(draft);
+  await host.reply("workspace_files", { entries: [], truncated: true });
+  await waitFor(() => host.count("workspace_files") === 1);
+  assert.equal(host.request("workspace_files").draft, draft);
+  await host.reply("workspace_files", { entries: [
+    { path: "deep", folder: true }, { path: "deep/zoom.rs", folder: false }, { path: "내 작업", folder: true },
+  ], truncated: false });
+  await waitFor(() => screen.querySelectorAll(".mention-pill").length === 3);
+  assert.match(text(screen.querySelector(".mention-pill")!), /zoom.rs/);
+  assert.equal(screen.querySelector(".mention-list"), null);
+  assert.equal(host.sentCount("workspace_files"), 2);
+});

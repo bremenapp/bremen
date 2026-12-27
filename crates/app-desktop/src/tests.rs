@@ -1764,12 +1764,14 @@ fn workspace_files_list_only_git_repositories() -> Result<()> {
     // The fixture's plain folder is not a repository, and a relative path is refused.
     assert!(host
         .dispatch(Request::WorkspaceFiles {
+            draft: None,
             path: p.workspace,
             query: String::new()
         })
         .is_err());
     assert!(host
         .dispatch(Request::WorkspaceFiles {
+            draft: None,
             query: String::new(),
             path: "relative".into(),
         })
@@ -1784,6 +1786,7 @@ fn workspace_files_list_only_git_repositories() -> Result<()> {
     std::fs::create_dir(repository.path().join("docs"))?;
     std::fs::write(repository.path().join("docs/notes.md"), "notes")?;
     let listed = host.dispatch(Request::WorkspaceFiles {
+        draft: None,
         query: String::new(),
         path: repository.path().to_path_buf(),
     })?;

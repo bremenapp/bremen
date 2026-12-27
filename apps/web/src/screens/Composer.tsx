@@ -138,9 +138,10 @@ function MessageField({ task, to, openCall }: {
     const element = field.current;
     if (!element) return;
     return sendsOnReturn(element, (now) => {
+      const role = toNow.current;
+      if (role && task.panel.state.role !== role.entry) return;
       setDraft(element.value);
       const state = task.store.state;
-      const role = toNow.current;
       if (task.canAct() && (role ? state.roleDraft.trim() !== "" : state.draft.trim() !== "" || state.attachments.length > 0)) {
         task.sendMessage(role?.attempt, now);
       }
@@ -157,7 +158,12 @@ function MessageField({ task, to, openCall }: {
   // The screen remounts per task; in split view only the focused pane's box takes
   // it, so a sheet closing in the other pane never pulls the cursor away.
   useEffect(() => {
-    requestAnimationFrame(() => { if (task.app.focused() === task) field.current?.focus(); });
+    const previous = document.activeElement;
+    if (!to && previous?.closest(".queue-edit") && field.current?.closest(".composer")?.contains(previous)) return;
+    const frame = requestAnimationFrame(() => {
+      if (task.app.focused() === task && document.activeElement === previous) field.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
   }, []);
   // ⌘. stops what can be stopped.
   useFocusedKey((event) => {
@@ -390,7 +396,7 @@ function QueueEdit({ task, item, text, busy }: { task: TaskView; item: QueuedMes
     const element = field.current;
     if (!element) return;
     // An edit usually adds to the text, so start at the end.
-    element.focus();
+    if (task.app.focused() === task) element.focus();
     element.setSelectionRange(element.value.length, element.value.length);
     autosize(element, 120);
     return sendsOnReturn(element, () => task.saveQueued());
@@ -399,7 +405,7 @@ function QueueEdit({ task, item, text, busy }: { task: TaskView; item: QueuedMes
     <div class="queue-edit">
       <textarea ref={field} rows={1} aria-label="Queued message" value={text} readOnly={busy}
         onInput={(event) => { task.editQueued(item, event.currentTarget.value); autosize(event.currentTarget, 120); }}
-        onKeyDown={(event) => { if (!busy && event.key === "Escape") task.editQueued(null); }} />
+        onKeyDown={(event) => { if (!busy && event.key === "Escape" && !composingKey(event)) task.editQueued(null); }} />
       <Button tactile="ghost" class="queue-cancel" disabled={busy} onClick={() => task.editQueued(null)}>Cancel</Button>
       <Button tactile="ghost" class="queue-save" disabled={busy || (!item.files.length && !text.trim())} onClick={() => task.saveQueued()}>Save</Button>
     </div>

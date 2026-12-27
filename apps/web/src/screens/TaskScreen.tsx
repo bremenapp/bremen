@@ -102,10 +102,16 @@ export function DraftButton({ task }: { task: TaskView }) {
   for (const entry of roles) {
     const role = callByEntry(task, entry)?.role ?? "Role";
     const preview = task.app.drafts.role(task.id, entry).trim().replace(/\s+/g, " ").slice(0, 60);
-    actions.push({ title: `${role} · ${preview}`, run: () => task.openRoleDraft(entry, () => {
-      const text = task.app.drafts.role(task.id, entry);
-      if (text && screen.current && !modal.state.card && task.app.focused() === task) readDraft(`${role} draft`, text);
-    }) });
+    actions.push({ title: `${role} · ${preview}`, run: () => {
+      if (task.panel.state.role === entry) {
+        const field = screen.current?.closest(".task-screen")?.querySelector<HTMLTextAreaElement>(".panel-role-bottom .editor textarea");
+        if (field) return field.focus();
+      }
+      task.openRoleDraft(entry, () => {
+        const text = task.app.drafts.role(task.id, entry);
+        if (text && screen.current && !modal.state.card && task.app.focused() === task) readDraft(`${role} draft`, text);
+      });
+    } });
   }
   if (review) actions.push({ title: "Review comments", run: () =>
     task.panel.set({ open: true, browser: false, file: null, tab: "changes", reviewList: true }) });

@@ -141,3 +141,15 @@ test("the task's box tells Option-Return from Return, also after a syllable comp
   await wait();
   assert.deepEqual(sent, [false, true, true]);
 });
+
+test("closing a composer cancels its deferred IME send", async () => {
+  const box = field();
+  let sent = 0;
+  const detach = sendsOnReturn(box as never, () => sent++);
+  box.dispatchEvent(new Event("compositionstart"));
+  box.dispatchEvent(key({ isComposing: true }));
+  box.dispatchEvent(new Event("compositionend"));
+  detach();
+  await wait();
+  assert.equal(sent, 0);
+});
