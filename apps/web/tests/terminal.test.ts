@@ -30,14 +30,14 @@ function fake(reply: (body: Body) => unknown) {
 }
 function screen() {
   const drawn: number[][] = [];
-  let resets = 0;
+  const gaps: boolean[] = [];
   let shown: unknown = null;
   const value: TerminalScreen = {
     write: (bytes, done) => { drawn.push([...bytes]); done(); },
-    reset: () => { resets += 1; },
+    reset: truncated => { gaps.push(truncated); },
     show: (s, e) => { shown = e ?? s; },
   };
-  return { value, drawn, resets: () => resets, shown: () => shown };
+  return { value, drawn, gaps, resets: () => gaps.length, shown: () => shown };
 }
 
 test("reads from the start, then from where the last read ended", async () => {
@@ -91,7 +91,10 @@ test("a late write failure cannot block or discard input to the restarted shell"
   const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
   await link.start();
   link.input([1]);
-  await link.restart();
+  shell = state("a", false);
+  link.changed();
+  await settle();
+  await link.recover();
   link.input([2]);
   const writes = () => sent.filter(b => b.op === "terminal_write").map(b => [b.terminal_id, b.bytes]);
   const beforeFailure = writes();
@@ -106,18 +109,22 @@ test("a late write failure cannot block or discard input to the restarted shell"
 
 test("a late resize cannot switch the screen back to the previous shell", async () => {
   let finish!: (value: ReturnType<typeof state>) => void;
+  let ended = false;
   const resize = new Promise<ReturnType<typeof state>>(resolve => { finish = resolve; });
   const { send } = fake((body) => {
     if (body.op === "terminal_open") return state("a");
     if (body.op === "terminal_resize") return resize;
     if (body.op === "terminal_restart") return state("b");
-    return { state: state(String(body.terminal_id)), next_offset: 0, bytes: [] };
+    return { state: state(String(body.terminal_id), !ended || body.terminal_id === "b"), next_offset: 0, bytes: [] };
   });
   const view = screen();
   const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
   await link.start();
   const resizing = link.resize({ columns: 100, rows: 24 });
-  await link.restart();
+  ended = true;
+  link.changed();
+  await settle();
+  await link.recover();
   finish(state("a"));
   await resizing;
   link.stop();
@@ -142,10 +149,10 @@ test("an ended shell stops reading and Restart starts a new one from the top", a
   assert.equal(sent.filter((b) => b.op === "terminal_read").length, 1);
   link.input([97]);
   assert.equal(sent.filter((b) => b.op === "terminal_write").length, 0, "no input to an ended shell");
-  await link.restart();
+  await link.recover();
   await settle();
   link.stop();
-  assert.equal(view.resets(), 2, "each shell starts on a clean screen");
+  assert.deepEqual(view.gaps, [false, false], "a restart is not lost output");
   assert.deepEqual(sent.filter((b) => b.op === "terminal_restart").map((b) => b.terminal_id), ["a"]);
   assert.ok(sent.some((b) => b.op === "terminal_read" && b.terminal_id === "b" && b.offset === 0));
 });
@@ -199,6 +206,7 @@ test("dropped output resets the screen before the rest is drawn", async () => {
   await settle();
   link.stop();
   assert.equal(view.resets(), 2);
+  assert.deepEqual(view.gaps, [false, true]);
   assert.deepEqual(view.drawn, [[120]]);
 });
 
@@ -384,4 +392,124 @@ test("a rejected write from the old view cannot discard new input or replay old 
   link.stop();
   assert.deepEqual(sent.filter(b => b.op === "terminal_write").map(b => [b.session, b.bytes]), [["old", [1]], ["new", [2]]]);
   assert.deepEqual(view.shown(), state("a"));
+});
+
+test("keys typed before the first open go to that shell once, in order", async () => {
+  const { sent, send } = fake(b => b.op === "terminal_open" ? state("a")
+    : b.op === "terminal_write" ? { written: (b.bytes as number[]).length }
+    : { state: state("a"), next_offset: 0, bytes: [] });
+  const link = new TerminalLink(1, "s", screen().value, { columns: 80, rows: 24 }, send);
+  const opening = link.start();
+  link.input([65]);
+  link.input([66, 67]);
+  assert.equal(sent.length, 1);
+  await opening;
+  link.input([68]);
+  await settle();
+  link.stop();
+  assert.deepEqual(sent.filter(b => b.op === "terminal_write").flatMap(b => b.bytes), [65, 66, 67, 68]);
+});
+
+test("an early command never follows the view to a different session", async () => {
+  const { sent, send } = fake(b => b.op === "terminal_open" ? state(String(b.session))
+    : { state: state("new"), next_offset: 0, bytes: [] });
+  const link = new TerminalLink(1, "old", screen().value, { columns: 80, rows: 24 }, send);
+  const opening = link.start();
+  link.input([65, 13]);
+  link.rejoin("new");
+  await opening;
+  await settle();
+  link.stop();
+  assert.ok(!sent.some(b => b.op === "terminal_write"));
+});
+
+test("Retry reconnects to the running shell at the last offset without replaying input", async () => {
+  let reads = 0;
+  const { sent, send } = fake(b => {
+    if (b.op === "terminal_open") return state("a");
+    if (++reads === 2) return new Error("read failed");
+    return { state: state("a"), bytes: reads === 1 ? [65] : [], next_offset: 1 };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send);
+  await link.start();
+  await settle();
+  assert.equal(view.shown(), "read failed");
+  link.input([66]);
+  await Promise.all([link.recover(), link.recover()]);
+  await settle();
+  link.stop();
+  assert.deepEqual(sent.map(b => b.op), ["terminal_open", "terminal_read", "terminal_read", "terminal_open", "terminal_read"]);
+  assert.equal(sent.at(-1)?.offset, 1);
+  assert.equal(view.resets(), 1);
+  assert.deepEqual(view.shown(), state("a"));
+});
+
+test("a stale read rejoins only once until a read succeeds or the user retries", async () => {
+  const stale = new NativeFailure("stale", { staleTerminal: true });
+  let reads = 0;
+  const { sent, send } = fake(b => {
+    if (b.op === "terminal_open") return state("a");
+    if (++reads === 3 || reads >= 5) return { state: state("a"), bytes: [], next_offset: 0 };
+    return stale;
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send);
+  await link.start();
+  await settle();
+  link.changed();
+  assert.equal(reads, 2);
+  assert.equal(view.shown(), "stale");
+  await link.recover();
+  await settle();
+  assert.equal(reads, 3);
+  link.changed();
+  await settle();
+  link.stop();
+  assert.equal(reads, 5);
+  assert.equal(sent.filter(b => b.op === "terminal_open").length, 4);
+  assert.deepEqual(view.shown(), state("a"));
+});
+
+test("a large paste adapts to short writes without losing bytes or overtaking a blocked write", async () => {
+  const paste = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => i % 251);
+  const accepted = new Uint8Array(paste.length + 1);
+  let offset = 0;
+  let offered = 0;
+  const { send } = fake(b => {
+    if (b.op === "terminal_open") return state("a");
+    if (b.op === "terminal_read") return { state: state("a"), next_offset: 0, bytes: [] };
+    const bytes = b.bytes as number[];
+    const written = offered ? Math.min(1024, bytes.length) : 0;
+    offered += bytes.length;
+    accepted.set(bytes.slice(0, written), offset);
+    offset += written;
+    return { written };
+  });
+  const link = new TerminalLink(1, "s", screen().value, { columns: 80, rows: 24 }, send);
+  await link.start();
+  link.input(paste);
+  link.input([13]);
+  await settle();
+  link.stop();
+  assert.equal(offset, accepted.length);
+  assert.deepEqual(accepted.subarray(0, -1), paste);
+  assert.equal(accepted.at(-1), 13);
+  assert.ok(offered <= paste.length + 2 * 65536);
+});
+
+test("retry after a failed first open never sends the pending command", async () => {
+  let first = true;
+  const { sent, send } = fake(b => {
+    if (first) { first = false; return new Error("open failed"); }
+    if (b.op === "terminal_open") return state("a");
+    return { state: state("a"), next_offset: 0, bytes: [] };
+  });
+  const link = new TerminalLink(1, "s", screen().value, { columns: 80, rows: 24 }, send);
+  const opening = link.start();
+  link.input([65, 13]);
+  await opening;
+  await link.recover();
+  link.stop();
+  assert.deepEqual(sent.map(b => b.op), ["terminal_open", "terminal_open", "terminal_read"]);
 });

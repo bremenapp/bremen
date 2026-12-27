@@ -101,6 +101,8 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
   const link = useRef<TerminalLink | null>(null);
   const [state, setState] = useState<TerminalState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const pane = useRef<HTMLElement>(null);
   const searcher = useRef<{ term: Terminal; search: SearchAddon } | null>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -143,6 +145,9 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
   useEffect(() => {
     const element = host.current;
     if (!element || !has) return;
+    setState(null);
+    setError(null);
+    setTruncated(false);
     let gone = false;
     let term: Terminal | null = null;
     let observer: ResizeObserver | null = null;
@@ -150,7 +155,8 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
     void (async () => {
       const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
       // xterm measures its cell once, so the font must be ready first.
-      const [[{ Terminal }, { FitAddon }, { SearchAddon }]] = await Promise.all([loadXterm(), document.fonts.load(`12px ${mono}`).catch(() => [])]);
+      const font = document.fonts.load(`12px ${mono}`).catch(() => []);
+      const [[{ Terminal }, { FitAddon }, { SearchAddon }]] = await Promise.all([loadXterm(), font]);
       const session = current.current;
       if (gone || session === null) return;
       term = new Terminal({
@@ -179,13 +185,12 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
       const shown = term;
       const next = new TerminalLink(task, session, {
         write: (bytes, done) => shown.write(bytes, done),
-        reset: () => shown.reset(),
+        reset: lost => { shown.reset(); setTruncated(lost); },
         show: (value, message) => { setState(value); setError(message); },
       }, { columns: shown.cols, rows: shown.rows }, undefined, undefined,
         (linked) => view.store.state.connected && view.store.state.control?.session === linked);
-      link.current = next;
-      shown.onData((text) => next.input([...encoder.encode(text)]));
-      shown.onBinary((text) => next.input(Array.from(text, (c) => c.charCodeAt(0) & 0xff)));
+      shown.onData((text) => next.input(encoder.encode(text)));
+      shown.onBinary((text) => next.input(Uint8Array.from(text, c => c.charCodeAt(0))));
       let frame = 0;
       observer = new ResizeObserver(() => {
         cancelAnimationFrame(frame);
@@ -197,9 +202,12 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
       });
       observer.observe(element);
       dark?.addEventListener("change", repaint);
-      void next.start();
       shown.focus();
-    })();
+      link.current = next;
+      void next.start();
+    })().catch(reason => {
+      if (!gone) setError("Couldn't load the terminal. " + (reason instanceof Error ? reason.message : String(reason)));
+    });
     return () => {
       gone = true;
       link.current?.stop();
@@ -209,7 +217,7 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
       searcher.current = null;
       term?.dispose();
     };
-  }, [task, has]);
+  }, [task, has, loadAttempt]);
   useEffect(() => {
     if (session !== null) link.current?.rejoin(session);
   }, [session]);
@@ -243,12 +251,21 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
           </span>
         </div>
       ) : null}
+      {truncated && (
+        <div class="terminal-note" role="status">
+          <span class="terminal-note-text">Some earlier output was dropped.</span>
+          <IconAction icon="xmark" title="Dismiss" onClick={() => setTruncated(false)} />
+        </div>
+      )}
       <div class="terminal-screen" ref={host} />
       {ended || error !== null ? (
         <div class="terminal-note">
           <span class="terminal-note-text selectable">{error ?? state?.error ?? endLine(state)}</span>
           <CopyButton text={() => error ?? state?.error ?? endLine(state)} />
-          <Button tactile="ghost" class="terminal-action" onClick={() => void link.current?.restart()}>
+          <Button tactile="ghost" class="terminal-action" onClick={() => {
+            if (link.current) void link.current.recover();
+            else setLoadAttempt(n => n + 1);
+          }}>
             {error !== null && !ended ? "Try again" : "Restart"}
           </Button>
         </div>
