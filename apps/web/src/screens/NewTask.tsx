@@ -3,7 +3,7 @@
 // Under the box, Since you left lists finishes not yet seen, tasks waiting on
 // the user and failures; a folder with no tasks yet offers small first tries.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { creationActive } from "../app/creation";
+import { canStopCreation, creationActive } from "../app/creation";
 import { AppModel, unreadFinish, AUTO, checkForAccount, signInFor, workingAccount, connectionCheck, connectionProblem, connectionRunning, type AppState } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { CREATION_STAGES, connectionProblemTitle, creationFailureTitle, creationStage, type CreationStage } from "../app/text";
@@ -24,7 +24,8 @@ import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } fro
 import { MarkLine } from "../ui/MarkLine";
 
 // The button and Return use the same readiness check.
-function whyNotSend(model: AppModel, state: AppState): string | undefined {
+function whyNotSend(model: AppModel, state: AppState, limit = model.requestLimitError(state)): string | undefined {
+  if (limit) return limit;
   if (state.importing.includes("new")) return "Waiting for attachments";
   const app = model.whyNot(state);
   if (app) return app;
@@ -39,7 +40,8 @@ function whyNotSend(model: AppModel, state: AppState): string | undefined {
 export function NewTaskScreen({ model, floating = false }: { model: AppModel; floating?: boolean }) {
   const s = useStore(model.store, (state) => state);
   const field = useRef<HTMLTextAreaElement>(null);
-  const blocked = whyNotSend(model, s);
+  const limit = model.requestLimitError(s);
+  const blocked = whyNotSend(model, s, limit);
   const send = () => { if (!whyNotSend(model, model.store.state)) model.createTask(() => {}); };
   // @ lists the chosen folder, once it is known to be a repository.
   const mentions = useMentions(model, s.projectInfo?.git ? s.project : null, field, s.newRequest, (text) => model.setNewRequest(text), true);
@@ -49,7 +51,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
     model.loadCrews();
     field.current?.focus();
   }, [s.opened]);
-  useEffect(() => { field.current?.focus(); }, [s.newTaskAsked]);
+  useLayoutEffect(() => { field.current?.focus(); }, [s.newTaskAsked, s.creation === null]);
   useEffect(() => {
     const element = field.current;
     if (!element) return;
@@ -141,26 +143,15 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
     choices: branches.map((b) => ({ id: b.reference, title: b.name, selected: b === selected, pick: () => model.setBase(b.reference) })),
   }];
 
-  const retryOffer = (creation: TaskCreation) =>
-    creation.retained_task_id == null ? null : s.workspaceRetries.get(creation.retained_task_id);
+  const creation = s.creation;
   return (
     <div class={floating ? "new-task floating" : "new-task sheet-screen"} data-drop-zone>
       <div class="new-task-stack">
         <div class="new-task-column">
           {floating ? null : <h1 class="new-task-question">New task</h1>}
           <ErrorLine model={model} retry={s.projectError ? () => model.selectProject(s.project, false) : undefined} />
-          {s.creation ? (
-            <div class="input-card creation">
-              <span class="creation-words">
-                <CreationLine creation={s.creation} />
-                {retryOffer(s.creation) ? <RetryNote retry={retryOffer(s.creation)!} /> : null}
-              </span>
-              <IconAction icon={creationActive(s.creation) ? "stop" : "refresh"} title={creationActive(s.creation) ? "Stop" : "Try again"} onClick={() => {
-                const creation = s.creation!;
-                if (creationActive(creation)) model.cancelCreation(creation.operation_id);
-                else model.tryCreationAgain(send);
-              }} />
-            </div>
+          {creation ? (
+            <CreationCard model={model} creation={creation} state={s} blocked={blocked} send={send} />
           ) : (
             <div class="input-card new-task-card" data-attach="new">
               {mentions.list}
@@ -212,6 +203,7 @@ export function NewTaskScreen({ model, floating = false }: { model: AppModel; fl
               </div>
             </div>
           )}
+          {!s.creation && limit && <div class="folder-setup" role="alert">{limit}</div>}
           {!s.creation && model.missingBase(s) && (
             <div class="folder-setup" role="alert">
               <span>Starting branch {s.base} is no longer available. Choose another branch.</span>
@@ -464,6 +456,48 @@ function teamMembers(config: ExecutionSnapshot["config"]): string {
 }
 
 const ORDER = Object.keys(CREATION_STAGES) as CreationStage[];
+
+// A saved task can only be opened or retried in place. A failed request
+// without a task still belongs to the editor.
+function CreationCard({ model, creation, state, blocked, send }: {
+  model: AppModel; creation: TaskCreation; state: AppState; blocked?: string; send: () => void;
+}) {
+  const id = creation.retained_task_id;
+  let details;
+  let actions;
+  if (creationActive(creation)) {
+    actions = <IconAction icon="stop" title="Stop" disabled={state.busy || !canStopCreation(creation)}
+      onClick={() => model.cancelCreation(creation.operation_id)} />;
+  } else if (id == null) {
+    actions = <>
+      <Button tactile="ghost" disabled={state.busy} onClick={() => model.dismissCreation()}>Edit draft</Button>
+      <IconAction icon="refresh" title="Try again" disabled={!!blocked} why={blocked}
+        onClick={() => { model.dismissCreation(); send(); }} />
+    </>;
+  } else {
+    const offer = state.workspaceRetries.get(id);
+    let retry;
+    if (offer === undefined) {
+      retry = <Spinner size={12} />;
+    } else if (offer && "error" in offer) {
+      details = <span role="alert">{offer.error}</span>;
+      retry = <Button tactile="ghost" onClick={() => void model.loadWorkspaceRetry(id)}>Reload details</Button>;
+    } else if (offer) {
+      details = <RetryNote retry={offer} />;
+      retry = <IconAction icon="refresh" title="Try again" disabled={state.busy} onClick={() => model.retryWorkspace(id, offer.token)} />;
+    }
+    actions = <>
+      <Button tactile="ghost" disabled={state.busy} onClick={() => model.openSavedCreation(id)}>Open saved task</Button>
+      {retry}
+    </>;
+  }
+  return (
+    <div class="input-card creation">
+      <span class="creation-words"><CreationLine creation={creation} />{details}</span>
+      {actions}
+    </div>
+  );
+}
 
 // Product decision: a creation is one line, three short segments for its steps
 // and the step in words, with Git's percent while it writes files. A failure is

@@ -585,6 +585,8 @@ export const PolicyReply = obj({
 export type PolicyReply = Infer<typeof PolicyReply>;
 
 export const HomeReply = obj({
+  // UTF-8 byte limit for the new task request, shared with follow-up messages.
+  message_limit_bytes: int,
   // Desktop preference copied when a task is created. Missing saved preferences
   // default to true in the host. This currently controls Claude extensions only.
   task_execution: obj({ inherit_cli_extensions: bool }),

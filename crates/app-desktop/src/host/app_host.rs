@@ -577,6 +577,7 @@ impl AppHost {
             "clients": self.clients_value()?, "catalog": self.catalog_value()?,
             "new_task_defaults": {"who": self.settings.new_task_defaults.who(), "project": self.settings.new_task_defaults.project},
             "task_execution": self.settings.task_execution,
+            "message_limit_bytes": app_core::MESSAGE_LIMIT,
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
             "projects": projects,
             "project_preferences": project_preferences,
@@ -1208,6 +1209,13 @@ impl AppHost {
                 request,
                 attachments,
             } => {
+                // Reject invalid input before saving the user's folder and team.
+                ensure!(
+                    !request.trim().is_empty() && request.len() <= app_core::MESSAGE_LIMIT,
+                    "Enter a task request of 1–{} bytes",
+                    app_core::MESSAGE_LIMIT
+                );
+                ensure!(base.len() <= 1024, "The starting branch name is too long");
                 if let Some(project) = &project {
                     self.store
                         .git_source_summary(project)?

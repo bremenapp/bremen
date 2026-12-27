@@ -2308,3 +2308,26 @@ fn a_call_killed_mid_turn_shows_its_exit_code_on_its_row_and_in_the_recap() -> R
     assert_eq!(recap.failed_exit, Some(137));
     Ok(())
 }
+
+#[test]
+fn oversized_request_keeps_new_task_defaults() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let before = host.home(None)?;
+    let limit = before["message_limit_bytes"].as_u64().unwrap() as usize;
+    assert_eq!(limit, app_core::MESSAGE_LIMIT);
+    let error = host
+        .dispatch(Request::NewTask {
+            project: None,
+            base: String::new(),
+            who: lead_alone(&host)?,
+            request: "한".repeat(limit / 3 + 1),
+            attachments: vec![],
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("bytes"));
+    assert_eq!(
+        host.home(None)?["new_task_defaults"],
+        before["new_task_defaults"]
+    );
+    Ok(())
+}

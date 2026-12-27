@@ -115,10 +115,9 @@ test("Try again on a creation that kept its task never creates another", async (
   model.setNewRequest("Check out the big repository");
   model.createTask(() => {});
   await host.reply("new_task", creation("c1", "failed", { error: "checkout failed", retained_task_id: 9 }));
-  model.tryCreationAgain(() => model.createTask(() => {}));
+  void model.loadWorkspaceRetry(9);
   await host.fail("workspace_retry_info", "The partial worktree directory is missing");
-  await waitFor(() => model.store.state.error !== null, "the retry error");
-  assert.match(model.store.state.error ?? "", /partial worktree directory is missing/);
+  assert.deepEqual(model.store.state.workspaceRetries.get(9), { error: "The partial worktree directory is missing" });
   assert.equal(host.sentCount("new_task"), 1);
   assert.equal(model.store.state.creation?.retained_task_id, 9);
 
@@ -126,8 +125,7 @@ test("Try again on a creation that kept its task never creates another", async (
   const retry = { token: "t", preserved_path: "/data/task-old", checkout_commit: "abc", previous_branch: "task/old" };
   model.loadWorkspaceRetry(9);
   await host.reply("workspace_retry_info", { retry, preserved_paths: [] });
-  await waitFor(() => model.store.state.workspaceRetries.has(9), "the retry offer");
-  model.tryCreationAgain(() => model.createTask(() => {}));
+  model.retryWorkspace(9, retry.token);
   await waitFor(() => host.count("retry_workspace") === 1, "the retry");
   assert.equal(host.request("retry_workspace").token, "t");
   assert.equal(host.sentCount("workspace_retry_info"), 2);
@@ -403,8 +401,8 @@ test("two worktree offers keep their own tokens and a separate retry leaves the 
   }
   model.retryWorkspace(9, "10");
   assert.equal(host.sentCount("retry_workspace"), 0);
-  const stale = model.loadWorkspaceRetry(9);
   model.retryWorkspace(9, "9");
+  const stale = model.loadWorkspaceRetry(9);
   assert.equal(host.request("retry_workspace").task_id, 9);
   await host.reply("retry_workspace", creation("retry", "ready", {
     result: { task_id: 9, view: taskView("nine"), home: home({ tasks: [task(9)] }), run_error: null },
