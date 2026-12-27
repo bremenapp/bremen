@@ -258,6 +258,7 @@ function useHomeRead<T>(home: AppState["home"], needed: boolean, read: () => Pro
 
 function HomeBelow({ model }: { model: AppModel }) {
   const { home, project, seen, older } = useStoreKeys(model.store, ["home", "project", "seen", "older"]);
+  const empty = useStore(model.store, s => !s.newRequest && !s.newAttachments.length && !s.importing.includes("new"));
   const rows = home?.tasks ?? [];
   const before = home?.next_before;
   const missing = !!home && !!project && !rows.some(row => row.project === project)
@@ -283,6 +284,7 @@ function HomeBelow({ model }: { model: AppModel }) {
     .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN);
   const recaps = useRecaps(listed);
   if (firstTries) {
+    if (!empty) return null;
     return (
       <div class="home-list">
         <div class="home-list-head">Small ones are a good first try</div>

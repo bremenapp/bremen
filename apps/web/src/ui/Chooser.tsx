@@ -45,6 +45,8 @@ export interface Choice {
   readonly plate?: boolean;
   // The menu shortcut for the same action, at the end of the row.
   readonly shortcut?: string;
+  // An item can disappear while the list is open.
+  readonly available?: () => boolean;
   readonly pick: () => void;
   // ⌘↩ on the row: the task in Split View.
   readonly alt?: () => void;
@@ -238,15 +240,19 @@ function ChoiceList({ open }: { open: Open }) {
   const filters = open.filter === true || open.sections.reduce((n, s) => n + s.choices.length, 0) >= FILTER_FROM;
   const words = query.trim().toLowerCase();
   const searchingOlder = words && open.loadSearch && !extra.search;
-  const results = useMemo(() => words ? extra.search?.(words) : undefined, [words, extra]);
+  const [removed, setRemoved] = useState<readonly string[]>([]);
+  const results = useMemo(() => {
+    const section = words ? extra.search?.(words) : undefined;
+    return section && removed.length ? { ...section, choices: section.choices.filter(c => !removed.includes(c.id)) } : section;
+  }, [words, extra, removed]);
   const shown = useMemo(() => {
-    if (!words) return open.sections;
+    if (!words && !removed.length) return open.sections;
     const sections: ChoiceSection[] = open.sections
-      .map((section) => ({ ...section, choices: section.choices.filter((c) => c.title.toLowerCase().includes(words) || c.folder?.toLowerCase().includes(words)) }))
+      .map((section) => ({ ...section, choices: section.choices.filter(c => !removed.includes(c.id) && (c.title.toLowerCase().includes(words) || c.folder?.toLowerCase().includes(words))) }))
       .filter((section) => section.choices.length > 0);
     if (results?.choices.length) sections.push(results);
     return sections;
-  }, [open, words, results]);
+  }, [open, words, results, removed]);
   const pickable = shown.flatMap((s) => s.choices).filter((c) => c.enabled !== false);
   const [selectedId, setActive] = useState<string | undefined>(
     () => (pickable.find((c) => c.selected) ?? pickable[0])?.id,
@@ -284,14 +290,20 @@ function ChoiceList({ open }: { open: Open }) {
     reveal.current = false;
     list.current?.querySelector(`[data-choice="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active, query]);
-  const choose = (choice: Choice | undefined) => {
+  const choose = (choice: Choice | undefined, alternate = false) => {
     if (!choice) return;
+    if (choice.available && !choice.available()) {
+      setRemoved(ids => [...ids, choice.id]);
+      field.current?.focus();
+      return;
+    }
     // The opener has the keyboard before the pick runs, so a dialog the pick
     // opens returns to it, and a pick that moves the keyboard still wins.
     const back = returnTo;
     close();
     if (back?.isConnected) back.focus();
-    choice.pick();
+    if (alternate && choice.alt) choice.alt();
+    else choice.pick();
   };
   const keys = (event: KeyboardEvent) => {
     if (composingKey(event)) return;
@@ -312,10 +324,7 @@ function ChoiceList({ open }: { open: Open }) {
       if (event.target instanceof HTMLButtonElement && !event.target.matches("[role=option]")) return;
       event.preventDefault();
       const choice = pickable.find((c) => c.id === active);
-      if (event.metaKey && choice?.alt) {
-        close();
-        choice.alt();
-      } else choose(choice);
+      choose(choice, event.metaKey);
     } else if (event.key === "Escape") {
       event.preventDefault();
       close();
