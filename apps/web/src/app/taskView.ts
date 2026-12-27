@@ -932,7 +932,7 @@ export class TaskView {
     return this.canAct(state) && state.control !== null && !state.control.recovering && !this.asksInSheet(state);
   }
   sendReview(text: string, sent: () => void): void {
-    if (this.canSendReview()) this.send(text, { sent, queue: true });
+    if (this.canSendReview()) this.send(text, { sent, queue: true, purpose: "review" });
   }
   // Hands a direct conversation to the Lead as one fixed message; the core
   // adds the conversation itself to the Lead's input.
@@ -952,6 +952,7 @@ export class TaskView {
     to?: number;
     shown?: boolean;
     retry?: Receipt;
+    purpose?: Receipt["purpose"];
     queue?: boolean;
   } = {}): void {
     const { input, sent, shown, queue } = options;
@@ -964,7 +965,9 @@ export class TaskView {
     const question = options.questionAtSend ?? control;
     const reply = to !== undefined || (question.question === null && question.limit_question === null)
       ? null : question.workflow_revision;
-    const receipt = options.retry ?? this.app.drafts.messageReceipt(this.id, text, reply, to ?? null, shown ? !!queue : undefined, input, this.panel.state.role);
+    const receipt = options.retry ?? this.app.drafts.messageReceipt(this.id, text, reply, {
+      to, queue: shown ? !!queue : undefined, input, role: this.panel.state.role, purpose: options.purpose,
+    });
     if (options.retry) this.app.drafts.deliveryStatus(this.id, receipt.id);
     this.set({ busy: true });
     const epoch = this.generation;
@@ -1138,9 +1141,11 @@ export class TaskView {
   explainRewind(reason: string, sent?: () => void): void {
     const status = this.rewindToExplain();
     if (!status || !this.canExplainRewind()) return;
-    this.sendReview(rewindReasonMessage(status, reason, this.app.isAlone(this.id)), () => {
-      this.app.drafts.rewindExplained(this.id, status.checkpoint.id, reason);
-      sent?.();
+    this.send(rewindReasonMessage(status, reason, this.app.isAlone(this.id)), {
+      queue: true, purpose: "rewind", sent: () => {
+        this.app.drafts.rewindExplained(this.id, status.checkpoint.id, reason);
+        sent?.();
+      },
     });
   }
   recoverFiles(): void {

@@ -75,6 +75,11 @@ test("a missing file's comment remains reachable from the count, including edits
   assert.ok(screen.querySelector<HTMLButtonElement>(".review-send")?.disabled);
   await click(screen.querySelector("[aria-label='Open draft · Review comments']"));
   assert.match(text(screen.querySelector(".review-list")), /original.*a.ts/);
+  const editor = screen.querySelector("textarea")!;
+  await type(editor, "");
+  assert.equal(screen.querySelector("textarea"), editor);
+  assert.equal(screen.querySelector<HTMLButtonElement>(".review-send")?.disabled, true);
+  await type(editor, "Save this");
   await click(screen.querySelector(".comment-card-add"));
   await click(screen.querySelector(".review-send"));
   await click(screen.querySelector(".comment-card-action"));
@@ -157,4 +162,94 @@ test("an earlier rewind reason can join a newer draft without sending or replaci
   assert.equal(model.drafts.rewind(1), null);
   assert.equal(screen.querySelector(".rewind-recovery"), null);
   assert.equal(host.sentCount("action"), 0);
+});
+
+test("Escape belongs to the input method until composition ends", async () => {
+  reviews.set({ plan: [], comments: [] });
+  const screen = await draw(diff("first"));
+  await click(screen.querySelector(".diff-number"));
+  const field = screen.querySelector("textarea")!;
+  await type(field, "수정");
+  const escape = (isComposing = false) => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing, bubbles: true }));
+  await update(() => {
+    escape(true);
+    field.dispatchEvent(new window.Event("compositionstart"));
+    escape();
+    field.dispatchEvent(new window.Event("compositionend"));
+  });
+  assert.equal(reviews.state.comments[0]?.draft, "수정");
+  await update(() => { escape(); });
+  assert.equal(reviews.state.comments.length, 0);
+});
+
+test("Shift extends the focused comment after reopening a diff or returning to an earlier draft", async () => {
+  reviews.set({ plan: [], comments: [] });
+  const patch = <DiffView patch={"@@ -1,0 +1,4 @@\n+one\n+two\n+three\n+four\n"} review={review} />;
+  const screen = await draw(patch);
+  const extend = (index: number) => update(() => {
+    all(screen, ".diff-number")[index]!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+  });
+  await click(screen.querySelector(".diff-number"));
+  await type(screen.querySelector("textarea"), "First");
+  await update(() => render(null, screen));
+  await update(() => render(patch, screen));
+  await extend(1);
+  assert.equal(all(screen, "textarea").length, 1);
+  await click(all(screen, ".diff-number")[3]);
+  await type(all(screen, "textarea")[1], "Second");
+  await update(() => { screen.querySelector("textarea")!.focus(); });
+  await extend(2);
+  assert.deepEqual(reviews.state.comments.map(c => [c.draft, c.lines.map(line => line.text)]), [
+    ["First", ["one", "two", "three"]], ["Second", ["four"]],
+  ]);
+});
+
+test("a line link prefers its replacement and can still reach a deletion", async t => {
+  const targets: string[] = [];
+  t.mock.method(HTMLElement.prototype, "scrollIntoView", function (this: HTMLElement) {
+    if (this.classList.contains("diff-line")) targets.push(this.querySelector(".diff-text")!.textContent!);
+  });
+  const patch = "@@ -1,2 +1,1 @@\n-old\n-deleted\n+new\n";
+  const screen = await draw(<DiffView patch={patch} line={1} />);
+  await update(() => render(<DiffView patch={patch} line={2} />, screen));
+  assert.deepEqual(targets, ["new", "deleted"]);
+});
+
+test("empty diff and Plan editors are reused, never counted or sent", async () => {
+  localStorage.clear();
+  const { TaskPanel } = await import("../src/screens/panel/Panel");
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  const task = pane(model);
+  const screen = await draw(diff("original"));
+  await click(screen.querySelector(".diff-number"));
+  await type(screen.querySelector("textarea"), "Keep this");
+  await click(screen.querySelector(".comment-card-add"));
+  await click(all(screen, ".diff-number")[1]);
+  await type(screen.querySelector("textarea"), "   ");
+  await click(all(screen, ".diff-number")[1]);
+  assert.equal(all(screen, "textarea").length, 1);
+  assert.equal(document.activeElement, screen.querySelector("textarea"));
+  task.store.set({ taskPlan: { goal: "g", items: [{ id: "a", text: "Build", done: false }], decisions: [] } });
+  task.panel.set({ open: true, tab: "plan" });
+  await update(() => render(<TaskPanel view={task} file={null} select={() => {}} panel terminal={false} browser={false} />, screen));
+  await click(screen.querySelector(".plan-comment-button"));
+  await click(screen.querySelector(".plan-comment-button"));
+  assert.equal(all(screen, "textarea").length, 1);
+  assert.equal(document.activeElement, screen.querySelector("textarea"));
+  assert.match(text(screen.querySelector(".review-where")), /^1 comment · 1 on a.ts$/);
+  const saved = JSON.parse(localStorage.getItem('task:"/data":reviews:1')!);
+  assert.equal(saved.comments.length, 1);
+  assert.equal(saved.plan.length, 0);
+  const send = screen.querySelector<HTMLButtonElement>(".review-send")!;
+  assert.equal(send.disabled, false);
+  await click(send);
+  const sent = host.request("action").action as { text: string };
+  assert.match(sent.text, /Keep this/);
+  assert.doesNotMatch(sent.text, /last|Build/);
+  await update(async () => { await host.reply("action", { control: taskView("one").control }); });
+  assert.equal(screen.querySelector(".review-bar"), null);
+  assert.deepEqual(model.store.state.drafted, []);
 });

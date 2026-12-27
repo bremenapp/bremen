@@ -65,9 +65,17 @@ export function looseLabel(item: PlanTarget, loaded: boolean): string {
 export const reviews = new Store<{ comments: readonly ReviewComment[]; plan: readonly PlanComment[] }>({ comments: [], plan: [] });
 
 let stopSaving: (() => void) | undefined;
+// Opening an empty box is not a comment. Keep saved text while it is edited.
+export function written(c: ReviewComment | PlanComment): boolean {
+  return !!(c.text.trim() || c.draft?.trim());
+}
 export function hasReview(task: number): boolean {
-  const written = (c: ReviewComment | PlanComment) => c.task === task && !!(c.text || c.draft?.trim());
-  return reviews.state.comments.some(written) || reviews.state.plan.some(written);
+  const mine = (c: ReviewComment | PlanComment) => c.task === task && written(c);
+  return reviews.state.comments.some(mine) || reviews.state.plan.some(mine);
+}
+export function taskReview(task: number, all = reviews.state) {
+  const mine = (c: ReviewComment | PlanComment) => c.task === task && written(c);
+  return { comments: all.comments.filter(mine), plan: all.plan.filter(mine) };
 }
 
 // Older installations stored all tasks together. Move each task on its
@@ -86,8 +94,8 @@ export function restoreReviews(damaged: () => void, changed: (task: number) => v
       legacy.add(id);
       return !migrated.has(id);
     };
-    for (const c of validItems(saved.comments, c => matches(reviewComment, c), damaged)) if (belongs(c.task)) comments.push(c);
-    for (const c of validItems(saved.plan, c => matches(planComment, c), damaged)) if (belongs(c.task)) plan.push(c);
+    for (const c of validItems(saved.comments, c => matches(reviewComment, c), damaged)) if (belongs(c.task) && written(c)) comments.push(c);
+    for (const c of validItems(saved.plan, c => matches(planComment, c), damaged)) if (belongs(c.task) && written(c)) plan.push(c);
     if (task !== undefined) migrated.add(task);
   }
   for (const task of reviewTasks) load(`reviews:${task}`, task);
@@ -104,8 +112,7 @@ export function restoreReviews(damaged: () => void, changed: (task: number) => v
     for (const task of tasks) {
       changed(task);
       const key = `reviews:${task}`;
-      const comments = reviews.state.comments.filter(c => c.task === task);
-      const plan = reviews.state.plan.filter(c => c.task === task);
+      const { comments, plan } = taskReview(task);
       if (comments.length || plan.length) {
         if (!writeTaskState(key, { comments, plan })) continue;
       }

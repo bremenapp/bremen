@@ -4,7 +4,7 @@ import { test, type TestContext } from "node:test";
 import { every, Scope, opened, pane, quiet, setup, shell, taskView } from "./support/app";
 import { marksFor, setViewed } from "../src/app/viewed";
 import { TaskDrafts } from "../src/app/drafts";
-import { addComment, addPlanComment, editComment, reviews } from "../src/app/review";
+import { addComment, addPlanComment, editComment, reviews, reviewMessage } from "../src/app/review";
 
 test("draft recovery isolates stores and keeps a pending receipt until delivery", async () => {
   const data = new Map<string, string>();
@@ -43,7 +43,7 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     const sent = after.attachments(1);
     after.attach(1, { name: "b", path: "/b", id: "2" });
     after.messageDelivered(1, receipt.id);
-    const pending = after.messageReceipt(1, "one + files", 7, null, true, { text: "one", attachments: sent });
+    const pending = after.messageReceipt(1, "one + files", 7, { queue: true, input: { text: "one", attachments: sent } });
     after.deliveryStatus(1, pending.id, { error: "Rejected", uncertain: false });
     after.forget(2);
     assert.deepEqual(marksFor(2), {});
@@ -57,16 +57,16 @@ test("draft recovery isolates stores and keeps a pending receipt until delivery"
     assert.equal(after.outgoing(1)[0]?.failure?.uncertain, false);
     assert.equal(after.outgoing(1)[0]?.failure?.error, "Rejected");
     assert.equal(after.outgoing(1)[0]?.id, pending.id);
-    const direct = after.messageReceipt(1, "same", null, 1);
-    after.messageReceipt(1, "same", null, 2);
-    assert.equal(after.messageReceipt(1, "same", null, 1).id, direct.id);
+    const direct = after.messageReceipt(1, "same", null, { to: 1 });
+    after.messageReceipt(1, "same", null, { to: 2 });
+    assert.equal(after.messageReceipt(1, "same", null, { to: 1 }).id, direct.id);
     assert.deepEqual(after.attachments(1).map(a => a.id), ["2"]);
     assert.equal(reviews.state.plan.length, 0);
     assert.deepEqual(after.open("a", true), []);
     assert.equal(data.size, 0);
 
     before.open("/data");
-    const failed = before.messageReceipt(1, "older", 3, null, false);
+    const failed = before.messageReceipt(1, "older", 3, { queue: false });
     before.remember(1, "still writing");
     const host = quiet(setup());
     const model = await opened(host);
@@ -198,7 +198,7 @@ test("Trash keeps notes, viewed files and delivery identity across restart until
   const first = quiet(setup());
   const model = await opened(first, home({ tasks: [task(1)] }));
   model.drafts.rememberRole(1, "branch-3", "role text");
-  const receipt = model.drafts.messageReceipt(1, "uncertain", null, null, true);
+  const receipt = model.drafts.messageReceipt(1, "uncertain", null, { queue: true });
   model.drafts.remember(1, "lead text");
   model.drafts.writeRewind(1, { checkpoint: 3, text: "Wrong approach" });
   model.drafts.editQueued(1, { id: 4, expectedText: "old", text: "new" });
@@ -277,7 +277,7 @@ test("review migration survives an interrupted move and never resurrects discard
 test("only a rejected message can return to an empty composer with its original files", () => {
   const drafts = new TaskDrafts();
   const input = { text: "edit", attachments: [{ id: "file", name: "a", path: "/a" }] };
-  const { id } = drafts.messageReceipt(104, "edit + files", null, null, true, input);
+  const { id } = drafts.messageReceipt(104, "edit + files", null, { queue: true, input });
   drafts.deliveryStatus(104, id, { error: "Lost", uncertain: true });
   assert.equal(drafts.restoreRejected(104, id), false);
   drafts.deliveryStatus(104, id, { error: "Rejected", uncertain: false });
@@ -331,4 +331,40 @@ test("explicit choices survive closing and restarting before typing, and clear o
     task_id: 1, home: data, view: taskView("created"), run_error: null,
   } });
   assert.equal(entries.has('task:"/data":new'), false);
+});
+
+test("an unconfirmed review keeps its ID and question through handoff and restart", async t => {
+  localDrafts(t, new Map());
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one", { question: "Proceed?", workflow_revision: 7 }));
+  pane(model).sendReview("Check this line", () => assert.fail("no confirmation"));
+  const id = field(host.request("action"), "action", "message_id");
+  await host.reply("action", { control: {} });
+  const again = quiet(setup());
+  const next = await opened(again);
+  next.openTask(1);
+  await again.reply("open_task", taskView("one"));
+  pane(next).sendToLead("Coding");
+  await again.reply("action", { control: taskView("one").control });
+  pane(next).sendReview("Check this line", () => {});
+  assert.equal(field(again.request("action"), "action", "message_id"), id);
+  assert.equal(field(again.request("action"), "action", "reply_to"), 7);
+  await again.reply("action", { control: taskView("one").control });
+  pane(next).sendReview("Check this line", () => {});
+  assert.notEqual(field(again.request("action"), "action", "message_id"), id);
+});
+
+test("a saved review from before separate delivery IDs keeps its original ID", async t => {
+  const entries = new Map<string, string>();
+  localDrafts(t, entries);
+  const drafts = new TaskDrafts();
+  drafts.open("/data");
+  addPlanComment({ task: 1, text: "why", item: { kind: "decision", text: "go", role: null, id: null, state: null } });
+  const message = reviewMessage([], reviews.state.plan);
+  const original = drafts.messageReceipt(1, message, 3);
+  drafts.open("/data");
+  drafts.messageReceipt(1, "Other answer", 4);
+  assert.equal(drafts.messageReceipt(1, message, 5, { purpose: "review" }).id, original.id);
 });
