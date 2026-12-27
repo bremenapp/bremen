@@ -22,6 +22,7 @@ impl AppHost {
         project: Option<PathBuf>,
         base: String,
         request: String,
+        attachments: Vec<String>,
         selection: CrewSelection,
     ) -> Result<Value> {
         ensure!(
@@ -65,6 +66,7 @@ impl AppHost {
             project,
             base,
             request,
+            attachments,
             selection,
             self.settings.task_execution.clone(),
         )?);
@@ -160,23 +162,12 @@ impl AppHost {
         let result = (|| -> Result<Value> {
             if creation.cancelled {
                 if let Some(task_id) = retained_task_id.filter(|_| !creation.retains_task) {
-                    self.store.trash_task(task_id)?;
+                    self.store.cancel_new_task(task_id)?;
                 }
-                Ok(
-                    json!({"operation_id": id, "state": "cancelled", "retained_task_id": retained_task_id}),
-                )
+                Ok(json!({"operation_id": id, "state": "cancelled",
+                    "retained_task_id": retained_task_id.filter(|_| creation.retains_task)}))
             } else {
-                // A task kept after a failed checkout gets its attachments now:
-                // Try Again knows only the task, and its first turn reads them.
-                // The checkout's error, if any, is the one to report.
-                let claimed = retained_task_id
-                    .map(|task| {
-                        self.store
-                            .claim_initial_attachments(task, &creation.attachments)
-                    })
-                    .transpose();
                 let (task, start) = outcome?;
-                claimed?;
                 Ok(
                     json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start, creation.project.as_deref())?}),
                 )

@@ -19,7 +19,7 @@ import { Chooser, modelSections } from "../ui/Chooser";
 import { Button, Copyable, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, providerLetter } from "../ui/common";
 import { SignInLine } from "../ui/ConnectionProblemLine";
 import { focusMessageBox } from "../ui/dropTarget";
-import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
+import { AttachmentChips, autosize, BackToComposer, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
 import { RoleMark, RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip } from "../ui/Who";
@@ -118,10 +118,21 @@ function MessageField({ task, to, openCall }: {
   // The role tab's box keeps its own text and takes no attachments.
   const draft = to ? s.roleDraft : s.draft;
   const setDraft = (text: string) => (toNow.current ? task.setRoleDraft(text) : task.setDraft(text));
-  const importing = useStore(model.store, (state) => !to && state.importing.includes(task.id));
-  const sendable = canAct && !pushing && !importing && (draft.trim() !== "" || (!to && s.attachments.length > 0));
-  // Why the send buttons are off, for their tips (E82).
-  const why = pushing ? "Opening PR" : importing ? "Waiting for attachments" : canAct ? "Write a message first" : task.whyNot();
+  useStore(model.store, state => state.importing.includes(task.id));
+  // Ask once per file selection, never per keystroke. Send still checks the
+  // current saved files against the question visible at the time of sending.
+  const files = to || pushing ? null : s.attachments;
+  const [preview, setPreview] = useState<{ files: typeof files; text: string } | null>(null);
+  useEffect(() => {
+    if (!files?.length) return;
+    let active = true;
+    void task.attachmentInput(files).then(input => {
+      if (active) setPreview({ files, text: input.text });
+    }, () => { /* The actual send reports host errors. */ });
+    return () => { active = false; };
+  }, [task, files]);
+  const { why, limit } = task.messageReadiness(!!to, preview && preview.files === files ? preview.text : "");
+  const sendable = !why;
   const stoppable = s.control?.can_cancel === true;
   // The Lead's suggested next message takes the placeholder's place; Tab fills
   // it in. A message to one role's call is not the Lead's to suggest.
@@ -131,6 +142,8 @@ function MessageField({ task, to, openCall }: {
   toNow.current = to;
   const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, draft, setDraft);
   const mentionsNow = useRef(mentions);
+  const blockedByLimit = useRef(false);
+  blockedByLimit.current = !!limit;
   mentionsNow.current = mentions;
 
   // Return queues a message for the Lead while the task works and Option-Return
@@ -143,10 +156,7 @@ function MessageField({ task, to, openCall }: {
       const role = toNow.current;
       if (role && task.panel.state.role !== role.entry) return;
       setDraft(element.value);
-      const state = task.store.state;
-      if (task.canAct() && (role ? state.roleDraft.trim() !== "" : state.draft.trim() !== "" || state.attachments.length > 0)) {
-        task.sendMessage(role?.attempt, now);
-      }
+      if (!blockedByLimit.current) task.sendMessage(role?.attempt, now);
     }, () => mentionsNow.current.open(), { optionSends: true });
   }, []);
   // The model's draft wins when it changes from outside: a sent message, a
@@ -250,13 +260,13 @@ function MessageField({ task, to, openCall }: {
         </Button>
       ) : null}
       {queues ? (
-        <Button tactile="solid" class={`queue-send${sendable ? " on" : ""}`} disabled={!sendable} why={why}
+        <Button tactile="solid" class={`queue-send${sendable ? " on" : ""}`} disabled={!sendable} why={why ?? undefined}
           tip="Lead reads it when its turn ends. ⌥⏎ sends it now, for Lead's next step"
           onClick={() => task.sendMessage(undefined, false)}>
           <Icon name="arrowUp" size={12} />Queue<span class="key">⏎</span>
         </Button>
       ) : (
-        <Button tactile="solid" class="send" disabled={!sendable} why={why} tip="↩ to send, ⇧↩ for a new line"
+        <Button tactile="solid" class="send" disabled={!sendable} why={why ?? undefined} tip="↩ to send, ⇧↩ for a new line"
           aria-label={to ? `Send to ${to.role}` : "Send"} onClick={() => task.sendMessage(to?.attempt)}>
           <SendButton on={sendable} />
         </Button>
@@ -266,6 +276,7 @@ function MessageField({ task, to, openCall }: {
   return (
     <div class="input-card message-card" data-attach={to ? undefined : "task"} data-task={task.id}>
       {mentions.list}
+      {limit && <div class="message-limit" role="alert">{limit}</div>}
       {to ? null : <ExchangeChips task={task} openCall={openCall} />}
       {to ? null : <AttachmentChips items={s.attachments} remove={(id) => task.removeAttachment(id)} />}
       <div class="message-row bottom">
@@ -362,22 +373,15 @@ function OutgoingMessages({ task, outgoing }: { task: TaskView; outgoing: TaskVi
 export function OutgoingRetry({ task, item, done }: { task: TaskView; item: Receipt; done?: () => void }) {
   const canAct = useCanAct(task);
   const pushing = usePushing(task);
-  const occupied = useStore(task.store, s => !!s.draft || s.attachments.length > 0);
   if (!item.failure) return null;
   const { error, uncertain } = item.failure;
-  const back = () => {
-    if (!task.app.drafts.restoreRejected(task.id, item.id)) return;
-    done?.();
-    const pane = task.app.store.state.panes.findIndex(shown => shown.id === task.id);
-    if (pane >= 0) focusMessageBox(pane);
-  };
   return (
     <span class="outgoing-failed">
       <span data-tip={error}>{uncertain ? "Delivery unconfirmed" : "Send failed"}</span>
       <CopyButton text={() => error} tip="Copy error" />
       <Button tactile="ghost" class="outgoing-retry" disabled={!canAct || pushing} why={pushing ? "Opening PR" : task.whyNot()} onClick={() => { task.retryOutgoing(item.id); done?.(); }}>Retry</Button>
-      {!uncertain && item.to === null && <Button tactile="ghost" class="outgoing-back" disabled={occupied}
-        tip={occupied ? "Finish your current draft first" : undefined} onClick={back}>Back to composer</Button>}
+      {!uncertain && item.to === null && <BackToComposer task={task} className="outgoing-back"
+        restore={() => task.restoreRejected(item.id)} done={done} />}
     </span>
   );
 }
@@ -395,6 +399,7 @@ function QueueRecipient({ task, to }: { task: TaskView; to: number | null }) {
 
 function QueueEdit({ task, item, text, busy }: { task: TaskView; item: QueuedMessage; text: string; busy: boolean }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const limit = task.queuedLimit(item, text);
   useEffect(() => {
     const element = field.current;
     if (!element) return;
@@ -405,13 +410,16 @@ function QueueEdit({ task, item, text, busy }: { task: TaskView; item: QueuedMes
     return sendsOnReturn(element, () => task.saveQueued());
   }, []);
   return (
-    <div class="queue-edit">
-      <textarea ref={field} rows={1} aria-label="Queued message" value={text} readOnly={busy}
-        onInput={(event) => { task.editQueued(item, event.currentTarget.value); autosize(event.currentTarget, 120); }}
-        onKeyDown={(event) => { if (!busy && event.key === "Escape" && !composingKey(event)) task.editQueued(null); }} />
-      <Button tactile="ghost" class="queue-cancel" disabled={busy} onClick={() => task.editQueued(null)}>Cancel</Button>
-      <Button tactile="ghost" class="queue-save" disabled={busy || (!item.files.length && !text.trim())} onClick={() => task.saveQueued()}>Save</Button>
-    </div>
+    <>
+      {limit && <div class="message-limit" role="alert">{limit}</div>}
+      <div class="queue-edit">
+        <textarea ref={field} rows={1} aria-label="Queued message" value={text} readOnly={busy}
+          onInput={(event) => { task.editQueued(item, event.currentTarget.value); autosize(event.currentTarget, 120); }}
+          onKeyDown={(event) => { if (!busy && event.key === "Escape" && !composingKey(event)) task.editQueued(null); }} />
+        <Button tactile="ghost" class="queue-cancel" disabled={busy} onClick={() => task.editQueued(null)}>Cancel</Button>
+        <Button tactile="ghost" class="queue-save" disabled={busy || !!limit || (!item.files.length && !text.trim())} onClick={() => task.saveQueued()}>Save</Button>
+      </div>
+    </>
   );
 }
 

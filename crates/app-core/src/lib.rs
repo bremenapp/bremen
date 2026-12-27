@@ -22,7 +22,7 @@ pub use providers::test_directory::TestDirectory;
 #[cfg(target_os = "macos")]
 mod attachment;
 #[cfg(target_os = "macos")]
-pub use attachment::Attachment;
+pub use attachment::{Attachment, InitialRequest};
 mod accounts;
 mod agent_tools;
 mod base64;

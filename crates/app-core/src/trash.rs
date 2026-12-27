@@ -119,11 +119,23 @@ impl Store {
     }
 
     pub fn trash_task(&mut self, id: i64) -> Result<()> {
+        self.move_to_trash(id, false)
+    }
+
+    /// Only for a new task cancelled before its first run.
+    pub fn cancel_new_task(&mut self, id: i64) -> Result<()> {
+        self.move_to_trash(id, true)
+    }
+
+    fn move_to_trash(&mut self, id: i64, cancelled: bool) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = store::task(&tx, id)?;
         stopped(&tx, id, &task.workspace)?;
+        if cancelled {
+            crate::attachment::return_initial(&tx, id)?;
+        }
         let deleted = store::now()?;
         tx.execute(
             "INSERT INTO task_trash(task_id,deleted_ms,expires_ms) VALUES(?1,?2,?3)",

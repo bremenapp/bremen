@@ -1,9 +1,8 @@
 //! One short-lived worker prepares files; the host alone starts model execution.
 //! The worker creates a new task or retries an existing task's interrupted
-//! checkout. While it holds a task, the host does not run it. The host links
-//! the chosen attachments to any task it keeps, so Try Again after a failed
-//! checkout still has them, and on success starts the run; cancelling or quitting
-//! moves a new task to Trash but never the task being retried.
+//! checkout. The worker saves the task and its attachments together. Only the
+//! host starts execution. Cancelling or quitting returns a new task's files to
+//! its draft and moves it to Trash, leaving a retried task untouched.
 use anyhow::{Context, Result};
 use app_core::{CrewSelection, GitCreationControl, GitStart, Store, Task, TaskSettings};
 use std::path::PathBuf;
@@ -32,13 +31,14 @@ impl Creation {
         project: Option<PathBuf>,
         base: String,
         request: String,
+        attachments: Vec<String>,
         crew: CrewSelection,
         settings: TaskSettings,
     ) -> Result<Self> {
         let control = GitCreationControl::new(crate::bridge::changed);
         let copy = control.clone();
         let worker_project = project.clone();
-        let worker_request = request;
+        let files = attachments.clone();
         let worker_crew = crew;
         let id = format!(
             "creation-{}",
@@ -55,10 +55,14 @@ impl Creation {
             .spawn(move || {
                 let result = (|| {
                     let mut store = Store::open(&database)?;
+                    let input = app_core::InitialRequest {
+                        text: &request,
+                        attachments: &files,
+                    };
                     let Some(worker_project) = worker_project else {
                         copy.check()?;
                         let task = store.create_chat_task_notified(
-                            &worker_request,
+                            input,
                             &worker_crew,
                             &settings,
                             |id| copy.record_task(id),
@@ -69,7 +73,7 @@ impl Creation {
                     copy.check()?;
                     let task = match &start {
                         Some(start) => store.create_git_task_controlled(
-                            &worker_request,
+                            input,
                             &worker_project,
                             start,
                             &worker_crew,
@@ -79,7 +83,7 @@ impl Creation {
                         // Retained for older headless requests. NewTask rejects
                         // non-Git projects before starting this worker.
                         None => store.create_task_with_crew_notified(
-                            &worker_request,
+                            input,
                             &worker_project,
                             &worker_crew,
                             &settings,
@@ -97,7 +101,7 @@ impl Creation {
         Ok(Self {
             id,
             project,
-            attachments: Vec::new(),
+            attachments,
             control,
             cancelled: false,
             retains_task: false,

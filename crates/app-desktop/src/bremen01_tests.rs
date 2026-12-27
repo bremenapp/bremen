@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn initial_files_commit_with_the_task_and_return_on_cancel() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let source = p.root.path().join("note.txt");
+    fs::write(&source, "note")?;
+    let file = host.store.import_attachment(&source, None, Some("draft"))?;
+    let request = Request::NewTask {
+        project: None,
+        base: String::new(),
+        who: lead_alone(&host)?,
+        request: "Read this".into(),
+        attachments: vec![file.id.clone()],
+    };
+    let started = host.dispatch(request)?;
+    let creation = host.creation.as_ref().unwrap();
+    creation.wait_for_result()?;
+    let id = creation.control.snapshot().task_id.unwrap();
+    assert!(host.store.draft_attachment_ids("draft")?.is_empty());
+    assert_eq!(host.store.task_attachments(id)?[0].id, file.id);
+    let stopped = host.stop_creation(started["operation_id"].as_str().unwrap())?;
+    assert_eq!(stopped["state"], "cancelled");
+    assert!(stopped["retained_task_id"].is_null());
+    assert_eq!(host.store.draft_attachment_ids("draft")?, [file.id]);
+    host.store.restore_task(id)?;
+    assert!(host.store.task_attachments(id)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_failed_attachment_insert_leaves_only_the_original_draft() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let source = p.root.path().join("note.txt");
+    fs::write(&source, "note")?;
+    let file = host.store.import_attachment(&source, None, Some("draft"))?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute_batch("CREATE TRIGGER reject_file BEFORE INSERT ON initial_attachments BEGIN SELECT RAISE(ABORT, 'cannot save attachment'); END;")?;
+    let started = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        who: lead_alone(&host)?,
+        request: "Read this".into(),
+        attachments: vec![file.id.clone()],
+    })?;
+    let failed = finish_creation(&mut host, started["operation_id"].as_str().unwrap())?;
+    assert_eq!(failed["state"], "failed");
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .contains("cannot save attachment"));
+    assert!(failed["retained_task_id"].is_null());
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE request='Read this'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        0
+    );
+    assert_eq!(host.store.draft_attachment_ids("draft")?, [file.id]);
+    Ok(())
+}
+
+#[test]
 fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history() -> Result<()> {
     let (p, mut host) = fixture()?;
     host.dispatch(Request::SetTaskExtensions { enabled: false })?;

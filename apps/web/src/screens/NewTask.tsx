@@ -507,6 +507,7 @@ function CreationCard({ model, creation, state, blocked, send }: {
 function CreationLine({ creation }: { creation: TaskCreation }) {
   const id = useId();
   const stage = creationStage(creation);
+  if (creation.state === "cancelled") return <span role="status">Checkout stopped. Your task is saved.</span>;
   if (creation.state === "failed") {
     const full = creation.git_failure === "disk_full";
     const said = creation.git_error ?? (full ? "" : creation.error ?? "");

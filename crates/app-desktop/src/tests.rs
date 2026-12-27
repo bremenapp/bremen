@@ -43,7 +43,7 @@ fn create_selected_task(
     selection: CrewSelection,
     request: String,
 ) -> Result<Value> {
-    let pending = host.create_task(project, base, request, selection)?;
+    let pending = host.create_task(project, base, request, vec![], selection)?;
     let completed = host.finish_creation(pending["operation_id"].as_str().unwrap(), true)?;
     ensure!(completed["state"] == "ready", "{completed}");
     Ok(completed["result"].clone())
@@ -3510,6 +3510,7 @@ fn begin_creation(host: &mut AppHost, project: &Path, base: Option<&str>) -> Res
         Some(project.to_path_buf()),
         base.unwrap_or_default().into(),
         "Inspect independently".into(),
+        vec![],
         CrewSelection::Saved { crew },
     )?;
     assert_eq!(response["state"], "preparing");

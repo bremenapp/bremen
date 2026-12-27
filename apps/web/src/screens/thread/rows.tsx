@@ -21,7 +21,7 @@ import { FileCounts } from "../../ui/FileRow";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
 import { dismiss, present } from "../../ui/Modal";
-import { focusMessageBox } from "../../ui/dropTarget";
+import { BackToComposer } from "../../ui/messageBox";
 import { ModelEffort } from "../../ui/RoleSettings";
 import { RoleTile } from "../../ui/RoleTile";
 import { BlockList, leadsIn, shownBlocks } from "./blocks";
@@ -428,16 +428,6 @@ const FOLD_LINES = 8;
 // with Back to composer to edit and send it again. A message on its way shows
 // at once, quiet (`outgoing`); one that never reached the core is red with
 // Retry (`failed`, the composer's).
-function RestoreMessage({ task, text, files }: { task: TaskView; text: string; files: MessageFiles }) {
-  const occupied = useStore(task.store, s => !!s.draft || s.attachments.length > 0);
-  const back = async () => {
-    if (!await task.restoreMessage(text, files)) return;
-    const pane = task.app.store.state.panes.findIndex(shown => shown.id === task.id);
-    if (pane >= 0) focusMessageBox(pane);
-  };
-  return <Button tactile="ghost" class="user-back" disabled={occupied}
-    tip={occupied ? "Finish your current draft first" : undefined} onClick={back}>Back to composer</Button>;
-}
 export function UserBubble({ text, files = [], delivery, flight, outgoing, failed }: {
   text: string; files?: MessageFiles; delivery: "cancelled" | "pending" | null; flight: boolean; outgoing?: boolean; failed?: ComponentChildren;
 }) {
@@ -459,7 +449,7 @@ export function UserBubble({ text, files = [], delivery, flight, outgoing, faile
         : delivery === "cancelled" ? (
           <div class="user-delivery failed">
             <span>Not sent</span>
-            {task && (text || files.length) ? <RestoreMessage task={task} text={text} files={files} /> : null}
+            {task && (text || files.length) ? <BackToComposer task={task} className="user-back" restore={() => task.restoreMessage(text, files)} /> : null}
           </div>
         ) : delivery ? <div class="user-delivery"><Icon name="clock" size={11} />Not started</div> : null}
     </div>
