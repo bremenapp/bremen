@@ -69,28 +69,21 @@ impl Creation {
                         )?;
                         return Ok((task, None));
                     };
-                    let start = store.git_task_start(&worker_project, &base, &copy)?;
+                    let start = store
+                        .git_task_start(&worker_project, &base, &copy)?
+                        .context(
+                            "This folder is no longer a Git repository. Choose a repository again.",
+                        )?;
                     copy.check()?;
-                    let task = match &start {
-                        Some(start) => store.create_git_task_controlled(
-                            input,
-                            &worker_project,
-                            start,
-                            &worker_crew,
-                            &settings,
-                            &copy,
-                        )?,
-                        // Retained for older headless requests. NewTask rejects
-                        // non-Git projects before starting this worker.
-                        None => store.create_task_with_crew_notified(
-                            input,
-                            &worker_project,
-                            &worker_crew,
-                            &settings,
-                            |id| copy.record_task(id),
-                        )?,
-                    };
-                    Ok((task, start))
+                    let task = store.create_git_task_controlled(
+                        input,
+                        &worker_project,
+                        &start,
+                        &worker_crew,
+                        &settings,
+                        &copy,
+                    )?;
+                    Ok((task, Some(start)))
                 })();
                 completed.store(true, Ordering::Release);
                 #[cfg(test)]

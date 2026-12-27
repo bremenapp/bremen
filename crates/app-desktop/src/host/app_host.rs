@@ -1619,9 +1619,9 @@ impl AppHost {
                         .collect::<Vec<_>>(),
                 )?)
             }
-            Request::SetUpGit { project } => {
-                self.store.set_up_git(&project)?;
-                self.project_info(&project)
+            Request::SetUpGit { project, token } => {
+                self.store.set_up_git(&project, &token)?;
+                Ok(json!({ "created": true }))
             }
             Request::WorkspaceFiles { path, query, draft } => {
                 ensure!(path.is_absolute(), "workspace path must be absolute");

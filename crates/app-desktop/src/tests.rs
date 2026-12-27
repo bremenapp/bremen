@@ -226,6 +226,7 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         .as_ref()
         .is_some_and(|m| matches!(m, Preference::Fixed(_)))));
     let crew = host.store.default_crew()?.reference;
+    init_creation_project(&p)?;
     let view = create_selected_task(
         &mut host,
         Some(p.workspace.clone()),
@@ -1806,11 +1807,21 @@ fn workspace_files_list_only_git_repositories() -> Result<()> {
 #[test]
 fn limits_and_source_summary_are_saved_without_reconnecting() -> Result<()> {
     let (p, mut host) = fixture()?;
-    // A plain folder can only be used as the current folder.
+    // A plain folder needs Git setup before a task can start.
     let info = host.dispatch(Request::ProjectInfo {
         project: p.workspace.clone(),
     })?;
     assert!(info["git"].is_null());
+    let created = host.dispatch(Request::SetUpGit {
+        project: p.workspace.clone(),
+        token: info["setup"]["token"].as_str().unwrap().into(),
+    })?;
+    assert_eq!(created, json!({"created": true}));
+    let current = host.dispatch(Request::ProjectInfo {
+        project: p.workspace.clone(),
+    })?;
+    assert!(current["git"].is_object());
+    assert!(current["setup"].is_null());
     let crew = host.store.default_crew()?.reference;
     create_selected_task(
         &mut host,
@@ -2498,13 +2509,21 @@ fn selected_roles_and_teams_are_pinned_in_plain_and_git_workspaces() -> Result<(
         };
         let count = host.store.crews()?.len();
         p.mode(FixtureProvider::Codex, "quota-high")?;
-        let result = create_selected_task(
-            &mut host,
-            Some(p.workspace.clone()),
-            "HEAD".into(),
-            crew,
-            "Inspect this folder".into(),
-        )?;
+        let result = if git {
+            create_selected_task(
+                &mut host,
+                Some(p.workspace.clone()),
+                "HEAD".into(),
+                crew,
+                "Inspect this folder".into(),
+            )?
+        } else {
+            // A legacy current-folder task can still run, but NewTask never creates one.
+            let task =
+                host.store
+                    .create_task_with_crew("Inspect this folder", &p.workspace, &crew)?;
+            host.activate_created(task, None, Some(&p.workspace))?
+        };
         assert!(result["run_error"].is_null());
         let id = result["task_id"].as_i64().unwrap();
         let question = wait(&host, |s| s.waiting_until.is_some())?;
@@ -3502,9 +3521,20 @@ fn init_creation_project(p: &Project) -> Result<()> {
     fs::write(p.workspace.join("tracked.txt"), "dirty\n")?;
     Ok(())
 }
+fn begin_folderless_creation(host: &mut AppHost) -> Result<String> {
+    let crew = host.store.default_crew()?.reference;
+    let response = host.create_task(
+        None,
+        String::new(),
+        "Inspect independently".into(),
+        vec![],
+        CrewSelection::Saved { crew },
+    )?;
+    Ok(response["operation_id"].as_str().unwrap().to_owned())
+}
+
 fn begin_creation(host: &mut AppHost, project: &Path, base: Option<&str>) -> Result<String> {
-    // Worker fixtures cover historical plain folders too. The screen's NewTask
-    // still requires a Git project; these fixtures exercise the internal worker.
+    // Exercise the worker even if the project changed after the host checked it.
     let crew = host.store.default_crew()?.reference;
     let response = host.create_task(
         Some(project.to_path_buf()),
@@ -3680,7 +3710,7 @@ fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
 }
 
 #[test]
-fn automatic_creation_plain_and_git_folders_follow_project_kind() -> Result<()> {
+fn a_project_without_git_never_runs_in_the_original_folder() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     let project = p.workspace.canonicalize()?;
@@ -3691,19 +3721,23 @@ fn automatic_creation_plain_and_git_folders_follow_project_kind() -> Result<()> 
             hidden: true,
         },
     )?;
+    init_creation_project(&p)?;
+    assert!(host.store.git_source_summary(&project)?.is_some());
+    fs::rename(project.join(".git"), project.join("saved-git"))?;
     let id = begin_creation(&mut host, &p.workspace, None)?;
     let done = finish_creation(&mut host, &id)?;
-    assert_eq!(done["state"], "ready", "{done}");
-    assert!(done["result"]["home"]["project_preferences"][project.to_str().unwrap()].is_null());
-    assert!(done["result"]["git_start"].is_null());
+    assert_eq!(done["state"], "failed", "{done}");
+    assert!(done["retained_task_id"].is_null());
+    assert!(done["error"]
+        .as_str()
+        .unwrap()
+        .contains("no longer a Git repository"));
     assert_eq!(
-        host.store
-            .task(done["result"]["task_id"].as_i64().unwrap())?
-            .workspace,
-        p.workspace.canonicalize()?
+        host.home(None)?["project_preferences"][project.to_str().unwrap()]["hidden"],
+        true
     );
-    wait(&host, settled)?;
-    init_creation_project(&p)?;
+    assert!(!host.runtime.has_active_work());
+    fs::rename(project.join("saved-git"), project.join(".git"))?;
     let crew = host.store.default_crew()?.reference;
     let response = create_selected_task(
         &mut host,
@@ -3758,7 +3792,11 @@ fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() ->
         if git {
             init_creation_project(&p)?;
         }
-        let id = begin_creation(&mut host, &p.workspace, None)?;
+        let id = if git {
+            begin_creation(&mut host, &p.workspace, None)?
+        } else {
+            begin_folderless_creation(&mut host)?
+        };
         host.creation.as_ref().unwrap().wait_for_result()?;
         let task_id = host
             .creation
@@ -3790,19 +3828,14 @@ fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() ->
 
 #[test]
 fn shutdown_with_unaccepted_creation_retries_runtime_failure_before_trashing() -> Result<()> {
-    // A pending native approval keeps the running attempt's workspace lease, so
-    // the new task must use another project folder.
+    // A pending native approval holds the workspace lease. The new folderless
+    // task has its own workspace.
     {
         let (p, mut host) = fixture()?;
         command(&p, &host, "print('check')")?;
         run(&mut host)?;
         wait(&host, |s| s.pending.is_some())?;
-        let project = {
-            let path = p.root.path().join("other-project");
-            fs::create_dir(&path)?;
-            path
-        };
-        let _id = begin_creation(&mut host, &project, None)?;
+        let _id = begin_folderless_creation(&mut host)?;
         host.creation.as_ref().unwrap().wait_for_result()?;
         let task_id = host
             .creation
@@ -3842,7 +3875,11 @@ fn creation_commit_failure_releases_the_unpublished_task_reservation() -> Result
         }
         let db = rusqlite::Connection::open(&p.db)?;
         db.execute_batch("CREATE TABLE rejected_creation(task_id INTEGER REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER reject_creation_commit AFTER INSERT ON tasks BEGIN INSERT INTO rejected_creation VALUES(-1); END;")?;
-        let id = begin_creation(&mut host, &p.workspace, None)?;
+        let id = if git {
+            begin_creation(&mut host, &p.workspace, None)?
+        } else {
+            begin_folderless_creation(&mut host)?
+        };
         let result = finish_creation(&mut host, &id)?;
         assert_eq!(result["state"], "failed");
         assert!(result["retained_task_id"].is_null(), "{result}");
