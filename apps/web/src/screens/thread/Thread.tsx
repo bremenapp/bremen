@@ -293,8 +293,9 @@ export function Thread({ task, alone, openRole, result }: {
     if (task.thread.entries.has(match.id)) return goToMatch(match.id);
     view.following = false;
     // Its rows and folds are known once the loaded items render.
-    void task.around(match.ordinal, PAGE).then((loaded) => {
-      if (loaded && finds.current?.id === match.id) revealing.current = match.id;
+    const current = () => finds.open && finds.current?.id === match.id;
+    void task.around(match.ordinal, PAGE, current).then((loaded) => {
+      if (loaded && current()) revealing.current = match.id;
     });
   }, []);
   const revealing = useRef<string | null>(null);
@@ -423,7 +424,7 @@ export function Thread({ task, alone, openRole, result }: {
     if (revealing.current !== null) {
       const id = revealing.current;
       revealing.current = null;
-      goToMatch(id);
+      if (finds.current?.id === id) goToMatch(id);
     }
     if (thread.returnTo) {
       const { id, offset } = thread.returnTo;

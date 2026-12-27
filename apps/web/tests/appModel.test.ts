@@ -1435,3 +1435,18 @@ test("removing a background pane keeps Settings and Teams on screen", async () =
   await waitFor(() => !model.focused(), "archive the remaining pane");
   assert.equal(model.store.state.screen, "teams");
 });
+
+test("a find move to a loaded item supersedes a pending window without another read", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([userItem("u", 9, "latest")]));
+  const task = pane(model);
+  let selected = "old";
+  const pending = task.around(4, 40, () => selected === "old");
+  selected = "u";
+  await host.reply("thread_around", { items: [userItem("old", 4, "old")], deleted: [], total: 9,
+    head_revision: 5, has_earlier: true, has_later: true, queued: [], changes_revision: 0 });
+  assert.equal(await pending, false);
+  assert.deepEqual(task.thread.items.map(item => item.id), ["u"]);
+});
