@@ -56,7 +56,11 @@ export interface ChoiceSection {
   readonly choices: readonly Choice[];
 }
 
-type Search = (words: string) => ChoiceSection;
+// Keep IDs for keyboard navigation, but build only the rows in view.
+type Search = (words: string) => {
+  title?: string;
+  choices: readonly { id: string; build: () => Choice }[];
+};
 
 interface Open {
   // Each list shown gets its own, so it starts without the search text, row
@@ -250,9 +254,11 @@ function ChoiceList({ open }: { open: Open }) {
     const sections: ChoiceSection[] = open.sections
       .map((section) => ({ ...section, choices: section.choices.filter(c => !removed.includes(c.id) && (c.title.toLowerCase().includes(words) || c.folder?.toLowerCase().includes(words))) }))
       .filter((section) => section.choices.length > 0);
-    if (results?.choices.length) sections.push(results);
+    if (results?.choices.length) sections.push({
+      title: results.title, choices: results.choices.slice(0, limit).map(row => row.build()),
+    });
     return sections;
-  }, [open, words, results, removed]);
+  }, [open, words, results, removed, limit]);
   const pickable = shown.flatMap((s) => s.choices).filter((c) => c.enabled !== false);
   const [selectedId, setActive] = useState<string | undefined>(
     () => (pickable.find((c) => c.selected) ?? pickable[0])?.id,
@@ -307,21 +313,24 @@ function ChoiceList({ open }: { open: Open }) {
   };
   const keys = (event: KeyboardEvent) => {
     if (composingKey(event)) return;
-    const ids = pickable.map((c) => c.id);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      const ids = pickable.map(c => c.id);
       if (ids.length === 0) return;
       // Tab can focus an option directly. Arrows resume list navigation.
       if (event.target instanceof HTMLButtonElement) (field.current ?? rowsRef.current)?.focus();
       const step = event.key === "ArrowDown" ? 1 : -1;
       reveal.current = true;
       const index = active === undefined ? (step > 0 ? -1 : ids.length) : ids.indexOf(active);
-      const next = ids[(index + step + ids.length) % ids.length];
-      if (more) {
-        const at = results.choices.findIndex((choice) => choice.id === next);
-        if (at >= limit) setLimit(at + RESULT_PAGE);
+      const next = index + step;
+      if (more && (next < 0 || next === ids.length)) {
+        // Wrap upward to the last result, or step into the next page.
+        const at = next < 0 ? results.choices.length - 1 : limit;
+        setLimit(at + RESULT_PAGE);
+        setActive(results.choices[at]!.id);
+      } else {
+        setActive(ids[(next + ids.length) % ids.length]);
       }
-      setActive(next);
     } else if (event.key === "Enter") {
       if (event.target instanceof HTMLButtonElement && !event.target.matches("[role=option]")) return;
       event.preventDefault();
@@ -360,7 +369,7 @@ function ChoiceList({ open }: { open: Open }) {
         {shown.map((section, index) => (
           <div key={section.title ?? index}>
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
-            {(more && section === results ? section.choices.slice(0, limit) : section.choices).map((choice) => {
+            {section.choices.map((choice) => {
               const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}${choice.description ? " described" : ""}${choice.dimmed ? " dimmed" : ""}`;
               const check = <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} /></span>;
               const body = choice.plate ? (

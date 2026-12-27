@@ -1148,11 +1148,14 @@ function trashCursor(task_id: number, deleted_ms = 1) {
 test("Trash search can advance to a higher task ID deleted earlier", async () => {
   const host = quiet(setup());
   const model = await opened(host);
-  const results = model.olderTrash(trashCursor(2, 3), new AbortController().signal);
+  model.openSettings("archive");
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [{ ...trashRow(2), deleted_ms: 3 }], next_before: trashCursor(2, 3) });
+  model.olderTrash();
   await host.reply("trash", { tasks: [{ ...trashRow(9), deleted_ms: 2 }], next_before: trashCursor(9, 2) });
   assert.deepEqual(host.request("trash").before, trashCursor(9, 2));
   await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
-  assert.deepEqual((await results).map(row => row.task.id), [9, 1]);
+  assert.deepEqual(model.store.state.trash?.extra?.map(row => row.task.id), [9, 1]);
 });
 
 function trashRow(id: number) {
@@ -1160,6 +1163,32 @@ function trashRow(id: number) {
     task: { id, request: "Task" }, project: "/demo", no_folder: false, deleted_ms: 1, expires_ms: 2, purging: false,
   };
 }
+
+test("Trash rejects repeated or newer cursors before publishing or following a page", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openSettings("archive");
+  const first = { tasks: [trashRow(3)], next_before: trashCursor(3) };
+  model.refreshTrash();
+  await host.reply("trash", first);
+  model.refreshTrash(trashCursor(3));
+  await host.reply("trash", first);
+  assert.equal(model.store.state.trash?.tasks.length, 1);
+  model.store.state.trashRead?.retry?.();
+  await host.reply("trash", { tasks: [trashRow(2)], next_before: trashCursor(2) });
+  model.refreshTrash();
+  await host.reply("trash", first);
+  await host.reply("trash", { tasks: [trashRow(4)], next_before: trashCursor(4) });
+  assert.equal(host.sentCount("trash"), 5);
+  assert.ok(model.store.state.trashRead?.retry);
+  assert.deepEqual(model.store.state.trash?.tasks.map(row => row.task.id), [3, 2]);
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [trashRow(3), trashRow(2)], next_before: trashCursor(2) });
+  model.olderTrash();
+  await host.reply("trash", first);
+  assert.ok(model.store.state.trashRead?.retry);
+  assert.equal(model.store.state.trash?.extra, undefined);
+});
 
 test("restoring from Trash preserves older rows through the next refresh", async () => {
   const host = quiet(setup());

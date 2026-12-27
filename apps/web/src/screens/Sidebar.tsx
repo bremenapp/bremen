@@ -109,9 +109,10 @@ export function nextTaskNeedingYou(model: AppModel): void {
 export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
+  const taskId = (id: number) => `task ${id}`;
   const task = (row: Pick<TaskRow, "id" | "title" | "request" | "status">, where: string): Choice => {
     return {
-      id: `task ${row.id}`, title: rowTitle(row), folder: where, selected: row.id === current,
+      id: taskId(row.id), title: rowTitle(row), folder: where, selected: row.id === current,
       leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
       trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
       available: () => model.canOpenListedTask(row.id),
@@ -149,13 +150,16 @@ export function goToTask(model: AppModel): void {
   }));
   openChooser({
     loadSearch: model.hasOlderTasks(state) ? async () => {
-      const rows = (await model.olderSearchRows(state)).map((row) => ({
-        row, title: rowTitle(row).toLowerCase(), folder: model.projectName(row.project),
-      }));
+      const rows = (await model.olderSearchRows(state)).map(row => {
+        const folder = model.projectName(row.project);
+        return {
+          id: taskId(row.id), title: rowTitle(row).toLowerCase(), folder: folder.toLowerCase(),
+          build: () => task(row, folder),
+        };
+      });
       return (words) => ({
         title: "Older tasks",
-        choices: rows.filter(({ title, folder }) => title.includes(words) || folder.toLowerCase().includes(words))
-          .map(({ row, folder }) => task(row, folder)),
+        choices: rows.filter(({ title, folder }) => title.includes(words) || folder.includes(words)),
       });
     } : undefined,
     width: 600, filter: true, palette: true, filterPrompt: "Search tasks, folders and actions", emptyMessage: "No matches",

@@ -68,8 +68,12 @@ test("a model waiting for a newer CLI is listed greyed, and Update is its pick",
 test("older matches render in pages and the keyboard can reach the last result", async () => {
   const screen = await draw(<ChooserHost />);
   let picked = "";
+  let built = 0;
   const choices = Array.from({ length: 120 }, (_, i) => ({
-    id: String(i), title: `Review ${i}`, pick: () => { picked = String(i); },
+    id: String(i), build: () => {
+      built++;
+      return { id: String(i), title: `Review ${i}`, pick: () => { picked = String(i); } };
+    },
   }));
   await update(() => openChooser({
     width: 600, filter: true, palette: true, sections: [],
@@ -78,6 +82,12 @@ test("older matches render in pages and the keyboard can reach the last result",
   const field = search(screen)!;
   await type(field, "review");
   await update(() => {});
+  assert.equal(rows(screen).length, 50);
+  assert.equal(built, 50);
+  await update(() => { screen.querySelectorAll<HTMLButtonElement>("[role=option]")[49]!.focus(); });
+  await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  assert.equal(field.getAttribute("aria-activedescendant"), all(screen, "[role=option]")[50]?.id);
+  await type(field, "review ");
   assert.equal(rows(screen).length, 50);
   const list = screen.querySelector(".chooser-rows")!;
   await update(() => { list.dispatchEvent(new window.Event("scroll") as unknown as Event); });
@@ -95,7 +105,7 @@ test("retry an older task search without losing the current query", async () => 
     width: 600, filter: true, palette: true, sections: [],
     loadSearch: async () => {
       if (++reads === 1) throw new Error("offline");
-      return words => ({ choices: [{ id: "1", title: words, pick: () => {} }] });
+      return words => ({ choices: [{ id: "1", build: () => ({ id: "1", title: words, pick: () => {} }) }] });
     },
   }));
   const field = search(screen)!;

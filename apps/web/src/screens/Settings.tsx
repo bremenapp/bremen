@@ -507,28 +507,31 @@ function folderName(model: AppModel, row: { project: string; no_folder: boolean 
 function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
   const { archive, archiveFailed } = useStoreKeys(model.store, ["archive", "archiveFailed"]);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
-  if (archiveFailed) return <div role="alert" class="settings-storage-error">
+  const error = archiveFailed && <div role="alert" class="settings-storage-error">
     Couldn’t load archived tasks. <Button tactile="ghost" onClick={() => model.refreshArchive()}>Try again</Button>
   </div>;
-  if (!archive) return <div class="settings-loading"><Spinner size={12} /></div>;
+  if (!archive) return error || <div class="settings-loading"><Spinner size={12} /></div>;
   const tasks = archive.tasks;
   const rows = tasks.filter(matches);
-  if (tasks.length === 0) return <div class="settings-box"><div class="settings-line archive-empty">Archive is empty</div></div>;
-  if (rows.length === 0) return <div class="settings-box"><div class="settings-line archive-empty">No archived task matches</div></div>;
+  if (tasks.length === 0) return error || <div class="settings-box"><div class="settings-line archive-empty">Archive is empty</div></div>;
+  if (rows.length === 0) return error || <div class="settings-box"><div class="settings-line archive-empty">No archived task matches</div></div>;
   return (
-    <div class="settings-box">
-      {rows.map((task) => (
-        <div key={task.id} class="settings-line archive-row">
-          <span class="archive-mark"><Icon name="archive" size={12} /></span>
-          <span class="settings-line-text">
-            <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span>
-            <span class="settings-line-note">{archiveNote(task, folderName(model, task), archive.archived_ms[String(task.id)])}</span>
-          </span>
-          <IconAction icon="refresh" title="Unarchive" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
-          <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />
-        </div>
-      ))}
-    </div>
+    <>
+      {error}
+      <div class="settings-box">
+        {rows.map((task) => (
+          <div key={task.id} class="settings-line archive-row">
+            <span class="archive-mark"><Icon name="archive" size={12} /></span>
+            <span class="settings-line-text">
+              <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span>
+              <span class="settings-line-note">{archiveNote(task, folderName(model, task), archive.archived_ms[String(task.id)])}</span>
+            </span>
+            <IconAction icon="refresh" title="Unarchive" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
+            <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -537,21 +540,15 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
 function Trash({ model, matches, trash, searching }: { searching: boolean; model: AppModel; matches: Matches; trash: AppState["trash"] }) {
   const next = trash?.next_before;
   const read = useStore(model.store, s => s.trashRead);
-  const failed = typeof read === "function";
+  const failed = read?.retry;
   const extra = searching ? trash?.extra : undefined;
   useEffect(() => {
     if (searching) return () => model.clearTrashResults();
   }, [model, searching]);
   useEffect(() => {
-    if (!searching || !trash || next == null || extra !== undefined) return;
-    const controller = new AbortController();
-    const finish = (rows: TrashReply["tasks"] | null) => {
-      if (!controller.signal.aborted) model.setTrashResults(trash, rows);
-    };
-    void model.olderTrash(next, controller.signal).then(finish, () => finish(null));
-    return () => controller.abort();
-  }, [model, searching, trash, extra]);
-  const loading = searching && next != null && extra === undefined;
+    if (searching && !read && next && !extra) model.olderTrash();
+  }, [model, searching, read, next, extra]);
+  const loading = searching && next != null && (extra === undefined || read?.search);
   const kept = trash?.kept_worktrees ?? [];
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
@@ -559,7 +556,7 @@ function Trash({ model, matches, trash, searching }: { searching: boolean; model
   const shown = rows.filter((row) => matches({ ...row, request: row.task.request }));
   const now = Date.now();
   let body;
-  if ((failed || extra === null || loading) && !shown.length) {
+  if ((failed || loading) && !shown.length) {
     body = null;
   } else if (trash === null) {
     body = <div class="settings-loading"><Spinner size={12} /></div>;
@@ -581,11 +578,11 @@ function Trash({ model, matches, trash, searching }: { searching: boolean; model
         ) : null}
       </div>
       {body}
-      {failed || extra === null ? <div role="alert" class="settings-storage-error">
-        Couldn’t load all of Trash. <Button tactile="ghost" onClick={() => failed ? read() : model.clearTrashResults()}>Try again</Button>
+      {failed ? <div role="alert" class="settings-storage-error">
+        Couldn’t load all of Trash. <Button tactile="ghost" onClick={failed}>Try again</Button>
       </div> : loading ? <div role="status">Searching older tasks…</div> : null}
       {!searching && !failed && next != null ? (
-        <Button tactile="ghost" class="settings-more" disabled={read === "loading"} onClick={() => model.refreshTrash(next)}>Show older tasks</Button>
+        <Button tactile="ghost" class="settings-more" disabled={!!read} onClick={() => model.refreshTrash(next)}>Show older tasks</Button>
       ) : null}
       {storageError ? <div class="settings-storage-error"><MarkLine title="Couldn't clear all of Trash" text={storageError}>
         <CopyButton text={() => storageError} tip="Copy error" reveal />
