@@ -17,7 +17,7 @@ async function openFind() {
     reveal={hit => moves.push(hit.id)} repaint={() => {}} />);
   await update(() => find("show"));
   await waitFor(() => document.activeElement?.tagName === "INPUT");
-  return { host, matches, moves, screen };
+  return { host, matches, moves, screen, task: pane(model) };
 }
 
 test("a pending or failed search never navigates to matches of the previous query", async t => {
@@ -54,4 +54,38 @@ test("using the selection with Find open reads each page and moves only once", a
   await waitFor(() => matches.total === 2);
   assert.equal(host.sentCount("thread_find"), 2);
   assert.deepEqual(moves, ["b"]);
+});
+
+test("a refresh keeps the match selected while the reply was pending", async t => {
+  const { host, matches, moves, screen, task } = await openFind();
+  t.after(() => render(null, screen));
+  await enterText(screen.querySelector("input"), "test");
+  const result = { matches: [{ id: "a", ordinal: 1, count: 3 }], next: null };
+  await host.reply("thread_find", result);
+  await waitFor(() => matches.total === 3);
+  await update(() => {
+    task.thread.headRevision++;
+    task.store.set({ threadVersion: task.store.state.threadVersion + 1 });
+  });
+  await waitFor(() => host.count("thread_find") === 1);
+  await update(() => find("previous"));
+  await update(async () => { await host.reply("thread_find", result); });
+  assert.equal(matches.current?.nth, 1);
+  assert.deepEqual(moves, ["a", "a"]);
+});
+
+test("refocusing Find keeps the chosen result without repeating the search", async t => {
+  const { host, matches, moves, screen } = await openFind();
+  t.after(() => render(null, screen));
+  const field = screen.querySelector("input")!;
+  await enterText(field, "word");
+  await host.reply("thread_find", { matches: [{ id: "a", ordinal: 1, count: 3 }], next: null });
+  await waitFor(() => matches.total === 3);
+  await update(() => find("previous"));
+  field.blur();
+  await update(() => find("show"));
+  await waitFor(() => document.activeElement === field);
+  assert.equal(host.sentCount("thread_find"), 1);
+  assert.equal(matches.current?.nth, 1);
+  assert.equal(moves.length, 2);
 });

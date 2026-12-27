@@ -94,6 +94,7 @@ test("only known workspace files become links, with their line", () => {
   assert.deepEqual(match.target("./docs/notes.md"), { path: "docs/notes.md", line: null });
   assert.equal(match.target("src/other.rs"), null);
   assert.equal(match.target("../src/main.rs"), null);
+  assert.deepEqual(match.find("다른폴더/src/main.rs /outside/src/main.rs ../src/main.rs"), []);
   const found = match.find("See src/main.rs:42, and docs/notes.md. Not v1.2 or e.g. /w/docs/notes.md:3");
   assert.deepEqual(found.map((f) => [f.start, f.end, f.target.path, f.target.line]), [
     [4, 18, "src/main.rs", 42], [24, 37, "docs/notes.md", null], [56, 74, "docs/notes.md", 3],

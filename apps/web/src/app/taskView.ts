@@ -605,9 +605,9 @@ export class TaskView {
   }
   // Loads the items around an ordinal in place of the loaded ones, for a find
   // match or message far from them. Resolves once they are in the thread.
-  around(ordinal: number, count = 40, selection?: number): Promise<boolean> {
+  around(ordinal: number, count = 40, current?: () => boolean): Promise<boolean> {
     if (!this.live || !this.thread.opened) return Promise.resolve(false);
-    return this.page(requests.threadAround(this.id, ordinal, count), "window", false, selection);
+    return this.page(requests.threadAround(this.id, ordinal, count), "window", false, current);
   }
   // The thread entry of a role call the Lead cites, loading the items around
   // it first when it is not loaded. Null when the id names no role call of
@@ -623,7 +623,7 @@ export class TaskView {
     const current = () => this.generation === epoch && this.live && selection === this.panelSelection;
     return call(requests.threadCall(this.id, attempt)).then(
       ({ ordinal }) => ordinal === null || !current() ? false
-        : this.around(ordinal, undefined, selection),
+        : this.around(ordinal, undefined, current),
       (error) => {
         if (current()) this.failed(error);
         return false;
@@ -696,13 +696,13 @@ export class TaskView {
   private reading = false;
   private windowsAsked = 0;
   private windowsShown = 0;
-  private page(request: NativeRequest<ThreadBatch>, delivery: "earlier" | "later" | "window", toLatest = false, selection?: number): Promise<boolean> {
+  private page(request: NativeRequest<ThreadBatch>, delivery: "earlier" | "later" | "window", toLatest = false, current?: () => boolean): Promise<boolean> {
     const epoch = this.generation;
     const asked = delivery === "window" ? ++this.windowsAsked : this.windowsAsked;
     const shown = this.windowsShown;
     if (delivery === "later") this.reading = true;
     const stale = () => this.generation !== epoch
-      || (selection !== undefined && selection !== this.panelSelection)
+      || (current && !current())
       || (delivery === "window" ? this.windowsAsked !== asked : this.windowsShown !== shown);
     return call(request).then(
       (page) => {

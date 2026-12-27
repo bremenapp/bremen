@@ -245,7 +245,6 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   const search = (text: string, again = false) => {
     const words = text.trim().toLowerCase();
     const serial = ++searches.current;
-    const kept = again ? matches.current : null;
     matches.words = words;
     if (!words) {
       waiting.current = null;
@@ -268,6 +267,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     findThread(task.id, words, current).then(
       (found) => {
         if (current()) {
+          const kept = again ? matches.current : null;
           matches.set(found, task.questionInSheet());
           const place = kept ? matches.indexOf(kept.id, kept.nth) : -1;
           matches.at = place >= 0 ? place : matches.total - 1;
@@ -304,6 +304,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     }, RESEARCH_MS);
   }, [head, questionInSheet]);
   useEffect(() => () => {
+    matches.open = false;
     searches.current++;
     waiting.current = null;
     if (researching.current) clearTimeout(researching.current);
@@ -313,6 +314,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   owner.current = focused;
   useEffect(() => {
     const entry = { focused: () => owner.current(), act: (action: Action) => {
+      const refocus = action === "show" && shown && (matches.total > 0 || running.current);
       if (action === "selection") {
         const selected = getSelection()?.toString().trim();
         if (selected) setQuery(selected);
@@ -324,7 +326,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
           if (!matches.open) return;
           field.current?.focus();
           field.current?.select();
-          search(field.current?.value ?? "");
+          if (!refocus) search(field.current?.value ?? "");
         });
         return;
       }

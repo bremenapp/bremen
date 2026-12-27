@@ -11,7 +11,9 @@ export interface PathTarget {
 
 // A word that may be a path: no spaces, a dot-extension in its last part, and
 // an optional :line or :line:column after it.
-const CANDIDATE = /(?:\.{0,2}\/)?[\w.@+-]+(?:\/[\w.@+-]+)*\.[A-Za-z0-9]+(?::\d+(?::\d+)?)?/;
+// Start only at a boundary so long words without a dot are scanned once.
+const PART = String.raw`[\p{L}\p{M}\p{N}_.@+-]`;
+const CANDIDATE = String.raw`(?<!${PART}|/)(?:\.{0,2}\/)?${PART}+(?:\/${PART}+)*\.[A-Za-z0-9]+(?::\d+(?::\d+)?)?`;
 
 export interface PathMatcher {
   // The path a word names, if it is a known file.
@@ -23,7 +25,7 @@ export interface PathMatcher {
 // Built once per workspace and file list; absolute paths under `root` count too.
 export function pathMatcher(root: string | null, known: (path: string) => boolean): PathMatcher {
   const prefix = root ? root.replace(/\/?$/, "/") : null;
-  const words = new RegExp(prefix ? `${escape(prefix)}\\S+|${CANDIDATE.source}` : CANDIDATE.source, "g");
+  const words = new RegExp(prefix ? `${escape(prefix)}\\S+|${CANDIDATE}` : CANDIDATE, "gu");
   const target = (word: string): PathTarget | null => {
     const match = /^(.*?)(?::(\d+)(?::\d+)?)?$/.exec(word.trim());
     if (!match) return null;

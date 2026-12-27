@@ -197,7 +197,20 @@ function markCalls(element: HTMLElement, links: CallLinks | null): void {
 
 // Marks inline code that names a file, and wraps file paths in plain text.
 // Code blocks and web links stay as they are.
-function linkPaths(element: HTMLElement, links: PathLinks): void {
+function linkPaths(element: HTMLElement, links: PathLinks | null): void {
+  // The rendered HTML may stay the same while the workspace changes.
+  for (const node of element.querySelectorAll<HTMLElement>(".path-link")) {
+    const target = links?.match.target(node.textContent ?? "");
+    if (target && target.path === node.dataset.path) continue;
+    if (node.tagName === "CODE") {
+      node.classList.remove("path-link");
+      delete node.dataset.path;
+      delete node.dataset.line;
+    } else {
+      node.replaceWith(...node.childNodes);
+    }
+  }
+  if (!links) return;
   const mark = (node: HTMLElement, target: PathTarget) => {
     node.classList.add("path-link");
     node.dataset.path = target.path;
@@ -264,7 +277,7 @@ export const Markdown = memo(function Markdown({ text, keepLines = true, streami
   const calls = useContext(CallLinksContext);
   const html = renderMarkdown(text, keepLines, streaming);
   useLayoutEffect(() => {
-    if (box.current && links && !streaming) linkPaths(box.current, links);
+    if (box.current && !streaming) linkPaths(box.current, links);
   }, [html, links, streaming]);
   // Cited calls mark again when the loaded calls change, without a redraw.
   useLayoutEffect(() => {
