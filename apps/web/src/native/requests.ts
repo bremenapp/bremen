@@ -1,7 +1,7 @@
 // Host requests. Each operation fixes its reply schema, so a caller cannot pair
 // a request with an unrelated reply or build action permissions from arbitrary
 // keys. Fields left undefined are omitted from the JSON, as the host expects.
-import { arr, bool, int, json, nullable, obj, oneOf, record, str, type JSONValue, type Schema } from "./schema";
+import { arr, bool, int, isTrue, json, nullable, obj, oneOf, record, str, type JSONValue, type Schema } from "./schema";
 import {
   MissingModelChoice, AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptFileList, AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, CreatedTaskReply, CrewsReply, DetachReply,
@@ -225,7 +225,7 @@ export const requests = {
     request("set_limits", HomeReply, { provider, account, limits }),
   projectInfo: (project: string) => request("project_info", ProjectInfoReply, { project }),
   folderHeads: (paths: readonly string[]) => request("folder_heads", arr(FolderHead), { paths }),
-  setUpGit: (project: string) => request("set_up_git", ProjectInfoReply, { project }),
+  setUpGit: (project: string, token: string) => request("set_up_git", obj({ created: isTrue }), { project, token }),
   workspaceFiles: (path: string, query?: string, draft?: string) => request("workspace_files", WorkspaceFilesReply, { path, query, draft }),
   crews: () => request("crews", CrewsReply),
   recordBook: () => request("record_book", RecordBook),

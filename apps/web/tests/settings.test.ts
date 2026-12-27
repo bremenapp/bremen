@@ -965,3 +965,52 @@ test("a successful folder retry clears only its own error, even when the text ma
     assert.equal(model.store.state.error, replaced ? "Unavailable" : null);
   }
 });
+
+const setupPreview = (token: string) => ({ git: null, setup: { kind: "new", files: 1, bytes: 5, token } });
+const initialized = { git: { branches: [], uncommitted: 0 }, setup: null };
+
+test("a changed first commit needs the new preview and another click", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.selectProject("/a");
+  await host.reply("project_info", setupPreview("first"));
+  model.setUpGit("/a", "first");
+  assert.equal(host.request("set_up_git").token, "first");
+  await host.fail("set_up_git", "The folder changed");
+  await host.reply("project_info", setupPreview("second"));
+  assert.match(model.store.state.error!, /folder changed/);
+  model.setUpGit("/a", "first");
+  assert.equal(host.sentCount("set_up_git"), 1);
+  model.setUpGit("/a", "second");
+  assert.equal(host.request("set_up_git").token, "second");
+});
+
+test("a failed branch read after setup retries only the read", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.selectProject("/a");
+  await host.reply("project_info", setupPreview("first"));
+  model.setUpGit("/a", "first");
+  await host.reply("set_up_git", { created: true });
+  assert.equal(model.store.state.projectInfo, null);
+  await host.fail("project_info", "Busy");
+  assert.match(model.store.state.error!, /Git is ready.*Busy/);
+  assert.ok(model.store.state.projectError);
+  model.selectProject("/a", false);
+  await host.reply("project_info", initialized);
+  assert.equal(model.store.state.error, null);
+  assert.equal(host.sentCount("set_up_git"), 1);
+});
+
+test("a late setup failure cannot replace a different folder’s preview", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.selectProject("/a");
+  await host.reply("project_info", setupPreview("first"));
+  model.setUpGit("/a", "first");
+  model.selectProject("/b");
+  await host.reply("project_info", setupPreview("other"));
+  await host.fail("set_up_git", "Old failure");
+  assert.deepEqual(model.store.state.projectInfo, setupPreview("other"));
+  assert.equal(model.store.state.error, null);
+});

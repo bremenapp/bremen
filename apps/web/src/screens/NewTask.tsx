@@ -439,7 +439,7 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
       { id: "cancel", label: "Cancel", kind: "secondary", role: "cancel" },
       { id: "go", label: "Set up Git", kind: "primary", role: "default" },
     ],
-  }).then((choice) => { if (choice === "go") model.setUpGit(path); });
+  }).then((choice) => { if (choice === "go") model.setUpGit(path, setup.token); });
   return (
     <div class="folder-setup">
       <span>Not a Git repository</span>

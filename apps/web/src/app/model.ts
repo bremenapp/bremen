@@ -1070,12 +1070,15 @@ export class AppModel {
       project: path, choicesMade: chosen || this.s.choicesMade, projectInfo: null,
       ...(this.s.project !== path ? { base: "", newChoice: this.choiceForProject(path) } : {}),
     });
+    this.readProject(path);
+  }
+  private readProject(path: string, created = false): void {
     // A folder that is gone has nothing to read; the folder chip says so.
     if (!this.s.opened || this.s.closing || path === "" || this.folderMissing(path)) return;
     // A → B → A must not let the first A overwrite the new choice.
     const read = { path };
     this.projectRead = read;
-    const current = () => this.projectRead === read && !this.s.closing && !this.folderMissing(path);
+    const current = () => this.projectRead === read && this.s.project === path && !this.s.closing && !this.folderMissing(path);
     call(requests.projectInfo(path)).then(
       (info) => {
         if (!current()) return;
@@ -1085,26 +1088,36 @@ export class AppModel {
       },
       (error) => {
         if (!current()) return;
-        showFailure(error, patch => this.set({ ...patch, projectError: true }));
+        showFailure(error, patch => this.set({ ...patch, projectError: true,
+          error: created ? "Git is ready, but Bremen couldn’t read the branches. " + patch.error : patch.error,
+        }));
         // Ask again once the user has answered macOS.
         if (error instanceof NativeFailure && error.detail.folderAccess === "pending") {
           setTimeout(() => {
             if (!current()) return;
             this.projectRead = null;
-            this.selectProject(path, false);
+            this.readProject(path, created);
           }, 2000);
         } else this.projectRead = null;
       },
     );
   }
-  // Commit a plain folder once, then use it like any repository.
-  setUpGit(path: string): void {
-    if (this.s.project !== path || this.s.busy) return;
-    this.set({ busy: true });
-    call(requests.setUpGit(path)).then(
-      (info) => { if (this.s.project === path) this.set({ projectInfo: info }); },
-      (error) => this.failed(error),
-    ).finally(() => this.set({ busy: false }));
+  // Setup and reading branches are separate. A failed read must never repeat setup.
+  setUpGit(path: string, token: string): void {
+    const setup = this.s.projectInfo?.setup;
+    if (this.s.project !== path || setup?.kind !== "new" || setup.token !== token) return;
+    const refresh = (created: boolean) => {
+      if (this.s.project !== path) return;
+      this.projectRead = null;
+      this.set({ projectInfo: null });
+      this.readProject(path, created);
+    };
+    this.submit(requests.setUpGit(path, token), {
+      formError: error => {
+        if (this.s.projectInfo?.setup === setup) this.set({ error, errorOpensSettings: false });
+      },
+      onFailure: () => refresh(false),
+    }, () => refresh(true));
   }
   // Without a folder the task works in one Bremen makes for it.
   selectNoFolder(): void {

@@ -317,9 +317,10 @@ pub(crate) enum Request {
     FolderHeads {
         paths: Vec<PathBuf>,
     },
-    /// Makes a plain folder a repository with one commit; answers as `ProjectInfo`.
+    /// Publish the first commit only for the confirmed folder snapshot.
     SetUpGit {
         project: PathBuf,
+        token: String,
     },
     /// Paths a message may name with `@`; the model decides whether to read them.
     WorkspaceFiles {

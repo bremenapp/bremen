@@ -93,9 +93,9 @@ export const ProjectInfoReply = obj({
     uncommitted: int,
   })),
   // With no repository: what Set up Git would commit, or the repository the
-  // folder already belongs to.
+  // folder already belongs to. The token identifies the first commit preview.
   setup: nullable(oneOf(
-    obj({ kind: lit("new"), files: int, bytes: int }),
+    obj({ kind: lit("new"), files: int, bytes: int, token: str }),
     obj({ kind: lit("nested"), root: str }),
   )),
 });
