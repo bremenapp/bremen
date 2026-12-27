@@ -114,6 +114,7 @@ export function goToTask(model: AppModel): void {
       id: `task ${row.id}`, title: rowTitle(row), folder: where, selected: row.id === current,
       leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
       trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
+      available: () => model.canOpenListedTask(row.id),
       pick: () => model.openListedTask(row.id), alt: () => model.openListedTask(row.id, true),
     };
   };

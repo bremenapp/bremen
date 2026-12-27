@@ -50,3 +50,43 @@ test("a failed task's notification names the role and the exit code its call end
   await waitFor(() => posted().length === 1, "notify");
   assert.deepEqual(posted(), [["Show worktree steps", "Coding failed · exit 137"]]);
 });
+
+test("opening a finished task before its recap arrives cancels the notification", async () => {
+  const host = setup();
+  const model = await opened(host, row(running));
+  shell.calls.length = 0;
+  model.refreshHome();
+  await host.reply("home", row(done));
+  model.openTask(5);
+  model.openSettings();
+  await host.reply("task_recaps", [recap]);
+  assert.deepEqual(posted(), []);
+});
+
+test("a resumed task drops the old notification even if its recap fails", async () => {
+  const host = setup();
+  const model = await opened(host, row(running));
+  shell.calls.length = 0;
+  model.refreshHome();
+  await host.reply("home", row(done));
+  model.refreshHome();
+  await host.reply("home", row(running));
+  await host.fail("task_recaps", "Unavailable");
+  assert.deepEqual(posted(), []);
+  model.refreshHome();
+  await host.reply("home", row(done));
+  await host.reply("task_recaps", [recap]);
+  assert.equal(posted().length, 1);
+});
+
+test("muting completions while the records load cancels a pending notification", async () => {
+  const host = setup();
+  const model = await opened(host, row(running));
+  shell.calls.length = 0;
+  model.refreshHome();
+  await host.reply("home", row(done));
+  model.refreshHome();
+  await host.reply("home", { ...row(done), notifications: { response_needed: "sound", completed: "off", failed: "silent" } });
+  await host.reply("task_recaps", [recap]);
+  assert.deepEqual(posted(), []);
+});

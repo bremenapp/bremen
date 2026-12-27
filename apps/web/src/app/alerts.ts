@@ -25,6 +25,18 @@ type Delivery = NotificationPreferences["completed"];
 
 export class TaskAlerts {
   private seen = new Map<number, string>();
+  // Only alerts waiting for a recap can outlive the state that raised them.
+  private pending = new Map<number, Alert>();
+
+  viewed(ids: readonly number[]): void {
+    for (const id of ids) if (!this.pending.get(id)?.shown) this.pending.delete(id);
+  }
+
+  take(alert: Alert): boolean {
+    if (this.pending.get(alert.task) !== alert) return false;
+    return this.pending.delete(alert.task);
+  }
+
   // Limit causes some task waited on at the previous look.
   private causes = new Set<string>();
   private previousPreferences: NotificationPreferences | null = null;
@@ -75,6 +87,13 @@ export class TaskAlerts {
         ...(TaskAlerts.readsRecords(status) ? { recapStatus: status } : {}),
       });
     }
+    for (const [id, alert] of this.pending) {
+      const status = alert.recapStatus!;
+      if (next.get(id) !== TaskAlerts.key(status) || (!alert.shown && TaskAlerts.delivery(status, preferences) === "off")) {
+        this.pending.delete(id);
+      }
+    }
+    for (const alert of alerts) if (alert.recapStatus) this.pending.set(alert.task, alert);
     // Only trash/removal drops a task; restoring it establishes a fresh baseline.
     this.seen = next;
     this.causes = new Set(limited.keys());

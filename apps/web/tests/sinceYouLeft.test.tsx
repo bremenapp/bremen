@@ -1,7 +1,7 @@
 // Since you left (E14): each row says what happened from the task's records,
 // "PR #631 · tests pass · 2 Review blocks fixed", the Lead's question, or the
 // role that failed, with the marks of the roles that worked under the time.
-import { all, click, draw, text } from "./support/dom";
+import { all, click, draw, text, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { every, opened, quiet, Scope, setup, shell } from "./support/app";
@@ -216,4 +216,22 @@ test("a saved role never appears as Auto while its catalog is unavailable", asyn
   assert.match(text(screen), /Auto/);
   send().click();
   assert.deepEqual(host.request("new_task").who, { kind: "auto" });
+});
+
+test("first tries only fill an empty composer, including while an attachment is copying", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.selectProject("/empty");
+  model.setNewRequest("Keep my goal");
+  const screen = await draw(<NewTaskScreen model={model} />);
+  assert.equal(all(screen, ".home-try").length, 0);
+  await update(() => { model.setNewRequest(""); });
+  assert.equal(all(screen, ".home-try").length, 3);
+  await update(() => { model.attach("/note", "new"); });
+  assert.equal(all(screen, ".home-try").length, 0);
+  await update(async () => {
+    await host.reply("import_attachment", { id: "note", name: "note", path: "/note", bytes: 1, sha256: "0" });
+  });
+  assert.equal(model.store.state.newAttachments.length, 1);
+  assert.equal(all(screen, ".home-try").length, 0);
 });

@@ -198,3 +198,43 @@ test("older search results preserve the keyboard choice until the query changes"
   await type(field, "Task 9");
   assert.equal(active(), "task 9");
 });
+
+test("a vanished search result leaves the filter and current task in place", async () => {
+  const host = quiet(setup());
+  delete host.auto.home;
+  const model = await opened(host, home({ tasks: [task(8), task(7)] }));
+  model.openTask(7);
+  const screen = await draw(<ChooserHost />);
+  await update(() => goToTask(model));
+  const field = screen.querySelector<HTMLInputElement>(".chooser-filter input")!;
+  await type(field, "Task 8");
+  model.refreshHome();
+  await host.reply("home", home({ tasks: [task(7)] }));
+  await click(screen.querySelector("[data-choice='task 8']"));
+  assert.equal(model.currentTaskId(), 7);
+  assert.equal(host.sentCount("open_task"), 1);
+  assert.equal(field.value, "Task 8");
+  assert.equal(all(screen, "[role=option]").length, 0);
+  assert.match(text(screen), /No matches/);
+  assert.equal(await model.openListedTask(8, true), false);
+});
+
+test("Command-Return cannot open a stale older result in split view", async () => {
+  const host = quiet(setup());
+  delete host.auto.home;
+  const model = await opened(host, home({ tasks: [task(9)], next_before: 9,
+    notification_tasks: [{ id: 7, request: "Earlier" }] }));
+  model.openTask(9);
+  const screen = await draw(<ChooserHost />);
+  await update(() => goToTask(model));
+  const field = screen.querySelector(".chooser-filter input")!;
+  await type(field, "Earlier");
+  await update(async () => { await host.reply("task_folders", { 7: "/old" }); });
+  assert.equal(all(screen, "[role=option]").length, 1);
+  model.refreshHome();
+  await host.reply("home", home({ tasks: [task(9)], next_before: 9 }));
+  await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); });
+  assert.match(text(screen), /No matches/);
+  assert.equal(host.sentCount("older_tasks"), 0);
+  assert.equal(model.store.state.panes.length, 1);
+});

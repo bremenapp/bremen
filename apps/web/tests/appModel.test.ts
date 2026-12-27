@@ -1389,3 +1389,49 @@ test("a reopened role shows only the new draft after the original send completes
   assert.deepEqual(task.store.state.roleDraftEntries, ["branch-7"]);
   assert.equal(task.store.state.roleDraft, "new");
 });
+
+test("an open chat keeps its role and folder when pushed off Home and when pages reload", async () => {
+  const host = quiet(setup());
+  delete host.auto.home;
+  const alone = { id: "r", name: "Coding", symbol: "code" };
+  const chat = task(5, { alone, no_folder: true });
+  const page = (tasks: Record<string, unknown>[], next: number, ids: number[]) => home({
+    tasks, next_before: next, notification_tasks: ids.map(id => ({ id, request: "Task " + id })),
+  });
+  const model = await opened(host, page([task(8), chat], 5, [8, 5, 4]));
+  model.openTask(5);
+  await host.reply("open_task", taskView("chat"));
+  model.refreshHome();
+  await host.reply("home", page([task(9), task(8)], 8, [9, 8, 5, 4]));
+  assert.ok(model.isBare(5));
+  model.trashTask(8);
+  await host.reply("trash_task", page([task(9), task(7)], 7, [9, 7, 5, 4]));
+  assert.equal(model.currentTaskId(), 5);
+  assert.deepEqual(model.aloneRole(5), alone);
+  assert.ok(model.isBare(5));
+  assert.equal(host.count("older_tasks"), 0);
+  model.loadOlderTasks();
+  assert.equal(host.request("older_tasks").before, 7);
+  await host.reply("older_tasks", { tasks: [chat, task(4)], next_before: null });
+  assert.deepEqual(model.taskRows().map(r => r.id), [9, 7, 5, 4]);
+});
+
+test("removing a background pane keeps Settings and Teams on screen", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(1), task(2)] }));
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  model.openInSplit(2);
+  await host.reply("open_task", taskView("two"));
+  model.openSettings("archive");
+  model.trashTask(1);
+  await host.reply("trash_task", home({ tasks: [task(2)] }));
+  assert.equal(model.store.state.screen, "settings");
+  assert.equal(model.store.state.settingsSection, "archive");
+  assert.equal(model.focused()?.id, 2);
+  model.setScreen("teams");
+  model.archiveTasks([2]);
+  await host.reply("archive_task", { archived: true });
+  await waitFor(() => !model.focused(), "archive the remaining pane");
+  assert.equal(model.store.state.screen, "teams");
+});

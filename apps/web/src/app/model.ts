@@ -288,7 +288,9 @@ export class AppModel {
     // Ask for permission once there is work to hear about, not on an empty first run.
     const ask = home.notification_tasks.length > 0
       && [prefs.response_needed, prefs.completed, prefs.failed].some((delivery) => delivery !== "off");
-    void native.notificationsSeen(this.s.active ? this.showing() : [], ask);
+    const shown = this.s.active ? this.showing() : [];
+    this.alerts.viewed(shown);
+    void native.notificationsSeen(shown, ask);
   }
   // The tasks the window shows.
   showing(state = this.s): number[] {
@@ -369,9 +371,17 @@ export class AppModel {
   // A shortcut, notification or search can name a task beyond the sidebar.
   // The last selection wins if two reads cross. Keep the scroll cursor intact.
   private selection = 0;
+  private reservedTask(state: AppState) {
+    return state.creation && creationActive(state.creation) ? state.creation.progress?.task_id : null;
+  }
+  canOpenListedTask(id: number): boolean {
+    const { home } = this.s;
+    return id !== this.reservedTask(this.s) && (!!this.taskRow(id) || !!home?.notification_tasks.some(row => row.id === id));
+  }
   async openListedTask(id: number, split = false): Promise<boolean> {
     if (this.s.closing || this.s.busy) return false;
     const selection = ++this.selection;
+    if (!this.canOpenListedTask(id)) return false;
     let row = this.taskRow(id);
     if (!row && this.s.home?.next_before != null) {
       const { home } = this.s;
@@ -382,7 +392,7 @@ export class AppModel {
         if (current()) this.failed(error);
         return false;
       }
-      if (!current() || row?.id !== id || !this.s.home?.notification_tasks.some((t) => t.id === id)) return false;
+      if (!current() || row?.id !== id || !this.canOpenListedTask(id)) return false;
       const { older } = this.s;
       const incoming = home === this.s.home ? [row] : currentRows([row], this.s.home);
       this.set({ older: { ...older, rows: mergeRows(older.rows, incoming) } });
@@ -396,7 +406,7 @@ export class AppModel {
   // Tasks, newest page first, then any older pages the user loaded. A task
   // still being created cannot be opened or trashed yet.
   taskRows(state = this.s): TaskRow[] {
-    const reserved = state.creation && creationActive(state.creation) ? state.creation.progress?.task_id : null;
+    const reserved = this.reservedTask(state);
     const first = state.home?.tasks ?? [];
     const shown = new Set(first.map((row) => row.id));
     return [...first, ...state.older.rows.filter((row) => !shown.has(row.id))].filter((row) => row.id !== reserved);
@@ -800,8 +810,9 @@ export class AppModel {
   private olderAfterHome(home: HomeReply): OlderTasks {
     const { home: previous, older } = this.s;
     const boundary = home.next_before;
-    const displaced = previous && boundary != null && (older.pages || older.pending)
-      && boundary !== previous.next_before ? previous.tasks.filter(row => row.id < boundary) : [];
+    // Open panes still need their role and folder even without a loaded page.
+    const displaced = previous && boundary != null && boundary !== previous.next_before
+      ? previous.tasks.filter(row => row.id < boundary && (older.pages || older.pending || this.pane(row.id))) : [];
     if (!displaced.length && !older.rows.length) return older;
     const rows = currentRows(displaced.length ? mergeRows(older.rows, displaced) : older.rows, home);
     // With no overlap the intervening rows have never been fetched.
@@ -852,18 +863,24 @@ export class AppModel {
     this.notificationsSeen(home);
     const alerts = this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active);
     if (alerts.length === 0) return;
-    const post = (recaps: ReadonlyMap<number, TaskRecap>) => {
-      for (const alert of alerts) {
-        const status = alert.recapStatus;
-        const recap = recaps.get(alert.task);
-        const body = status && recap ? TaskAlerts.recorded(status, recap) ?? alert.body : alert.body;
-        if (alert.shown) this.announce(`${alert.title}: ${body}`);
-        else void native.notify(alert.task, alert.title, body, alert.sound);
-      }
+    const post = (alert: typeof alerts[number], recap?: TaskRecap) => {
+      const status = alert.recapStatus;
+      if (status && !this.alerts.take(alert)) return;
+      if (this.s.closing || (alert.shown && (!this.s.active || !this.showing().includes(alert.task)))) return;
+      const body = status && recap ? TaskAlerts.recorded(status, recap) ?? alert.body : alert.body;
+      if (alert.shown) this.announce(`${alert.title}: ${body}`);
+      else void native.notify(alert.task, alert.title, body, alert.sound);
     };
-    const ids = alerts.filter((alert) => alert.recapStatus).map((alert) => alert.task).slice(0, RECAPS_AT_ONCE);
-    if (ids.length === 0) post(new Map());
-    else call(requests.taskRecaps(ids)).then((list) => post(new Map(list.map((recap) => [recap.task_id, recap]))), () => post(new Map()));
+    const waiting: typeof alerts = [];
+    for (const alert of alerts) {
+      if (alert.recapStatus && waiting.length < RECAPS_AT_ONCE) waiting.push(alert);
+      else post(alert);
+    }
+    if (!waiting.length) return;
+    call(requests.taskRecaps(waiting.map(a => a.task))).then(
+      list => { for (const alert of waiting) post(alert, list.find(r => r.task_id === alert.task)); },
+      () => { for (const alert of waiting) post(alert); },
+    );
   }
   refreshHome(): void {
     if (!this.s.opened || this.s.closing) return;
@@ -909,7 +926,8 @@ export class AppModel {
   private reloadOlderTasks(): void {
     const pages = this.s.older.pages + Number(this.s.older.pending !== null);
     if (pages === 0 && !this.s.older.rows.length) return;
-    this.set({ older: { rows: [], cursor: null, pages: 0, pending: null } });
+    const rows = this.s.older.rows.filter(row => this.pane(row.id));
+    this.set({ older: { rows, cursor: null, pages: 0, pending: null } });
     const next = (left: number) => { if (left > 0) this.readOlderPage(() => next(left - 1)); };
     next(pages);
   }
@@ -1196,11 +1214,11 @@ export class AppModel {
     void call(requests.closeView(pane.id)).catch(() => {});
     this.dropPane(pane.id);
   }
-  private setPanes(panes: readonly TaskView[], focus: number): void {
+  private setPanes(panes: readonly TaskView[], focus: number, screen: Screen = this.s.screen): void {
     const split = panes.length > 1;
     if (split !== this.s.panes.length > 1) void native.setSplit(split);
     // With no task left, the floating composer has nothing to float over.
-    this.set({ panes, focus, screen: "work", floatNew: this.s.floatNew && panes.length > 0 });
+    this.set({ panes, focus, screen, floatNew: this.s.floatNew && panes.length > 0 });
   }
   // A pane shows a new view of `id`, keeping its panel's place. The core
   // closes the old task's view unless the same task opens again.
@@ -1211,7 +1229,7 @@ export class AppModel {
     const pane = new TaskView(this, id, old?.panel.state);
     const panes = [...this.s.panes];
     panes[index] = pane;
-    this.setPanes(panes, index);
+    this.setPanes(panes, index, "work");
     if (view) pane.adopt(view);
     else pane.open(prepare);
   }
