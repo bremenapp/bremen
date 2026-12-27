@@ -7,7 +7,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { byteSize, capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
 import {
-  type AppModel, checkForAccount, connectionCheck, connectionProblem, connectionRunning, workingAccount, signInFor,
+  type AppModel, type AppState, checkForAccount, connectionCheck, connectionProblem, connectionRunning, workingAccount, signInFor,
 } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, cliCopyLine, cliCopySettled, cliLoginLine, connectionProblemTitle, rowTitle } from "../app/text";
@@ -534,22 +534,23 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
 
 // Trash rows carry the title or request, the folder, when the task was moved,
 // when it expires and whether cleanup is running.
-function Trash({ model, matches, trash, searching }: { searching: boolean; model: AppModel; matches: Matches; trash: TrashReply | null }) {
+function Trash({ model, matches, trash, searching }: { searching: boolean; model: AppModel; matches: Matches; trash: AppState["trash"] }) {
   const next = trash?.next_before;
-  const failed = useStore(model.store, s => s.trashFailed);
-  const [retry, setRetry] = useState(0);
-  const [tail, setTail] = useState<{ source: TrashReply; rows: TrashReply["tasks"] | null } | null>(null);
+  const read = useStore(model.store, s => s.trashRead);
+  const failed = typeof read === "function";
+  const extra = searching ? trash?.extra : undefined;
   useEffect(() => {
-    setTail(null);
-    if (!searching || !trash || next == null) return;
+    if (searching) return () => model.clearTrashResults();
+  }, [model, searching]);
+  useEffect(() => {
+    if (!searching || !trash || next == null || extra !== undefined) return;
     const controller = new AbortController();
     const finish = (rows: TrashReply["tasks"] | null) => {
-      if (!controller.signal.aborted) setTail({ source: trash, rows });
+      if (!controller.signal.aborted) model.setTrashResults(trash, rows);
     };
     void model.olderTrash(next, controller.signal).then(finish, () => finish(null));
     return () => controller.abort();
-  }, [model, searching, trash, retry]);
-  const extra = searching && tail?.source === trash ? tail.rows : undefined;
+  }, [model, searching, trash, extra]);
   const loading = searching && next != null && extra === undefined;
   const kept = trash?.kept_worktrees ?? [];
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
@@ -581,10 +582,10 @@ function Trash({ model, matches, trash, searching }: { searching: boolean; model
       </div>
       {body}
       {failed || extra === null ? <div role="alert" class="settings-storage-error">
-        Couldn’t load all of Trash. <Button tactile="ghost" onClick={() => failed ? model.refreshTrash() : setRetry(n => n + 1)}>Try again</Button>
+        Couldn’t load all of Trash. <Button tactile="ghost" onClick={() => failed ? read() : model.clearTrashResults()}>Try again</Button>
       </div> : loading ? <div role="status">Searching older tasks…</div> : null}
       {!searching && !failed && next != null ? (
-        <Button tactile="ghost" class="settings-more" onClick={() => model.refreshTrash(next)}>Show older tasks</Button>
+        <Button tactile="ghost" class="settings-more" disabled={read === "loading"} onClick={() => model.refreshTrash(next)}>Show older tasks</Button>
       ) : null}
       {storageError ? <div class="settings-storage-error"><MarkLine title="Couldn't clear all of Trash" text={storageError}>
         <CopyButton text={() => storageError} tip="Copy error" reveal />
