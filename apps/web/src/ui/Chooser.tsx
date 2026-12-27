@@ -266,7 +266,7 @@ function ChoiceList({ open }: { open: Open }) {
   // The keyboard stays in the filter or the list while ↑↓ move the active row,
   // so VoiceOver hears that row through aria-activedescendant.
   const uid = useId();
-  const rowId = (id: string) => `${uid}-${id}`;
+  const rowId = (id: string) => `${uid}-${encodeURIComponent(id)}`;
   const activeId = active === undefined ? undefined : rowId(active);
   // Under the button, so it never covers what is above the button; a long list
   // scrolls in the room below. Above only when that room is too short.
@@ -311,6 +311,8 @@ function ChoiceList({ open }: { open: Open }) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (ids.length === 0) return;
+      // Tab can focus an option directly. Arrows resume list navigation.
+      if (event.target instanceof HTMLButtonElement) (field.current ?? rowsRef.current)?.focus();
       const step = event.key === "ArrowDown" ? 1 : -1;
       reveal.current = true;
       const index = active === undefined ? (step > 0 ? -1 : ids.length) : ids.indexOf(active);
@@ -399,7 +401,10 @@ function ChoiceList({ open }: { open: Open }) {
                   data-choice={choice.id}
                   disabled={choice.enabled === false}
                   class={choice.plate ? `${row} auto-plate` : row}
-                  onMouseEnter={() => choice.enabled !== false && setActive(choice.id)}
+                  onFocus={() => setActive(choice.id)}
+                  onMouseEnter={() => {
+                    if (choice.enabled !== false && !document.activeElement?.matches("[role=option]")) setActive(choice.id);
+                  }}
                   onClick={() => choose(choice)}
                 >
                   {body}

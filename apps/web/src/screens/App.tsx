@@ -53,7 +53,7 @@ export function App({ model }: { model: AppModel }) {
     <div class={`window${visible && !pageHidden ? "" : " asleep"}${sidebarHidden ? " sidebar-hidden" : ""}`}>
       {sidebarHidden
         ? <div class="title-lights"><SidebarToggle model={model} /></div>
-        : <Caught title="Couldn't show the sidebar"><Sidebar model={model} /></Caught>}
+        : <Caught title="Couldn't show the sidebar"><Sidebar model={model} obscured={pageHidden || floating} /></Caught>}
       <main class="screens">
         <Caught key={place} screen title="Couldn't show this screen">{content}</Caught>
       </main>

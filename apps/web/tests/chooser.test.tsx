@@ -131,3 +131,25 @@ test("a limit switch can select the only supported level when the old effort doe
   await click(screen.querySelector("[role=radio]"));
   assert.deepEqual(picks, ["low"]);
 });
+
+test("Return uses the focused option and arrows resume navigation from it", async () => {
+  const screen = await draw(<ChooserHost />);
+  const picked: string[] = [];
+  const choices = ["task 1", "task 2", "task 3"].map(id => ({ id, title: id, pick: () => { picked.push(id); } }));
+  for (const arrow of [false, true]) {
+    await update(() => openChooser({ width: 600, filter: true, sections: [{ choices }] }));
+    const second = all(screen, "[role=option]")[1]!;
+    await update(() => second.focus());
+    await update(() => {
+      all(screen, "[role=option]")[0]!.dispatchEvent(new MouseEvent("mouseenter"));
+    });
+    assert.equal(second.classList.contains("active"), true);
+    assert.doesNotMatch(second.id, /\s/);
+    const press = (key: string) => update(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+    if (arrow) await press("ArrowDown");
+    await press("Enter");
+  }
+  assert.deepEqual(picked, ["task 2", "task 3"]);
+});
