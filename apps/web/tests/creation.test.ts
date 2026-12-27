@@ -53,7 +53,7 @@ test("a new task is created in the background and opens only when it is ready", 
   await host.reply("cancel_task_creation", creation("c2", "stopping"));
   assert.equal(state().creation?.state, "stopping");
   model.changed(every(Scope.task));
-  await host.reply("poll_task_creation", creation("c2", "cancelled", { retained_task_id: 9 }));
+  await host.reply("poll_task_creation", creation("c2", "cancelled", { retained_task_id: null }));
   assert.equal(state().creation, null);
   assert.equal(state().newRequest, "edited while creation was pending");
   assert.equal(dismissed, false);
@@ -68,7 +68,7 @@ test("a new task is created in the background and opens only when it is ready", 
   assert.equal(state().creation?.retained_task_id, 9);
   model.dismissCreation();
   assert.equal(state().creation, null);
-  assert.equal(state().newRequest, "again");
+  assert.equal(state().newRequest, "");
 
   // One role with no folder: no project or base, and a later Home keeps the choice.
   const alone = home({
@@ -80,6 +80,7 @@ test("a new task is created in the background and opens only when it is ready", 
   });
   host.auto.home = () => alone;
   model.selectNoFolder();
+  model.setNewRequest("another request");
   model.setNewChoice({ kind: "role", id: 3 });
   model.refreshHome();
   await waitFor(() => model.isAlone(5), "the row of a role working alone");
@@ -247,6 +248,20 @@ test("over a task, New task floats and the created task joins the sidebar withou
   assert.equal(state().floatNew, false);
   assert.equal(state().newRequest, "");
   assert.equal(dismissed, true);
+  // A saved task consumes its draft on failure, but only a successful retry
+  // closes the floating recovery card.
+  model.startNewTask();
+  model.setNewRequest("retry over nine");
+  model.createTask(() => {});
+  await host.reply("new_task", creation("saved", "failed", { retained_task_id: 3 }));
+  assert.equal(state().floatNew, true);
+  assert.equal(state().newRequest, "");
+  void model.loadWorkspaceRetry(3);
+  await host.reply("workspace_retry_info", { retry: { token: "r", checkout_commit: "abc" } });
+  model.retryWorkspace(3, "r");
+  await host.reply("retry_workspace", creation("r", "ready", { result: { ...created, task_id: 3 } }));
+  assert.equal(state().floatNew, false);
+  assert.equal(model.focused()?.id, 9);
   // Closed while it is being created, the task still only joins the sidebar.
   model.startNewTask();
   model.setNewRequest("closed early");

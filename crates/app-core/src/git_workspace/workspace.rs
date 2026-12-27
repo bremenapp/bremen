@@ -1278,7 +1278,7 @@ impl Store {
         base: &str,
         crew: Option<i64>,
     ) -> Result<Task> {
-        self.create_git_task_with_configuration(request, source, base, None, None, |db| {
+        self.create_git_task_with_configuration(request.into(), source, base, None, None, |db| {
             Ok((
                 match crew {
                     Some(id) => crate::crews::choose(db, id)?,
@@ -1300,7 +1300,7 @@ impl Store {
         roles: &[crate::RoleRef],
         planner: Option<i64>,
     ) -> Result<Task> {
-        self.create_git_task_with_configuration(request, source, base, None, None, |db| {
+        self.create_git_task_with_configuration(request.into(), source, base, None, None, |db| {
             Ok((
                 crate::roles::snapshot(db, roles, planner)?,
                 crate::TaskSettings::default(),
@@ -1311,13 +1311,14 @@ impl Store {
 
     pub(super) fn create_git_task_with_configuration(
         &mut self,
-        request: &str,
+        input: crate::InitialRequest<'_>,
         source: &Path,
         base: &str,
         controlled: Option<(&GitCreationControl, &super::GitStart)>,
         existing_task: Option<i64>,
         select: impl FnOnce(&Connection) -> Result<(CrewRef, crate::TaskSettings, bool)>,
     ) -> Result<Task> {
+        let request = input.text;
         let (control, start) = controlled.unzip();
         ensure!(!request.trim().is_empty(), "request is required");
         if let Some(control) = control {
@@ -1456,6 +1457,7 @@ impl Store {
             )?;
             let id = tx.last_insert_rowid();
             crate::task_settings::pin(&tx, id, &settings)?;
+            crate::attachment::claim_initial(&tx, id, input.attachments)?;
             (id, None)
         };
         crate::crews::attach(&tx, id, reference)?;

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { render } from "preact";
 import { opened, pane, quiet, setup } from "./support/app";
-import { control, field, view } from "./support/shell";
+import { control, field, view, waitFor } from "./support/shell";
 import { DraftButton } from "../src/screens/TaskScreen";
 import { ModalHost } from "../src/ui/Modal";
 import { Composer } from "../src/screens/Composer";
@@ -163,6 +163,10 @@ test("a failed message opens from the header even without a composer", async () 
   const screen = await draw(<><DraftButton task={task} /><ModalHost /></>);
   await click(screen.querySelector("[aria-label*='Send failed']"));
   assert.equal(screen.querySelector("textarea")?.value, "Try this");
+  await update(() => model.attach("/other", task.id));
+  assert.ok(screen.querySelector<HTMLButtonElement>(".outgoing-back")?.disabled);
+  assert.equal(task.restoreRejected(task.store.state.outgoing[0]!.id), false);
+  await host.fail("import_attachment", "Copy cancelled");
   await click(screen.querySelector(".outgoing-back"));
   assert.equal(task.store.state.draft, "Try this");
   assert.equal(task.store.state.outgoing.length, 0);
@@ -189,5 +193,45 @@ test("a delayed Return belongs only to the role that composed it", async () => {
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(model.drafts.role(110, "branch-3"), "Keep this");
   assert.equal(model.drafts.role(110, "branch-2"), "이전");
+  assert.equal(host.sentCount("action"), 0);
+});
+
+test("Lead, role and queued edits show the UTF-8 excess before Return or a click", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(113);
+  await host.reply("open_task", view([], {
+    control: control({ message_limit_bytes: 6 }),
+    thread: { items: [], deleted: [], total: 0, head_revision: 1, has_earlier: false, changes_revision: 0,
+      queued: [{ ...queued(7, "a", true), expected_text: "a!" }] },
+  }));
+  const task = pane(model);
+  task.openRole("branch-2");
+  const props = { task, openCall: () => {}, back: () => {} };
+  const screen = await draw(<>
+    <Composer {...props} />
+    <Composer {...props} to={{ entry: "branch-2", attempt: 2, role: "Coding", symbol: "code" }} />
+  </>);
+  await click(screen.querySelector("[aria-label='Edit queued message']"));
+  const boxes = all(screen, ".editor textarea, .queue-edit textarea");
+  assert.equal(boxes.length, 3);
+  for (const box of boxes) {
+    await type(box, box.closest(".queue-edit") ? "한글" : "한글!");
+    await update(() => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true })); });
+  }
+  assert.equal(host.sentCount("action"), 0);
+  assert.equal(all(screen, ".message-limit").length, 3);
+  assert.equal(all(screen, ".send:disabled, .queue-send:disabled, .queue-save:disabled").length, 3);
+  for (const box of boxes) await type(box, box.closest(".queue-edit") ? "한ab" : "한글");
+  assert.equal(all(screen, ".message-limit").length, 0);
+  assert.equal(all(screen, ".send:disabled, .queue-send:disabled, .queue-save:disabled").length, 0);
+  await update(() => model.attach("/item", task.id));
+  await host.reply("import_attachment", { id: "a", task_id: 1, name: "item", path: "/item", bytes: 1, sha256: "a" });
+  await waitFor(() => host.count("attachment_input") === 1);
+  await host.reply("attachment_input", { text: "!" });
+  await waitFor(() => !!screen.querySelector(".message-limit"));
+  assert.match(screen.querySelector(".message-limit")!.textContent!, /1 byte over/);
+  await type(screen.querySelector(".editor textarea"), "한");
+  assert.equal(host.sentCount("attachment_input"), 1);
   assert.equal(host.sentCount("action"), 0);
 });

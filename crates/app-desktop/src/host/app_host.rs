@@ -973,7 +973,7 @@ impl AppHost {
             connection_stopped?;
             sign_in_stopped?;
             if let Some(task_id) = task_id {
-                self.store.trash_task(task_id)?;
+                self.store.cancel_new_task(task_id)?;
             }
             self.creation = None;
             self.views.clear();
@@ -1266,11 +1266,7 @@ impl AppHost {
                         .who = Some(who);
                 }
                 self.save_and_apply_settings(next)?;
-                let response = self.create_task(project, base, request, selection)?;
-                if let Some(creation) = &mut self.creation {
-                    creation.attachments = attachments;
-                }
-                Ok(response)
+                self.create_task(project, base, request, attachments, selection)
             }
             Request::ImportAttachment {
                 source,
@@ -1286,7 +1282,7 @@ impl AppHost {
             }
             Request::DiscardDraftAttachment { id, draft_id } => {
                 // The page may start another draft while a task it sent is
-                // still being created; that task claims the file when it ends.
+                // still being created; the worker may not have committed yet.
                 ensure!(
                     !self
                         .creation

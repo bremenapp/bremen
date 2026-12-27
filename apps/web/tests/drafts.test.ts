@@ -368,3 +368,19 @@ test("a saved review from before separate delivery IDs keeps its original ID", a
   drafts.messageReceipt(1, "Other answer", 4);
   assert.equal(drafts.messageReceipt(1, message, 5, { purpose: "review" }).id, original.id);
 });
+
+test("a saved checkout owns its text and files across restart before anyone retries", async t => {
+  localDrafts(t, new Map());
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.setNewRequest("Start here");
+  model.attach("/one", "new");
+  await host.reply("import_attachment", { id: "a", name: "one", path: "/one", bytes: 1, sha256: "a" });
+  model.createTask(() => {});
+  await host.reply("new_task", { operation_id: "a", state: "failed", retained_task_id: 9 });
+  assert.equal(model.store.state.newRequest, "");
+  assert.deepEqual(model.store.state.newAttachments, []);
+  const next = await opened(quiet(setup()));
+  assert.equal(next.store.state.newRequest, "");
+  assert.deepEqual(next.store.state.newAttachments, []);
+});

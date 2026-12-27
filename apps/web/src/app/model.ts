@@ -20,7 +20,7 @@ import type {
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { providers, UsageReads } from "./usage";
-import { basename, counted, messageExcess, usageOver } from "./format";
+import { basename, messageLimitError, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
 import { CreationPoll, canStopCreation, creationActive } from "./creation";
 import { matches, readTaskState, validItems, writeTaskState } from "./taskStorage";
@@ -237,6 +237,8 @@ type SubmittedDraft = Pick<AppState, "newRequest" | "newAttachments" | "floatNew
   done: () => void;
 };
 
+type CreationResult = { draft?: SubmittedDraft; origin?: Pick<SubmittedDraft, "selection" | "floatNew"> };
+
 type NewDraft = Pick<AppState, "choicesMade" | "newRequest" | "newAttachments" | "newChoice" | "project" | "base"> & {
   attachmentDraftID: ReturnType<typeof crypto.randomUUID>;
 };
@@ -336,7 +338,7 @@ export class AppModel {
   // Who the user picked in each folder this session, before any task starts there.
   private readonly pickedWho = new Map<string, Who>();
   // A workspace retry may have no submitted draft.
-  private creationDone: { draft?: SubmittedDraft } | null = null;
+  private creationDone: CreationResult | null = null;
   private creationPoll = new CreationPoll(
     () => this.s.opened && !this.s.closing ? this.s.creation : null,
     (value) => this.applyCreation(value),
@@ -1477,8 +1479,7 @@ export class AppModel {
   // ---- Task creation -----------------------------------------------------------
 
   requestLimitError(state = this.s): string | null {
-    const excess = state.home && messageExcess(state.newRequest, state.home.message_limit_bytes);
-    return excess ? `Request is ${counted(excess, "byte")} over the limit. Shorten it before sending.` : null;
+    return messageLimitError(state.newRequest, state.home?.message_limit_bytes, "Request");
   }
   // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
@@ -1511,10 +1512,8 @@ export class AppModel {
   openSavedCreation(id: number): void {
     const { creation, busy, closing } = this.s;
     if (busy || closing || creation?.retained_task_id !== id || creationActive(creation)) return;
-    const draft = this.creationDone?.draft;
     this.dismissCreation();
     this.closeNewTask();
-    if (draft) this.finishSubmittedDraft(draft, false);
     this.openTask(id, this.taskRow(id)?.prepared === false);
   }
   private applyCreation(value: TaskCreation): void {
@@ -1536,26 +1535,36 @@ export class AppModel {
           this.set({ startNotices: { ...this.s.startNotices, [value.result.task_id]:
             `Couldn't fetch ${start.base_branch} from the remote, so this started from the local ${start.base_branch}.` } });
         }
-        this.adoptCreated(value.result, { draft: pending.draft });
+        this.adoptCreated(value.result, pending);
         // Cleared once the task screen has taken over, so the new task question
         // and its large mark do not come back for a frame.
         this.set({ creation: null });
         break;
       }
       case "cancelled":
-        this.creationDone = null;
-        this.set({ creation: null });
+        // Only a stopped retry leaves a live task. Offer its current recovery
+        // choices again without turning the saved request back into a draft.
+        if (value.retained_task_id == null) this.creationDone = null;
+        this.set({ creation: value.retained_task_id == null ? null : value });
         break;
-      default:
+      default: {
+        const draft = this.creationDone?.draft;
+        if (draft && value.state === "failed" && value.retained_task_id != null) {
+          // A saved task owns the submission even if checkout failed. A retry
+          // keeps its destination but must never consume a later draft.
+          this.creationDone = { origin: { selection: draft.selection, floatNew: draft.floatNew } };
+          this.finishSubmittedDraft(draft, false);
+        }
         this.set({ creation: value });
         // Change notifications drive polling; this only covers a missed one.
         if (creationActive(value)) this.creationPoll.schedule();
+      }
     }
   }
   // Keep retries and handoffs in their own pane. A floating composer or
   // navigation after Send leaves the new task in the sidebar with Open.
   adoptCreated(value: CreatedTaskReply,
-    { from, draft }: { from?: TaskView; draft?: SubmittedDraft }): void {
+    { from, draft, origin = draft }: CreationResult & { from?: TaskView }): void {
     const index = from ? this.s.panes.indexOf(from) : this.s.focus;
     if (from && index === -1) return;
     // Home first: the pane reads from it whether a role still works alone.
@@ -1563,17 +1572,18 @@ export class AppModel {
     const row = this.taskRow(value.task_id);
     const name = row ? rowTitle(row) : "New task";
     // A retry follows its task across pane swaps and never takes another pane.
-    const current = draft?.selection === this.selection;
+    const current = origin?.selection === this.selection;
     const existing = !from && this.pane(value.task_id);
     if (existing) {
       existing.adopt(value.view);
       this.announce(`Started ${name}`);
-    } else if (from || (current && !draft?.floatNew)) {
+    } else if (from || (current && !origin?.floatNew)) {
       this.showInPane(index, value.task_id, false, value.view);
       this.announce(`Started ${name}`);
     } else this.setNote({ kind: "started", ids: [value.task_id], name });
     if (value.run_error) this.set({ error: "Couldn't start the task: " + value.run_error, errorOpensSettings: false });
     if (draft) this.finishSubmittedDraft(draft, current);
+    else if (current && origin?.floatNew && !this.writingTask()) this.closeNewTask();
   }
   private finishSubmittedDraft(draft: SubmittedDraft, current: boolean): void {
     // A copy started after Send still belongs to the open draft.

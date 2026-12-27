@@ -932,6 +932,7 @@ export const TaskCreation = obj({
   error: optional(str),
   git_error: optional(str),
   git_failure: optional(lit("disk_full", "other")),
+  // A task still available to open after failure or cancellation of a retry.
   retained_task_id: optional(int),
 });
 export type TaskCreation = Infer<typeof TaskCreation>;
@@ -1029,8 +1030,8 @@ export type ArchiveReply = Infer<typeof ArchiveReply>;
 
 // Import files into app storage before sending these paths to the Lead. For a
 // pasted image, save a temporary local image and pass its path to ImportAttachment.
-// Draft IDs are caller-generated ASCII tokens; NewTask assigns selected attachments to
-// the created task. Existing task imports use task_id directly.
+// task_id owns a saved file. An initial file keeps the source draft_id so
+// cancelling a new task can return it to that draft.
 export const AttachmentRecord = obj({
   id: str,
   task_id: optional(int),

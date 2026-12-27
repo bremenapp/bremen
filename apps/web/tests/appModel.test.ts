@@ -1264,6 +1264,12 @@ test("recover only this task’s saved files and keep typing during the read", a
   assert.equal(await first, false);
   assert.equal(task.store.state.draft, "new");
   task.setDraft("");
+  const concurrent = task.restoreMessage("before", [file]);
+  model.attach("/other", 2);
+  await host.reply("recover_attachments", [record]);
+  assert.equal(await concurrent, false);
+  assert.equal(await task.restoreMessage("before", []), false);
+  await host.fail("import_attachment", "Copy cancelled");
   const missing = task.restoreMessage("before", [file]);
   await host.fail("recover_attachments", "Missing file");
   assert.equal(await missing, false);

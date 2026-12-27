@@ -17,7 +17,7 @@ import type {
   BlockingProblem, TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
   MergeOutcome, MergePlan, PullRequestPlan, ResultChecks, WorkspaceRestoreStatus,
 } from "../native/types";
-import { counted, messageExcess, sameModel } from "./format";
+import { messageLimitError, sameModel } from "./format";
 import {
   message, restoreAction, restoreFailed, rewindReasonMessage, showFailure,
   canEditQueued, type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
@@ -833,6 +833,9 @@ export class TaskView {
   editQueued(item: QueuedMessage | null, text = item?.text ?? ""): void {
     this.app.drafts.editQueued(this.id, item && { id: item.id, expectedText: item.expectedText, text });
   }
+  queuedLimit(item: QueuedMessage, text: string): string | null {
+    return messageLimitError(text + item.expectedText.slice(item.text.length), this.s.control?.message_limit_bytes);
+  }
   saveQueued(): void {
     const { control, queueEdit, queued } = this.s;
     if (!control || !queueEdit || !this.canAct()) return;
@@ -840,7 +843,7 @@ export class TaskView {
     const item = queued.find(q => canEditQueued(queueEdit, q));
     if (!item || (!item.files.length && !text.trim())) return;
     if (text === item.text) return this.editQueued(null);
-    if (this.overLimit(text + item.expectedText.slice(item.text.length), control)) return;
+    if (this.queuedLimit(item, text)) return;
     this.submit(requests.action(this.id, actions.editPendingMessage({
       session: control.session, id: item.id, expectedText: item.expectedText, text,
     })), { onSaved: () => {
@@ -864,12 +867,20 @@ export class TaskView {
       session: control.session, id: item.id, expectedText: item.expectedText,
     })), {}, (value) => this.afterAction(value.control, false));
   }
+  canRestoreMessage(): boolean {
+    return !this.s.draft && !this.s.attachments.length && !this.app.store.state.importing.includes(this.id)
+      && this.app.pane(this.id) === this;
+  }
+  restoreRejected(delivery: string): boolean {
+    return this.canRestoreMessage() && this.app.drafts.restoreRejected(this.id, delivery);
+  }
   // The draft is kept with the task too, so it outlives the pane.
   async restoreMessage(text: string, files: readonly Pick<TaskAttachment, "name" | "path">[]): Promise<boolean> {
+    if (!this.canRestoreMessage()) return false;
     const epoch = this.generation;
     try {
       const saved = files.length ? await call(requests.recoverAttachments(this.id, files)) : [];
-      if (epoch !== this.generation || this.s.draft || this.s.attachments.length || this.app.pane(this.id) !== this) return false;
+      if (epoch !== this.generation || !this.canRestoreMessage()) return false;
       const attachments = saved.map(({ id, name, path }) => ({ id, name, path }));
       this.app.drafts.restoreMessage(this.id, text, attachments);
       this.set({ draft: text, attachments });
@@ -889,22 +900,38 @@ export class TaskView {
     if (entry !== null) this.app.drafts.rememberRole(this.id, entry, text);
     else this.set({ roleDraft: text });
   }
+  messageReadiness(role: boolean, suffix = "") {
+    const { draft, roleDraft, control, attachments } = this.s;
+    const text = role ? roleDraft : draft;
+    const limit = messageLimitError(text + suffix, control?.message_limit_bytes);
+    const why = this.whyNot() ?? (this.pushing() ? "Opening PR"
+      : !control || control.recovering ? "Checking the last run"
+      : !role && this.app.store.state.importing.includes(this.id) ? "Waiting for attachments"
+      : !text.trim() && (role || !attachments.length) ? "Write a message first" : limit);
+    return { limit, why };
+  }
+  attachmentInput(files: readonly TaskAttachment[]) {
+    return call(requests.attachmentInput(this.id, files.map(a => a.id)));
+  }
   // `to` is the role call the message goes to directly, from the role tab's
   // box; none is the Lead, from the box under the Lead conversation.
   // `now` sends a message to the Lead at once while the task works (⌥↩);
   // otherwise it waits for the Lead to wake.
   sendMessage(to?: number, now = false): void {
-    if (this.pushing()) return;
+    const { why, limit } = this.messageReadiness(to !== undefined);
+    if (why) {
+      if (limit) this.set({ error: limit, errorOpensSettings: false });
+      return;
+    }
     if (to !== undefined) return this.send(this.s.roleDraft, { to, shown: true });
-    if (!this.canAct() || this.app.store.state.importing.includes(this.id)) return;
     const { draft, attachments, control } = this.s;
-    if (!control || control.recovering) return;
+    if (!control) return;
     const queue = !now;
     if (attachments.length === 0) return this.send(draft, { shown: true, queue });
     const epoch = this.generation;
     // Reserve this send before asking the host for the attachment paths.
     this.set({ busy: true });
-    call(requests.attachmentInput(this.id, attachments.map((a) => a.id))).then(
+    this.attachmentInput(attachments).then(
       (input) => {
         this.finished();
         if (this.generation === epoch) this.send(draft + input.text, { shown: true, queue, questionAtSend: control, input: { text: draft, attachments } });
@@ -940,12 +967,6 @@ export class TaskView {
   sendToLead(role: string, sent?: () => void): void {
     this.send(`Continue with what I discussed with ${role}.`, { sent });
   }
-  private overLimit(text: string, control: ControlSnapshot): boolean {
-    const excess = messageExcess(text, control.message_limit_bytes);
-    if (!excess) return false;
-    this.set({ error: `Message is ${counted(excess, "byte")} over the limit. Shorten it before sending.`, errorOpensSettings: false });
-    return true;
-  }
   private send(text: string, options: {
     questionAtSend?: ControlSnapshot;
     input?: Receipt["input"];
@@ -960,7 +981,11 @@ export class TaskView {
     const to = options.retry?.to ?? options.to;
     const control = this.s.control;
     if (this.pushing() || !this.canAct() || !control || control.recovering || text.trim() === "") return;
-    if (this.overLimit(text, control)) return;
+    const error = messageLimitError(text, control.message_limit_bytes);
+    if (error) {
+      this.set({ error, errorOpensSettings: false });
+      return;
+    }
     // A message to a role never answers the Lead's question.
     // A poll may replace the question while the host prepares attachments.
     const question = options.questionAtSend ?? control;

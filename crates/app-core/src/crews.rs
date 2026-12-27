@@ -1044,9 +1044,9 @@ impl Store {
     /// A folderless task runs in its own durable workspace beside the database.
     /// Keep the directory once the task commits; existing workspaces are untouched.
     #[cfg(target_os = "macos")]
-    pub fn create_chat_task_notified(
+    pub fn create_chat_task_notified<'a>(
         &mut self,
-        request: &str,
+        request: impl Into<crate::InitialRequest<'a>>,
         crew: &CrewSelection,
         settings: &crate::TaskSettings,
         mut created: impl FnMut(Option<i64>),
@@ -1069,12 +1069,18 @@ impl Store {
             identity: directory_identity(workspace.path())?,
             parent_identity: directory_identity(&parent)?,
         };
+        let request = request.into();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let reference = select(&tx, crew)?;
-        let task =
-            crate::store::create_task_in(&tx, &self.path, request, workspace.path(), reference)?;
+        let task = crate::store::create_task_in(
+            &tx,
+            &self.path,
+            request.text,
+            workspace.path(),
+            reference,
+        )?;
         tx.execute(
             "INSERT INTO chat_workspaces(task_id,data) VALUES(?1,?2)",
             params![task.id, serde_json::to_string(&ownership)?],
@@ -1083,6 +1089,7 @@ impl Store {
             crate::task_plan::mark_alone(&tx, task.id)?;
         }
         crate::task_settings::pin(&tx, task.id, settings)?;
+        crate::attachment::claim_initial(&tx, task.id, request.attachments)?;
         created(Some(task.id));
         if let Err(error) = tx.commit() {
             created(None);
@@ -1182,20 +1189,23 @@ impl Store {
     /// Notify the creation owner before the saved task becomes visible to other
     /// connections, or clear its reservation if commit fails. The callback must
     /// not read the still-uncommitted task.
-    pub fn create_task_with_crew_notified(
+    pub fn create_task_with_crew_notified<'a>(
         &mut self,
-        request: &str,
+        request: impl Into<crate::InitialRequest<'a>>,
         workspace: &Path,
         crew: &CrewSelection,
         settings: &crate::TaskSettings,
         mut created: impl FnMut(Option<i64>),
     ) -> Result<Task> {
+        let request = request.into();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let reference = select(&tx, crew)?;
-        let task = crate::store::create_task_in(&tx, &self.path, request, workspace, reference)?;
+        let task =
+            crate::store::create_task_in(&tx, &self.path, request.text, workspace, reference)?;
         crate::task_settings::pin(&tx, task.id, settings)?;
+        crate::attachment::claim_initial(&tx, task.id, request.attachments)?;
         created(Some(task.id));
         if let Err(error) = tx.commit() {
             created(None);

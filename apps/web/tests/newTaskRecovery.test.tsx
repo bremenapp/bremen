@@ -135,3 +135,24 @@ test("an explicit retry before a task exists sends the preserved request once", 
   assert.equal(host.sentCount("new_task"), 2);
   assert.equal(host.request("new_task").request, "Fix it");
 });
+
+test("stopping a retry returns to the saved task and reads its current checkout details", async () => {
+  const { host, model, screen, submit, retry, button } = await form();
+  await submit();
+  await host.reply("new_task", failed);
+  await waitFor(() => host.count("workspace_retry_info") === 1);
+  await host.reply("workspace_retry_info", { retry: offer });
+  await click(retry());
+  await host.reply("retry_workspace", { operation_id: "r", state: "creating" });
+  await click(screen.querySelector('[aria-label="Stop"]'));
+  await host.reply("cancel_task_creation", { operation_id: "r", state: "cancelled", retained_task_id: 9 });
+  await waitFor(() => host.count("workspace_retry_info") === 1);
+  assert.match(text(screen), /Your task is saved/);
+  assert.ok(button("Open saved task"));
+  assert.equal(retry(), null);
+  await host.reply("workspace_retry_info", { retry: { ...offer, token: "next" } });
+  await waitFor(() => !!retry());
+  assert.equal(model.store.state.newRequest, "");
+  assert.equal(host.sentCount("new_task"), 1);
+  assert.equal(host.sentCount("retry_workspace"), 1);
+});

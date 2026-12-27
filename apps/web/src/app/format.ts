@@ -6,6 +6,11 @@ export function messageExcess(text: string, limit: number): number {
   return Math.max(0, new TextEncoder().encode(text).length - limit);
 }
 
+export function messageLimitError(text: string, limit: number | undefined, subject = "Message"): string | null {
+  const excess = limit == null ? 0 : messageExcess(text, limit);
+  return excess ? `${subject} is ${counted(excess, "byte")} over the limit. Shorten it before sending.` : null;
+}
+
 // `total` small units as "1h 4m", or "1h" when the small unit is zero.
 function twoUnits(total: number, perBig: number, bigUnit: string, smallUnit: string): string {
   const big = `${Math.floor(total / perBig)}${bigUnit}`, small = total % perBig;

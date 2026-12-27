@@ -31,6 +31,22 @@ pub struct Attachment {
     pub created_ms: i64,
 }
 
+/// A task and its first attachments commit together, before checkout starts.
+#[derive(Clone, Copy)]
+pub struct InitialRequest<'a> {
+    pub text: &'a str,
+    pub attachments: &'a [String],
+}
+
+impl<'a> From<&'a str> for InitialRequest<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            text,
+            attachments: &[],
+        }
+    }
+}
+
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,draft_id TEXT,data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS attachments_task ON attachments(task_id); CREATE TABLE IF NOT EXISTS initial_attachments(task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,PRIMARY KEY(task_id,attachment_id));")?;
     Ok(())
@@ -272,20 +288,12 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    pub fn claim_initial_attachments(&mut self, task: i64, ids: &[String]) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
+    #[cfg(test)]
+    fn claim_initial_attachments(&mut self, task: i64, ids: &[String]) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        claim(&tx, task, ids)?;
-        for id in ids {
-            tx.execute(
-                "INSERT OR IGNORE INTO initial_attachments(task_id,attachment_id) VALUES(?1,?2)",
-                params![task, id],
-            )?;
-        }
+        claim_initial(&tx, task, ids)?;
         tx.commit()?;
         Ok(())
     }
@@ -408,6 +416,46 @@ impl Store {
         }
         Ok(())
     }
+}
+
+pub(crate) fn claim_initial(tx: &Connection, task: i64, ids: &[String]) -> Result<()> {
+    for id in ids {
+        let mut file = read(tx, id)?;
+        ensure!(
+            file.task_id.is_none(),
+            "The attachment belongs to another task"
+        );
+        // task_id owns the file. Keep the source draft only to undo a cancelled creation.
+        file.task_id = Some(task);
+        tx.execute(
+            "UPDATE attachments SET task_id=?2,data=?3 WHERE id=?1",
+            params![id, task, store::encode(&file)?],
+        )?;
+        tx.execute(
+            "INSERT INTO initial_attachments(task_id,attachment_id) VALUES(?1,?2)",
+            params![task, id],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn return_initial(tx: &Connection, task: i64) -> Result<()> {
+    let mut q = tx.prepare("SELECT attachment_id FROM initial_attachments WHERE task_id=?1")?;
+    for id in q.query_map([task], |r| r.get::<_, String>(0))? {
+        let id = id?;
+        let mut file = read(tx, &id)?;
+        ensure!(
+            file.task_id == Some(task) && file.draft_id.is_some(),
+            "Cannot return the attachment to its draft"
+        );
+        file.task_id = None;
+        tx.execute(
+            "UPDATE attachments SET task_id=NULL,data=?2 WHERE id=?1",
+            params![id, store::encode(&file)?],
+        )?;
+    }
+    tx.execute("DELETE FROM initial_attachments WHERE task_id=?1", [task])?;
+    Ok(())
 }
 
 /// Move draft attachments to `task`; one already on it stays.

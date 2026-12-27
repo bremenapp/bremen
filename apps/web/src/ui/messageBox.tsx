@@ -7,6 +7,23 @@ import { assetURL, native } from "../native/host";
 import { Button, CopyButton, Glyph, Icon } from "./common";
 import { basename } from "../app/format";
 import { tipped } from "./tips";
+import type { TaskView } from "../app/taskView";
+import { focusMessageBox } from "./dropTarget";
+
+export function BackToComposer({ task, restore, done, className }: {
+  task: TaskView; restore: () => boolean | Promise<boolean>; done?: () => void; className: string;
+}) {
+  useStore(task.app.store, s => s.importing.includes(task.id));
+  const available = useStore(task.store, () => task.canRestoreMessage());
+  const back = async () => {
+    if (!await restore()) return;
+    done?.();
+    const pane = task.app.store.state.panes.indexOf(task);
+    if (pane >= 0 && task.app.focused() === task) focusMessageBox(pane);
+  };
+  return <Button tactile="ghost" class={className} disabled={!available}
+    tip={available ? undefined : "Finish your current draft first"} onClick={back}>Back to composer</Button>;
+}
 
 // Grows with its text up to a limit, then scrolls.
 export function autosize(element: HTMLTextAreaElement | null, max = 160): void {

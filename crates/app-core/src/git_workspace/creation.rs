@@ -509,7 +509,7 @@ impl Store {
         let original = self.task(id)?;
         crate::terminal::ensure_workspace_idle(&original.workspace)?;
         let task = self.create_git_task_with_configuration(
-            &original.request,
+            original.request.as_str().into(),
             source,
             &start.commit,
             Some((control, start)),
@@ -526,9 +526,9 @@ impl Store {
         Ok(task)
     }
 
-    pub fn create_git_task_controlled(
+    pub fn create_git_task_controlled<'a>(
         &mut self,
-        request: &str,
+        request: impl Into<crate::InitialRequest<'a>>,
         source: &Path,
         start: &GitStart,
         crew: &CrewSelection,
@@ -536,7 +536,7 @@ impl Store {
         control: &GitCreationControl,
     ) -> Result<Task> {
         let task = self.create_git_task_with_configuration(
-            request,
+            request.into(),
             source,
             &start.commit,
             Some((control, start)),
