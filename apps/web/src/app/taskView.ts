@@ -3,6 +3,7 @@
 // reading and acting on its own task; the app model owns the panes. Task
 // screens take a TaskView instead of the app model, and a pane that shows
 // another task gets a new one.
+import { hasOpenOrMergedPR } from "./text";
 import { roleMember } from "./teamRoles";
 import type { QueueEdit, Receipt, RewindDraft } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
@@ -70,9 +71,8 @@ export interface TaskState {
   // A retry carries the original id, queue choice and question revision.
   readonly outgoing: readonly Receipt[];
   readonly servers: TaskServersReply["servers"];
-  // Open PR's card above the box: what the push sends, and once allowed the
-  // job Home reports. Closed by Keep local, Close, an Ask or the PR showing.
-  readonly pullRequest: { readonly plan: PullRequestPlan; readonly job: number | null } | null;
+  // Local approval state. A job ID bridges the wait for Home's first report.
+  readonly pullRequest: PullRequestPlan | "reading" | "retry" | "submitting" | number | null;
   // What Merge into main would bring, read when a run ends, and where the
   // last merge stopped. Null while the task works or has nothing to merge.
   readonly gitError: { sync: boolean; text: string } | null;
@@ -289,7 +289,7 @@ export class TaskView {
   detach(): void {
     this.generation++;
     this.taskRefresh.needed = false;
-    this.set({ connected: false, historyLoading: false });
+    this.set({ connected: false, historyLoading: false, pullRequest: null });
   }
   // The window shows again: the view reattaches and the thread catches up from
   // its last revision instead of opening anew. Reads that backed off before
@@ -894,6 +894,7 @@ export class TaskView {
   // `now` sends a message to the Lead at once while the task works (⌥↩);
   // otherwise it waits for the Lead to wake.
   sendMessage(to?: number, now = false): void {
+    if (this.pushing()) return;
     if (to !== undefined) return this.send(this.s.roleDraft, { to, shown: true });
     if (!this.canAct() || this.app.store.state.importing.includes(this.id)) return;
     const { draft, attachments, control } = this.s;
@@ -929,7 +930,7 @@ export class TaskView {
   // while the task runs, starting a turn when it is idle. They never answer a sheet; a Lead
   // reply without choices takes them as the answer, like the composer.
   canSendReview(state = this.s): boolean {
-    return this.canAct(state) && state.control !== null && !state.control.recovering && !this.asksInSheet(state);
+    return !this.pushing() && this.canAct(state) && state.control !== null && !state.control.recovering && !this.asksInSheet(state);
   }
   sendReview(text: string, sent: () => void): void {
     if (this.canSendReview()) this.send(text, { sent, queue: true, purpose: "review" });
@@ -958,7 +959,7 @@ export class TaskView {
     const { input, sent, shown, queue } = options;
     const to = options.retry?.to ?? options.to;
     const control = this.s.control;
-    if (!this.canAct() || !control || control.recovering || text.trim() === "") return;
+    if (this.pushing() || !this.canAct() || !control || control.recovering || text.trim() === "") return;
     if (this.overLimit(text, control)) return;
     // A message to a role never answers the Lead's question.
     // A poll may replace the question while the host prepares attachments.
@@ -1007,35 +1008,58 @@ export class TaskView {
 
   // ---- Open PR --------------------------------------------------------------
 
+  // The host keeps the latest job per task even when the pane closes.
+  pushCard() {
+    const job = this.app.pullRequestJob(this.id);
+    const card = this.s.pullRequest;
+    if (this.pushing(job)) return job?.working ? job : "submitting";
+    if (card !== null && typeof card !== "number") return card;
+    if (!job?.stop || job.id === this.app.store.state.dismissedPush[this.id]
+      || job.branch !== this.s.workspace?.branch || this.s.control?.running) return null;
+    const row = this.app.taskRow(this.id);
+    if (!row?.alone || hasOpenOrMergedPR(row)) return null;
+    return job;
+  }
+  pushing(job = this.app.pullRequestJob(this.id)): boolean {
+    const card = this.s.pullRequest;
+    return card === "submitting" || !!job?.working || (typeof card === "number" && (!job || job.id < card));
+  }
   // Reads what the push would send and shows the card that asks to allow it.
   openPullRequest(): void {
     const control = this.s.control;
-    if (!this.canAct() || !control) return;
-    this.submit(requests.pullRequestPlan(this.id, control.session), {}, (plan) => this.set({ pullRequest: { plan, job: null } }));
+    if (!this.canAct() || !control || this.pushing()) return;
+    this.set({ pullRequest: "reading" });
+    this.submit(requests.pullRequestPlan(this.id, control.session), {
+      onFailure: () => this.set({ pullRequest: "retry" }),
+    }, plan => this.set({ pullRequest: plan }));
   }
-  // Allow push: Bremen commits the listed files with the task title, then
-  // pushes and opens the PR in the background.
   allowPush(title: string): void {
-    const control = this.s.control;
-    const card = this.s.pullRequest;
-    if (!this.canAct() || !control || !card) return;
-    // A refusal (the files changed since the card showed) reads the plan
-    // again, so the card shows what Allow push would now send.
-    const reread = () => void call(requests.pullRequestPlan(this.id, control.session)).then((plan) => {
-      if (this.s.pullRequest?.job === null) this.set({ pullRequest: { plan, job: null } });
-    }, () => {});
-    this.submit(requests.openPullRequest(this.id, control.session, card.plan, title), { onFailure: reread }, (value) => {
-      this.set({ pullRequest: { plan: card.plan, job: value.job } });
+    const { control, pullRequest: plan } = this.s;
+    if (!this.canAct() || this.pushing() || !control || !plan || typeof plan !== "object") return;
+    this.set({ pullRequest: "submitting" });
+    this.submit(requests.openPullRequest(this.id, control.session, plan, title), {
+      onFailure: () => {
+        // A stale plan cannot authorize another push, even if the read fails.
+        this.set({ pullRequest: "retry" });
+        const error = this.s.error;
+        this.openPullRequest();
+        this.set({ error });
+      },
+    }, value => {
+      this.set({ pullRequest: value.job });
       this.app.refreshHome();
     });
   }
   closePullRequest(): void {
+    if (this.s.pullRequest === "submitting" || this.s.pullRequest === "reading") return;
+    const job = this.app.pullRequestJob(this.id);
+    if (job?.stop) this.app.dismissPush(this.id, job.id);
     this.set({ pullRequest: null });
   }
   // Ask <role>: a fixed message to the role with why the push stopped and
   // Git's lines; its next turn ends with Open PR on the result card again.
   askAboutPush(text: string): void {
-    this.send(text, { sent: () => this.set({ pullRequest: null }) });
+    this.send(text, { sent: () => this.closePullRequest() });
   }
 
   // ---- Merge into main ---------------------------------------------------------

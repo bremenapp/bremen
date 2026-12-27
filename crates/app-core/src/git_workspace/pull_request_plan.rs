@@ -11,6 +11,7 @@ use crate::store::Store;
 use crate::{PublishedPullRequest, PullRequestObservation};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -23,6 +24,8 @@ pub struct PullRequestPlan {
     pub base: String,
     /// The remote the branch goes to; none in a repository without one.
     pub remote: Option<String>,
+    /// Detect a changed push URL without sending credentials to the page.
+    push_target: Option<String>,
     /// The branch's commit now; the open request must name the same one.
     pub head: String,
     /// Commits the remote branch lacks, newest first, by subject; the task's
@@ -43,6 +46,8 @@ pub struct PullRequestPlan {
 pub enum PullRequestStop {
     /// The repository has no remote; nothing was pushed.
     NoRemote,
+    /// The approved push target could not be confirmed. Read a fresh plan.
+    DestinationChanged,
     /// The remote refused the branch, as `git push --porcelain` marks it with
     /// `!` (the remote is ahead, or a rule refused it).
     PushRejected,
@@ -151,6 +156,28 @@ pub(super) fn stdout(output: &Output, what: &str) -> Result<String> {
         tail(output).unwrap_or_default()
     );
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn push_target(directory: &Path, remote: &str, tools: &PullRequestTools) -> Result<String> {
+    let urls = tools.git(directory, &["remote", "get-url", "--push", "--all", remote])?;
+    ensure!(
+        urls.status.success(),
+        "Could not read the Git push destination."
+    );
+    Ok(format!("{:x}", Sha256::digest(urls.stdout)))
+}
+
+impl PullRequestPlan {
+    fn check_destination(&self, allowed: &Self) -> Result<()> {
+        ensure!(
+            self.branch == allowed.branch
+                && self.base == allowed.base
+                && self.remote == allowed.remote
+                && self.push_target == allowed.push_target,
+            "The push destination or PR base changed. Review the new plan before pushing."
+        );
+        Ok(())
+    }
 }
 
 /// The remote a task branch goes to: the branch's own, then the base
@@ -289,6 +316,10 @@ impl Store {
         Ok(PullRequestPlan {
             branch,
             base,
+            push_target: remote
+                .as_deref()
+                .map(|name| push_target(directory, name, tools))
+                .transpose()?,
             remote,
             head,
             commits,
@@ -308,8 +339,11 @@ impl Store {
         tools: &PullRequestTools,
     ) -> Result<PullRequestPlan> {
         let now = self.pull_request_plan(task_id, tools)?;
+        now.check_destination(allowed)?;
         ensure!(
-            now.head == allowed.head && now.uncommitted == allowed.uncommitted,
+            now.head == allowed.head
+                && now.uncommitted == allowed.uncommitted
+                && now.commits == allowed.commits,
             "The task's files changed since you chose Open PR. Choose it again."
         );
         if now.uncommitted.is_empty() {
@@ -328,7 +362,9 @@ impl Store {
             "Committing the files",
         )?;
         drop(lock);
-        self.pull_request_plan(task_id, tools)
+        let committed = self.pull_request_plan(task_id, tools)?;
+        committed.check_destination(allowed)?;
+        Ok(committed)
     }
 
     /// Keep the PR Open PR opened, as a role's observed PR is kept, so the
@@ -387,6 +423,11 @@ impl PullRequestOpening {
         let Some(remote) = plan.remote.as_deref() else {
             return stop(PullRequestStop::NoRemote, None);
         };
+        if !push_target(directory, remote, tools)
+            .is_ok_and(|target| Some(&target) == plan.push_target.as_ref())
+        {
+            return stop(PullRequestStop::DestinationChanged, None);
+        }
         let refspec = format!("{}:refs/heads/{}", plan.head, plan.branch);
         let push = match tools.git(directory, &["push", "--porcelain", remote, &refspec]) {
             Ok(out) => out,

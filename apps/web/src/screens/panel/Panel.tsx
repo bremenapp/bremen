@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { basename, counted, messageExcess } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { callByEntry, sameCall, type RoleCallEntry } from "../../app/directChat";
-import { useCanAct } from "../paneHooks";
+import { usePushing, useCanAct } from "../paneHooks";
 import { showPaneTab, toggleTerminal, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
 import { confirmReview, describeBasis, lineRange, planItemLabel, quotedLines, removeComments, reviewMessage, reviews, taskReview, written } from "../../app/review";
 import { useStore } from "../../app/store";
@@ -210,6 +210,7 @@ function ReviewPanel({ view, children }: { view: TaskView; children: ComponentCh
   const listed = expanded ? [...all.plan, ...all.comments].filter(c =>
     c.task === view.id && (c.id === focused || written(c))) : entries;
   const ids = entries.map(c => c.id);
+  usePushing(view);
   const ready = useStore(view.store, (s) => view.canSendReview(s));
   const waits = useStore(view.store, (s) => view.asksInSheet(s));
   useCanAct(view);

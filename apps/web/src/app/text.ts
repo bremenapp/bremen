@@ -1,6 +1,11 @@
 import { capitalized, day } from "./format";
 import type { ControlSnapshot, CliCopy, CliLogin, CLIConnectionProgress, ConnectionFailure, TaskCreation, TaskRecap, TaskRow, TaskStatus, TaskStatusLabel } from "../native/types";
 
+// A closed, unmerged PR still allows the task to open another one.
+export function hasOpenOrMergedPR(row: TaskRow): boolean {
+  return row.pull_requests.some(pr => pr.state === "open" || pr.state === "draft" || pr.state === "merged");
+}
+
 // A task's name: the one the user gave it, else its request's.
 export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
   return row.title ?? taskTitle(row.request);

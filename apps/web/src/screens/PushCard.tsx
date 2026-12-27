@@ -3,7 +3,7 @@
 // first, Git's command), Allow push and Keep local. Once allowed it follows
 // Home's job for the task: pushing, then the PR on the result card, or why it
 // stopped with what to do: a command to copy, Try again, or Ask <role>.
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import { counted } from "../app/format";
 import { commitTitle } from "../app/text";
 import type { TaskView } from "../app/taskView";
@@ -12,18 +12,21 @@ import type { PullRequestJob, PullRequestPlan, PullRequestStop } from "../native
 import { Button, Chevron, Copyable, CopyButton, Glyph, Icon, ProblemMark, Spinner } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { composingKey } from "../ui/sendsOnReturn";
-import { useCanAct, useFocusedKey } from "./paneHooks";
+import { useCanAct, useFocusedKey, usePushCard } from "./paneHooks";
 
 export function PushCard({ task }: { task: TaskView }) {
-  const card = useStore(task.store, (s) => s.pullRequest);
-  const job = useStore(task.app.store, (s) =>
-    card?.job != null ? s.home?.pull_request_jobs?.find((j) => j.task_id === task.id && j.id === card.job) ?? null : null);
-  // The PR shows on the result card once the job ends without a stop.
-  const opened = job !== null && !job.working && job.stop === null;
-  useEffect(() => { if (opened) task.closePullRequest(); }, [opened]);
-  if (!card || opened) return null;
-  if (card.job !== null) return <PushJob task={task} plan={card.plan} job={job} />;
-  if (card.plan.remote === null) {
+  const card = usePushCard(task);
+  if (!card) return null;
+  if (card === "submitting") return <Progress text="Opening PR…" />;
+  if (card === "reading") return <Progress text="Checking what to push…" />;
+  if (card === "retry") return (
+    <Card failure head="Couldn’t check what to push">
+      <Button tactile="solid" onClick={() => task.openPullRequest()}>Try again</Button>
+      <Button tactile="ghost" onClick={() => task.closePullRequest()}>Close</Button>
+    </Card>
+  );
+  if ("working" in card) return <PushJob task={task} job={card} />;
+  if (card.remote === null) {
     return (
       <Card failure head={<span class="card-who">No remote to push to</span>}
         text="This repository has no remote, so Bremen can't push the branch or open a PR.">
@@ -31,7 +34,12 @@ export function PushCard({ task }: { task: TaskView }) {
       </Card>
     );
   }
-  return <PushAsk task={task} plan={card.plan} remote={card.plan.remote} />;
+  return <PushAsk task={task} plan={card} remote={card.remote} />;
+}
+
+// The new commit has no ID yet. HEAD names it after the listed files are committed.
+function gitArg(value: string): string {
+  return /^[\w./:-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
 // Product decision: the push is asked like a role's push (E11): where the
@@ -54,8 +62,8 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
   });
   return (
     <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Push to {remote} and open a PR</span></>}
-      text={`Pushes ${counted(commits, "commit")} and opens a PR.`}
-      block={`git push -u ${remote} ${plan.branch}`}
+      text={`Pushes ${counted(commits, "commit")} and opens a PR into ${plan.base}.`}
+      block={`git push --porcelain ${gitArg(remote)} ${gitArg(`${plan.uncommitted.length ? "HEAD" : plan.head}:refs/heads/${plan.branch}`)}`}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
       <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip="Allow push ↩" onClick={allow}>
         <span>Allow push</span>
@@ -72,6 +80,7 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
 // role Git's lines.
 const STOP: Record<PullRequestStop, { head: (job: PullRequestJob) => string; text: string; failure: boolean }> = {
   no_remote: { head: () => "No remote to push to", text: "This repository has no remote, so Bremen can't push the branch or open a PR.", failure: true },
+  destination_changed: { head: () => "Push destination needs review", text: "Bremen couldn’t confirm the destination. Nothing was pushed. Check the remote and try again.", failure: true },
   push_rejected: { head: (j) => `${j.remote ?? "The remote"} refused the push`, text: "The remote has commits this branch doesn't, or a rule on it refused the push.", failure: true },
   push_failed: { head: () => "Push failed", text: "", failure: true },
   gh_missing: { head: (j) => `Pushed ${j.branch} to ${j.remote ?? "the remote"}`, text: "GitHub CLI isn't installed, so Bremen can't open the PR. Install it, sign in, then choose Try again.", failure: false },
@@ -83,16 +92,14 @@ const COMMAND: Partial<Record<PullRequestStop, string>> = {
   gh_signed_out: "gh auth login",
 };
 
-function PushJob({ task, plan, job }: { task: TaskView; plan: PullRequestPlan; job: PullRequestJob | null }) {
+function Progress({ text }: { text: string }) {
+  return <Card head={<><Spinner size={10} color="var(--quiet)" /><span class="card-who">{text}</span></>}>{null}</Card>;
+}
+
+function PushJob({ task, job }: { task: TaskView; job: PullRequestJob }) {
   const canAct = useCanAct(task);
   const role = useStore(task.app.store, (s) => task.app.aloneRole(task.id, s)?.name ?? "the role");
-  if (job === null || job.working || job.stop === null) {
-    return (
-      <Card head={<><Spinner size={10} color="var(--quiet)" /><span class="card-who">Pushing {plan.branch} to {plan.remote}…</span></>}>
-        {null}
-      </Card>
-    );
-  }
+  if (job.working || job.stop === null) return <Progress text={`Pushing ${job.branch} to ${job.remote}…`} />;
   const stop = STOP[job.stop];
   const command = COMMAND[job.stop];
   const ask = job.stop === "push_rejected" || job.stop === "push_failed";

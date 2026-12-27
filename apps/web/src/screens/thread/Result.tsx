@@ -8,9 +8,9 @@ import { lineCounts } from "../../app/diff";
 import { effortLevel } from "../../app/effort";
 import { ago, counted, effortTitle, modelTitle } from "../../app/format";
 import { restoreAction, restoreFailed, restoreText, type TaskCrew } from "../../app/model";
-import { rowTitle } from "../../app/text";
+import { hasOpenOrMergedPR, rowTitle } from "../../app/text";
 import type { TaskView } from "../../app/taskView";
-import { useCanAct } from "../paneHooks";
+import { useCanAct, usePushCard, usePushing } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { CallRun, FileChange, LocalMerge, PushResult, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
@@ -60,7 +60,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   // Without a remote the branch merges locally instead (E28), and the head
   // says so; after the merge it says where the branch went.
   const opens = !gitError?.sync && row.alone !== null && branch !== null && !noRemote && local === null
-    && !prs.some((pr) => pr.state === "open" || pr.state === "draft" || pr.state === "merged");
+    && !hasOpenOrMergedPR(row);
   const headed = branch !== null && (opens || noRemote || local !== null);
   return (
     <div class="result-card">
@@ -118,8 +118,8 @@ function ResultFooter({ task, merged, local, pr, opens }: {
   const crew = useStore(task.store, (s) => s.taskCrew);
   const busy = useStore(task.app.store, (s) => s.busy);
   const canAct = useCanAct(task);
-  const pushing = useStore(task.app.store, (s) => s.home?.pull_request_jobs?.some((j) => j.task_id === task.id && j.working) === true);
-  const asking = useStore(task.store, (s) => s.pullRequest !== null);
+  const asking = usePushCard(task) !== null;
+  const pushing = task.pushing();
   const saving = saveState(row ?? null, crew);
   if (!row || (!merged && !saving && !opens)) return null;
   const archive = () => task.app.archiveTasks([row.id]);
@@ -130,7 +130,7 @@ function ResultFooter({ task, merged, local, pr, opens }: {
       <span class="spacer" />
       {saving ? <SaveTeam task={task} crew={saving} name={rowTitle(row)} class="result-save" disabled={busy} /> : null}
       {opens ? (
-        <Button tactile="solid" class="result-open-pr" disabled={!canAct || pushing || asking}
+        <Button tactile="solid" class="result-open-pr" disabled={!canAct || asking}
           onClick={() => task.openPullRequest()}>
           {pushing ? <Spinner size={10} color="currentColor" /> : null}Open PR<Icon name="external" size={10} />
         </Button>
@@ -148,9 +148,9 @@ function ResultFooter({ task, merged, local, pr, opens }: {
 // until pushed, then on the remote an Open PR pushed it to; without a remote,
 // local, then merged into the starting branch.
 function BranchHead({ task, branch, where }: { task: TaskView; branch: string; where: string | null }) {
-  const pushed = useStore(task.app.store, (s) => {
-    const job = s.home?.pull_request_jobs?.find((j) => j.task_id === task.id);
-    return job && !job.working && job.stop !== null && ["gh_missing", "gh_signed_out", "create_failed"].includes(job.stop)
+  const pushed = useStore(task.app.store, () => {
+    const job = task.app.pullRequestJob(task.id);
+    return job && job.branch === branch && !job.working && job.stop !== null && ["gh_missing", "gh_signed_out", "create_failed"].includes(job.stop)
       ? job.remote : null;
   });
   return (
@@ -358,6 +358,7 @@ function RewindRecovery({ task }: { task: TaskView }) {
 function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   const s = useStoreKeys(task.store, ["workspaceRestore", "control", "busy", "connected", "workspace", "rewindDraft"]);
   useCanAct(task);
+  usePushing(task);
   const failure = task.rewindFailure;
   const status = task.workspaceRestoreNotice(s);
   // One role working alone rewinds its own turn, and reads the reason itself.

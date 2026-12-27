@@ -24,6 +24,16 @@ export function useCanAct(task: TaskView): boolean {
   return ready && app;
 }
 
+export function usePushCard(task: TaskView) {
+  useStore(task.store, () => task.pushCard());
+  return useStore(task.app.store, () => task.pushCard());
+}
+
+export function usePushing(task: TaskView): boolean {
+  useStore(task.store, () => task.pushing());
+  return useStore(task.app.store, () => task.pushing());
+}
+
 // The waiting sheet's draft, which the app keeps for its request, so folding
 // the sheet, a role conversation or another task leaves the user's choices and
 // words in place. A change redraws the screen that made it.

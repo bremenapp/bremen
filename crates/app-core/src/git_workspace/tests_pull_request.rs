@@ -309,3 +309,29 @@ fn a_team_task_does_not_open_its_own_pr() {
         "{error:#}"
     );
 }
+
+#[test]
+fn approval_is_bound_to_the_branch_base_remote_and_push_urls() {
+    let f = Fixture::new();
+    fs::write(f.directory().join("greeting.txt"), "hello").unwrap();
+    let plan = f.plan();
+    for field in ["branch", "base", "remote", "url"] {
+        let mut approved = plan.clone();
+        match field {
+            "branch" => approved.branch.push_str("-old"),
+            "base" => approved.base = "release".into(),
+            "remote" => approved.remote = Some("fork".into()),
+            _ => {
+                f.p.git(&["remote", "set-url", "--push", "origin", "/changed"]);
+            }
+        };
+        let error =
+            f.p.store
+                .commit_for_pull_request(f.task.id, &approved, "Greeting", &f.tools())
+                .unwrap_err();
+        assert!(error.to_string().contains("destination"), "{error:#}");
+        assert_eq!(f.plan().head, plan.head);
+    }
+    let result = PullRequestOpening::run(&f.directory(), &plan, "Greeting", &f.tools());
+    assert_eq!(result.stop, Some(PullRequestStop::DestinationChanged));
+}
