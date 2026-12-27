@@ -63,6 +63,7 @@ export function installShell(): FakeShell {
 export function home(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     task_execution: { inherit_cli_extensions: true },
+    message_limit_bytes: 16 * 1024,
     connections: [],
     connection: null,
     response_needed: 0,

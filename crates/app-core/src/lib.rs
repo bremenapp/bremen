@@ -134,7 +134,7 @@ mod workspace_observation;
 pub use agent_tools::{AgentStop, AgentTool, AgentToolRun, AgentToolStatus};
 pub use crews::*;
 pub use limits::*;
-pub use messages::{StaleMessageQuestion, UserMessage};
+pub use messages::{StaleMessageQuestion, UserMessage, MESSAGE_LIMIT};
 pub use model::*;
 pub use native_plan::{NativePlan, NativePlanStatus, NativePlanStep};
 pub use policy::*;

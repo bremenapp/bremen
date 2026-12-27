@@ -20,9 +20,9 @@ import type {
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
 import { providers, UsageReads } from "./usage";
-import { basename, usageOver } from "./format";
+import { basename, counted, messageExcess, usageOver } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
-import { CreationPoll, creationActive } from "./creation";
+import { CreationPoll, canStopCreation, creationActive } from "./creation";
 import { matches, readTaskState, validItems, writeTaskState } from "./taskStorage";
 import { attachment, TaskDrafts } from "./drafts";
 import { RefreshRead, RefreshTimer } from "./refresh";
@@ -169,7 +169,8 @@ export interface AppState {
   // shortcuts and links act on.
   readonly panes: readonly TaskView[];
   readonly focus: number;
-  readonly workspaceRetries: ReadonlyMap<number, NonNullable<WorkspaceRetryInfoData["retry"]>>;
+  // Absent while loading, null if the saved task needs no new checkout.
+  readonly workspaceRetries: ReadonlyMap<number, NonNullable<WorkspaceRetryInfoData["retry"]> | null | { error: string }>;
   readonly crews: CrewsReply | null;
   readonly crewLoadFailed: boolean;
   // Teams' record of what roles and teams have done; read when Teams opens.
@@ -1004,6 +1005,7 @@ export class AppModel {
       if (this.s.opened && !this.s.closing) this.openSettings("subscriptions");
       return;
     }
+    if (this.s.creation?.state === "failed" && this.s.creation.retained_task_id == null) this.dismissCreation();
     if (this.newTaskOpen()) {
       if (project !== undefined) this.selectProject(project);
       this.set({ newTaskAsked: this.s.newTaskAsked + 1 });
@@ -1290,7 +1292,7 @@ export class AppModel {
   // quitting waits for it. Returns whether it started; settled runs once it
   // ends either way.
   private submit<Reply>(
-    request: NativeRequest<Reply> | (() => Promise<Reply>), options: { formError?: (m: string) => void; settled?: () => void },
+    request: NativeRequest<Reply> | (() => Promise<Reply>), options: { formError?: (m: string) => void; settled?: () => void; onFailure?: () => void },
     success: (value: Reply) => void,
   ): boolean {
     if (this.s.busy || this.s.closing) return false;
@@ -1304,7 +1306,10 @@ export class AppModel {
       (error) => {
         options.settled?.();
         this.finishedRequest();
-        if (!this.s.closing) this.failed(error, options.formError);
+        if (!this.s.closing) {
+          this.failed(error, options.formError);
+          options.onFailure?.();
+        }
       },
     );
     return true;
@@ -1471,9 +1476,13 @@ export class AppModel {
 
   // ---- Task creation -----------------------------------------------------------
 
+  requestLimitError(state = this.s): string | null {
+    const excess = state.home && messageExcess(state.newRequest, state.home.message_limit_bytes);
+    return excess ? `Request is ${counted(excess, "byte")} over the limit. Shorten it before sending.` : null;
+  }
   // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
-    if (this.missingBase() || this.s.importing.includes("new") || (this.s.creation && creationActive(this.s.creation))) return;
+    if (this.s.creation || this.requestLimitError() || this.missingBase() || this.s.importing.includes("new")) return;
     const who = this.whoChoice();
     if (!who) return;
     const { newRequest: request, project, base, newAttachments, floatNew } = this.s;
@@ -1489,7 +1498,7 @@ export class AppModel {
   }
   cancelCreation(operation: string): void {
     const creation = this.s.creation;
-    if (creation?.operation_id !== operation || !creationActive(creation) || creation.state === "stopping") return;
+    if (creation?.operation_id !== operation || !canStopCreation(creation)) return;
     this.submit(requests.cancelTaskCreation(creation.operation_id), {}, (value) => this.applyCreation(value));
   }
   // A failed creation stays on screen until the user closes it.
@@ -1498,6 +1507,15 @@ export class AppModel {
       this.creationDone = null;
       this.set({ creation: null });
     }
+  }
+  openSavedCreation(id: number): void {
+    const { creation, busy, closing } = this.s;
+    if (busy || closing || creation?.retained_task_id !== id || creationActive(creation)) return;
+    const draft = this.creationDone?.draft;
+    this.dismissCreation();
+    this.closeNewTask();
+    if (draft) this.finishSubmittedDraft(draft, false);
+    this.openTask(id, this.taskRow(id)?.prepared === false);
   }
   private applyCreation(value: TaskCreation): void {
     const current = this.s.creation;
@@ -1555,7 +1573,9 @@ export class AppModel {
       this.announce(`Started ${name}`);
     } else this.setNote({ kind: "started", ids: [value.task_id], name });
     if (value.run_error) this.set({ error: "Couldn't start the task: " + value.run_error, errorOpensSettings: false });
-    if (!draft) return;
+    if (draft) this.finishSubmittedDraft(draft, current);
+  }
+  private finishSubmittedDraft(draft: SubmittedDraft, current: boolean): void {
     // A copy started after Send still belongs to the open draft.
     const sent = new Set(draft.newAttachments.map(a => a.id));
     const newAttachments = this.s.newAttachments.filter(a => !sent.has(a.id));
@@ -1570,55 +1590,31 @@ export class AppModel {
     draft.done();
   }
   private readonly retryReads = new Map<number, Promise<WorkspaceRetryInfoData>>();
-  // A checkout that stopped partway can start over in a new folder; the old files stay.
-  // Resolves to the retry on offer, null when there is none, or the read's error.
-  loadWorkspaceRetry(id: number): Promise<NonNullable<WorkspaceRetryInfoData["retry"]> | null | { error: unknown }> {
-    const read = this.retryReads.get(id) ?? call(requests.workspaceRetryInfo(id));
+  private clearWorkspaceRetry(id: number): void {
+    this.retryReads.delete(id);
+    const workspaceRetries = new Map(this.s.workspaceRetries);
+    if (workspaceRetries.delete(id)) this.set({ workspaceRetries });
+  }
+  async loadWorkspaceRetry(id: number): Promise<void> {
+    if (this.retryReads.has(id)) return;
+    this.clearWorkspaceRetry(id);
+    const read = call(requests.workspaceRetryInfo(id));
     this.retryReads.set(id, read);
-    return read.then((value) => {
-      if (this.retryReads.get(id) !== read) return this.s.workspaceRetries.get(id) ?? null;
-      const workspaceRetries = new Map(this.s.workspaceRetries);
-      if (value.retry) workspaceRetries.set(id, value.retry);
-      else if (!workspaceRetries.delete(id)) return null;
-      this.set({ workspaceRetries });
-      return value.retry ?? null;
-    }, (error: unknown) => ({ error })).finally(() => {
-      if (this.retryReads.get(id) === read) this.retryReads.delete(id);
-    });
+    const result = await read.then(value => value.retry ?? null, error => ({ error: message(error) }));
+    if (this.retryReads.get(id) !== read) return;
+    this.retryReads.delete(id);
+    this.set({ workspaceRetries: new Map(this.s.workspaceRetries).set(id, result) });
   }
-  // Try again on a creation that stopped. A task the creation kept is retried
-  // in place and never created again; a retry that cannot start says why.
-  tryCreationAgain(send: () => void): void {
-    const creation = this.s.creation;
-    if (!creation || creationActive(creation)) return;
-    const id = creation.retained_task_id;
-    if (id == null) {
-      this.dismissCreation();
-      send();
-      return;
-    }
-    const loaded = Promise.resolve(this.s.workspaceRetries.get(id) ?? this.loadWorkspaceRetry(id));
-    void loaded.then((retry) => {
-      if (this.s.creation !== creation) return;
-      if (retry && "error" in retry) {
-        this.failed(retry.error);
-        return;
-      }
-      if (retry) this.retryWorkspace(id, retry.token);
-      else {
-        this.dismissCreation();
-        this.openTask(id);
-      }
-    });
-  }
+  // Only the button alongside the displayed path and commit can submit this token.
   retryWorkspace(id: number, token: string): void {
-    if (this.s.workspaceRetries.get(id)?.token !== token || (this.s.creation && creationActive(this.s.creation))) return;
+    const offer = this.s.workspaceRetries.get(id);
+    if (!offer || !("token" in offer) || offer.token !== token || (this.s.creation && creationActive(this.s.creation))) return;
     const pending = this.s.creation?.retained_task_id === id ? this.creationDone : null;
-    this.submit(requests.retryWorkspace(id, token), {}, (value) => {
-      this.retryReads.delete(id);
-      const workspaceRetries = new Map(this.s.workspaceRetries);
-      workspaceRetries.delete(id);
-      this.set({ workspaceRetries, creation: null });
+    this.submit(requests.retryWorkspace(id, token), {
+      settled: () => this.clearWorkspaceRetry(id),
+      onFailure: () => void this.loadWorkspaceRetry(id),
+    }, (value) => {
+      this.set({ creation: null });
       this.creationDone = pending ?? {};
       this.applyCreation(value);
     });

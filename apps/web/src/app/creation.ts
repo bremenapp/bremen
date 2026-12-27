@@ -4,8 +4,12 @@ import { requests } from "../native/requests";
 import type { TaskCreation } from "../native/types";
 import { RefreshRead, RefreshTimer } from "./refresh";
 
+export function canStopCreation(creation: TaskCreation): boolean {
+  return creation.state === "preparing" || creation.state === "creating";
+}
+
 export function creationActive(creation: TaskCreation): boolean {
-  return ["preparing", "creating", "stopping"].includes(creation.state);
+  return canStopCreation(creation) || creation.state === "stopping";
 }
 
 export class CreationPoll {

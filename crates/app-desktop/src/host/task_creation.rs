@@ -25,11 +25,6 @@ impl AppHost {
         selection: CrewSelection,
     ) -> Result<Value> {
         ensure!(
-            !request.trim().is_empty() && request.len() <= 16 * 1024,
-            "Enter a task request of 1–16,384 bytes"
-        );
-        ensure!(base.len() <= 1024, "The starting branch name is too long");
-        ensure!(
             self.creation.as_ref().is_none_or(|c| c.response.is_some()),
             "Workspace creation is in progress"
         );

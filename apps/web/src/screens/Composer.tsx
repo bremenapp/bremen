@@ -8,7 +8,7 @@ import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { pickModel } from "../ui/RoleSettings";
 import { effortForModel, limitWindow } from "../app/effort";
 import { recall, startAction, STATUS_LABEL } from "../app/text";
-import { creationActive } from "../app/creation";
+import { canStopCreation, creationActive } from "../app/creation";
 import { leadMember } from "../app/teamRoles";
 import { canEditQueued, signInFor, type QueuedMessage } from "../app/model";
 import { providers } from "../app/usage";
@@ -545,12 +545,17 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
   const creation = s.creation;
   if (creation && creationActive(creation) && creation.progress?.task_id === id) {
     return (
-      <StopRow line={<><Spinner size={10.5} color="var(--quiet)" /><b>Creating a worktree</b></>}
-        action={<IconAction icon="stop" title="Stop" onClick={() => model.cancelCreation(creation.operation_id)} />} />
+      <StopRow line={<><Spinner size={10.5} color="var(--quiet)" /><b>{canStopCreation(creation) ? "Creating a worktree" : "Stopping"}</b></>}
+        action={<IconAction icon="stop" title="Stop" disabled={s.busy || !canStopCreation(creation)} onClick={() => model.cancelCreation(creation.operation_id)} />} />
     );
   }
   const offer = s.workspaceRetries.get(id);
-  if (offer) {
+  if (offer && "error" in offer && task?.prepared === false) {
+    return <StopCard failure head={<b>Couldn’t check the worktree</b>} meta={offer.error}>
+      <Button tactile="ghost" onClick={() => void model.loadWorkspaceRetry(id)}>Reload details</Button>
+    </StopCard>;
+  }
+  if (offer && "token" in offer) {
     return (
       <StopCard failure head={<b>Couldn't create a worktree</b>} meta={<RetryNote retry={offer} />}>
         <Button tactile="solid" class="card-primary" disabled={s.busy || !!(creation && creationActive(creation))} onClick={() => model.retryWorkspace(id, offer.token)}>Try again</Button>

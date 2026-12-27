@@ -10,7 +10,8 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const MESSAGE_LIMIT: usize = 16 * 1024;
+/// Maximum UTF-8 bytes in a new task request or a follow-up message.
+pub const MESSAGE_LIMIT: usize = 16 * 1024;
 const CONTEXT_LIMIT: usize = 64 * 1024;
 
 /// The reply was rejected before receipt because its displayed question changed.
