@@ -406,6 +406,8 @@ test("old Archive and Trash replies cannot overwrite a later visit", async () =>
   const model = await opened(host);
   model.openSettings("archive");
   model.refreshArchive();
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [trashRow(5)], next_before: trashCursor(5) });
   model.refreshTrash(trashCursor(5));
   model.releaseArchive();
   model.refreshTrash();
@@ -1449,4 +1451,22 @@ test("a find move to a loaded item supersedes a pending window without another r
     head_revision: 5, has_earlier: true, has_later: true, queued: [], changes_revision: 0 });
   assert.equal(await pending, false);
   assert.deepEqual(task.thread.items.map(item => item.id), ["u"]);
+});
+
+test("paging Trash cannot replace a refresh or start a second copy of the same page", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openSettings("archive");
+  const first = { tasks: [trashRow(3)], next_before: trashCursor(3) };
+  model.refreshTrash();
+  await host.reply("trash", first);
+  model.refreshTrash();
+  model.refreshTrash(first.next_before);
+  assert.equal(host.count("trash"), 1);
+  await host.reply("trash", { ...first, tasks: [{ ...trashRow(3), purging: true }] });
+  model.refreshTrash(first.next_before);
+  model.refreshTrash(first.next_before);
+  assert.equal(host.count("trash"), 1);
+  await host.reply("trash", { tasks: [trashRow(2)], next_before: null });
+  assert.deepEqual(model.store.state.trash?.tasks.map(row => row.purging), [true, false]);
 });

@@ -29,9 +29,8 @@ set -eu
 # That script needs Node.js and npm; it records versions and uses only isolated
 # homes and loopback APIs. Run it directly when editing provider boundaries.
 #
-# A linked worktree without target/ starts from an APFS clone of the main
-# checkout's target/, so it builds only the workspace crates. The clone shares
-# no files with the original after the first write to them.
+# On its first Cargo check a linked worktree can reuse the main checkout's
+# debug build through an APFS clone. Page and documentation checks skip it.
 #
 # Local checks share passes across clean worktrees with the same tree and
 # toolchain. A scoped pass also requires the same base tree and cannot satisfy
@@ -108,11 +107,14 @@ record_pass() {
   fi
 }
 
-# Clone before anything writes target/. cp -c makes copy-on-write clones on
-# APFS and fails elsewhere, leaving an ordinary cold build.
-main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
-if [ ! -e target ] && [ "$main" != "$(pwd -P)" ] && [ -d "$main/target" ]; then
-  cp -c -R "$main/target" target 2> /dev/null || rm -rf target
+# Web checks may already have created target/. Only seed the missing Cargo
+# directory, leaving the worktree's logs, page and test timings alone.
+if [ -n "$all$rust$contract$style$cli" ] && [ ! -e target/debug ] && [ -z "${CARGO_TARGET_DIR-}" ]; then
+  main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+  if [ "$main" != "$(pwd -P)" ] && [ -d "$main/target/debug" ]; then
+    mkdir -p target
+    cp -c -R "$main/target/debug" target/debug 2> /dev/null || rm -rf target/debug
+  fi
 fi
 
 export MACOSX_DEPLOYMENT_TARGET=26.0

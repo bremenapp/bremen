@@ -3,7 +3,7 @@ import { all, click, draw, text, type } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { every, opened, quiet, Scope, setup, shell } from "./support/app";
-import { task, waitFor } from "./support/shell";
+import { home, task, waitFor } from "./support/shell";
 import { SettingsScreen } from "../src/screens/Settings";
 import { ModalHost } from "../src/ui/Modal";
 
@@ -136,4 +136,80 @@ test("only a successful empty archive says it is empty", async () => {
   await click(all(screen, "button").find(b => text(b) === "Try again"));
   await host.reply("archive", { tasks: [], archived_ms: {} });
   await waitFor(() => text(screen).includes("Archive is empty"));
+});
+
+test("a confirmed deletion stays unavailable if refreshing its older page fails", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
+  const page = (id: number) => ({
+    tasks: [{ task: { id, request: "Task " + id }, title: null, project: "/demo", no_folder: false,
+      deleted_ms: 1, expires_ms: Date.now() + 86400000, purging: false }],
+    next_before: id === 2 ? { task_id: 2, deleted_ms: 1 } : null,
+  });
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, ".segment")[1]);
+  await host.reply("trash", page(2));
+  await waitFor(() => !!screen.querySelector(".settings-more"));
+  await click(screen.querySelector(".settings-more"));
+  await host.reply("trash", page(1));
+  await waitFor(() => all(screen, ".archive-row").length === 2);
+  model.deleteTrashed(1);
+  await host.reply("delete_trashed", page(2));
+  await host.fail("trash", "offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  assert.deepEqual(all(screen, '[aria-label="Restore"]').map(b => b.hasAttribute("disabled")), [false, true]);
+  assert.deepEqual(all(screen, ".archive-row .settings-quiet-action").map(b => b.hasAttribute("disabled")), [false, true]);
+});
+
+test("Try again continues at the failed Trash page", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, ".segment")[1]);
+  const cursor = { task_id: 2, deleted_ms: 1 };
+  const row = (id: number) => ({ task: { id, request: "Task " + id }, title: null, project: "/demo",
+    no_folder: false, deleted_ms: 1, expires_ms: Date.now() + 86400000, purging: false });
+  await host.reply("trash", { tasks: [row(2)], next_before: cursor });
+  await waitFor(() => !!screen.querySelector(".settings-more"));
+  await click(screen.querySelector(".settings-more"));
+  await host.fail("trash", "offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  await click(all(screen, "button").find(b => text(b) === "Try again"));
+  assert.deepEqual(host.request("trash").before, cursor);
+  await host.reply("trash", { tasks: [row(1)], next_before: null });
+  await waitFor(() => all(screen, ".archive-row").length === 2);
+  assert.equal(host.sentCount("trash"), 3);
+});
+
+test("restoring a search result keeps the other matches and the browsing cursor", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
+  const row = (id: number) => ({ task: { id, request: "Task " + id }, title: null, project: "/demo",
+    no_folder: false, deleted_ms: 1, expires_ms: Date.now() + 86400000, purging: false });
+  const cursor = { task_id: 3, deleted_ms: 1 };
+  host.auto.trash = ({ before }) => before
+    ? { tasks: [row(2), row(1)], next_before: null }
+    : { tasks: [row(3)], next_before: cursor };
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, ".segment")[1]);
+  const field = screen.querySelector(".settings-search input");
+  await type(field, "Task");
+  const titles = () => all(screen, ".archive-row .settings-line-title").map(text);
+  await waitFor(() => titles().length === 3);
+  delete host.auto.trash;
+  await click(all(screen, '[aria-label="Restore"]')[1]);
+  await host.reply("restore_task", home({ tasks: [task(2)] }));
+  await waitFor(() => !model.store.state.busy);
+  assert.deepEqual(titles(), ["Task 3", "Task 1"]);
+  assert.equal(host.sentCount("trash"), 2);
+  await type(field, "");
+  assert.deepEqual(titles(), ["Task 3"]);
+  await click(screen.querySelector(".settings-more"));
+  assert.deepEqual(host.request("trash").before, cursor);
 });
