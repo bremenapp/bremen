@@ -202,11 +202,11 @@ export interface AppState {
   readonly creation: TaskCreation | null;
   // One-line notes about how a task started, such as a failed fetch.
   readonly startNotices: Readonly<Record<number, string>>;
-  // Search-only rows never move the browsing cursor. Null means the search failed.
-  readonly trash: (TrashReply & { extra?: TrashReply["tasks"] | null }) | null;
+  // Search-only rows never move the browsing cursor.
+  readonly trash: (TrashReply & { extra?: TrashReply["tasks"] }) | null;
   readonly archiveFailed: boolean;
   // A failed read keeps its page and the rows collected before it for retry.
-  readonly trashRead: "loading" | (() => void) | null;
+  readonly trashRead: { search: boolean; retry?: () => void } | null;
   readonly archive: ArchiveReply | null;
   // A saved record, in a modal card over the window.
   readonly detail: Detail | null;
@@ -1781,73 +1781,77 @@ export class AppModel {
 
   // ---- Detail, plan, trash ------------------------------------------------------
 
-  private archiveReads: Partial<Record<"archive" | "trash", symbol>> = {};
+  private archiveRead?: symbol;
   private get viewingArchive(): boolean {
     return this.s.screen === "settings" && this.s.settingsSection === "archive" && !this.s.closing;
   }
   // Only this settings section uses these lists. Invalidate pending reads
   // on exit so a previous visit cannot overwrite a newer one.
   releaseArchive(): void {
-    this.archiveReads = {};
+    this.archiveRead = undefined;
     this.set({ archive: null, trash: null, archiveFailed: false, trashRead: null });
   }
-  private readArchiveList<T>(list: "archive" | "trash", request: NativeRequest<T>, apply: (reply: T) => void): void {
+  refreshArchive(removed: readonly number[] = []): void {
     if (!this.viewingArchive) return;
-    const read = Symbol();
-    this.archiveReads[list] = read;
-    const finish = () => {
-      if (read !== this.archiveReads[list]) return false;
-      delete this.archiveReads[list];
-      return this.viewingArchive;
-    };
-    call(request).then(
-      (reply) => { if (finish()) apply(reply); },
-      () => {
-        if (!finish()) return;
-        if (list === "archive") return this.set({ archiveFailed: true });
-        const retry = () => {
-          if (this.s.trashRead !== retry || !this.viewingArchive) return;
-          this.set({ trashRead: "loading" });
-          this.readArchiveList(list, request, apply);
-        };
-        this.set({ trashRead: retry });
-      },
+    const { archive } = this.s;
+    if (archive && removed.length) {
+      const tasks = archive.tasks.filter(task => !removed.includes(task.id));
+      const archived_ms = { ...archive.archived_ms };
+      for (const id of removed) delete archived_ms[id];
+      this.set({ archive: { tasks, archived_ms } });
+    }
+    this.set({ archiveFailed: false });
+    const read = this.archiveRead = Symbol();
+    const current = () => this.archiveRead === read && this.viewingArchive;
+    call(requests.archive()).then(
+      archive => { if (current()) this.set({ archive }); },
+      () => { if (current()) this.set({ archiveFailed: true }); },
     );
   }
-  refreshArchive(): void {
+  private readTrashPage(before: TrashCursor | undefined, apply: (page: TrashReply) => void, search = false): void {
     if (!this.viewingArchive) return;
-    this.set({ archiveFailed: false });
-    this.readArchiveList("archive", requests.archive(), (archive) => this.set({ archive }));
+    const read = { search };
+    this.set({ trashRead: read });
+    const current = () => this.s.trashRead === read && this.viewingArchive;
+    const failed = () => {
+      if (!current()) return;
+      const retry = () => {
+        if (this.s.trashRead?.retry === retry) this.readTrashPage(before, apply, search);
+      };
+      this.set({ trashRead: { search, retry } });
+    };
+    call(requests.trash(before)).then(page => {
+      if (!current()) return;
+      if (before && page.next_before && compareTrash(page.next_before, before) >= 0) return failed();
+      apply(page);
+    }, failed);
   }
-  // Search reads past the visible pages without changing the browsing cursor.
-  setTrashResults(source: TrashReply, extra: TrashReply["tasks"] | null | undefined): void {
-    if (this.s.trash === source) this.set({ trash: { ...source, extra } });
+  // Publish each page without advancing the browsing cursor.
+  olderTrash(): void {
+    const { trash } = this.s;
+    if (this.s.trashRead || !trash?.next_before || trash.extra) return;
+    const append = (page: TrashReply) => {
+      const current = this.s.trash;
+      if (!current) return;
+      const extra = [...(current.extra ?? []), ...page.tasks];
+      this.set({ trash: { ...current, extra } });
+      if (page.next_before) this.readTrashPage(page.next_before, append, true);
+      else this.set({ trashRead: null });
+    };
+    this.readTrashPage(trash.next_before, append, true);
   }
   clearTrashResults(): void {
-    const trash = this.s.trash;
-    if (trash && trash.extra !== undefined) {
-      this.setTrashResults(trash, undefined);
-      if (!trash.tasks.length && trash.next_before && this.viewingArchive) this.refreshTrash();
-    }
-  }
-  async olderTrash(before: TrashCursor, signal: AbortSignal): Promise<TrashReply["tasks"]> {
-    const rows: TrashReply["tasks"][number][] = [];
-    while (!signal.aborted) {
-      const page = await call(requests.trash(before));
-      rows.push(...page.tasks);
-      if (page.next_before == null) break;
-      if (compareTrash(page.next_before, before) >= 0) throw new Error("Couldn’t load older tasks.");
-      before = page.next_before;
-    }
-    return rows;
+    const { trash, trashRead } = this.s;
+    if (trashRead?.search) this.set({ trashRead: null });
+    if (trash?.extra) this.set({ trash: { ...trash, extra: undefined } });
+    if (trash?.next_before && !trash.tasks.length && !this.s.trashRead) this.refreshTrash();
   }
   refreshTrash(before?: TrashCursor, first?: TrashReply): void {
     if (!this.viewingArchive) return;
     const previous = this.s.trash;
     // A paging click must not supersede a refresh or repeat a pending page.
-    if (before && (this.s.trashRead === "loading" || !previous?.next_before
+    if (before && (this.s.trashRead || !previous?.next_before
       || compareTrash(previous.next_before, before) !== 0)) return;
-    this.set({ trashRead: "loading" });
     // Refresh through the oldest row in view. Publish once so a refresh
     // never shrinks the list to page one while the user is browsing it.
     const last = before === undefined ? previous?.tasks.at(-1) : undefined;
@@ -1857,13 +1861,13 @@ export class AppModel {
       tasks.push(...page.tasks);
       const next = page.next_before;
       if (oldest !== undefined && next != null && compareTrash(next, oldest) > 0) {
-        this.readArchiveList("trash", requests.trash(next), append);
+        this.readTrashPage(next, append);
       } else {
         this.set({ trash: { ...page, tasks }, trashRead: null });
       }
     };
     if (first) append(first);
-    else this.readArchiveList("trash", requests.trash(before), append);
+    else this.readTrashPage(before, append);
   }
   renameTask(id: number, title: string, saved?: () => void): void {
     this.submit(requests.renameTask(id, title), {}, (home) => {
@@ -1900,7 +1904,7 @@ export class AppModel {
       if (!archived) this.retireUndo("archived", moved);
       this.reloadPages = true;
       this.refreshHome();
-      this.refreshArchive();
+      this.refreshArchive(archived ? [] : moved);
       if (archived && first) {
         const name = moved.length === 1 ? rowTitle(first) : `${moved.length} tasks`;
         this.setNote({ kind: "archived", ids: moved, name });
@@ -1925,7 +1929,7 @@ export class AppModel {
       this.updateHome(home);
       this.reloadOlderTasks();
       this.refreshTrash();
-      this.refreshArchive();
+      this.refreshArchive([id]);
       if (row) this.setNote({ kind: "trashed", ids: [id], name: rowTitle(row) });
     });
   }
@@ -1940,7 +1944,6 @@ export class AppModel {
           id === undefined || row.task.id === id ? { ...row, expires_ms: 0 } : row;
         this.set({ trash: { ...previous, tasks: previous.tasks.map(expire), extra: previous.extra?.map(expire) } });
       }
-      delete this.archiveReads.trash;
       this.refreshTrash(undefined, trash);
     });
   }
@@ -1954,13 +1957,13 @@ export class AppModel {
       const trash = this.s.trash;
       if (!trash) return this.refreshTrash();
       // Restore removes exactly one row. The sort key still works even
-      // when that row was the last on the page. Replace an in-flight read
-      // so it cannot bring the restored row back.
+      // when that row was the last on the page. Refreshes accumulate a
+      // private copy, but search appends to the current, filtered rows.
       const keep = (row: TrashReply["tasks"][number]) => row.task.id !== id;
       const tasks = trash.tasks.filter(keep);
       const extra = trash.extra?.filter(keep);
       this.set({ trash: { ...trash, tasks, extra } });
-      if (this.s.trashRead || (!tasks.length && !extra && trash.next_before != null)) this.refreshTrash();
+      if (!this.s.trashRead?.search && (this.s.trashRead || (!tasks.length && !extra && trash.next_before != null))) this.refreshTrash();
     });
   }
 

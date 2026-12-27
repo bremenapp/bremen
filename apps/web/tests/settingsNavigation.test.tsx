@@ -213,3 +213,77 @@ test("restoring a search result keeps the other matches and the browsing cursor"
   await click(screen.querySelector(".settings-more"));
   assert.deepEqual(host.request("trash").before, cursor);
 });
+
+test("confirmed moves leave Archive even if refreshing it fails", async () => {
+  const host = quiet(setup());
+  delete host.auto.archive;
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await host.reply("archive", { tasks: [task(1), task(2)], archived_ms: { 1: 123 } });
+  const count = () => all(screen, ".archive-row").length;
+  await waitFor(() => count() === 2);
+  model.archiveTasks([1], false);
+  await host.reply("archive_task", { archived: false });
+  await waitFor(() => count() === 1);
+  assert.deepEqual(model.store.state.archive?.archived_ms, {});
+  await host.fail("archive", "offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  assert.equal(count(), 1);
+  await click(all(screen, "button").find(b => text(b) === "Try again"));
+  assert.equal(count(), 1);
+  model.trashTask(2);
+  await host.reply("trash_task", home());
+  await waitFor(() => count() === 0);
+  await host.reply("archive", { tasks: [task(2)], archived_ms: {} });
+  assert.equal(count(), 0);
+});
+
+const trashPage = (id: number) => ({
+  tasks: [{ task: { id, request: "Task " + id }, title: null, project: "/demo",
+    no_folder: false, deleted_ms: 1, expires_ms: Date.now() + 86400000, purging: false }],
+  next_before: id === 1 ? null : { task_id: id, deleted_ms: 1 },
+});
+
+test("Trash search keeps matches and retries only the unread page", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, ".segment")[1]);
+  await host.reply("trash", trashPage(3));
+  await type(screen.querySelector(".settings-search input"), "Task");
+  await host.reply("trash", trashPage(2));
+  await host.fail("trash", "offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  assert.match(text(screen), /Task 2/);
+  await click(all(screen, "button").find(b => text(b) === "Try again"));
+  assert.deepEqual(host.request("trash").before, trashPage(2).next_before);
+  await host.reply("trash", trashPage(1));
+  await waitFor(() => all(screen, ".archive-row").length === 3);
+  await type(screen.querySelector(".settings-search input"), "");
+  assert.equal(all(screen, ".archive-row").length, 1);
+});
+
+test("search waits for Show older tasks and continues from its next page", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, ".segment")[1]);
+  await host.reply("trash", trashPage(3));
+  await waitFor(() => !!screen.querySelector(".settings-more"));
+  await click(screen.querySelector(".settings-more"));
+  const input = screen.querySelector(".settings-search input");
+  await type(input, "Task");
+  assert.equal(host.sentCount("trash"), 2);
+  await host.reply("trash", trashPage(2));
+  await waitFor(() => host.sentCount("trash") === 3);
+  assert.deepEqual(host.request("trash").before, trashPage(2).next_before);
+  await type(input, "");
+  await host.reply("trash", trashPage(1));
+  assert.equal(all(screen, ".archive-row").length, 2);
+  assert.equal(model.store.state.trash?.extra, undefined);
+});
