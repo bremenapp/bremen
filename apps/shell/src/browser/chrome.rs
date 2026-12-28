@@ -166,7 +166,7 @@ pub fn web(label: &str, act: impl FnOnce(&WKWebView) + Send + 'static) {
     }
 }
 
-fn on_main(act: impl FnOnce() + Send + 'static) {
+pub(super) fn on_main(act: impl FnOnce() + Send + 'static) {
     if MainThreadMarker::new().is_some() {
         act();
     } else if let Some(app) = crate::window::APP.get() {

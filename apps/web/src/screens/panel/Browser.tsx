@@ -6,7 +6,7 @@
 // In split view a project's browser shows in one pane: the focused one.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { basename } from "../../app/format";
-import { browsers, browserFor, DESKTOP_WIDTH, layers, overlapped, watchLayers } from "../../app/browser";
+import { browsers, browserFor, DESKTOP_WIDTH, overlapped, watchLayers } from "../../app/browser";
 import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
 import { rowTitle } from "../../app/text";
@@ -20,11 +20,12 @@ export function BrowserColumn({ view }: { view: TaskView }) {
   const project = useStore(model.store, (s) => model.taskRow(view.id, s)?.project);
   const state = useStore(browsers, () => browserFor(project));
   // Another pane of the same folder may show it; the focused pane wins.
-  const elsewhere = useStore(model.store, (s) => {
-    const mine = s.panes.indexOf(view);
-    return s.panes.some((pane, index) => index !== mine && index === s.focus && pane.panel.state.browser
-      && model.taskRow(pane.id, s)?.project === project);
+  const focused = useStore(model.store, s => {
+    const pane = s.panes[s.focus];
+    return pane && model.taskRow(pane.id, s)?.project === project ? pane : undefined;
   });
+  const focusedOpen = useStore((focused ?? view).panel, s => s.browser);
+  const elsewhere = focused && focused !== view && focusedOpen;
   if (state === null) return <div class="browser-column"><p class="browser-away">Opening the browser…</p></div>;
   if (state.detached) {
     return <div class="browser-column"><p class="browser-away">Showing in its own window. Close that window to bring it back here.</p></div>;
@@ -124,57 +125,69 @@ function usePlace(label: string, page: { current: HTMLDivElement | null }, pictu
     const box = page.current;
     const image = picture.current;
     if (!box || !image) return;
-    watchLayers();
-    let alive = true;
-    let covered = false;
+    let pending: { key: string } | null = null;
     let placed = "";
     let shown: string | null = null;
-    const rect = (r: DOMRect) => [r.left, r.top, r.width, r.height] as const;
+    const clearPicture = () => {
+      image.hidden = true;
+      image.removeAttribute("src");
+      if (shown) URL.revokeObjectURL(shown);
+      shown = null;
+    };
     const place = () => {
-      if (!alive) return;
       const r = box.getBoundingClientRect();
       setWidth(r.width);
-      const over = overlapped(r);
-      if (over && !covered) {
-        covered = true;
-        void native.browserPicture(label).then(async (bytes) => {
-          if (!alive || !covered) return;
-          if (!bytes) throw new Error("no picture");
-          if (shown) URL.revokeObjectURL(shown);
-          shown = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-          image.src = shown;
-          image.hidden = false;
-          await image.decode().catch(() => {});
-          if (alive && covered) await native.browserPlace(label, rect(r), true);
-        }).catch(() => {
-          // Without a picture the page's layer still goes on top; the box shows blank.
-          if (alive && covered) void native.browserPlace(label, rect(r), true);
-        });
-      } else if (!over && covered) {
-        covered = false;
-        placed = "";
-      }
-      if (covered) return;
-      const key = rect(r).join();
-      if (key === placed) return;
-      placed = key;
-      void native.browserPlace(label, rect(r), false).then(() => {
-        // The web view is back on top; the picture under it can go.
-        requestAnimationFrame(() => { if (!covered) image.hidden = true; });
+      const rect = [r.left, r.top, r.width, r.height] as const;
+      const covered = overlapped(r);
+      const key = covered ? "covered" : rect.join();
+      if (key === (pending?.key ?? placed)) return;
+      // A menu can close and reopen before the first picture arrives.
+      const request = { key };
+      pending = request;
+      placed = "";
+      void (async () => {
+        if (covered) {
+          clearPicture();
+          try {
+            const bytes = await native.browserPicture(label);
+            if (pending !== request) return;
+            if (bytes) {
+              shown = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+              image.src = shown;
+              await image.decode();
+              if (pending === request) image.hidden = false;
+            }
+          } catch {
+            // A missing picture must not leave the web view over the menu.
+            if (pending === request) clearPicture();
+          }
+        }
+        if (pending !== request) return;
+        await native.browserPlace(label, rect, covered);
+        if (pending !== request) return;
+        placed = key;
+        pending = null;
+        if (!covered) clearPicture();
+      })().catch(() => {
+        // Leave the same bounds eligible for the next layout.
+        if (pending === request) pending = null;
       });
     };
-    place();
+    // A pane taking over the browser places it after the old pane parks it.
+    const frame = requestAnimationFrame(place);
     const observer = new ResizeObserver(place);
     observer.observe(box);
     window.addEventListener("resize", place);
-    const unsubscribe = layers.subscribe(place);
+    const unsubscribe = watchLayers(place);
     return () => {
-      alive = false;
+      pending = null;
+      cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener("resize", place);
       unsubscribe();
-      if (shown) URL.revokeObjectURL(shown);
-      void native.browserPlace(label, null, false);
+      clearPicture();
+      // Clearing browsing data may already have destroyed the web view.
+      void native.browserPlace(label, null, false).catch(() => {});
     };
   }, [label]);
 }

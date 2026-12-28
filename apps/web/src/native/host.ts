@@ -169,6 +169,7 @@ export const native = {
     command<void>("browser_place", { label, rect, covered }),
   browserGo: (label: string, action: "back" | "forward" | "reload" | "address", address?: string) =>
     command<void>("browser_go", { label, action, address }),
+  browserNoteTitle: (label: string, task: number, title: string) => command<void>("browser_note_title", { label, task, title }),
   browserPoint: (label: string, on: boolean) => command<void>("browser_point", { label, on }),
   browserPause: (label: string, paused: boolean) => command<void>("browser_pause", { label, paused }),
   // Into a window of its own; closing that window brings it back.
@@ -240,6 +241,8 @@ export interface ShellEvents {
   attach: { paths: string[]; temporary: boolean; x: number; y: number };
   // Files dragged over the window, at a point in the page; null once they leave.
   drag: { x: number; y: number } | null;
+  // The popover captured this task before asking the page for its sidebar title.
+  "browser-note-target": { label: string; task: number };
   // A note the user wrote in the browser, for the task's composer.
   // Its pictures are temporary files, removed once imported.
   "browser-note": { task_id: number; text: string; paths: string[] };

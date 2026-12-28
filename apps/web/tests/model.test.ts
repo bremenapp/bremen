@@ -71,6 +71,7 @@ test("a browser note joins the task's draft with its picture, and the browser op
       case "home": return { ok: true, data: home({ tasks: [task(7)] }) };
       case "open_task": return { ok: true, data: view([]) };
       case "task_plan": return { ok: true, data: { goal: "", items: [], decisions: [] } };
+      case "detach": return { ok: true, data: { detached: true } };
       case "import_attachment":
         return { ok: true, data: { id: "a1", task_id: 7, name: "Browser note.jpg", path: "/data/attachments/a1.jpg", bytes: 2842, sha256: "0" } };
       default: return { ok: false, error: `No fake reply for ${request.op}` };
@@ -88,6 +89,9 @@ test("a browser note joins the task's draft with its picture, and the browser op
   assert.deepEqual(pane(model).store.state.attachments.map((a) => a.name), ["Browser note.jpg"]);
   assert.deepEqual(shell.calls.find((c) => c.cmd === "discard_pasted")?.args, { path: "/tmp/bremen-paste-1/5/Browser note.jpg" });
 
+  model.browserNote({ task_id: 7, text: "Check the menu.", paths: [] });
+  assert.ok(pane(model).store.state.draft.endsWith("\n\nCheck the menu."));
+  assert.match(model.store.state.error ?? "", /without a screenshot/);
   pane(model).openBrowser(20060);
   await settle();
   assert.deepEqual(shell.calls.find((c) => c.cmd === "open_browser")?.args,

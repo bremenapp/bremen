@@ -2090,6 +2090,12 @@ export class AppModel {
       return null;
     }
   }
+  // The popover belongs to the task that used the browser when it opened,
+  // even if the user is looking at a different task in the same project.
+  nameBrowserRecipient({ label, task }: ShellEvents["browser-note-target"]): void {
+    const row = this.taskRow(task);
+    if (row) void native.browserNoteTitle(label, task, rowTitle(row)).catch(error => this.failed(error));
+  }
   // A note the user wrote in the browser: its text joins the task's draft and
   // its picture is attached, and the user sends it to the Lead as any message.
   browserNote(note: ShellEvents["browser-note"]): void {
@@ -2104,6 +2110,7 @@ export class AppModel {
       this.rememberDraft(task, add(this.drafts.text(task)));
       this.openTask(task);
     }
+    if (!note.paths.length) this.failed(new Error("Your note was added to the draft without a screenshot."));
     for (const path of note.paths) this.attach(path, task, () => void native.discardPasted(path));
   }
 
