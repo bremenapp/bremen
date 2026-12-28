@@ -77,17 +77,13 @@ on("browser-note", (note) => model.browserNote(note));
 on("browser", event => browserEvent(model, event));
 // Files dropped on a screen's center panel attach to its message box. While
 // files are dragged over the panel, the panel and that box are marked.
-on("attach", ({ paths, temporary, x, y }) => {
+on("attach", ({ paths, temporary, error, x, y }) => {
   markDropTarget(null);
   const box = dropTarget(x, y);
-  if (!box) {
-    if (temporary) for (const path of paths) void native.discardPasted(path);
-    return;
-  }
-  for (const path of paths) {
-    const owner = box.dataset.attach === "new" ? "new" : Number(box.dataset.task);
-    model.attach(path, owner, temporary ? () => void native.discardPasted(path) : undefined);
-  }
+  if (!box) return model.attach(paths, null, temporary);
+  if (error) return model.failed(error);
+  const owner = box.dataset.attach === "new" ? "new" : Number(box.dataset.task);
+  model.attach(paths, owner, temporary);
 });
 on("drag", (at) => markDropTarget(at && dropTarget(at.x, at.y)));
 watchTitleBar(document, native.dragWindow, native.zoomWindow);

@@ -117,11 +117,17 @@ pub(crate) enum Request {
         id: String,
         draft_id: String,
     },
+    DiscardTaskDraftAttachment {
+        task_id: i64,
+        id: String,
+    },
     RecoverAttachments {
         task_id: i64,
         files: Vec<app_core::thread::MessageFile>,
     },
     AttachmentInput {
+        #[serde(default)]
+        for_send: bool,
         task_id: Option<i64>,
         ids: Vec<String>,
     },

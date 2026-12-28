@@ -157,7 +157,7 @@ export const native = {
   notificationsSeen: (tasks: readonly number[], ask: boolean) => command<void>("notifications_seen", { tasks, ask }),
   // Copied files or a copied picture to attach; null means paste as usual.
   pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
-  pasteText: (text: string) => command<string>("paste_text", { text }),
+  pasteText: (text: string, lines: number) => command<string>("paste_text", { text, lines }),
   discardPasted: (path: string) => command<void>("discard_pasted", { path }),
   // The project's browser, made if needed; without an address it suggests the
   // task's server. Answers the browser's label, which the commands below take.
@@ -238,7 +238,7 @@ export interface ShellEvents {
   "open-task": number;
   // Dropped files, or a dropped picture saved to a temporary file, at a
   // point in the page.
-  attach: { paths: string[]; temporary: boolean; x: number; y: number };
+  attach: { paths: string[]; temporary: boolean; error: string | null; x: number; y: number };
   // Files dragged over the window, at a point in the page; null once they leave.
   drag: { x: number; y: number } | null;
   // The popover captured this task before asking the page for its sidebar title.

@@ -1031,7 +1031,8 @@ export type ArchiveReply = Infer<typeof ArchiveReply>;
 // Import files into app storage before sending these paths to the Lead. For a
 // pasted image, save a temporary local image and pass its path to ImportAttachment.
 // task_id owns a saved file. An initial file keeps the source draft_id so
-// cancelling a new task can return it to that draft.
+// cancelling a new task can return it to that draft. Only the core decides
+// whether removing a chip can also delete its saved copy.
 export const AttachmentRecord = obj({
   id: str,
   task_id: optional(int),

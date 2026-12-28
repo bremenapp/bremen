@@ -1293,6 +1293,10 @@ impl AppHost {
                 self.store.discard_draft_attachment(&id, &draft_id)?;
                 Ok(json!({}))
             }
+            Request::DiscardTaskDraftAttachment { task_id, id } => {
+                self.store.discard_task_draft_attachment(&id, task_id)?;
+                Ok(json!({}))
+            }
             Request::RecoverAttachments { task_id, files } => {
                 // Message text is not proof of ownership. Only reuse this task's saved copies.
                 let mut saved = self.store.task_attachments(task_id)?;
@@ -1314,8 +1318,18 @@ impl AppHost {
                 }
                 Ok(serde_json::to_value(recovered)?)
             }
-            Request::AttachmentInput { task_id, ids } => {
-                Ok(json!({"text":self.store.attachment_input(task_id,&ids)?}))
+            Request::AttachmentInput {
+                task_id,
+                ids,
+                for_send,
+            } => {
+                let text = if for_send {
+                    self.store
+                        .prepare_attachment_input(task_id.context("Select a task")?, &ids)?
+                } else {
+                    self.store.attachment_input(task_id, &ids)?
+                };
+                Ok(json!({"text": text}))
             }
             Request::TaskPlan { task_id } => {
                 Ok(serde_json::to_value(self.store.task_plan(task_id)?)?)

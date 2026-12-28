@@ -1081,6 +1081,7 @@ test("an attachment lookup reserves the send and a failed lookup releases it", a
   task.sendMessage();
   task.sendMessage();
   assert.equal(host.count("attachment_input"), 1);
+  assert.equal(host.request("attachment_input").for_send, true);
   await host.fail("attachment_input", "missing file");
   assert.equal(task.store.state.draft, "read");
   assert.equal(task.store.state.attachments.length, 1);
@@ -1121,8 +1122,7 @@ test("attachment retries keep the ID and a stale question restores the files and
 test("an attachment started before Trash cannot return after Undo or replace a new copy", async () => {
   const host = quiet(setup());
   const model = await opened(host);
-  let cleaned = false;
-  model.attach("/old", 1, () => { cleaned = true; });
+  model.attach("/old", 1, true);
   model.trashTask(1);
   await host.reply("trash_task", home());
   model.restoreTask(1);
@@ -1132,7 +1132,9 @@ test("an attachment started before Trash cannot return after Undo or replace a n
   model.attach("/new", 1);
   const file = (id: string) => ({ id, task_id: 1, name: id, path: "/" + id, bytes: 1, sha256: "0" });
   await host.reply("import_attachment", file("old"));
-  assert.equal(cleaned, true);
+  assert.ok(shell.calls.some(c => c.cmd === "discard_pasted" && c.args.path === "/old"));
+  assert.equal(host.request("discard_task_draft_attachment").id, "old");
+  await host.reply("discard_task_draft_attachment", {});
   assert.deepEqual(model.store.state.importing, [1]);
   assert.deepEqual(model.drafts.attachments(1), []);
   assert.deepEqual(model.store.state.drafted, []);
@@ -1504,4 +1506,33 @@ test("paging Trash cannot replace a refresh or start a second copy of the same p
   assert.equal(host.count("trash"), 1);
   await host.reply("trash", { tasks: [trashRow(2)], next_before: null });
   assert.deepEqual(model.store.state.trash?.tasks.map(row => row.purging), [true, false]);
+});
+
+test("a drop lists each failed file and keeps the draft and successful copies", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.setNewRequest("Keep the text");
+  model.attach(["/one", "/two", "/three"], "new", false);
+  await host.fail("import_attachment", "file missing");
+  await host.reply("import_attachment", { id: "b", name: "two", path: "/two", bytes: 1, sha256: "0" });
+  await host.fail("import_attachment", "folder");
+  assert.match(model.store.state.error ?? "", /one.*file missing[\s\S]*three.*folder/);
+  assert.equal(model.store.state.newRequest, "Keep the text");
+  assert.deepEqual(model.store.state.newAttachments.map(a => a.name), ["two"]);
+});
+
+test("removing an unsent chip requests only that task's saved copy once", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(2);
+  await host.reply("open_task", taskView("two"));
+  model.attach("/item", 2);
+  await host.reply("import_attachment", { id: "a", task_id: 2, name: "item", path: "/item", bytes: 10, sha256: "0" });
+  pane(model).removeAttachment("a");
+  pane(model).removeAttachment("a");
+  assert.equal(host.count("discard_task_draft_attachment"), 1);
+  assert.equal(host.request("discard_task_draft_attachment").task_id, 2);
+  assert.equal(host.request("discard_task_draft_attachment").id, "a");
+  await host.reply("discard_task_draft_attachment", {});
+  assert.deepEqual(model.drafts.attachments(2), []);
 });

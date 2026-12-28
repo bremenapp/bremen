@@ -37,11 +37,20 @@ export function autosize(element: HTMLTextAreaElement | null, max = 160): void {
 // screen of code, attaches as a file instead of filling the message box.
 export const LONG_PASTE_CHARACTERS = 5000;
 export const LONG_PASTE_LINES = 100;
-export function longPaste(text: string): boolean {
-  if (text.length > LONG_PASTE_CHARACTERS) return true;
-  let lines = 1;
-  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) if (++lines > LONG_PASTE_LINES) return true;
-  return false;
+// A final line break ends the last line. Count CRLF as one break, and
+// composed characters (including emoji) as one visible character.
+export function longPasteLines(text: string): number | null {
+  let lines = text && !/[\r\n]$/.test(text) ? 1 : 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\n" || (text[i] === "\r" && text[i + 1] !== "\n")) lines++;
+  }
+  if (lines > LONG_PASTE_LINES) return lines;
+  if (text.length <= LONG_PASTE_CHARACTERS) return null;
+  let count = 0;
+  for (const _ of new Intl.Segmenter().segment(text)) {
+    if (++count > LONG_PASTE_CHARACTERS) return lines;
+  }
+  return null;
 }
 
 // Edit › Paste and ⌘V: a message box takes copied files and pictures as
@@ -51,23 +60,39 @@ export function pasteAttachments(event: ClipboardEvent, model: AppModel, owner: 
   const data = event.clipboardData;
   if (!data) return;
   const text = data.getData("text/plain");
-  const long = longPaste(text);
-  if (!long) {
-    const files = [...data.items].some((item) => item.kind === "file");
-    if (!files || (data.types.includes("text/plain") && !data.types.includes("Files"))) return;
+  const lines = longPasteLines(text);
+  if (lines === null) {
+    // Let the editor paste its own snapshot, including the selection and undo
+    // history. WebKit can advertise both Files and plain text for one image.
+    const files = [...data.items].filter(item => item.kind === "file");
+    if (!files.length) return;
+    const pictures = files.every(item => item.type?.startsWith("image/"));
+    if (text && (pictures || !data.types.includes("Files"))) return;
   }
   event.preventDefault();
   if (model.store.state.closing) return;
-  const paste = long
-    ? native.pasteText(text).then(path => ({ paths: path ? [path] : [], temporary: true }))
+  const field = event.currentTarget as HTMLTextAreaElement | null;
+  const editor = field?.closest("[data-attach]");
+  const before = field?.value;
+  const start = field?.selectionStart;
+  const end = field?.selectionEnd;
+  // Restore the original clipboard text only in the unchanged editor.
+  const restore = () => {
+    if (!text || !field?.isConnected || field.closest("[data-attach]") !== editor
+      || (editor && owner !== "new" && editor.getAttribute("data-task") !== String(owner))
+      || field.value !== before || field.selectionStart !== start
+      || field.selectionEnd !== end || field.matches(":disabled") || field.readOnly) return false;
+    field.setRangeText(text, start, end, "end");
+    field.dispatchEvent(new window.Event("input", { bubbles: true }));
+    return true;
+  };
+  const paste = lines !== null
+    ? native.pasteText(text, lines).then(path => path ? { paths: [path], temporary: true } : null)
     : native.pasteAttachments();
   void model.trackAttachment(owner, paste, (pasted, current) => {
-    for (const path of pasted?.paths ?? []) {
-      const done = pasted?.temporary ? () => void native.discardPasted(path) : undefined;
-      if (current) model.attach(path, owner, done);
-      else done?.();
-    }
-  });
+    if (!pasted?.paths.length) throw new Error("Couldn’t paste the attachment. Try copying it again.");
+    model.attach(pasted.paths, current ? owner : null, pasted.temporary, lines !== null ? restore : undefined);
+  }, restore);
 }
 
 // Attached files waiting to go with the message.
