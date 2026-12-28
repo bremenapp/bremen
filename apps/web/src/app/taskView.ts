@@ -1372,12 +1372,22 @@ export class TaskView {
     this.set({ attachments: this.app.drafts.removeAttachment(this.id, id) });
     this.app.markDrafted(this.id);
   }
+  // Closing the shared browser can overtake the open command's reply.
+  private openingBrowser: number | null = null;
+  browserClosed(): void {
+    this.openingBrowser = null;
+    this.panel.set({ browser: false });
+  }
   // The browser opens in this pane's column, in place of the panel; one in a
   // window of its own comes forward there instead.
   openBrowser(port?: number): void {
     const selection = this.selectPanel();
+    this.openingBrowser = selection;
     void this.app.openBrowser(this.id, port).then((label) => {
-      if (this.live && selection === this.panelSelection && label !== null && !browsers.state.byLabel[label]?.detached) this.panel.set({ browser: true });
+      if (this.openingBrowser !== selection) return;
+      this.openingBrowser = null;
+      if (!this.live || selection !== this.panelSelection || label === null) return;
+      if (!browsers.state.byLabel[label]?.detached) this.panel.set({ browser: true });
     });
   }
 }

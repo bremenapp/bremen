@@ -5,14 +5,21 @@
 // a menu, a popover, a sheet) overlaps that box, the box shows a picture of
 // the browser and the web view hides, so the layer stays on top.
 import type { BrowserState, ShellEvents } from "../native/host";
+import type { AppModel } from "./model";
 import { Store } from "./store";
 
 export const browsers = new Store<{ readonly byLabel: Readonly<Record<string, BrowserState>> }>({ byLabel: {} });
 
-export function browserEvent(event: ShellEvents["browser"]): void {
+export function browserEvent(model: AppModel, event: ShellEvents["browser"]): void {
   const byLabel = { ...browsers.state.byLabel };
-  if ("closed" in event) delete byLabel[event.label];
-  else byLabel[event.label] = event;
+  if ("closed" in event) {
+    const closed = byLabel[event.label];
+    if (!closed) return;
+    delete byLabel[event.label];
+    for (const pane of model.store.state.panes) {
+      if (model.taskRow(pane.id)?.project === closed.project) pane.browserClosed();
+    }
+  } else byLabel[event.label] = event;
   browsers.set({ byLabel });
 }
 
@@ -31,21 +38,31 @@ const WINDOW_LAYERS = ".modal-layer, .float-layer, .popover-layer";
 // Layers drawn at a place: the browser hides only when one overlaps it.
 const PLACED_LAYERS = ".tip, .context-popover, .usage-popover, .mention-list, [role=menu]";
 
-// Bumped whenever the page's layers may have changed; boxes check again.
-export const layers = new Store<{ readonly version: number }>({ version: 0 });
-let watching = false;
-export function watchLayers(): void {
-  if (watching || typeof MutationObserver === "undefined") return;
-  watching = true;
-  let queued = false;
-  new MutationObserver(() => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(() => {
-      queued = false;
-      layers.set({ version: layers.state.version + 1 });
+// The two panes share one observer. Once the last browser leaves, streaming
+// messages and terminal output should no longer schedule layout checks.
+const listeners = new Set<() => void>();
+let observer: MutationObserver | undefined;
+let frame: number | undefined;
+export function watchLayers(place: () => void): () => void {
+  listeners.add(place);
+  if (!observer && typeof MutationObserver !== "undefined") {
+    observer = new MutationObserver(() => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        for (const check of listeners) check();
+      });
     });
-  }).observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+  return () => {
+    listeners.delete(place);
+    if (listeners.size) return;
+    observer?.disconnect();
+    observer = undefined;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+  };
 }
 
 export function overlapped(box: DOMRect): boolean {

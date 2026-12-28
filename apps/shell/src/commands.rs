@@ -436,6 +436,12 @@ pub fn browser_go(label: String, action: String, address: Option<String>) -> Res
     Ok(())
 }
 
+/// The main page knows the task title shown in the sidebar.
+#[tauri::command]
+pub fn browser_note_title(label: String, task: i64, title: String) {
+    crate::browser::name_recipient(label, task, title);
+}
+
 /// Point: the user picks something on the page to note.
 #[tauri::command]
 pub fn browser_point(label: String, on: bool) {

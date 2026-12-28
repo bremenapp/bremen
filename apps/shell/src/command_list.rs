@@ -31,6 +31,7 @@ macro_rules! app_commands {
             browser_place,
             browser_go,
             browser_point,
+            browser_note_title,
             browser_pause,
             browser_detach,
             browser_picture,

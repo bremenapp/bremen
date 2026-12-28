@@ -10,4 +10,5 @@ mod tab;
 
 pub use chrome::{go, pause, point, Go};
 pub use driver::{picture, ShellDriver};
+pub use note::name_recipient;
 pub use tab::{detach, place, show};

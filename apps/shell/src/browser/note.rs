@@ -2,8 +2,8 @@
 //! area; `page.js` reports it through a handler that only `WebKit`'s client world
 //! can reach, so the page cannot point for the user. The note is written in an
 //! `AppKit` popover the page cannot touch, and goes to the task's composer in
-//! the main window with its picture attached; the user sends it to the Lead as
-//! any message.
+//! the main window. The recipient is fixed when the popover opens. If the
+//! picture fails, the composer still gets the note and warns the user.
 use super::{chrome, driver};
 use app_desktop::browser::{self, Target};
 use objc2::rc::Retained;
@@ -30,6 +30,7 @@ struct Draft {
     /// What the user pointed at, in the web view's points.
     rect: NSRect,
     task: Option<i64>,
+    to: Retained<NSTextField>,
     words: Retained<NSTextView>,
     popover: Retained<NSPopover>,
     _send: Retained<Send>,
@@ -147,16 +148,13 @@ fn compose(label: &str, target: Target) {
         right: 12.0,
     });
     column.setSpacing(8.0);
-    let to = NSTextField::labelWithString(
-        &NSString::from_str(if task.is_some() {
-            "To Lead"
-        } else {
-            "No task to send to"
-        }),
-        main,
+    let recipient = task.map_or_else(
+        || "No task to send to".to_owned(),
+        |id| format!("Draft for task #{id}"),
     );
-    to.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    let to = NSTextField::labelWithString(&NSString::from_str(&recipient), main);
     let scroll = NSTextView::scrollableTextView(main);
+    to.setTextColor(Some(&NSColor::secondaryLabelColor()));
     // Product decision: the note field is 300 × 72 points, room for three lines.
     scroll
         .widthAnchor()
@@ -173,7 +171,7 @@ fn compose(label: &str, target: Target) {
         return;
     };
     let button = NSButton::new(main);
-    chrome::look(&button, "arrow.up.circle.fill", "Send to Lead (⌘↩)");
+    chrome::look(&button, "arrow.up.circle.fill", "Add to draft (⌘↩)");
     button.setBordered(false);
     // Product decision: the send arrow is 20 points, the size of the composer's.
     button.setSymbolConfiguration(Some(
@@ -189,6 +187,9 @@ fn compose(label: &str, target: Target) {
     }
     column.addArrangedSubview(&to);
     column.addArrangedSubview(&scroll);
+    to.widthAnchor()
+        .constraintEqualToAnchor(&scroll.widthAnchor())
+        .setActive(true);
     column.addArrangedSubview(&button);
     let controller = NSViewController::new(main);
     controller.setView(&column);
@@ -216,6 +217,7 @@ fn compose(label: &str, target: Target) {
                 target,
                 rect,
                 task,
+                to,
                 words,
                 popover,
                 _send: send,
@@ -224,10 +226,31 @@ fn compose(label: &str, target: Target) {
             old.popover.close();
         }
     });
+    if let (Some(app), Some(id)) = (crate::window::APP.get(), task) {
+        let _ = app.emit_to(
+            crate::window::MAIN,
+            "browser-note-target",
+            serde_json::json!({"label": label, "task": id}),
+        );
+    }
+}
+
+/// A role can change the browser's home task while the user writes. Only
+/// name the recipient captured when this popover opened.
+pub fn name_recipient(label: String, task: i64, title: String) {
+    chrome::on_main(move || {
+        DRAFTS.with_borrow(|drafts| {
+            if let Some(draft) = drafts.get(&label).filter(|draft| draft.task == Some(task)) {
+                let text = NSString::from_str(&format!("Draft for #{task} · {title}"));
+                draft.to.setStringValue(&text);
+                draft.to.setToolTip(Some(&text));
+            }
+        });
+    });
 }
 
 /// Takes a picture of what the user pointed at and hands the note to the main
-/// window's page, which sends it to the task's Lead.
+/// window's page, which adds it to the task's draft.
 fn send(label: &str) {
     let Some(draft) = DRAFTS.with_borrow_mut(|drafts| drafts.remove(label)) else {
         return;
@@ -256,13 +279,26 @@ fn send(label: &str) {
             if let Some(app) = crate::window::APP.get() {
                 // The note continues in the task's composer, in front.
                 crate::window::show(app);
-                let _ = app.emit_to(
-                    crate::window::MAIN,
-                    "browser-note",
-                    serde_json::json!({ "task_id": task, "text": text, "paths": paths }),
-                );
+                if app
+                    .emit_to(
+                        crate::window::MAIN,
+                        "browser-note",
+                        serde_json::json!({ "task_id": task, "text": text, "paths": paths }),
+                    )
+                    .is_ok()
+                {
+                    chrome::say(
+                        &owner,
+                        if paths.is_empty() {
+                            "Note added without a screenshot"
+                        } else {
+                            "Note added to your draft"
+                        },
+                    );
+                } else {
+                    chrome::say(&owner, "Couldn’t add the note to your draft");
+                }
             }
-            chrome::say(&owner, "Note added to your message to Lead");
         });
     });
 }

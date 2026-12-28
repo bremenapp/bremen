@@ -72,8 +72,9 @@ setCommandHandler((name) => {
 });
 on("command", runCommand);
 on("open-shown-task", (n) => openShownTask(model, n - 1));
+on("browser-note-target", target => model.nameBrowserRecipient(target));
 on("browser-note", (note) => model.browserNote(note));
-on("browser", browserEvent);
+on("browser", event => browserEvent(model, event));
 // Files dropped on a screen's center panel attach to its message box. While
 // files are dragged over the panel, the panel and that box are marked.
 on("attach", ({ paths, temporary, x, y }) => {
