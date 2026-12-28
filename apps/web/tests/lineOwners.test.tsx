@@ -98,7 +98,7 @@ test("an unchanged patch reads its writers again after a failed read and reattac
 
 test("Changed by retries a failed file list after reattach and keeps the other completed calls", async () => {
   const { hidden, opened, pane, quiet, setup, shown, taskView } = await import("./support/app");
-  const { useRoleChanges, ChangesList } = await import("../src/screens/panel/Changes");
+  const { useRoleChanges, useRoleFiles, ChangesList } = await import("../src/screens/panel/Changes");
   const host = quiet(setup());
   const model = await opened(host);
   const report = { tokens: [], attempts: [1, 2].map(id => ({
@@ -111,9 +111,12 @@ test("Changed by retries a failed file list after reattach and keeps the other c
   await host.reply("open_task", taskView("one", {}, { report }));
   const selected: string[] = [];
   function Probe() {
-    const changes = useRoleChanges(pane(model), true);
-    return <ChangesList view={pane(model)} changedBy={changes} open={() => {}}
-      select={file => { if (file && "call" in file) selected.push(file.call.display_path); }} />;
+    const { groups: changes, error } = useRoleChanges(pane(model), true);
+    const role = useRoleFiles(pane(model), changes, true, file => {
+      if (file && "call" in file) selected.push(file.call.display_path);
+      pane(model).panel.set({ file });
+    });
+    return <>{error}{role.error}<ChangesList view={pane(model)} role={role} open={() => {}} /></>;
   }
   pane(model).panel.set({ changedBy: "coding" });
   const screen = await draw(<Probe />);
@@ -122,15 +125,20 @@ test("Changed by retries a failed file list after reattach and keeps the other c
     files: [{ path: [id], display_path: id + ".ts", status: "added", additions: 1, deletions: 0, patch_omitted: true }],
   });
   await update(async () => { await host.reply("attempt_file_list", files(1)); });
-  await host.fail("attempt_file_list", "View closed");
+  await update(async () => { await host.fail("attempt_file_list", "View closed"); });
+  assert.match(text(screen), /load all role changes/);
+  await click(screen.querySelector('[role="alert"] button'));
+  assert.equal(host.request("attempt_file_list").attempt_id, 2);
+  await update(async () => { await host.fail("attempt_file_list", "Still closed"); });
   assert.deepEqual(all(screen, ".file-name").map(e => text(e)), ["1.ts"]);
   await update(() => hidden(model));
   await update(() => shown(model));
   await update(async () => { await host.reply("open_task", taskView("two", {}, { report })); });
-  assert.equal(host.sentCount("attempt_file_list"), 3);
+  assert.equal(host.sentCount("attempt_file_list"), 4);
   assert.equal(host.request("attempt_file_list").attempt_id, 2);
   await update(async () => { await host.reply("attempt_file_list", files(2)); });
   assert.deepEqual(all(screen, ".file-name").map(e => text(e)), ["1.ts", "2.ts"]);
+  assert.equal(screen.querySelector('[role="alert"]'), null);
   assert.equal(host.sentCount("attempt_snapshots"), 0);
   assert.equal(host.sentCount("attempt_diff"), 0);
   const rows = all(screen, ".file-row");
@@ -155,4 +163,36 @@ test("Changed by retries a failed file list after reattach and keeps the other c
     ...files(2), terminal_overlap: false, patch: [], total_bytes: 0, truncated: false,
   }); });
   assert.deepEqual(selected, ["2.ts"]);
+  await update(() => pane(model).stepRoleFile?.(1));
+  assert.equal(host.count("attempt_snapshots"), 0);
+  await update(() => pane(model).stepRoleFile?.(-1));
+  assert.equal(host.request("attempt_snapshots").attempt_id, 1);
+  await update(() => pane(model).panel.set({ changedBy: "gone" }));
+  assert.equal(pane(model).panel.state.changedBy, null);
+  assert.equal(pane(model).stepRoleFile, undefined);
+  await update(async () => { await host.fail("attempt_snapshots", "late"); });
+  assert.equal(pane(model).panel.state.file, null);
+});
+
+test("Changes keeps a file open through a failed read and a manual retry", async () => {
+  const { opened, pane, setup, taskView, changes, quiet } = await import("./support/app");
+  const { waitFor } = await import("./support/shell");
+  const { ChangesStatus } = await import("../src/screens/panel/Changes");
+  const host = quiet(setup());
+  delete host.auto.diff;
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  const task = pane(model);
+  task.panel.set({ open: true, tab: "changes", file: { path: "file.md" } });
+  const screen = await draw(<ChangesStatus view={task} />);
+  await update(async () => { await host.fail("diff", "Folder unavailable"); });
+  assert.match(text(screen), /refresh changes/);
+  assert.doesNotMatch(text(screen), /last result/);
+  await click(screen.querySelector("button"));
+  await waitFor(() => host.count("diff") === 1);
+  await update(async () => { await host.reply("diff", changes("file.md")); });
+  assert.equal(text(screen), "");
+  assert.deepEqual(task.panel.state.file, { path: "file.md" });
+  assert.equal(host.sentCount("diff"), 2);
 });

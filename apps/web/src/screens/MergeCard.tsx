@@ -6,7 +6,7 @@
 import { commitTitle } from "../app/text";
 import type { TaskView } from "../app/taskView";
 import { useStore } from "../app/store";
-import { native } from "../native/host";
+import { openPath } from "../ui/openPath";
 import type { MergeOutcome, MergePlan } from "../native/types";
 import { Button, Glyph, Icon } from "../ui/common";
 import { modal } from "../ui/Modal";
@@ -45,7 +45,7 @@ export function MergeCard({ task }: { task: TaskView }) {
   const keep = <Button tactile="ghost" class="card-secondary" disabled={!canAct} why={task.whyNot()} onClick={() => task.keepBranch()}>Keep the branch</Button>;
   const editor = path ? (
     <span class="card-quiet">
-      <Button tactile="ghost" class="card-tertiary" onClick={() => void native.openPath(path, "editor")}>Open in editor</Button>
+      <Button tactile="ghost" class="card-tertiary" onClick={() => openPath(path, "editor")}>Open in editor</Button>
     </span>
   ) : null;
   const ask = (label: string, text: string) => (
