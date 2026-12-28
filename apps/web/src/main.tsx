@@ -65,7 +65,11 @@ setCommandHandler((name) => {
     case "goToTask": goToTask(model); break;
     case "nextFile": case "previousFile": {
       const pane = model.focused();
-      if (pane && model.store.state.screen === "work") stepPaneFile(pane.panel, pane.store.state.changes?.files ?? [], name === "nextFile" ? 1 : -1);
+      if (pane && model.store.state.screen === "work") {
+        const step = name === "nextFile" ? 1 : -1;
+        if (pane.stepRoleFile) pane.stepRoleFile(step);
+        else stepPaneFile(pane.panel, pane.store.state.changes?.files ?? [], step);
+      }
       break;
     }
   }

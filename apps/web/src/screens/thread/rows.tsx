@@ -8,7 +8,8 @@ import { replyFlight } from "../../app/flight";
 import { basename, clock, counted, duration, seconds } from "../../app/format";
 import { previewKind } from "../../app/preview";
 import { approvalSummary, questionHeadingLength, type TrunkEntry } from "../../app/thread";
-import { assetURL, native } from "../../native/host";
+import { openPath } from "../../ui/openPath";
+import { assetURL } from "../../native/host";
 import { LOOP, type Catch } from "../../app/catches";
 import type { BlockingProblem, Effort, QueuedRoleData, RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
 import { Button, Chevron, Copyable, CopyButton, Icon, IconAction, TurnDot } from "../../ui/common";
@@ -467,7 +468,7 @@ function AttachedPreview({ name, path }: { name: string; path: string }) {
     <Button tactile="solid" class="attached-open" tip={picture ? `View ${name}` : `Show ${name} in Finder`}
       onClick={() => picture
         ? present(<button type="button" class="image-view" aria-label={`Close ${name}`} onClick={dismiss}><img src={src} alt={name} /></button>)
-        : void native.openPath(path, "finder")}>
+        : openPath(path, "finder")}>
       {picture
         ? <img class="attached-image" src={src} alt={name} onError={() => setBroken(true)} />
         : <span class="attached-file"><Icon name="doc" size={12} />{name}</span>}

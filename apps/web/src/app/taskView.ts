@@ -130,6 +130,9 @@ export class TaskView {
   // the place to go back to when a cited call replaced its items.
   readPlace: () => ReadingPlace = () => FOLLOWING;
 
+  // While Changes is filtered the shortcuts open the same call as a row click.
+  stepRoleFile?: (step: 1 | -1) => void;
+
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
     this.panel = newPanel(panel, app.terminalShown(id));
     let previous = this.panel.state;
@@ -405,6 +408,12 @@ export class TaskView {
   }
   private currentChangesKey(): string {
     return `${this.id}-${this.thread.changesRevision}`;
+  }
+  retryChanges(): void {
+    if (!this.s.changesError || this.changesRefresh.inFlight) return;
+    this.changesRefresh.resetRetry();
+    this.changesRefresh.needed = true;
+    this.scheduleRefresh();
   }
   private loadChanges(session: string): void {
     const key = this.currentChangesKey();

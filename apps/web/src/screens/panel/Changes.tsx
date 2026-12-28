@@ -12,13 +12,13 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { loadAttemptFiles, missingReason } from "../../app/attemptFiles";
 import { basename, dirname } from "../../app/format";
-import type { PanelFile } from "../../app/pane";
+import { adjacentIndex, type PanelFile } from "../../app/pane";
 import { previewKind } from "../../app/preview";
 import type { ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
 import { roleFiles, teamRoles, type RoleFile, type TeamRole } from "../../app/teamRoles";
-import { isViewed, marksFor, setViewed, viewed } from "../../app/viewed";
+import { fileSignature, isViewed, marksFor, setViewed, viewed } from "../../app/viewed";
 import { call, native } from "../../native/host";
 import { requests } from "../../native/requests";
 import type { AttemptFileList, FileChange, RoleSymbol } from "../../native/types";
@@ -28,6 +28,7 @@ import { FilePreview, PreviewFailure, usePreview } from "../../ui/FilePreview";
 import { RoleTile } from "../../ui/RoleTile";
 import { Segments } from "../../ui/Segments";
 import { Button, Copyable, CopyButton, Icon } from "../../ui/common";
+import { openPath } from "../../ui/openPath";
 import { showMenu } from "../../ui/menu";
 import { tipped } from "../../ui/tips";
 
@@ -36,24 +37,21 @@ const NO_FILES: readonly FileChange[] = [];
 // Who changed what: each role that changed files, with its files.
 export interface RoleChanges { readonly role: TeamRole; readonly files: readonly RoleFile[] }
 
-export function ChangesList({ view, open, changedBy, select }: {
-  view: TaskView; open: (file: FileChange) => void; changedBy: readonly RoleChanges[]; select: (file: PanelFile) => void;
+export function ChangesList({ view, open, role }: {
+  view: TaskView; open: (file: FileChange) => void; role: ReturnType<typeof useRoleFiles>;
 }) {
   const marks = useStore(viewed, (v) => marksFor(view.id, v.marks));
   const changes = useStore(view.store, (s) => s.changes);
-  const error = useStore(view.store, (s) => s.changesError);
   const gitError = useStore(view.store, (s) => s.control?.running ? null : s.gitError);
-  const chosen = useStore(view.panel, (p) => p.changedBy);
-  const mine = changedBy.find((c) => c.role.id === chosen) ?? null;
   return (
     <div class="panel-changes">
       <div class="panel-scroll">
-        {/* A failed read keeps the last list and says so in one line; the reason is its tip. */}
-        {error ? <div class="changes-note" {...tipped(error, true)}><Icon name="triangle" size={11} /> Couldn't refresh</div> : null}
         {gitError && <div class="changes-note">{gitError.text}
           <Button tactile="ghost" onClick={() => view.retryGit()}>{gitError.sync ? "Retry Git sync" : "Retry merge check"}</Button>
         </div>}
-        {mine ? <RoleFiles key={mine.role.id} view={view} changes={mine} select={select} /> : (
+        {role.selected ? role.files.map(entry => (
+          <FileRow key={entry.file.display_path} file={entry.file} path open={() => void role.open(entry)} />
+        )) : (
           <>
             {changes && !changes.baseline_available ? <div class="changes-note">No saved starting point to compare against.</div> : null}
             {changes && changes.files.length === 0 ? <div class="changes-note">No changed files</div> : null}
@@ -92,17 +90,20 @@ export function ChangedBy({ view, changedBy, total }: { view: TaskView; changedB
 }
 
 // The file as the role's latest call changed it, read again for its patch.
-function RoleFiles({ view, changes, select }: {
-  view: TaskView; changes: RoleChanges; select: (file: PanelFile) => void;
-}) {
+export function useRoleFiles(view: TaskView, groups: readonly RoleChanges[], active: boolean, select: (file: PanelFile) => void) {
+  const selected = useStore(view.panel, p => active ? p.changedBy : null);
+  const file = useStore(view.panel, p => p.file);
+  const changes = groups.find(group => group.role.id === selected);
+  const files = changes?.files ?? [];
   const session = useSession(view);
   const request = useRef(0);
   const [failure, fail] = useState<{ entry: RoleFile; reason: string } | null>(null);
   useLayoutEffect(() => {
     fail(null);
     return () => { request.current++; };
-  }, [view, session]);
+  }, [view, session, selected, file]);
   async function open(entry: RoleFile) {
+    if (!changes) return;
     const id = ++request.current;
     const current = () => id === request.current;
     fail(null);
@@ -113,15 +114,21 @@ function RoleFiles({ view, changes, select }: {
     if (!file) return fail({ entry, reason: read.error ?? missingReason(read) ?? "No changes found for this file." });
     select({ call: file, basis: { kind: "call", attempt: entry.attempt, role: changes.role.name, start: entry.start, end: entry.end } });
   }
-  return <>
-    {failure && <div class="changes-note" role="alert">
-      {failure.entry.file.display_path} — {failure.reason}
-      <Button tactile="ghost" onClick={() => void open(failure.entry)}>Retry</Button>
-    </div>}
-    {changes.files.map(entry => (
-      <FileRow key={entry.file.display_path} file={entry.file} path open={() => void open(entry)} />
-    ))}
-  </>;
+  useLayoutEffect(() => {
+    if (!selected) return;
+    view.stepRoleFile = step => {
+      const path = file && "call" in file ? file.call.display_path : null;
+      const at = files.findIndex(entry => entry.file.display_path === path);
+      const to = adjacentIndex(at, files.length, step);
+      if (files[to] && to !== at) void open(files[to]);
+    };
+    return () => { view.stepRoleFile = undefined; };
+  });
+  const error = failure && <div class="changes-note" role="alert">
+    {failure.entry.file.display_path} — {failure.reason}
+    <Button tactile="ghost" onClick={() => void open(failure.entry)}>Retry</Button>
+  </div>;
+  return { files, selected, open, error };
 }
 
 // Ended calls' files never change. null: the call recorded no changes. Files
@@ -132,38 +139,77 @@ function useSession(view: TaskView) {
   return useStore(view.store, (s) => s.connected ? s.control?.session : undefined);
 }
 
+export function ChangesStatus({ view }: { view: TaskView }) {
+  const error = useStore(view.store, s => s.changesError);
+  const saved = useStore(view.store, s => s.changes !== null);
+  return error ? <div class="changes-note padded" role="alert" {...tipped(error, true)}>
+    <Icon name="triangle" size={11} /> Couldn’t refresh changes.{saved && " Showing the last result."}
+    <Button tactile="ghost" onClick={() => view.retryChanges()}>Retry</Button>
+  </div> : null;
+}
+
 // Each role that changed files, in the team's order, with its files from the
 // ended writing calls read so far. Reads the ones not yet known, together,
 // and keeps each reply as it lands.
-export function useRoleChanges(view: TaskView, on: boolean): readonly RoleChanges[] {
+export function useRoleChanges(view: TaskView, on: boolean) {
   const report = useStore(view.store, (s) => s.report);
   const crew = useStore(view.store, (s) => s.taskCrew);
   const roles = useMemo(() => teamRoles(report, crew, [], (id) => view.roleLabel(id)), [report, crew]);
   const session = useSession(view);
-  let cache = caches.get(view);
-  if (!cache) caches.set(view, cache = new Map());
+  const cache = useMemo(() => {
+    const saved = caches.get(view) ?? new Map<number, AttemptFileList | null>();
+    caches.set(view, saved);
+    return saved;
+  }, [view]);
   const [version, setVersion] = useState(0);
-  // Retry failed or unfinished reads when Changes reopens or the view reattaches.
-  const requested = useMemo(() => new Set<number>(), [view, session, on]);
+  // Only successful reads outlive a session. Pending and failed attempts
+  // both stay out of the automatic read loop until a retry or reattachment.
+  const reads = useMemo(() => new Map<number, string | null>(), [view, session, on]);
+  useLayoutEffect(() => () => reads.clear(), [reads]);
+  function read(attempt: number) {
+    if (!session) return;
+    reads.set(attempt, null);
+    void call(requests.attemptFileList(view.id, session, attempt)).then(list => {
+      if (!reads.delete(attempt)) return;
+      cache.set(attempt, list);
+      setVersion(v => v + 1);
+    }, reason => {
+      if (!reads.has(attempt)) return;
+      reads.set(attempt, reason instanceof Error ? reason.message : String(reason));
+      setVersion(v => v + 1);
+    });
+  }
   useEffect(() => {
     if (!on || !session) return;
     for (const role of roles) {
       for (const { attempt, writes, ended } of role.calls) {
-        if (!writes || ended === null || cache.has(attempt) || requested.has(attempt)) continue;
-        requested.add(attempt);
-        void call(requests.attemptFileList(view.id, session, attempt)).then((list) => {
-          cache.set(attempt, list);
-          setVersion((v) => v + 1);
-        }, () => {});
+        if (writes && ended !== null && !cache.has(attempt) && !reads.has(attempt)) read(attempt);
       }
     }
-  }, [roles, requested, on, session]);
+  }, [roles, reads]);
+  const failed = [...reads].filter(([, reason]) => reason !== null);
+  const reason = failed[0]?.[1];
+  const error = reason != null && <div class="changes-note padded" role="alert" {...tipped(reason, true)}>
+    Couldn’t load all role changes.
+    <Button tactile="ghost" onClick={() => {
+      for (const [attempt] of failed) read(attempt);
+      setVersion(v => v + 1);
+    }}>Retry</Button>
+  </div>;
   // The lists change only when a read lands or a call is added, not on every report.
   const calls = roles.map((role) => `${role.id}:${role.calls.map((call) => call.attempt).join(",")}`).join(" ");
-  return useMemo(() => roles.map((role) => ({
+  const groups = useMemo(() => roles.map((role) => ({
     role,
     files: roleFiles(role.calls.map((call) => cache.get(call.attempt)).filter((files): files is AttemptFileList => files != null)),
   })).filter((entry) => entry.files.length > 0), [calls, version]);
+  const selected = useStore(view.panel, p => p.changedBy);
+  useLayoutEffect(() => {
+    if (!on || !session || !report || !selected || groups.some(group => group.role.id === selected)) return;
+    const role = roles.find(role => role.id === selected);
+    if (role?.calls.some(call => call.writes && call.ended !== null && !cache.has(call.attempt))) return;
+    view.panel.set({ changedBy: null, file: null });
+  }, [view, selected, groups, on, session, report]);
+  return { groups, error };
 }
 
 const MODES = [["preview", "Preview"], ["diff", "Diff"]] as const;
@@ -236,7 +282,25 @@ export function FileDiff({ file, root, context, back, line, review, marks, next,
 }) {
   const previewable = root !== null && file.status !== "deleted" && previewKind(file.display_path) !== null;
   // A path with a line opens on that line of the diff.
-  const [previewing, setPreviewing] = useState(previewable && line === undefined);
+  const [preferPreview, setPreviewing] = useState(previewable && line === undefined);
+  const [diffOnly, setDiffOnly] = useState(false);
+  const missingLine = line !== undefined && !diffOnly ? (
+    <>
+      <div class="changes-note padded" role="status">
+        Line {line} is outside this diff.
+        <Button tactile="ghost" onClick={() => setDiffOnly(true)}>Show diff</Button>
+      </div>
+      {root !== null && file.status !== "deleted"
+        ? <TextView key={fileSignature(file)} root={root} path={file.display_path} line={line} />
+        : null}
+    </>
+  ) : undefined;
+  const previewing = previewable && preferPreview;
+  // A refresh can replace the contents without changing the path.
+  const version = previewing ? JSON.stringify([root, file.display_path, fileSignature(file)]) : null;
+  const [ready, setReady] = useState<string | null>(null);
+  useLayoutEffect(() => () => setReady(null), [version]);
+  const loaded = useMemo(() => () => setReady(version), [version]);
   const task = review?.task ?? 0;
   const seen = useStore(viewed, (v) => marks === true && isViewed(marksFor(task, v.marks), file));
   return (
@@ -249,7 +313,7 @@ export function FileDiff({ file, root, context, back, line, review, marks, next,
         ) : null}
         {marks ? (
           <label class="viewed-toggle" {...tipped("Clears when the file changes again")}>
-            <input type="checkbox" checked={seen} onChange={(event) => {
+            <input type="checkbox" disabled={previewing && ready !== version} checked={seen} onChange={(event) => {
               const on = event.currentTarget.checked;
               setViewed(task, file, on);
               if (on) next?.();
@@ -259,12 +323,12 @@ export function FileDiff({ file, root, context, back, line, review, marks, next,
           </label>
         ) : null}
       </FileBar>
-      {previewing && root !== null ? (
-        <div class="file-preview"><FilePreview root={root} path={file.display_path} /></div>
+      {version !== null && root !== null ? (
+        <div class="file-preview"><FilePreview key={version} root={root} path={file.display_path} onReady={loaded} /></div>
       ) : (
         <div class="panel-scroll diff-scroll">
-          {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} review={review} line={line} by={by ?? undefined} owners={owners} />
-            : <div class="changes-note padded">Can't preview a binary or large file.</div>}
+          {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} review={review} line={line} by={by ?? undefined} owners={owners} missingLine={missingLine} />
+            : missingLine ?? <div class="changes-note padded">Can't preview a binary or large file.</div>}
         </div>
       )}
     </div>
@@ -274,7 +338,7 @@ export function FileDiff({ file, root, context, back, line, review, marks, next,
 // Opens the work folder in another app: each item carries that app's own icon.
 // Its tip names the task's branch.
 export function WorkspaceOpenMenu({ path, branch }: { path: string | null; branch: string }) {
-  const open = (using: "finder" | "editor" | "terminal") => { if (path) void native.openPath(path, using); };
+  const open = (using: "finder" | "editor" | "terminal") => { if (path) openPath(path, using); };
   return (
     <Button tactile="ghost" class="open-menu" disabled={path === null} tip={branch ? `Open ${branch} in…` : "Open the work folder"}
       aria-label="Open the work folder in"
@@ -339,9 +403,10 @@ function TextView({ root, path, line }: { root: string; path: string; line: numb
   if (text === undefined) return <div class="panel-scroll" />;
   // Two columns of one text each, so a long file stays a few nodes; the line
   // named is marked by a band at its row.
-  const count = text.replace(/\n$/, "").split("\n").length;
+  const count = text ? text.replace(/\n$/, "").split("\n").length : 0;
   return (
     <div class="panel-scroll diff-scroll">
+      {line !== null && line > count && <div class="changes-note padded" role="status">Line {line} isn't in this file.</div>}
       <Copyable class="text-view" text={text}>
         {line !== null && line <= count ? <div class="text-line" ref={target} style={{ top: `calc(${line - 1} * var(--text-row))` }} /> : null}
         <pre class="text-numbers">{Array.from({ length: count }, (_, i) => i + 1).join("\n")}</pre>

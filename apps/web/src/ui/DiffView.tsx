@@ -49,10 +49,25 @@ function locate(lines: readonly DiffLine[], picked: readonly DiffLine[]) {
 // `by`: the role whose call this diff is; its hunks and the comment box name it.
 // `owners`: in the task's diff, the role that wrote each new-file line a role
 // call wrote, by line number.
-export const DiffView = memo(function DiffView({ patch, review, line, by, owners }: {
+interface DiffProps {
   patch: string; review?: DiffReview; line?: number; by?: LineRole; owners?: ReadonlyMap<number, LineRole>;
-}) {
+  missingLine?: JSX.Element;
+}
+export const DiffView = memo(function DiffView(props: DiffProps) {
+  const { patch, line, missingLine } = props;
   const lines = useMemo(() => diffLines(patch), [patch]);
+  // A path:line link names the current file. A replacement can share its
+  // number with an earlier deletion in the same hunk.
+  const here = useMemo(() => {
+    if (line === undefined) return -1;
+    const current = lines.findIndex(row => row.kind !== "hunk" && row.new === line);
+    return current >= 0 ? current : lines.findIndex(row => row.kind === "removed" && row.old === line);
+  }, [lines, line]);
+  if (line !== undefined && here < 0 && missingLine) return missingLine;
+  return <DiffRows {...props} lines={lines} here={here} />;
+});
+
+function DiffRows({ lines, here, review, by, owners }: DiffProps & { lines: DiffLine[]; here: number }) {
   const hunkBy = useMemo(() => (owners ? hunkOwners(lines, owners) : NO_HUNK_OWNERS), [lines, owners]);
   const words = useMemo(() => wordRuns(lines), [lines]);
   const first = lines[0]?.id ?? 0;
@@ -75,14 +90,7 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
     return { placed, loose, range };
   }, [all, review, lines, selected]);
   const target = useRef<HTMLDivElement>(null);
-  useEffect(() => target.current?.scrollIntoView({ block: "center" }), [line, patch]);
-  // A path:line link names the current file. A replacement can share its
-  // number with an earlier deletion in the same hunk.
-  const here = useMemo(() => {
-    if (line === undefined) return -1;
-    const current = lines.findIndex(row => row.kind !== "hunk" && row.new === line);
-    return current >= 0 ? current : lines.findIndex(row => row.kind === "removed" && row.old === line);
-  }, [lines, line]);
+  useEffect(() => target.current?.scrollIntoView({ block: "center" }), [here, lines]);
   // What the chunks do, the same object every render, so a chunk redraws only
   // when its own lines, choice or comments change.
   const act = useRef<ChunkActions>({ press: () => {}, card: () => null });
@@ -149,7 +157,7 @@ export const DiffView = memo(function DiffView({ patch, review, line, by, owners
       })}
     </div>
   );
-});
+}
 
 const NO_COMMENTS: ReadonlyMap<number, ReviewComment[]> = new Map();
 type ChunkActions = { press: (index: number, extend: boolean) => void; card: (comment: ReviewComment) => JSX.Element | null };

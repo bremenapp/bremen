@@ -10,10 +10,13 @@ import { Markdown } from "./Markdown";
 import { tipped } from "./tips";
 
 // The workspace, and the file as the role named it, relative to the workspace.
-export function FilePreview({ root, path }: { root: string; path: string }) {
+export function FilePreview({ root, path, onReady }: { root: string; path: string; onReady?: () => void }) {
   const kind = previewKind(path);
   const framed = kind === "image" || kind === "page";
   const { value, failure, retry, fail } = usePreview(root, path, framed ? "frame" : "text");
+  useLayoutEffect(() => {
+    if (!framed && value && !failure) onReady?.();
+  }, [value, failure, framed, onReady]);
   if (failure) return <PreviewFailure reason={failure} retry={retry} root={root} path={path} />;
   if (!value) return <div class="preview-empty" />;
   const { url, text } = value;
@@ -21,11 +24,11 @@ export function FilePreview({ root, path }: { root: string; path: string }) {
     case "image":
       return (
         <div class="preview-image">
-          <img src={url} alt={basename(path)} onError={() => fail("This image could not be displayed.")} />
+          <img src={url} alt={basename(path)} onLoad={onReady} onError={() => fail("This image could not be displayed.")} />
         </div>
       );
     case "page":
-      return <PageFrame url={url} />;
+      return <PageFrame url={url} onReady={onReady} />;
     case "markdown":
       return (
         <Copyable class="preview-scroll" text={text}><Markdown text={text} keepLines={false} class="preview-markdown" /></Copyable>
@@ -96,7 +99,7 @@ const LAYOUT_SHAPE = 10 / 16;
 // The frame has scripts but no same-origin access: it cannot reach the window,
 // its storage or the shell (apps/shell/src/preview.rs). The one message read
 // from it is the page's width, and only from this frame.
-function PageFrame({ url }: { url: string }) {
+function PageFrame({ url, onReady }: { url: string; onReady?: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -127,7 +130,7 @@ function PageFrame({ url }: { url: string }) {
   return (
     <div class="preview-page" ref={box}>
       {shown ? (
-        <iframe ref={frame} src={url} sandbox="allow-scripts" referrerpolicy="no-referrer" title="Preview"
+        <iframe ref={frame} src={url} onLoad={onReady} sandbox="allow-scripts" referrerpolicy="no-referrer" title="Preview"
           style={{ left: `${left}px`, width: `${width}px`, height: `${size.height / scale}px`, transform: `scale(${scale})` }} />
       ) : null}
     </div>

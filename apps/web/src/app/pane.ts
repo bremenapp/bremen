@@ -57,12 +57,16 @@ export function closePaneRole(panel: Panel): void {
   panel.set({ role: null, ...(panel.state.tab === "role" ? { tab: "team" as const } : {}) });
 }
 export function showPaneFile(panel: Panel, file: PanelFile): void {
-  panel.set({ open: true, file, browser: false, reviewList: false });
+  panel.set({ open: true, file, browser: false, reviewList: false, changedBy: null });
 }
 // A count of changed files opens that one file's diff, or the Changes tab.
 export function showPaneChanges(panel: Panel, path: string | null): void {
   if (path === null) showPaneTab(panel, "changes");
   else showPaneFile(panel, { path });
+}
+export function adjacentIndex(found: number, length: number, step: 1 | -1): number {
+  const from = found >= 0 ? found : step > 0 ? -1 : length;
+  return Math.min(Math.max(from + step, 0), length - 1);
 }
 // ⌥⌘↓ and ⌥⌘↑: the next or previous changed file's diff, the first or last
 // from the list, stopping at the ends.
@@ -70,8 +74,7 @@ export function stepPaneFile(panel: Panel, files: readonly FileChange[], step: 1
   if (files.length === 0) return;
   const file = panel.state.open ? panel.state.file : null;
   const found = file && "path" in file ? files.findIndex((f) => f.display_path === file.path) : -1;
-  const from = found >= 0 ? found : step > 0 ? -1 : files.length;
-  const to = Math.min(Math.max(from + step, 0), files.length - 1);
+  const to = adjacentIndex(found, files.length, step);
   showPaneFile(panel, { path: files[to]!.display_path });
 }
 // Hiding the terminal keeps its shell; only the task's end closes it.

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { waitFor } from "./support/shell";
 import { native } from "../src/native/host";
 import { FilePreview } from "../src/ui/FilePreview";
-import { FileView } from "../src/screens/panel/Changes";
+import { FileDiff, FileView } from "../src/screens/panel/Changes";
 
 test("line view requests a capped source and never reads an oversized reply", async t => {
   t.mock.method(native, "allowPreview", async () => "token");
@@ -58,4 +58,63 @@ test("switching files cancels the previous preview without showing a read error"
   await waitFor(() => text(screen).includes("New file"));
   assert.equal(reads.mock.calls[0]?.arguments[1]?.signal?.aborted, true);
   assert.equal(screen.querySelector('[role="alert"]'), null);
+});
+
+test("Viewed waits for the new preview at the same path and a deletion shows the diff", async t => {
+  t.mock.method(native, "allowPreview", async () => "token");
+  let finish!: (response: Response) => void;
+  const reads = t.mock.method(globalThis, "fetch", async () => new Promise<Response>(resolve => { finish = resolve; }));
+  const node = (patch: string, status: "modified" | "deleted" = "modified") => <FileDiff marks root="/changing" back={() => {}}
+    file={{ display_path: "note.md", path: [1], patch, status, patch_omitted: false, additions: 1, deletions: 0 }} />;
+  const screen = await draw(node("+one"));
+  const disabled = () => screen.querySelector("input")!.disabled;
+  await waitFor(() => reads.mock.calls.length === 1);
+  assert.ok(disabled());
+  finish(new Response("first"));
+  await waitFor(() => !disabled());
+  await update(() => render(node("+one"), screen));
+  assert.equal(reads.mock.calls.length, 1);
+  await update(() => render(node("+two"), screen));
+  await waitFor(() => reads.mock.calls.length === 2);
+  assert.ok(disabled());
+  assert.doesNotMatch(text(screen), /first/);
+  finish(new Response("second"));
+  await waitFor(() => !disabled());
+  assert.match(text(screen), /second/);
+  await update(() => render(node("-two", "deleted"), screen));
+  assert.equal(screen.querySelector(".file-preview"), null);
+  assert.equal(reads.mock.calls.length, 2);
+});
+
+test("a link outside a hunk opens the capped source and can return to the diff", async t => {
+  t.mock.method(native, "allowPreview", async () => "token");
+  const reads = t.mock.method(globalThis, "fetch", async () => new Response("one\ntwo\nthree\n"));
+  const node = (line: number) => <FileDiff key={line} line={line} root="/jump" back={() => {}}
+    file={{ display_path: "demo.ts", path: [1], patch: "@@ -1 +1 @@\n-old\n+one\n", status: "modified", patch_omitted: false }} />;
+  const screen = await draw(node(1));
+  assert.ok(screen.querySelector(".diff"));
+  assert.equal(reads.mock.calls.length, 0);
+  await update(() => render(node(3), screen));
+  await waitFor(() => !!screen.querySelector(".text-line"));
+  assert.match(String(reads.mock.calls[0]?.arguments[0]), /demo.ts\?lines$/);
+  await click(screen.querySelector(".changes-note button"));
+  assert.ok(screen.querySelector(".diff"));
+  await update(() => render(node(9), screen));
+  await waitFor(() => text(screen).includes("Line 9 isn't in this file"));
+});
+
+test("opening a path reports the native reason and keeps the file in place", async t => {
+  const { ModalHost, dismiss } = await import("../src/ui/Modal");
+  const { openPath } = await import("../src/ui/openPath");
+  const screen = await draw(<><div>Current diff</div><ModalHost /></>);
+  t.mock.method(native, "openPath", async (_path: string, app: string) => {
+    throw new Error(app === "editor" ? "No source code editor" : "Folder not found");
+  });
+  for (const app of ["finder", "editor", "terminal"] as const) {
+    openPath("/project", app);
+    await waitFor(() => text(screen).includes("/project"));
+    assert.match(text(screen), app === "editor" ? /No source code editor/ : /Folder not found/);
+    await update(dismiss);
+    assert.equal(text(screen), "Current diff");
+  }
 });

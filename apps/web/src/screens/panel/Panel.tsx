@@ -22,7 +22,7 @@ import { Composer } from "../Composer";
 import { RoleConversation } from "../thread/RoleConversation";
 import { TerminalView } from "./Terminal";
 import { BrowserColumn } from "./Browser";
-import { ChangedBy, ChangesList, FileDiff, FileView, NO_FILES, useLineOwners, useRoleChanges, WorkspaceOpenMenu } from "./Changes";
+import { ChangesStatus, ChangedBy, ChangesList, FileDiff, FileView, NO_FILES, useLineOwners, useRoleChanges, useRoleFiles, WorkspaceOpenMenu } from "./Changes";
 import { PlanPanel } from "./Plan";
 import { TeamPanel } from "./Team";
 import { focusMessageBox } from "../../ui/dropTarget";
@@ -72,7 +72,8 @@ export function TaskPanel({ view, file, select, panel, terminal, browser }: {
   const call = useStore(view.store, () => (role === null ? null : callByEntry(view, role)), sameCall);
   // An open file shows Changes.
   const tab = file ? "changes" : chosen;
-  const changedBy = useRoleChanges(view, panel && tab === "changes");
+  const { groups: changedBy, error: roleError } = useRoleChanges(view, panel && tab === "changes");
+  const roleFiles = useRoleFiles(view, changedBy, panel && tab === "changes", select);
   const open = file && "path" in file ? files.find((f) => f.display_path === file.path) : undefined;
   const owners = useLineOwners(view, open);
   let body;
@@ -97,7 +98,7 @@ export function TaskPanel({ view, file, select, panel, terminal, browser }: {
   } else if (file && "view" in file && root !== null) {
     body = <FileView key={`${file.view}:${file.line ?? ""}`} root={root} path={file.view} line={file.line ?? null} back={() => select(null)} />;
   } else {
-    body = <ChangesList view={view} open={(f) => select({ path: f.display_path })} changedBy={changedBy} select={select} />;
+    body = <ChangesList view={view} open={(f) => select({ path: f.display_path })} role={roleFiles} />;
   }
   const content = <Caught key={`${tab}:${tab === "role" ? role : shownPath(file)}`} title="Couldn't show the panel">{body}</Caught>;
   // Escape leaves an open file for the list; outside a text field it closes the
@@ -153,6 +154,9 @@ export function TaskPanel({ view, file, select, panel, terminal, browser }: {
       {panel ? (
         <div class={`panel-part${terminal ? " above" : ""}`}>
           {tab === "changes" ? <ChangedBy view={view} changedBy={changedBy} total={files.length} /> : null}
+          {tab === "changes" && <ChangesStatus view={view} />}
+          {roleError}
+          {roleFiles.error}
           {/* The tabs stay usable when a tab fails to draw. */}
           {tab === "plan" || tab === "changes"
             ? <ReviewPanel key={tab} view={view}>{content}</ReviewPanel> : content}

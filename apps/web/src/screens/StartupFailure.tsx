@@ -8,7 +8,7 @@
 // and deletes nothing; a dialog says where it went.
 import type { AppModel, AppState } from "../app/model";
 import { useStore } from "../app/store";
-import { native } from "../native/host";
+import { openPath } from "../ui/openPath";
 import type { StartupFailure } from "../native/types";
 import { Failure } from "../ui/Caught";
 import { Button, Copyable, Glyph } from "../ui/common";
@@ -31,7 +31,7 @@ export function StartupFailureScreen({ model, failure }: { model: AppModel; fail
           { id: "ok", label: "OK", kind: "secondary", role: "cancel" },
           { id: "finder", label: "Show in Finder", kind: "primary", role: "default" },
         ],
-      }).then((id) => { if (id === "finder") void native.openPath(moved, "finder"); });
+      }).then((id) => { if (id === "finder") openPath(moved, "finder"); });
     });
   });
   return (
@@ -46,7 +46,7 @@ export function StartupFailureScreen({ model, failure }: { model: AppModel; fail
           <Button tactile={damaged ? "solid" : "ghost"} class={damaged ? "card-button primary" : "settings-quiet-action startup-last"}
             disabled={busy} onClick={() => startEmpty(empty)}>Start with empty data</Button>
         ) : null}
-        <Button tactile="ghost" class="settings-action startup-finder" onClick={() => void native.openPath(detail.path, "finder")}>
+        <Button tactile="ghost" class="settings-action startup-finder" onClick={() => openPath(detail.path, "finder")}>
           <Glyph kind="folder" size={13} />Show in Finder
         </Button>
         <Button tactile="ghost" class="settings-quiet-action" disabled={busy} onClick={retry}>Try again</Button>
