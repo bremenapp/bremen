@@ -228,6 +228,7 @@ test("Lead, role and queued edits show the UTF-8 excess before Return or a click
   await update(() => model.attach("/item", task.id));
   await host.reply("import_attachment", { id: "a", task_id: 1, name: "item", path: "/item", bytes: 1, sha256: "a" });
   await waitFor(() => host.count("attachment_input") === 1);
+  assert.equal(host.request("attachment_input").for_send, false);
   await host.reply("attachment_input", { text: "!" });
   await waitFor(() => !!screen.querySelector(".message-limit"));
   assert.match(screen.querySelector(".message-limit")!.textContent!, /1 byte over/);

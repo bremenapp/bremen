@@ -167,15 +167,21 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             let mut paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
             // A picture that is not a file waits in the paste folder until imported.
             let temporary = paths.is_empty();
+            let mut error = None;
             if temporary {
-                let saved = native::pasteboard::dragged_png()
-                    .and_then(|png| commands::save_pasted("Image.png", &png).ok());
-                paths.extend(saved);
+                let image = native::pasteboard::dragged_png()
+                    .ok_or_else(|| "Drop a file or an image Bremen can read.".to_owned())
+                    .and_then(|png| commands::save_pasted("Image.png", &png)
+                        .map_err(|e| format!("Couldn’t save the dropped image. {e}")));
+                match image {
+                    Ok(path) => paths.push(path),
+                    Err(reason) => error = Some(reason),
+                }
             }
             let _ = events.emit_to(
                 MAIN,
                 "attach",
-                serde_json::json!({ "paths": paths, "temporary": temporary, "x": position.x, "y": position.y }),
+                serde_json::json!({ "paths": paths, "temporary": temporary, "error": error, "x": position.x, "y": position.y }),
             );
         }
         _ => {}

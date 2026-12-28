@@ -300,13 +300,15 @@ export const requests = {
   draftAttachmentIDs: (draftID: string) => request("draft_attachment_ids", arr(str), { draft_id: draftID }),
   discardDraftAttachment: (id: string, draftID: string) =>
     request("discard_draft_attachment", json, { id, draft_id: draftID }),
+  discardTaskDraftAttachment: (taskID: number, id: string) =>
+    request("discard_task_draft_attachment", json, { task_id: taskID, id }),
   // Recover saved copies by task ownership, never by importing a path from message text.
   recoverAttachments: (taskID: number, files: readonly { name: string; path: string }[]) =>
     request("recover_attachments", arr(AttachmentRecord), { task_id: taskID, files }),
   // Append text to the user's message only after selecting the attachment IDs.
   // Native sends stable saved paths; callers need not format or parse paths.
-  attachmentInput: (taskID: number | undefined, ids: readonly string[]) =>
-    request("attachment_input", AttachmentInputReply, { task_id: taskID, ids }),
+  attachmentInput: (taskID: number | undefined, ids: readonly string[], forSend = false) =>
+    request("attachment_input", AttachmentInputReply, { task_id: taskID, ids, for_send: forSend }),
   // who and project are independent: without a project the task works in a
   // folder Bremen makes. attachments are draft record IDs from
   // importAttachment; the host claims them before run.

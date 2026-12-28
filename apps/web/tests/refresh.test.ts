@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, execution, home, pageClock, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
-import { Scope, every, changes, hidden, opened, quiet, setup, shown, shutdownStatus, taskView, usageReport, pane, type Model } from "./support/app";
+import { shell, Scope, every, changes, hidden, opened, quiet, setup, shown, shutdownStatus, taskView, usageReport, pane, type Model } from "./support/app";
 
 const burst = (model: Model, scope: number) => {
   for (let i = 0; i < 1000; i++) model.changed(every(scope));
@@ -495,10 +495,9 @@ test("quit waits for a paste and all its imports before freezing attachments", a
   await advance(100);
   assert.deepEqual(model.store.state.newAttachments.map(a => a.id), ["a"]);
   assert.equal(host.count("shutdown_status"), 1);
-  let cleaned = false;
-  model.attach("/later", "new", () => { cleaned = true; });
+  model.attach("/later", "new", true);
   assert.equal(host.count("import_attachment"), 0);
-  assert.equal(cleaned, true);
+  assert.ok(shell.calls.some(c => c.cmd === "discard_pasted" && c.args.path === "/later"));
   await host.reply("shutdown_status", shutdownStatus());
   await check;
   model.cancelShutdownCheck();

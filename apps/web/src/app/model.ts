@@ -2027,7 +2027,8 @@ export class AppModel {
   // Moving a task to Trash invalidates pending imports, even if restored before
   // the clipboard or a file copy replies.
   private readonly attachmentOwners = new Map<number | "new", symbol>();
-  async trackAttachment<T>(owner: number | "new", work: Promise<T>, finish?: (value: T, current: boolean) => unknown): Promise<void> {
+  async trackAttachment<T>(owner: number | "new", work: Promise<T>,
+    finish?: (value: T, current: boolean) => unknown, recover?: () => boolean): Promise<void> {
     const token = this.attachmentOwners.get(owner) ?? Symbol();
     this.attachmentOwners.set(owner, token);
     const current = () => this.attachmentOwners.get(owner) === token;
@@ -2036,7 +2037,7 @@ export class AppModel {
       const value = await work;
       await finish?.(value, current());
     } catch (error) {
-      if (current()) this.failed(error);
+      if (current() && !recover?.()) this.failed(error);
     } finally {
       const importing = [...this.s.importing];
       importing.splice(importing.indexOf(current() ? owner : null), 1);
@@ -2044,23 +2045,37 @@ export class AppModel {
       this.set({ importing });
     }
   }
-  attach(source: string, owner: number | "new", done: () => void = () => {}): void {
-    if (this.s.closing) return done();
+  // Clipboard, drag and browser notes all own temporary sources until the
+  // copy finishes. A cancelled paste or a drop outside an editor has no owner.
+  attach(paths: string | readonly string[], owner: number | "new" | null, temporary = false, recover?: () => boolean): void {
+    const failures: string[] = [];
     const draftID = this.attachmentDraftID;
-    const copy = call(requests.importAttachment(source, owner === "new" ? { draftID } : { taskID: owner }));
-    void this.trackAttachment(owner, copy, (record, current) => {
-      if (!current) return;
-      const item = { id: record.id, name: record.name, path: record.path };
-      if (owner !== "new") {
-        const list = this.drafts.attach(owner, item);
-        this.markDrafted(owner);
-        this.pane(owner)?.attached(list);
-      } else if (draftID === this.attachmentDraftID) {
-        this.set({ newAttachments: [...this.s.newAttachments, item] });
-      } else {
-        return call(requests.discardDraftAttachment(item.id, draftID));
+    for (const source of typeof paths === "string" ? [paths] : paths) {
+      const cleanup = () => temporary ? native.discardPasted(source).catch(() => {
+        // The shell also clears this launch's paste folder on exit.
+      }) : undefined;
+      if (owner === null || this.s.closing) {
+        void cleanup();
+        continue;
       }
-    }).finally(done);
+      const copy = call(requests.importAttachment(source, owner === "new" ? { draftID } : { taskID: owner })).catch(error => {
+        failures.push(`Couldn’t attach ${basename(source)}. ${message(error)}`);
+        throw new NativeFailure(failures.join("\n"), error instanceof NativeFailure ? error.detail : {});
+      }).finally(cleanup);
+      void this.trackAttachment(owner, copy, (record, current) => {
+        const item = { id: record.id, name: record.name, path: record.path };
+        if (owner !== "new") {
+          if (!current) return call(requests.discardTaskDraftAttachment(owner, item.id));
+          const list = this.drafts.attach(owner, item);
+          this.markDrafted(owner);
+          this.pane(owner)?.attached(list);
+        } else if (draftID === this.attachmentDraftID) {
+          this.set({ newAttachments: [...this.s.newAttachments, item] });
+        } else {
+          return call(requests.discardDraftAttachment(item.id, draftID));
+        }
+      }, recover);
+    }
   }
   removeNewAttachment(id: string): void {
     this.set({ newAttachments: this.s.newAttachments.filter((a) => a.id !== id) });
@@ -2099,7 +2114,7 @@ export class AppModel {
   // A note the user wrote in the browser: its text joins the task's draft and
   // its picture is attached, and the user sends it to the Lead as any message.
   browserNote(note: ShellEvents["browser-note"]): void {
-    if (this.s.closing) return;
+    if (this.s.closing) return this.attach(note.paths, null, true);
     const task = note.task_id;
     const add = (draft: string) => (draft.trim() ? `${draft}\n\n${note.text}` : note.text);
     const pane = this.pane(task);
@@ -2111,7 +2126,7 @@ export class AppModel {
       this.openTask(task);
     }
     if (!note.paths.length) this.failed(new Error("Your note was added to the draft without a screenshot."));
-    for (const path of note.paths) this.attach(path, task, () => void native.discardPasted(path));
+    this.attach(note.paths, task, true);
   }
 
   // ---- Quitting -----------------------------------------------------------------

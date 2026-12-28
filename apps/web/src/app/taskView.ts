@@ -910,8 +910,8 @@ export class TaskView {
       : !text.trim() && (role || !attachments.length) ? "Write a message first" : limit);
     return { limit, why };
   }
-  attachmentInput(files: readonly TaskAttachment[]) {
-    return call(requests.attachmentInput(this.id, files.map(a => a.id)));
+  attachmentInput(files: readonly TaskAttachment[], forSend = false) {
+    return call(requests.attachmentInput(this.id, files.map(a => a.id), forSend));
   }
   // `to` is the role call the message goes to directly, from the role tab's
   // box; none is the Lead, from the box under the Lead conversation.
@@ -931,7 +931,7 @@ export class TaskView {
     const epoch = this.generation;
     // Reserve this send before asking the host for the attachment paths.
     this.set({ busy: true });
-    this.attachmentInput(attachments).then(
+    this.attachmentInput(attachments, true).then(
       (input) => {
         this.finished();
         if (this.generation === epoch) this.send(draft + input.text, { shown: true, queue, questionAtSend: control, input: { text: draft, attachments } });
@@ -1369,7 +1369,9 @@ export class TaskView {
     this.set({ attachments: list });
   }
   removeAttachment(id: string): void {
+    if (!this.s.attachments.some(item => item.id === id)) return;
     this.set({ attachments: this.app.drafts.removeAttachment(this.id, id) });
+    void call(requests.discardTaskDraftAttachment(this.id, id)).catch(error => this.failed(error));
     this.app.markDrafted(this.id);
   }
   // Closing the shared browser can overtake the open command's reply.

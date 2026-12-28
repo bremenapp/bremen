@@ -1,7 +1,8 @@
 //! Files attached to a task or a new-task draft, copied into private app storage with their
 //! hash and name so later changes to the source never reach the model. Only the attachments a
 //! new task selected go into its first input. Draft files no task claimed are removed after the
-//! trash retention period.
+//! trash retention period. Task composer copies are removable only until a
+//! send reserves them. Saved messages and retries can still use them after that.
 use crate::{store, Store};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -29,6 +30,9 @@ pub struct Attachment {
     pub bytes: u64,
     pub sha256: String,
     pub created_ms: i64,
+    // Older copies may already be in a message. Never infer that they are unused.
+    #[serde(default)]
+    task_draft: bool,
 }
 
 /// A task and its first attachments commit together, before checkout starts.
@@ -59,6 +63,40 @@ fn read(db: &Connection, id: &str) -> Result<Attachment> {
         .context("The attachment was not found")?,
     )
 }
+fn attachment_text(
+    db: &Connection,
+    task: Option<i64>,
+    ids: &[String],
+    reserve: bool,
+) -> Result<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
+    for id in ids {
+        ensure!(seen.insert(id), "An attachment was selected more than once");
+        let mut attachment = read(db, id)?;
+        ensure!(
+            (!reserve && attachment.task_id.is_none()) || attachment.task_id == task,
+            "The attachment belongs to another task"
+        );
+        if reserve && attachment.task_draft {
+            attachment.task_draft = false;
+            db.execute(
+                "UPDATE attachments SET data=?2 WHERE id=?1",
+                params![id, store::encode(&attachment)?],
+            )?;
+        }
+        files.push(serde_json::json!({"name":attachment.name,"path":attachment.path,"sha256":attachment.sha256}));
+    }
+    if files.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!(
+            "{ATTACHED_FILES}{}",
+            serde_json::to_string(&files)?
+        ))
+    }
+}
+
 fn root(store: &Store) -> Result<PathBuf> {
     let parent = store
         .path
@@ -204,6 +242,7 @@ impl Store {
             bytes,
             sha256,
             created_ms: store::now()?,
+            task_draft: task_id.is_some(),
         };
         let tx = self
             .db
@@ -260,26 +299,19 @@ impl Store {
         result
     }
     pub fn attachment_input(&self, task: Option<i64>, ids: &[String]) -> Result<String> {
-        let mut seen = std::collections::BTreeSet::new();
-        let mut files = Vec::new();
-        for id in ids {
-            ensure!(seen.insert(id), "An attachment was selected more than once");
-            let attachment = read(&self.db, id)?;
-            ensure!(
-                attachment.task_id.is_none() || attachment.task_id == task,
-                "The attachment belongs to another task"
-            );
-            files.push(serde_json::json!({"name":attachment.name,"path":attachment.path,"sha256":attachment.sha256}));
-        }
-        if files.is_empty() {
-            Ok(String::new())
-        } else {
-            Ok(format!(
-                "{ATTACHED_FILES}{}",
-                serde_json::to_string(&files)?
-            ))
-        }
+        attachment_text(&self.db, task, ids, false)
     }
+    /// The composer previews the suffix without reserving the copies. Before
+    /// handing it to a send, protect all its files together, including retries.
+    pub fn prepare_attachment_input(&mut self, task: i64, ids: &[String]) -> Result<String> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let text = attachment_text(&tx, Some(task), ids, true)?;
+        tx.commit()?;
+        Ok(text)
+    }
+
     pub fn claim_attachments(&mut self, task: i64, ids: &[String]) -> Result<()> {
         let tx = self
             .db
@@ -319,15 +351,36 @@ impl Store {
     /// The check, row and file go together: a task cannot claim the draft
     /// between them, and a failed removal keeps both the row and the file.
     pub fn discard_draft_attachment(&mut self, id: &str, draft: &str) -> Result<()> {
+        self.discard_attachment(id, None, Some(draft))
+    }
+    pub fn discard_task_draft_attachment(&mut self, id: &str, task: i64) -> Result<()> {
+        self.discard_attachment(id, Some(task), None)
+    }
+    fn discard_attachment(
+        &mut self,
+        id: &str,
+        task: Option<i64>,
+        draft: Option<&str>,
+    ) -> Result<()> {
         let directory = root(self)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let attachment = read(&tx, id)?;
         ensure!(
-            attachment.task_id.is_none() && attachment.draft_id.as_deref() == Some(draft),
-            "Only this draft's unsent attachment can be removed"
+            attachment.task_id == task,
+            "The attachment belongs to another task"
         );
+        if task.is_some() {
+            if !attachment.task_draft {
+                return Ok(());
+            }
+        } else {
+            ensure!(
+                attachment.draft_id.as_deref() == draft,
+                "Only this draft's unsent attachment can be removed"
+            );
+        }
         #[cfg(test)]
         tests::before_removal(id);
         tx.execute("DELETE FROM attachments WHERE id=?1", [id])?;
@@ -468,6 +521,7 @@ fn claim(tx: &Connection, task: i64, ids: &[String]) -> Result<()> {
             "The attachment belongs to another task"
         );
         attachment.task_id = Some(task);
+        attachment.task_draft = false;
         attachment.draft_id = None;
         tx.execute(
             "UPDATE attachments SET task_id=?2,draft_id=NULL,data=?3 WHERE id=?1",
@@ -492,6 +546,52 @@ mod tests {
         if let Some(hook) = BEFORE_REMOVAL.with_borrow_mut(Option::take) {
             hook(id);
         }
+    }
+
+    #[test]
+    fn only_unsent_task_copies_can_be_removed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace)?;
+        let source = root.join("notes.txt");
+        fs::write(&source, b"notes")?;
+        let database = root.join("tasks.sqlite");
+        let mut store = Store::open(&database)?;
+        let task = store.create_task("Task", &workspace)?.id;
+        let unused = store.import_attachment(&source, Some(task), None)?;
+        let sent = store.import_attachment(&source, Some(task), None)?;
+        let legacy = store.import_attachment(&source, Some(task), None)?;
+        let initial = store.import_attachment(&source, None, Some("new"))?;
+        let initial_ids = std::slice::from_ref(&initial.id);
+        assert!(store.prepare_attachment_input(task, initial_ids).is_err());
+        store.claim_initial_attachments(task, initial_ids)?;
+        store.db.execute(
+            "UPDATE attachments SET data=json_remove(data,'$.task_draft') WHERE id=?1",
+            [&legacy.id],
+        )?;
+        let ids = std::slice::from_ref(&unused.id);
+        store.attachment_input(Some(task), ids)?;
+        assert!(store
+            .prepare_attachment_input(task, &[unused.id.clone(), "missing".into()])
+            .is_err());
+        assert!(store
+            .discard_task_draft_attachment(&unused.id, task + 1)
+            .is_err());
+        assert!(unused.path.exists());
+        store.prepare_attachment_input(task, std::slice::from_ref(&sent.id))?;
+        drop(store);
+        let mut store = Store::open(&database)?;
+        for file in [&unused, &sent, &legacy, &initial] {
+            store.discard_task_draft_attachment(&file.id, task)?;
+        }
+        assert!(!unused.path.exists());
+        assert!(store.attachment_input(Some(task), ids).is_err());
+        assert_eq!(store.task_attachments(task)?.len(), 3);
+        for path in [source, sent.path, legacy.path, initial.path] {
+            assert_eq!(fs::read(path)?, b"notes");
+        }
+        Ok(())
     }
 
     #[test]
@@ -679,6 +779,7 @@ mod tests {
             bytes: 4,
             sha256: String::new(),
             created_ms: 0,
+            task_draft: false,
         };
         // An expired draft row whose file is already gone is simply removed.
         let directory = root.join("attachments");

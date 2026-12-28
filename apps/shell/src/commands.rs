@@ -381,11 +381,11 @@ pub(crate) fn save_pasted(name: &str, data: &[u8]) -> std::io::Result<String> {
     Ok(file.display().to_string())
 }
 
-/// Long pasted text saved as a file to attach, named for its length.
+/// The composer counts lines once for the paste threshold and the file name.
 #[tauri::command(async)]
-pub fn paste_text(text: String) -> Result<String, String> {
-    let lines = text.lines().count();
-    save_pasted(&format!("Pasted text, {lines} lines.txt"), text.as_bytes())
+pub fn paste_text(text: String, lines: usize) -> Result<String, String> {
+    let unit = if lines == 1 { "line" } else { "lines" };
+    save_pasted(&format!("Pasted text, {lines} {unit}.txt"), text.as_bytes())
         .map_err(|e| format!("Couldn't save the pasted text: {e}"))
 }
 
