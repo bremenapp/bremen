@@ -89,3 +89,10 @@ test("a caret inside a picked path moves to the edge it came from", () => {
   assert.equal(caretOutside(ranges, 8, 17), 3);
   assert.equal(caretOutside(ranges, 15, 3), 15);
 });
+
+test("later matches displace weaker results without changing the order of ties", () => {
+  const files = Array.from({ length: 20 }, (_, i) => ({ path: "docs/file-" + (19 - i), folder: false }));
+  const first = { path: "file", folder: false };
+  assert.deepEqual(rankEntries([...files, first], "file").map(entry => entry.path),
+    ["file", ...Array.from({ length: 11 }, (_, i) => "docs/file-" + i)]);
+});
