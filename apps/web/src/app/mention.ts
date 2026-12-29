@@ -12,11 +12,15 @@ export interface Mention {
 }
 
 // The mention being typed at the caret: an @ at the start or after a space,
-// followed by anything but a space.
-export function mentionAt(text: string, caret: number): Mention | null {
+// continuing across spaces only while editing the same open search.
+export function mentionAt(text: string, caret: number, previous?: Mention): Mention | null {
   const before = text.slice(0, caret);
   const match = /(^|\s)@([^\s@]*)$/.exec(before);
-  if (!match) return null;
+  if (!match) {
+    if (!previous || before[previous.start] !== "@" || caret <= previous.start) return null;
+    const query = before.slice(previous.start + 1);
+    return /^[^\s@][^@\r\n\t]*$/.test(query) ? { start: previous.start, query } : null;
+  }
   return { start: caret - match[2]!.length - 1, query: match[2]! };
 }
 
@@ -28,17 +32,26 @@ export const MENTION_ROWS = 12;
 // shorter paths first. With nothing typed, the folder's top level comes first.
 export function rankEntries(entries: readonly WorkspaceEntry[], query: string, limit = MENTION_ROWS): WorkspaceEntry[] {
   const words = query.toLowerCase();
-  const scored: { entry: WorkspaceEntry; rank: number; depth: number }[] = [];
+  type Match = { entry: WorkspaceEntry; rank: number; depth: number };
+  const compare = (a: Match, b: Match) => a.rank - b.rank || a.depth - b.depth || a.entry.path.length - b.entry.path.length
+    || (a.entry.path < b.entry.path ? -1 : a.entry.path > b.entry.path ? 1 : 0);
+  const best: Match[] = [];
   for (const entry of entries) {
     const path = entry.path.toLowerCase();
     const name = path.slice(path.lastIndexOf("/") + 1);
     const rank = words === "" ? 0 : name.startsWith(words) ? 0 : name.includes(words) ? 1 : path.includes(words) ? 2 : -1;
     if (rank < 0) continue;
-    scored.push({ entry, rank, depth: entry.path.split("/").length });
+    // Keep only the visible rows in order. A later search still sees every entry.
+    let depth = 0;
+    for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) depth++;
+    const match = { entry, rank, depth };
+    let at = best.length;
+    while (at > 0 && compare(match, best[at - 1]!) < 0) at--;
+    if (at >= limit) continue;
+    best.splice(at, 0, match);
+    if (best.length > limit) best.pop();
   }
-  scored.sort((a, b) => a.rank - b.rank || a.depth - b.depth || a.entry.path.length - b.entry.path.length
-    || (a.entry.path < b.entry.path ? -1 : 1));
-  return scored.slice(0, limit).map((s) => s.entry);
+  return best.map(match => match.entry);
 }
 
 export function mentionPath(entry: WorkspaceEntry): string {
