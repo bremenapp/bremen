@@ -1036,6 +1036,9 @@ impl AppHost {
             Request::TaskFolders { before } => {
                 Ok(serde_json::to_value(self.runtime.task_folders(before)?)?)
             }
+            Request::ListedTask { task_id } => {
+                Ok(serde_json::to_value(self.runtime.listed_task(task_id)?)?)
+            }
             Request::OlderTasks { before } => {
                 let (tasks, next_before) =
                     self.page(self.runtime.older_tasks(before, TASK_PAGE_SIZE + 1)?);

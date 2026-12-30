@@ -110,21 +110,15 @@ export function goToTask(model: AppModel): void {
   const state = model.store.state;
   const current = model.currentTaskId(state);
   const taskId = (id: number) => `task ${id}`;
-  const task = (row: Pick<TaskRow, "id" | "title" | "request" | "status">, where: string): Choice => {
+  const task = (row: Pick<TaskRow, "id" | "title" | "request" | "status">, where?: string): Choice => {
     return {
       id: taskId(row.id), title: rowTitle(row), folder: where, selected: row.id === current,
       leading: <span class="palette-mark status-icon"><StatusIcon status={row.status} /></span>,
-      trailing: <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
+      trailing: where && <span class="palette-folder"><Glyph kind="folder" />{where}</span>,
       available: () => model.canOpenListedTask(row.id),
-      pick: () => model.openListedTask(row.id), alt: () => model.openListedTask(row.id, true),
+      openTask: (split, current) => model.openListedTask(row.id, split, current),
     };
   };
-  const needed: Choice[] = [];
-  const rest: Choice[] = [];
-  for (const g of sidebarGroups(model.taskRows())) {
-    const where = model.projectName(g.project);
-    for (const row of g.members) (row.status?.attention ? needed : rest).push(task(row, where));
-  }
   const action = (id: string, title: string, glyph: GlyphKind, shortcut: string | undefined, pick: () => void): Choice => ({
     id, title, shortcut, leading: <span class="palette-mark"><Glyph kind={glyph} /></span>, pick,
   });
@@ -148,23 +142,40 @@ export function goToTask(model: AppModel): void {
     leading: <span class="palette-mark"><Icon name={SETTINGS_SECTION_INFO[section].icon} size={12} /></span>,
     pick: () => model.openSettings(section),
   }));
+  const before = model.hasOlderTasks(state) ? state.home?.next_before : null;
+  const loaded = model.taskRows(state);
+  const older = before == null ? [] : model.olderSearchRows(loaded, state);
+  const search = (folders?: Record<string, string | null>) => {
+    const known: Pick<TaskRow, "id" | "request" | "title" | "status" | "project" | "no_folder">[] = [...loaded];
+    const pending = [];
+    for (const item of older) {
+      const project = folders?.[item.id];
+      const row = { ...item, title: item.title ?? null, status: item.status ?? null };
+      if (project === undefined) {
+        if (!folders) pending.push(row);
+      } else known.push({ ...row, project: project ?? "", no_folder: project === null });
+    }
+    // A previously opened older task may already be in the sidebar.
+    // Restore the original order before grouping so it keeps its place.
+    const rows = sidebarGroups(known.sort((a, b) => b.id - a.id)).flatMap(group =>
+      group.members.map(row => ({ row, folder: model.projectName(group.project) })));
+    const entries = [...rows, ...pending.map(row => ({ row, folder: undefined }))]
+      .map(({ row, folder }) => ({
+        id: taskId(row.id), title: rowTitle(row).toLowerCase(), folder: folder?.toLowerCase(),
+        attention: !!row.status?.attention, selected: row.id === current,
+        build: () => task(row, folder),
+      }))
+      .sort((a, b) => Number(b.attention) - Number(a.attention));
+    return (words: string) => ({
+      title: "Tasks",
+      choices: words ? entries.filter(entry => entry.title.includes(words) || entry.folder?.includes(words)) : entries,
+    });
+  };
   openChooser({
-    loadSearch: model.hasOlderTasks(state) ? async () => {
-      const rows = (await model.olderSearchRows(state)).map(row => {
-        const folder = model.projectName(row.project);
-        return {
-          id: taskId(row.id), title: rowTitle(row).toLowerCase(), folder: folder.toLowerCase(),
-          build: () => task(row, folder),
-        };
-      });
-      return (words) => ({
-        title: "Older tasks",
-        choices: rows.filter(({ title, folder }) => title.includes(words) || folder.includes(words)),
-      });
-    } : undefined,
+    search: search(),
+    loadSearch: before == null || !older.length ? undefined : async () => search(await model.olderFolders(before)),
     width: 600, filter: true, palette: true, filterPrompt: "Search tasks, folders and actions", emptyMessage: "No matches",
     sections: [
-      ...(needed.length + rest.length > 0 ? [{ title: "Tasks", choices: [...needed, ...rest] }] : []),
       { title: "Actions", choices: actions },
       { title: "Settings", choices: settings },
     ],

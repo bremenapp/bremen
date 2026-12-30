@@ -32,7 +32,9 @@ test("Change default account lists the other accounts with the stopped model and
   const open = popover.state.open;
   assert.equal(open?.sections[0]?.title, "Default anthropic account");
   assert.deepEqual(open?.sections[0]?.choices.map((c) => c.title), ["b@example.com"]);
-  open!.sections[0]!.choices[0]!.pick();
+  const choice = open!.sections[0]!.choices[0]!;
+  assert.ok("pick" in choice);
+  choice.pick();
   const sent = field(host.request("action"), "action") as Record<string, unknown>;
   assert.equal(sent.action, "answer_limit");
   assert.deepEqual(sent.choice, { choice: "default_account", account: "b" });

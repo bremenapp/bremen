@@ -341,11 +341,20 @@ impl TaskRuntime {
             (1..=100).contains(&limit),
             "task page must contain 1–100 entries"
         );
+        self.sidebar_rows("t.id < ?1", before, limit)
+    }
+
+    /// Resolve one palette, notification or link target without advancing the sidebar.
+    pub fn listed_task(&self, id: i64) -> Result<Option<TaskListItem>> {
+        Ok(self.sidebar_rows("t.id = ?1", id, 1)?.pop())
+    }
+
+    fn sidebar_rows(&self, filter: &str, id: i64, limit: usize) -> Result<Vec<TaskListItem>> {
         let live = self.live_tasks();
         let tx = self.store.db.unchecked_transaction()?;
-        let sql = self.scan(&format!("t.id < ?1 AND {UNARCHIVED}"));
+        let sql = self.scan(&format!("{filter} AND {UNARCHIVED}"));
         let mut scan = tx.prepare(&format!("{sql} LIMIT ?2"))?;
-        let mut rows = scan.query([before, i64::try_from(limit)?])?;
+        let mut rows = scan.query([id, i64::try_from(limit)?])?;
         let mut tasks = Vec::new();
         while let Some(raw) = rows.next()? {
             let row = self.listed_row(raw)?;

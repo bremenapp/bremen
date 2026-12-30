@@ -69,7 +69,7 @@ test("older matches render in pages and the keyboard can reach the last result",
   const screen = await draw(<ChooserHost />);
   let picked = "";
   let built = 0;
-  const choices = Array.from({ length: 120 }, (_, i) => ({
+  const choices = Array.from({ length: 1000 }, (_, i) => ({
     id: String(i), build: () => {
       built++;
       return { id: String(i), title: `Review ${i}`, pick: () => { picked = String(i); } };
@@ -90,12 +90,15 @@ test("older matches render in pages and the keyboard can reach the last result",
   await type(field, "review ");
   assert.equal(rows(screen).length, 50);
   const list = screen.querySelector(".chooser-rows")!;
+  Object.defineProperty(list, "scrollHeight", { value: 36_000 });
+  list.scrollTop = 50 * 36;
   await update(() => { list.dispatchEvent(new window.Event("scroll") as unknown as Event); });
   assert.equal(rows(screen).length, 100);
   for (const key of ["ArrowUp", "Enter"]) {
     await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
   }
-  assert.equal(picked, "119");
+  assert.equal(picked, "999");
+  assert.ok(built <= 400, String(built));
 });
 
 test("retry an older task search without losing the current query", async () => {
@@ -111,7 +114,7 @@ test("retry an older task search without losing the current query", async () => 
   const field = search(screen)!;
   await type(field, "first");
   await update(() => {});
-  assert.match(text(screen), /Couldn’t search older tasks/);
+  assert.match(text(screen), /Couldn’t search folders for older tasks/);
   await type(field, "second");
   assert.equal(reads, 1);
   await click(screen.querySelector('[role="status"] button'));

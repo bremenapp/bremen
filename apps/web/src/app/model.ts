@@ -364,16 +364,13 @@ export class AppModel {
     return times;
   }
 
-  // The palette already has every title in Home, but only loaded rows have folders.
-  async olderSearchRows(state = this.s) {
-    const before = state.home?.next_before;
-    if (before == null) return [];
-    const loaded = new Set(this.taskRows(state).map((row) => row.id));
-    const folders = await call(requests.taskFolders(before));
-    return (state.home?.notification_tasks ?? []).flatMap((row) => {
-      const folder = folders[row.id];
-      return folder !== undefined && !loaded.has(row.id) ? [{ ...row, title: row.title ?? null, status: row.status ?? null, project: folder }] : [];
-    });
+  // Titles are already in Home. Only the older folders require a read.
+  olderSearchRows(rows: readonly TaskRow[], state = this.s) {
+    const loaded = new Set(rows.map(row => row.id));
+    return (state.home?.notification_tasks ?? []).filter(row => !loaded.has(row.id) && row.id !== this.reservedTask(state));
+  }
+  olderFolders(before: number) {
+    return call(requests.taskFolders(before));
   }
   // A shortcut, notification or search can name a task beyond the sidebar.
   // The last selection wins if two reads cross. Keep the scroll cursor intact.
@@ -385,16 +382,16 @@ export class AppModel {
     const { home } = this.s;
     return id !== this.reservedTask(this.s) && (!!this.taskRow(id) || !!home?.notification_tasks.some(row => row.id === id));
   }
-  async openListedTask(id: number, split = false): Promise<boolean> {
+  async openListedTask(id: number, split = false, stillWanted = () => true): Promise<boolean> {
     if (this.s.closing || this.s.busy) return false;
     const selection = ++this.selection;
     if (!this.canOpenListedTask(id)) return false;
     let row = this.taskRow(id);
     if (!row && this.s.home?.next_before != null) {
       const { home } = this.s;
-      const current = () => selection === this.selection && !this.s.closing;
+      const current = () => selection === this.selection && !this.s.closing && stillWanted();
       try {
-        [row] = (await call(requests.olderTasks(id + 1))).tasks;
+        row = (await call(requests.listedTask(id))) ?? undefined;
       } catch (error) {
         if (current()) this.failed(error);
         return false;
