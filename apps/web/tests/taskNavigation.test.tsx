@@ -66,8 +66,8 @@ test("⌘K searches unloaded folders once and opens a full task without moving t
   const visits: number[] = [];
   model.openTask = (id) => { visits.push(id); };
   await click(all(screen, "[role=option]")[0]);
-  assert.equal(host.request("older_tasks").before, 6);
-  await host.reply("older_tasks", { tasks: [task(5, { no_folder: true })], next_before: null });
+  assert.equal(host.request("listed_task").task_id, 5);
+  await host.reply("listed_task", task(5, { no_folder: true }));
   assert.deepEqual(visits, [5]);
   assert.equal(model.taskRow(5)?.no_folder, true);
   model.loadOlderTasks();
@@ -86,11 +86,11 @@ test("a notification supersedes an older Needs you read and prepares the selecte
   host.auto.home = () => data;
   const model = await opened(host, data);
   nextTaskNeedingYou(model);
-  assert.equal(host.request("older_tasks").before, 6);
+  assert.equal(host.request("listed_task").task_id, 5);
   model.openNotificationTask(2);
-  await host.reply("older_tasks", { tasks: [task(5)], next_before: null }, (r) => r.before === 6);
+  await host.reply("listed_task", task(5), (r) => r.task_id === 5);
   assert.equal(host.count("open_task"), 0);
-  await host.reply("older_tasks", { tasks: [task(2, { prepared: false, no_folder: true })], next_before: null });
+  await host.reply("listed_task", task(2, { prepared: false, no_folder: true }));
   assert.equal(host.request("prepare_task").task_id, 2);
   assert.equal(model.taskRow(2)?.no_folder, true);
   assert.equal(model.focused()?.id, 2);
@@ -173,10 +173,10 @@ test("Open remains available after an older task lookup fails", async () => {
   model.setNote({ kind: "started", ids: [8], name: "Eight" });
   const screen = await draw(<Sidebar model={model} />);
   await click(screen.querySelector(".sidebar-note-button"));
-  await update(async () => { await host.fail("older_tasks", "Try later"); });
+  await update(async () => { await host.fail("listed_task", "Try later"); });
   assert.ok(screen.querySelector(".sidebar-note-button"));
   await click(screen.querySelector(".sidebar-note-button"));
-  await update(async () => { await host.reply("older_tasks", { tasks: [task(8)], next_before: null }); });
+  await update(async () => { await host.reply("listed_task", task(8)); });
   assert.equal(model.currentTaskId(), 8);
   assert.equal(model.store.state.note, null);
 });
@@ -236,7 +236,7 @@ test("Command-Return cannot open a stale older result in split view", async () =
   await host.reply("home", home({ tasks: [task(9)], next_before: 9 }));
   await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); });
   assert.match(text(screen), /No matches/);
-  assert.equal(host.sentCount("older_tasks"), 0);
+  assert.equal(host.sentCount("listed_task"), 0);
   assert.equal(model.store.state.panes.length, 1);
 });
 
@@ -330,4 +330,99 @@ test("New task follows the floating composer without another sidebar update", as
   assert.equal(current(), "page");
   await update(() => model.closeNewTask());
   assert.equal(current(), null);
+});
+
+test("a failed lookup keeps the task query and selection for retry, Escape cancels a late reply", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(9)], next_before: 9,
+    notification_tasks: [{ id: 7, request: "Earlier" }] }));
+  const screen = await draw(<ChooserHost />);
+  await update(() => goToTask(model));
+  const field = screen.querySelector<HTMLInputElement>("input")!;
+  await type(field, "Earlier");
+  await update(async () => { await host.reply("task_folders", { 7: "/old" }); });
+  await click(screen.querySelector("[data-choice='task 7']"));
+  await update(async () => { await host.fail("listed_task", "Offline"); });
+  assert.equal(screen.querySelector("input")?.value, "Earlier");
+  assert.match(text(screen), /Select it again/);
+  assert.equal(screen.querySelector(".active")?.getAttribute("data-choice"), "task 7");
+  await click(screen.querySelector("[data-choice='task 7']"));
+  await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  await host.reply("listed_task", task(7));
+  assert.equal(host.sentCount("open_task"), 0);
+});
+
+test("older titles stay searchable before and after a failed folder read", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(9)], next_before: 9,
+    notification_tasks: [{ id: 7, request: "Earlier" }] }));
+  const screen = await draw(<ChooserHost />);
+  await update(() => goToTask(model));
+  await type(screen.querySelector("input"), "Earlier");
+  assert.match(text(screen), /Earlier/);
+  assert.doesNotMatch(text(screen), /No folder/);
+  await update(async () => { await host.fail("task_folders", "Offline"); });
+  assert.match(text(screen), /Earlier/);
+  await click(screen.querySelector("[data-choice='task 7']"));
+  await update(async () => { await host.reply("listed_task", task(7)); });
+  assert.equal(model.currentTaskId(), 7);
+  assert.equal(screen.querySelector("input"), null);
+});
+
+test("folder matches can move the selected task past a page without changing the pick", async () => {
+  const host = quiet(setup());
+  const ids = Array.from({ length: 120 }, (_, index) => 120 - index);
+  const data = home({ tasks: [task(121)], next_before: 121,
+    notification_tasks: ids.map(id => ({ id, request: id <= 2 ? "Match " + id : "Other " + id })) });
+  const model = await opened(host, data);
+  const screen = await draw(<ChooserHost />);
+  await update(() => goToTask(model));
+  const field = screen.querySelector("input")!;
+  await type(field, "match");
+  await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  const selected = () => screen.querySelector(".active")?.getAttribute("data-choice");
+  assert.equal(selected(), "task 1");
+  await update(async () => {
+    await host.reply("task_folders", Object.fromEntries(ids.map(id => [id, "/match"])));
+  });
+  assert.equal(selected(), "task 1");
+  assert.ok(all(screen, "[role=option]").length <= 100);
+});
+
+test("tasks needing attention sort first whether their page is loaded or not", async () => {
+  const host = quiet(setup());
+  const status = { kind: "response_needed", attention: "turn", reason: null, label: null, detail: null, resets_ms: null };
+  const data = home({ tasks: [task(9)], next_before: 9,
+    notification_tasks: [{ id: 9, request: "Task 9" }, { id: 8, request: "Task 8", status }] });
+  const model = await opened(host, data);
+  const screen = await draw(<ChooserHost />);
+  const search = async () => {
+    await update(() => goToTask(model));
+    await type(screen.querySelector("input"), "Task ");
+    return all(screen, "[data-choice^='task ']").map(row => row.getAttribute("data-choice"));
+  };
+  assert.deepEqual(await search(), ["task 8", "task 9"]);
+  await update(async () => { await host.reply("task_folders", { 8: "/projects/demo" }); });
+  model.loadOlderTasks();
+  await host.reply("older_tasks", { tasks: [task(8, { status })], next_before: null });
+  assert.deepEqual(await search(), ["task 8", "task 9"]);
+});
+
+test("searching already loaded pages also bounds the rows and wraps to the last task", async () => {
+  const host = quiet(setup());
+  const rows = Array.from({ length: 250 }, (_, i) => task(250 - i, { request: "Record " + (250 - i) }));
+  const model = await opened(host, home({ tasks: rows.slice(0, 50), next_before: 201 }));
+  for (let start = 50; start < rows.length; start += 50) {
+    model.loadOlderTasks();
+    await host.reply("older_tasks", { tasks: rows.slice(start, start + 50), next_before: start === 200 ? null : 201 - start });
+  }
+  const screen = await draw(<ChooserHost />);
+  await update(() => goToTask(model));
+  const field = screen.querySelector("input")!;
+  await type(field, "Record");
+  assert.equal(all(screen, "[role=option]").length, 50);
+  await update(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  assert.equal(screen.querySelector(".active")?.getAttribute("data-choice"), "task 1");
+  assert.ok(all(screen, "[role=option]").length <= 100);
+  assert.equal(host.sentCount("task_folders"), 0);
 });

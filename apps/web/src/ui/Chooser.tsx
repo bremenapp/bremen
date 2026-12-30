@@ -14,7 +14,7 @@ import type { ModelCapability } from "../native/types";
 import { Button, Icon, ProviderMark, type Tactile } from "./common";
 import { composingKey } from "./sendsOnReturn";
 
-export interface Choice {
+export type Choice = {
   readonly id: string;
   readonly title: string;
   readonly folder?: string;
@@ -47,10 +47,10 @@ export interface Choice {
   readonly shortcut?: string;
   // An item can disappear while the list is open.
   readonly available?: () => boolean;
-  readonly pick: () => void;
-  // ⌘↩ on the row: the task in Split View.
-  readonly alt?: () => void;
-}
+} & (
+  | { readonly pick: () => void; readonly openTask?: never }
+  | { readonly openTask: (split: boolean, current: () => boolean) => Promise<boolean> }
+);
 export interface ChoiceSection {
   readonly title?: string;
   readonly choices: readonly Choice[];
@@ -59,7 +59,7 @@ export interface ChoiceSection {
 // Keep IDs for keyboard navigation, but build only the rows in view.
 type Search = (words: string) => {
   title?: string;
-  choices: readonly { id: string; build: () => Choice }[];
+  choices: readonly { id: string; selected?: boolean; build: () => Choice }[];
 };
 
 interface Open {
@@ -69,6 +69,7 @@ interface Open {
   readonly anchor: DOMRect;
   readonly width: number;
   readonly sections: readonly ChoiceSection[];
+  readonly search?: Search;
   readonly loadSearch?: () => Promise<Search>;
   readonly filterPrompt: string;
   readonly emptyMessage: string;
@@ -98,6 +99,7 @@ const close = () => {
 export const chooserOpen = (): boolean => popover.state.open !== null;
 
 type Show = {
+  search?: Search;
   loadSearch?: Open["loadSearch"];
   width?: number; sections: readonly ChoiceSection[]; filterPrompt?: string; emptyMessage?: string; filter?: boolean; palette?: boolean;
   footer?: ComponentChildren;
@@ -109,7 +111,7 @@ function show(anchor: DOMRect, o: Show): void {
   lastAnchor = { anchor, width: o.width ?? 260 };
   popover.set({
     open: {
-      serial: ++opened, anchor, loadSearch: o.loadSearch, width: o.width ?? 260, sections: o.sections, filter: o.filter, palette: o.palette, footer: o.footer,
+      serial: ++opened, anchor, search: o.search, loadSearch: o.loadSearch, width: o.width ?? 260, sections: o.sections, filter: o.filter, palette: o.palette, footer: o.footer,
       filterPrompt: o.filterPrompt ?? "Filter", emptyMessage: o.emptyMessage ?? "No options available",
     },
   });
@@ -214,6 +216,9 @@ export function modelSections(
 
 // Draw broad palette matches a page at a time. Arrow keys still use the full list.
 const RESULT_PAGE = 50;
+// Product decision: palette rows are 36pt high. Spacers keep the scrollbar
+// proportional to the whole list while at most two pages are mounted.
+const ROW_HEIGHT = 36;
 const FILTER_FROM = 8;
 const MAX_ROWS_HEIGHT = 360;
 // Product decision: below this many pixels of rows, the list opens above the button instead.
@@ -232,13 +237,18 @@ export function ChooserHost() {
 
 function ChoiceList({ open }: { open: Open }) {
   const [query, setQuery] = useState("");
-  const [limit, setLimit] = useState(RESULT_PAGE);
   const [extra, setExtra] = useState<{ search?: Search; error?: boolean }>({});
   const started = useRef(false);
+  const highlighted = useRef<string | undefined>(undefined);
+  const reveal = useRef(true);
   function loadOlder() {
     if (!open.loadSearch || !query.trim() || started.current) return;
     started.current = true;
-    void open.loadSearch().then((search) => setExtra({ search }), () => setExtra({ error: true }));
+    void open.loadSearch().then(search => {
+      reveal.current = true;
+      setActive(highlighted.current);
+      setExtra({ search });
+    }, () => setExtra({ error: true }));
   }
   useEffect(loadOlder, [query, open]);
   const filters = open.filter === true || open.sections.reduce((n, s) => n + s.choices.length, 0) >= FILTER_FROM;
@@ -246,26 +256,31 @@ function ChoiceList({ open }: { open: Open }) {
   const searchingOlder = words && open.loadSearch && !extra.search;
   const [removed, setRemoved] = useState<readonly string[]>([]);
   const results = useMemo(() => {
-    const section = words ? extra.search?.(words) : undefined;
+    const section = (extra.search ?? open.search)?.(words);
     return section && removed.length ? { ...section, choices: section.choices.filter(c => !removed.includes(c.id)) } : section;
-  }, [words, extra, removed]);
+  }, [words, extra, removed, open]);
+  const commands = useMemo(() => !words ? open.sections : open.sections
+    .map(section => ({ ...section, choices: section.choices.filter(c =>
+      c.title.toLowerCase().includes(words) || c.folder?.toLowerCase().includes(words)) }))
+    .filter(section => section.choices.length > 0), [open, words]);
+  const count = results?.choices.length ?? 0;
+  const [limit, setLimit] = useState(() => {
+    const selected = results?.choices.findIndex(c => c.selected) ?? -1;
+    return selected < RESULT_PAGE ? RESULT_PAGE : selected + RESULT_PAGE;
+  });
+  const end = Math.min(count, limit);
+  const start = Math.max(0, end - 2 * RESULT_PAGE);
   const shown = useMemo(() => {
-    if (!words && !removed.length) return open.sections;
-    const sections: ChoiceSection[] = open.sections
-      .map((section) => ({ ...section, choices: section.choices.filter(c => !removed.includes(c.id) && (c.title.toLowerCase().includes(words) || c.folder?.toLowerCase().includes(words))) }))
-      .filter((section) => section.choices.length > 0);
-    if (results?.choices.length) sections.push({
-      title: results.title, choices: results.choices.slice(0, limit).map(row => row.build()),
-    });
-    return sections;
-  }, [open, words, results, removed, limit]);
-  const pickable = shown.flatMap((s) => s.choices).filter((c) => c.enabled !== false);
+    if (!results?.choices.length) return commands;
+    return [{ title: results.title, choices: results.choices.slice(start, end).map(row => row.build()) }, ...commands];
+  }, [commands, results, start, end]);
+  const pickable = shown.flatMap(s => s.choices).filter(c => c.enabled !== false);
   const [selectedId, setActive] = useState<string | undefined>(
-    () => (pickable.find((c) => c.selected) ?? pickable[0])?.id,
+    () => (pickable.find(c => c.selected) ?? pickable[0])?.id,
   );
-  // Loading older matches must not move the keyboard to another task.
+  // Loading folders must not move the keyboard to a different result.
   const active = selectedId && pickable.some(c => c.id === selectedId) ? selectedId : pickable[0]?.id;
-  const more = results && results.choices.length > limit;
+  highlighted.current = active;
   const list = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -290,12 +305,21 @@ function ChoiceList({ open }: { open: Open }) {
   }, []);
   // The current choice is in view when the list opens, and the keyboard's or
   // filter's row stays in view; a row the pointer is on is already visible.
-  const reveal = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!reveal.current || active === undefined) return;
+    // Folder matches can move the highlighted title outside the mounted rows.
+    if (selectedId && selectedId !== active) {
+      const index = results?.choices.findIndex(row => row.id === selectedId) ?? -1;
+      if (index >= 0) {
+        setLimit(index + RESULT_PAGE);
+        return;
+      }
+    }
     reveal.current = false;
     list.current?.querySelector(`[data-choice="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active, query]);
+  }, [active, query, extra.search, selectedId]);
+  const opening = useRef<{ id: string } | null>(null);
+  const [failed, setFailed] = useState(false);
   const choose = (choice: Choice | undefined, alternate = false) => {
     if (!choice) return;
     if (choice.available && !choice.available()) {
@@ -303,34 +327,49 @@ function ChoiceList({ open }: { open: Open }) {
       field.current?.focus();
       return;
     }
+    if (choice.openTask) {
+      if (opening.current?.id === choice.id) return;
+      const request = { id: choice.id };
+      opening.current = request;
+      setActive(choice.id);
+      setFailed(false);
+      const current = () => popover.state.open === open && opening.current === request;
+      void choice.openTask(alternate, current).then(ok => {
+        if (!current()) return;
+        opening.current = null;
+        if (ok) close();
+        else {
+          if (choice.available && !choice.available()) setRemoved(ids => [...ids, choice.id]);
+          else setFailed(true);
+          field.current?.focus();
+        }
+      });
+      return;
+    }
     // The opener has the keyboard before the pick runs, so a dialog the pick
     // opens returns to it, and a pick that moves the keyboard still wins.
     const back = returnTo;
     close();
     if (back?.isConnected) back.focus();
-    if (alternate && choice.alt) choice.alt();
-    else choice.pick();
+    choice.pick();
   };
   const keys = (event: KeyboardEvent) => {
     if (composingKey(event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const ids = pickable.map(c => c.id);
+      const ids = [
+        ...(results?.choices.map(c => c.id) ?? []),
+        ...commands.flatMap(s => s.choices.filter(c => c.enabled !== false).map(c => c.id)),
+      ];
       if (ids.length === 0) return;
       // Tab can focus an option directly. Arrows resume list navigation.
       if (event.target instanceof HTMLButtonElement) (field.current ?? rowsRef.current)?.focus();
       const step = event.key === "ArrowDown" ? 1 : -1;
       reveal.current = true;
       const index = active === undefined ? (step > 0 ? -1 : ids.length) : ids.indexOf(active);
-      const next = index + step;
-      if (more && (next < 0 || next === ids.length)) {
-        // Wrap upward to the last result, or step into the next page.
-        const at = next < 0 ? results.choices.length - 1 : limit;
-        setLimit(at + RESULT_PAGE);
-        setActive(results.choices[at]!.id);
-      } else {
-        setActive(ids[(next + ids.length) % ids.length]);
-      }
+      const next = (index + step + ids.length) % ids.length;
+      if (next < count && (next < start || next >= end)) setLimit(next + RESULT_PAGE);
+      setActive(ids[next]);
     } else if (event.key === "Enter") {
       if (event.target instanceof HTMLButtonElement && !event.target.matches("[role=option]")) return;
       event.preventDefault();
@@ -353,6 +392,8 @@ function ChoiceList({ open }: { open: Open }) {
           <Icon name="magnifier" size={open.palette ? 13 : 11} />
           <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => {
             reveal.current = true;
+            opening.current = null;
+            setFailed(false);
             setActive(undefined);
             setQuery(e.currentTarget.value);
             setLimit(RESULT_PAGE);
@@ -363,12 +404,19 @@ function ChoiceList({ open }: { open: Open }) {
       ) : null}
       <div class="chooser-rows" ref={rowsRef} style={{ maxHeight: rowsHeight }} id={`${uid}-rows`} role="listbox" tabIndex={-1}
         onScroll={({ currentTarget: rows }) => {
-          if (more && rows.scrollTop + rows.clientHeight >= rows.scrollHeight - 1) setLimit(limit + RESULT_PAGE);
+          if (count <= RESULT_PAGE) return;
+          const bottom = rows.scrollTop + rows.clientHeight;
+          if (bottom >= rows.scrollHeight - 1) setLimit(count);
+          else {
+            const page = Math.floor((bottom + MAX_ROWS_HEIGHT) / (ROW_HEIGHT * RESULT_PAGE));
+            setLimit((page + 1) * RESULT_PAGE);
+          }
         }}
         aria-activedescendant={filters ? undefined : activeId}>
         {shown.map((section, index) => (
-          <div key={section.title ?? index}>
+          <div key={section.title ?? index} style={open.palette ? { "--palette-row-height": ROW_HEIGHT + "px" } : undefined}>
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
+            {index === 0 && start > 0 && <div aria-hidden="true" style={{ height: start * ROW_HEIGHT }} />}
             {section.choices.map((choice) => {
               const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}${choice.description ? " described" : ""}${choice.dimmed ? " dimmed" : ""}`;
               const check = <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} /></span>;
@@ -420,28 +468,30 @@ function ChoiceList({ open }: { open: Open }) {
                 </button>
               );
             })}
+            {index === 0 && end < count && <div aria-hidden="true" style={{ height: (count - end) * ROW_HEIGHT }} />}
           </div>
         ))}
         {shown.length === 0 && !searchingOlder
           ? <div class="chooser-empty">{query ? "No matches" : open.emptyMessage}</div> : null}
       </div>
+      {failed && <div class="chooser-empty" role="alert">Couldn’t open the task. Select it again to retry.</div>}
       {searchingOlder ? (
         <div class="chooser-empty" role="status">
-          {extra.error ? <>Couldn’t search older tasks{" "}
+          {extra.error ? <>Couldn’t search folders for older tasks{" "}
             <Button tactile="ghost" onClick={() => {
               started.current = false;
               setExtra({});
               field.current?.focus();
               loadOlder();
             }}>Retry</Button>
-          </> : "Searching older tasks…"}
+          </> : "Searching folders for older tasks…"}
         </div>
       ) : null}
       {open.footer ? <div class="chooser-foot">{open.footer}</div> : null}
       {open.palette ? (
         <div class="palette-foot" aria-hidden="true">
           <span>↑↓</span><span>↩ open</span>
-          {pickable.some((c) => c.alt) ? <span>⌘↩ open in Split View</span> : null}
+          {pickable.some((c) => c.openTask) ? <span>⌘↩ open in Split View</span> : null}
         </div>
       ) : null}
     </div>

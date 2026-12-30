@@ -505,7 +505,7 @@ test("a late lookup cannot replace the task behind New task, even after the box 
   model.startNewTask();
   model.setNewRequest("Keep writing");
   model.closeNewTask();
-  await host.reply("older_tasks", { tasks: [task(8)], next_before: null });
+  await host.reply("listed_task", task(8));
   await lookup;
   assert.equal(model.currentTaskId(), 9);
   assert.equal(host.sentCount("open_task"), 1);

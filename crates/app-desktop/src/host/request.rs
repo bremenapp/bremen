@@ -29,6 +29,9 @@ pub(crate) enum Request {
     TaskFolders {
         before: i64,
     },
+    ListedTask {
+        task_id: i64,
+    },
     OlderTasks {
         before: i64,
     },

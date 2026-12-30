@@ -143,6 +143,8 @@ export const requests = {
   taskActivity: (task_ids: readonly number[]) => request("task_activity", record(nullable(int)), { task_ids }),
   // By task id. A null project means No folder. Titles and statuses come from Home.
   taskFolders: (before: number) => request("task_folders", record(nullable(str)), { before }),
+  // One active sidebar row, or null if it is no longer listed.
+  listedTask: (task_id: number) => request("listed_task", nullable(TaskRow), { task_id }),
   // Scrolling changes only the sidebar rows. Home owns global counts and alerts.
   olderTasks: (before: number) => request("older_tasks", obj({ tasks: arr(TaskRow), next_before: nullable(int) }), { before }),
   // Saves extension inheritance for newly created tasks and returns fresh Home.

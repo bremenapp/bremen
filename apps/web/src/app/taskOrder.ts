@@ -5,9 +5,9 @@ import type { TaskRow } from "../native/types";
 export const TASK_KEYS = 9;
 
 // The sidebar's groups: folders by first appearance, then No folder.
-export function sidebarGroups(rows: readonly TaskRow[]): { id: string; project: string | null; members: TaskRow[] }[] {
-  const folders = new Map<string, TaskRow[]>();
-  const folderless: TaskRow[] = [];
+export function sidebarGroups<T extends Pick<TaskRow, "project" | "no_folder">>(rows: readonly T[]): { id: string; project: string | null; members: T[] }[] {
+  const folders = new Map<string, T[]>();
+  const folderless: T[] = [];
   for (const row of rows) {
     if (row.no_folder) {
       folderless.push(row);
@@ -17,7 +17,7 @@ export function sidebarGroups(rows: readonly TaskRow[]): { id: string; project: 
     if (members) members.push(row);
     else folders.set(row.project, [row]);
   }
-  const groups: { id: string; project: string | null; members: TaskRow[] }[] =
+  const groups: { id: string; project: string | null; members: T[] }[] =
     Array.from(folders, ([project, members]) => ({ id: project, project, members }));
   if (folderless.length > 0) groups.push({ id: "no-folder", project: null, members: folderless });
   return groups;
