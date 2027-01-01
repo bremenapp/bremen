@@ -233,19 +233,23 @@ type RecentTask = Pick<TaskRow, "id" | "request" | "title" | "status" | "last_ac
 // Each lookup belongs to one Home snapshot. Retry only the failed read,
 // keeping the fallback visible until its replacement arrives.
 function useHomeRead<T>(home: AppState["home"], needed: boolean, read: () => Promise<T>) {
-  const [result, setResult] = useState<{ home: AppState["home"]; value?: T; failed: boolean }>();
+  const [result, setResult] = useState<{ home: AppState["home"]; value?: T; failed: boolean; attempt: number }>();
   const [attempt, retry] = useState(0);
   useEffect(() => {
     if (!needed) return;
     let live = true;
     read().then(
-      value => { if (live) setResult({ home, value, failed: false }); },
-      () => { if (live) setResult(last => ({ home, value: last?.value, failed: true })); },
+      value => { if (live) setResult({ home, value, failed: false, attempt }); },
+      () => { if (live) setResult(last => ({ home, value: last?.value, failed: true, attempt })); },
     );
     return () => { live = false; };
   }, [home, needed, attempt]);
   const current = needed && result?.home === home ? result : undefined;
-  return { value: current?.value, pending: needed && !current, retry: current?.failed ? () => retry(n => n + 1) : null };
+  return {
+    value: result?.value, pending: needed && !current,
+    retry: current?.failed ? () => retry(current.attempt + 1) : null,
+    retrying: current?.failed && current.attempt !== attempt,
+  };
 }
 
 function HomeBelow({ model }: { model: AppModel }) {
@@ -257,24 +261,30 @@ function HomeBelow({ model }: { model: AppModel }) {
     && !older.rows.some(row => row.project === project);
   const folders = useHomeRead(home, missing && before != null, async () =>
     new Set(Object.values(await call(requests.taskFolders(before!)))));
-  const firstTries = missing && (before == null || (!folders.retry && folders.value && !folders.value.has(project)));
+  const firstTries = missing && (before == null || (!folders.pending && !folders.retry && folders.value && !folders.value.has(project)));
   const candidates = useMemo(() => before == null || !home ? [] : home.notification_tasks.filter(t =>
     t.id < before && (t.status?.attention || t.status?.kind === "done")), [home, before]);
   const activity = useHomeRead(home, !firstTries && !folders.pending && candidates.length > 0,
-    () => model.olderActivity(home, candidates.map(t => t.id)));
-  // On failure the global snapshot still knows who needs attention.
-  const loaded = activity.retry ? new Map(older.rows.map(row => [row.id, row.last_activity_ms])) : null;
-  const earlier: RecentTask[] = candidates.map(t => ({
-    ...t, title: t.title ?? null, status: t.status ?? null,
-    last_activity_ms: Math.max(activity.value?.[t.id] ?? 0, loaded?.get(t.id) ?? 0) || null,
-  }));
+    () => call(requests.taskActivity(candidates.map(t => t.id))));
+  useLayoutEffect(() => {
+    if (activity.value && older.rows.length) model.syncOlderActivity(activity.value);
+  }, [model, older.rows, activity.value]);
+  const loaded = useMemo(() => new Map(older.rows.map(row => [row.id, row])), [older.rows]);
+  const earlier: RecentTask[] = candidates.map(t => {
+    const row = loaded.get(t.id);
+    return {
+      ...t, title: t.title ?? null, status: t.status ?? null,
+      alone: row?.alone, pull_requests: row?.pull_requests,
+      last_activity_ms: Math.max(activity.value?.[t.id] ?? 0, row?.last_activity_ms ?? 0) || null,
+    };
+  });
   const kind = (row: RecentTask) => row.status?.attention === "turn" ? "turn"
     : row.status?.attention === "error" ? "failed"
       : unreadFinish(row, seen) ? "done" : null;
-  // Wait for the final five before reading any detailed recaps.
-  const listed = firstTries || folders.pending || activity.pending ? [] : [...rows, ...earlier].filter((row) => kind(row) !== null)
+  // Use the current candidates and read marks even while their times refresh.
+  const listed = firstTries || (folders.pending && !folders.value) ? [] : [...rows, ...earlier].filter((row) => kind(row) !== null)
     .sort((a, b) => (b.last_activity_ms ?? 0) - (a.last_activity_ms ?? 0)).slice(0, SINCE_SHOWN);
-  const recaps = useRecaps(listed);
+  const recaps = useRecaps(listed, !folders.pending && !activity.pending);
   if (firstTries) {
     if (!empty) return null;
     return (
@@ -298,22 +308,22 @@ function HomeBelow({ model }: { model: AppModel }) {
   return (
     <div class="home-list">
       {folders.retry ? <div class="home-list-head" role="status">Couldn’t check this folder for older tasks.
-        <Button tactile="ghost" onClick={folders.retry}>Try again</Button></div> : null}
+        <Button tactile="ghost" disabled={folders.retrying} onClick={folders.retry}>Try again</Button></div> : null}
       {activity.retry ? <div class="home-list-head" role="status">Recent activity may be incomplete.
-        <Button tactile="ghost" onClick={activity.retry}>Try again</Button></div> : null}
+        <Button tactile="ghost" disabled={activity.retrying} onClick={activity.retry}>Try again</Button></div> : null}
       {listed.length > 0 && <div class="home-list-head">Since you left<span class="home-list-counts">{counts}</span></div>}
       {listed.length > 0 && <div class="home-card">
         {listed.map((row) => {
           const k = kind(row);
-          const pr = row.pull_requests?.at(-1);
           const recap = recaps.get(row.id) ?? null;
+          const pr = row.pull_requests?.at(-1);
           return (
             <button key={row.id} type="button" class="tactile row home-since" onClick={() => model.openListedTask(row.id)}>
               <span class="home-since-mark">{k === "turn" ? <TurnDot /> : k === "failed" ? <ProblemMark size={10} /> : null}</span>
               <span class="home-since-words">
                 <span class="home-since-title">{rowTitle(row)}</span>
                 <span class="home-since-summary">
-                  {pr && k === "done" ? <PullRequestGlyph state={pr.state ?? null} size={10} /> : null}{sinceSummary(row, k, recap)}
+                  {pr && k === "done" && (recap?.pull_request ?? pr.number) === pr.number ? <PullRequestGlyph state={pr.state ?? null} size={10} /> : null}{sinceSummary(row, k, recap)}
                 </span>
               </span>
               <span class="home-since-side">
@@ -334,30 +344,53 @@ function HomeBelow({ model }: { model: AppModel }) {
 // Product decision: at most five rows; the sidebar holds the rest.
 const SINCE_SHOWN = 5;
 
-// The listed tasks' recaps, read again when the list or a task's activity changes.
-function useRecaps(listed: readonly RecentTask[]): ReadonlyMap<number, TaskRecap> {
-  const [recaps, setRecaps] = useState<{ key: string; rows: Map<number, TaskRecap> }>();
-  const key = listed.map((row) => `${row.id}:${row.last_activity_ms ?? 0}`).join(",");
+// Keep at most one batch of five. A different order does not invalidate
+// a task, but changed activity or status must hide its old recap immediately.
+function useRecaps(listed: readonly RecentTask[], ready: boolean): ReadonlyMap<number, TaskRecap> {
+  const [saved, setSaved] = useState(new Map<string, TaskRecap>());
+  const versions = new Map(listed.map(row => [row.id, JSON.stringify([
+    row.id, row.last_activity_ms, row.status, row.alone, row.pull_requests?.at(-1)?.number,
+  ])]));
+  const visible = new Map<number, TaskRecap>();
+  const missing: number[] = [];
+  for (const [id, version] of versions) {
+    const recap = saved.get(version);
+    if (recap) visible.set(id, recap);
+    else missing.push(id);
+  }
+  const key = JSON.stringify([...versions.values()].sort());
+  // A refresh can temporarily unset ready without changing the batch.
+  const pending = useRef<Promise<readonly TaskRecap[]> | null>(null);
+  useEffect(() => () => { pending.current = null; }, [key]);
   useEffect(() => {
-    if (listed.length === 0) return;
-    let live = true;
-    call(requests.taskRecaps(listed.map((row) => row.id))).then(
-      (list) => { if (live) setRecaps({ key, rows: new Map(list.map((recap) => [recap.task_id, recap])) }); },
-      () => {},
-    );
-    return () => { live = false; };
-  }, [key]);
-  return recaps?.key === key ? recaps.rows : new Map();
+    if (!ready || !missing.length || pending.current) return;
+    const request = call(requests.taskRecaps(missing));
+    pending.current = request;
+    request.then(list => {
+      if (pending.current !== request) return;
+      const next = new Map<string, TaskRecap>();
+      for (const recap of [...visible.values(), ...list]) {
+        const version = versions.get(recap.task_id);
+        if (version) next.set(version, recap);
+      }
+      setSaved(next);
+    }, () => {}).finally(() => {
+      if (pending.current === request) pending.current = null;
+    });
+  }, [key, ready]);
+  return visible;
 }
 
 // A Since you left row's line: what the records say, else the status.
 function sinceSummary(row: RecentTask, kind: "done" | "turn" | "failed" | null, recap: TaskRecap | null): string {
   if (kind === "done") {
-    const parts = resultParts(row.pull_requests?.at(-1)?.number ?? recap?.pull_request ?? null, recap);
+    const parts = resultParts(recap?.pull_request ?? row.pull_requests?.at(-1)?.number ?? null, recap);
     if (parts.length > 0) return parts.join(" · ");
   }
   if (kind === "turn" && row.status?.reason === "question" && row.status.detail) {
-    return `${row.alone?.name ?? recap?.alone?.name ?? "Lead"}: ${row.status.detail}`;
+    // Null means a team. Undefined means we have not learned who asked.
+    const role = recap ? recap.alone : row.alone;
+    return role === undefined ? row.status.detail : `${role?.name ?? "Lead"}: ${row.status.detail}`;
   }
   const failed = kind === "failed" && recap ? failedLine(recap) : null;
   if (failed) return failed;

@@ -117,7 +117,11 @@ test("failed activity reads keep known work and retry without reloading folders"
   await host.fail("task_activity", "Offline");
   await waitFor(() => all(screen, ".home-since").length === 2);
   assert.match(text(screen), /Waiting/);
-  await click(screen.querySelector(".home-list button"));
+  const retry = screen.querySelector<HTMLButtonElement>(".home-list button")!;
+  await click(retry);
+  await click(retry);
+  assert.equal(retry.disabled, true);
+  assert.equal(host.count("task_activity"), 1);
   assert.equal(all(screen, ".home-since").length, 2);
   await host.reply("task_activity", { 1: 20, 2: 10 });
   await waitFor(() => !text(screen).includes("Try again"));
@@ -151,7 +155,13 @@ test("a failed folder read only offers first tries after retry confirms an empty
   await host.fail("task_folders", "Offline");
   await waitFor(() => text(screen).includes("Try again"));
   assert.equal(all(screen, ".home-try").length, 0);
-  await click(screen.querySelector(".home-list button"));
+  const retry = screen.querySelector<HTMLButtonElement>(".home-list button")!;
+  await click(retry);
+  await click(retry);
+  assert.equal(host.count("task_folders"), 1);
+  await update(async () => { await host.fail("task_folders", "Offline again"); });
+  assert.equal(retry.disabled, false);
+  await click(retry);
   await host.reply("task_folders", { 1: "/other" });
   await waitFor(() => all(screen, ".home-try").length === 3);
   assert.equal(host.sentCount("task_activity"), 0);
@@ -234,4 +244,115 @@ test("first tries only fill an empty composer, including while an attachment is 
   });
   assert.equal(model.store.state.newAttachments.length, 1);
   assert.equal(all(screen, ".home-try").length, 0);
+});
+
+const finished = { kind: "done", reason: "pull_request_open", label: null, detail: null };
+const waiting = { kind: "response_needed", attention: "turn", reason: "question", label: null, detail: "Continue?" };
+
+test("a newer sidebar page restores an unread finish and opening it marks the same time", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(2)], next_before: 2,
+    notification_tasks: [{ id: 1, request: "Finished", status: finished }] }));
+  model.selectProject("");
+  model.store.set({ seen: { 1: 25 } });
+  const screen = await draw(<NewTaskScreen model={model} />);
+  await update(async () => { await host.reply("task_activity", { 1: 20 }); });
+  assert.equal(all(screen, ".home-since").length, 0);
+  model.loadOlderTasks();
+  await update(async () => {
+    await host.reply("older_tasks", { tasks: [task(1, { status: finished, last_activity_ms: 50 })], next_before: null });
+  });
+  assert.equal(all(screen, ".home-since").length, 1);
+  await click(screen.querySelector(".home-since"));
+  assert.equal(model.store.state.seen[1], 50);
+});
+
+test("a late sidebar page cannot roll back a confirmed activity time", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(2)], next_before: 2,
+    notification_tasks: [{ id: 1, request: "Finished", status: finished }] }));
+  model.selectProject("");
+  model.store.set({ seen: {} });
+  const screen = await draw(<NewTaskScreen model={model} />);
+  model.loadOlderTasks();
+  await update(async () => { await host.reply("task_activity", { 1: 50 }); });
+  await update(async () => {
+    await host.reply("older_tasks", { tasks: [task(1, { status: finished, last_activity_ms: 20 })], next_before: null });
+  });
+  await click(screen.querySelector(".home-since"));
+  assert.equal(model.store.state.seen[1], 50);
+});
+
+test("refresh keeps confirmed work visible but drops read and removed finishes immediately", async () => {
+  const host = quiet(setup());
+  const snapshot = (ids: number[]) => home({ tasks: [task(4)], next_before: 4,
+    notification_tasks: ids.map(id => ({ id, request: "Finish " + id, status: finished })) });
+  const model = await opened(host, snapshot([3, 2, 1]));
+  model.selectProject("");
+  model.store.set({ seen: {} });
+  const screen = await draw(<NewTaskScreen model={model} />);
+  await update(async () => { await host.reply("task_activity", { 1: 10, 2: 20, 3: 30 }); });
+  const titles = () => all(screen, ".home-since-title").map(row => text(row));
+  assert.deepEqual(titles(), ["Finish 3", "Finish 2", "Finish 1"]);
+  host.auto.home = () => snapshot([2, 1]);
+  model.refreshHome();
+  await waitFor(() => host.count("task_activity") === 1);
+  assert.deepEqual(titles(), ["Finish 2", "Finish 1"]);
+  await update(() => { model.store.set({ seen: { 2: 20 } }); });
+  assert.deepEqual(titles(), ["Finish 1"]);
+  await update(async () => { await host.reply("task_activity", { 1: 10, 2: 50 }); });
+  assert.deepEqual(titles(), ["Finish 2", "Finish 1"]);
+});
+
+test("older questions and PRs use known details without inventing a speaker", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(4)], next_before: 4,
+    notification_tasks: [{ id: 3, request: "Solo", status: waiting }, { id: 2, request: "PR", status: finished },
+      { id: 1, request: "Unknown", status: waiting }] }));
+  model.selectProject("");
+  model.store.set({ seen: {} });
+  model.loadOlderTasks();
+  await host.reply("older_tasks", { tasks: [task(3, { status: waiting, alone: coding }), task(2, {
+    status: finished, pull_requests: [{ number: 75, url: "https://example.com/75", state: "open",
+      title: null, additions: null, deletions: null }],
+  })], next_before: 2 });
+  const screen = await draw(<NewTaskScreen model={model} />);
+  await update(async () => { await host.reply("task_activity", { 1: 10, 2: 20, 3: 30 }); });
+  await update(async () => { await host.fail("task_recaps", "Offline"); });
+  assert.deepEqual(all(screen, ".home-since-summary").map(row => text(row)),
+    ["Coding: Continue?", "PR #75", "Continue?"]);
+});
+
+test("unchanged recaps survive a refresh and only the changed task is read again", async () => {
+  const host = quiet(setup());
+  const snapshot = () => home({ tasks: [task(3, { status: waiting, last_activity_ms: 25 })], next_before: 3,
+    notification_tasks: [{ id: 2, request: "Finished", status: finished }, { id: 1, request: "Waiting", status: waiting }] });
+  const model = await opened(host, snapshot());
+  model.selectProject("");
+  model.store.set({ seen: {} });
+  host.auto.home = snapshot;
+  const screen = await draw(<NewTaskScreen model={model} />);
+  const times = async (time: number) => {
+    await waitFor(() => host.count("task_activity") === 1);
+    await update(async () => { await host.reply("task_activity", { 1: time, 2: 30 }); });
+  };
+  await times(10);
+  assert.deepEqual(host.request("task_recaps").task_ids, [2, 3, 1]);
+  model.refreshHome();
+  await times(10);
+  assert.equal(host.sentCount("task_recaps"), 1);
+  await update(async () => {
+    await host.reply("task_recaps", [1, 2, 3].map(task_id => ({
+      task_id, roles: [coding], failed: null, alone: coding, pull_request: task_id === 2 ? 75 : null, checks: checks(),
+    })));
+  });
+  model.refreshHome();
+  await times(10);
+  assert.equal(host.sentCount("task_recaps"), 1);
+  model.refreshHome();
+  await times(40);
+  assert.deepEqual(host.request("task_recaps").task_ids, [1]);
+  await update(async () => { await host.fail("task_recaps", "Offline"); });
+  assert.deepEqual(all(screen, ".home-since-summary").map(row => text(row)),
+    ["Continue?", "PR #75", "Coding: Continue?"]);
 });
