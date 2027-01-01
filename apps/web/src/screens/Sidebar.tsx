@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { runCommand } from "../app/commands";
 import { capitalized, countdown, observedAt, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, unreadFinish, type AppState, type SidebarNote } from "../app/model";
-import { providers } from "../app/usage";
+import { measured, type MeasuredWindow, providers, staleMeter, usageKey } from "../app/usage";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { groupRows, shownTasks, sidebarGroups, stepFrom, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle, statusLabel } from "../app/text";
@@ -324,7 +324,7 @@ function openTasks(state: Pick<AppState, "screen" | "panes">): number[] {
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "floatNew", "panes", "creation",
-  "usageAsked", "note", "focus", "connectionAsked", "visible", "drafted", "seen", "firstRun",
+  "usageAsked", "usageChangeAt", "note", "focus", "connectionAsked", "visible", "drafted", "seen", "firstRun",
 ] as const;
 
 // Product decision: a fixed 232pt sidebar. Rows sit 8pt in from its edges and
@@ -706,8 +706,6 @@ function OlderLoader({ loading, load }: { loading: boolean; load: () => void }) 
 
 // ---- Usage -----------------------------------------------------------------
 
-type Window = ProviderUsage["windows"][number];
-
 // Product decision: one line per connected platform: a 14pt tile with the
 // platform's letter (providerLetter) in one ink, its name in capitals, and a
 // domino of 14 dots per shared window, 4pt wide and 3pt apart. The shorter
@@ -746,7 +744,7 @@ function UsageLine({ model, reading, open, toggle }: { model: AppModel; reading:
   return (
     // An old read fades instead of passing for the current value.
     <Button class="usage-line" tip={usageTip(reading, problem?.title ?? failure)} aria-expanded={open} onClick={toggle}
-      aria-label={`${name} usage`} style={{ opacity: usageStale(observedAt(reading)) ? 0.45 : 1 }}>
+      aria-label={`${name} usage`} style={{ opacity: staleMeter(shared) ? 0.45 : 1 }}>
       <span class="usage-tile">{providerLetter(reading.provider)}</span>
       <span class="usage-name">{name}</span>
       {shared.length > 0 ? <Domino windows={shared} tone={tone} /> : <span class="spacer" />}
@@ -763,17 +761,17 @@ function initial(name: string): string {
 // One line per window with a reading: its figure and time to reset, model
 // windows included, then what keeps the account from reading.
 function usageTip(reading: ProviderUsage, problem: string): string {
-  const lines = reading.windows.filter((w) => w.used_percent != null).map((w) =>
-    `${usageWindowLabel(w)} ${Math.round(w.used_percent ?? 0)}%${w.resets_ms != null ? `, resets in ${countdown(w.resets_ms)}` : ""}`);
+  const lines = reading.windows.filter(measured).map((w) =>
+    `${usageWindowLabel(w)} ${Math.round(w.used_percent)}%${w.resets_ms != null ? `, resets in ${countdown(w.resets_ms)}` : ""}`);
   return [...lines, ...(problem ? [problem] : [])].join("\n") || providers.name(reading.provider);
 }
 
 // Rows of dots, shortest window first. The tone colors every lit dot.
-export function Domino({ windows, tone }: { windows: readonly Window[]; tone: string }) {
+export function Domino({ windows, tone }: { windows: readonly MeasuredWindow[]; tone: string }) {
   return (
     <span class={`domino${tone ? ` ${tone}` : ""}`} aria-hidden="true">
       {windows.map((window, index) => {
-        const lit = DOTS * Math.min(1, Math.max(0, (window.used_percent ?? 0) / 100));
+        const lit = DOTS * Math.min(1, Math.max(0, window.used_percent / 100));
         return (
           <span key={window.window} class={`domino-row${index < windows.length - 1 ? " short" : ""}`}>
             {Array.from({ length: DOTS }, (_, i) => {
@@ -813,7 +811,7 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
         const problem = model.accountProblem(reading.provider, reading.account);
         const name = providers.name(reading.provider);
         return (
-          <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
+          <div key={usageKey(reading.provider, reading.account)} class="usage-popover-provider">
             <div class="usage-popover-head">
               <span class="usage-tile">{providerLetter(reading.provider)}</span>
               <span class="usage-popover-name">
@@ -839,14 +837,14 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
               </div>
             ) : null}
             {/* A window without a reading, such as unused credits, says nothing here. */}
-            {reading.windows.filter((w) => w.used_percent != null).map((window) => {
+            {reading.windows.filter(measured).map((window) => {
               const tone = model.usageTone(reading, [window]);
               return (
                 <div key={window.window} class="usage-popover-window" style={{ opacity: usageStale(window.observed_ms) ? 0.45 : 1 }}>
                   <span class="usage-popover-label">{usageWindowLabel(window)}</span>
                   <Domino windows={[window]} tone={tone} />
                   <span class={`usage-popover-percent${tone === "over" ? " over" : ""}`}>
-                    {`${Math.round(window.used_percent ?? 0)}%`}
+                    {`${Math.round(window.used_percent)}%`}
                   </span>
                   <span class="usage-popover-reset" {...tipped(window.resets_ms != null ? `Resets ${stamp(window.resets_ms)}` : null)}>
                     {window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : ""}

@@ -2,7 +2,7 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { type AppModel } from "../app/model";
-import { providers } from "../app/usage";
+import { providers, usageKey } from "../app/usage";
 import { useStore } from "../app/store";
 import type { ProviderUsage, TaskPullRequest } from "../native/types";
 import { native } from "../native/host";
@@ -270,7 +270,7 @@ export function IconAction({ icon, title, disabled, why, onClick }: {
 export function UsageRefreshButton({ model, usages }: { model: AppModel; usages: readonly ProviderUsage[] }) {
   const reading = useStore(model.store, (s) => {
     const refreshing = model.usage.refreshing(s);
-    return usages.some((u) => refreshing.has(`${u.provider}/${u.account}`));
+    return usages.some((u) => refreshing.has(usageKey(u.provider, u.account)));
   });
   return (
     <Button tactile="ghost" class="usage-refresh" disabled={reading || usages.length === 0} tip="Check usage now"

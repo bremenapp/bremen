@@ -194,12 +194,15 @@ test("a model's usage is its own account and product; summaries show only connec
   assert.equal(model.activeUsage().length, 1);
   assert.equal(model.activeUsage()[0]?.account, "current");
   assert.equal(model.activeUsage()[0]?.windows.length, 3);
+  const menu = () => shell.calls.findLast(call => call.cmd === "set_status")?.args.usage;
+  assert.deepEqual(menu(), [{ name: "openai (last known)", tone: "", windows: [0, 0] }]);
   assert.equal(usageFor(usage(), identity("aaa-old"))?.windows[0]?.used_percent, 20);
   assert.equal(usageFor(usage(), identity("absent")), null);
   assert.deepEqual(usageFor(usage(), identity("current", "absent"))?.windows, []);
   host.auto.home = () => data([]);
   model.refreshHome();
   await waitFor(() => model.activeUsage().length === 0, "empty summary");
+  assert.deepEqual(menu(), []);
   assert.equal(usageFor(usage(), identity("aaa-old"))?.windows[0]?.used_percent, 20);
 });
 
@@ -208,6 +211,8 @@ test("a usage cap belongs to its account; a window without a duration keeps its 
   const model = await opened(host, home({
     catalog: [{ model: { provider: "anthropic", account: "a", product: "claude-code", model: "claude" } }],
     usage: [{ provider: "anthropic", account: "a", windows: [
+      { product: "claude-code", window: "missing", duration_minutes: 60, used_percent: null, observed_ms: 1 },
+      { product: "claude-code", window: "zero", duration_minutes: 120, used_percent: 0, observed_ms: 1 },
       { product: "claude-code", window: "provider_new", duration_minutes: null, used_percent: 15, resets_ms: Date.now() + 3_600_000, observed_ms: 1 },
       { product: "claude-code", window: "short", duration_minutes: 300, used_percent: 10, resets_ms: Date.now() + 3_600_000, observed_ms: 1 },
       { product: "claude-code", window: "extra_usage", duration_minutes: null, used_percent: 25, resets_ms: Date.now() + 3_600_000, observed_ms: 1 },
@@ -220,9 +225,9 @@ test("a usage cap belongs to its account; a window without a duration keeps its 
   }));
   assert.equal(model.cap("anthropic", "a", "provider_new"), 90);
   assert.equal(model.cap("anthropic", "a", "other_account_window"), null);
-  assert.equal(model.activeUsage()[0]?.windows.length, 4);
+  assert.equal(model.activeUsage()[0]?.windows.length, 6);
   // The sidebar gauge shows known spans first, then a capped window without a duration.
-  assert.deepEqual(model.sharedWindows(model.activeUsage()[0]!).map((w) => w.window), ["short", "provider_new"]);
+  assert.deepEqual(model.sharedWindows(model.activeUsage()[0]!).map((w) => w.window), ["zero", "short", "provider_new"]);
 });
 
 
@@ -1013,4 +1018,22 @@ test("a late setup failure cannot replace a different folder’s preview", async
   await host.fail("set_up_git", "Old failure");
   assert.deepEqual(model.store.state.projectInfo, setupPreview("other"));
   assert.equal(model.store.state.error, null);
+});
+
+test("startup checks unread accounts but a manual retry only checks the selected account", async () => {
+  const host = quiet(setup());
+  const reading = { provider: "openai", account: "A", windows: [] };
+  const snapshot = home({
+    clients: ["A", "B"].map(account => ({ provider: "openai", executable: "/cli", account })),
+    usage: [reading],
+  });
+  host.auto.home = () => snapshot;
+  const model = await opened(host, snapshot);
+  assert.equal(host.sentCount("refresh_usage"), 2);
+  await host.fail("refresh_usage", "offline");
+  await host.fail("refresh_usage", "offline");
+  model.refreshUsage([reading], true);
+  model.refreshUsage([reading], true);
+  assert.equal(host.count("refresh_usage"), 1);
+  assert.equal(host.request("refresh_usage").account, "A");
 });

@@ -517,6 +517,8 @@
 - 폴더를 고르면 Use this folder(⏎)로 그 폴더에서 New task를 연다. Continue without a folder는 폴더 없이 New task를 연다.
 - 누가는 Auto라 첫 작업에서 Lead가 팀을 제안하며, 환영이나 첫 팀 만들기 단계는 없다.
 - New task를 열거나 폴더 단계에서 다른 화면으로 가면 첫 실행은 끝난다.
+- 사이드바·메뉴 막대·구독 설정은 연결된 계정의 사용량만 표시하고, 수치가 없는 기간은 제외한다. 초기화 시각이 지나면 다음 조회까지 해당 기간을 0%로 표시하고, 조회한 지 5분이 넘은 값은 오래된 정보임을 표시한다.
+- 첫 사용량 조회가 실패해도 사이드바의 사용량 상세 화면과 구독 설정에서 실패 이유를 확인하고 다시 시도할 수 있다. 수동 새로고침은 선택한 계정만 조회한다.
 - Settings는 왼쪽 목록의 General(모양·메뉴 막대·로그인 시 열기), Subscriptions, Notifications, Archive, Advanced(작업 사본 위치·정리, CLI 사본, 진단)다. Subscriptions는 연결한 구독마다 상자 하나에 계정·플랜과 가장 짧은 창의 사용량을 보이고, 계정의 ⋯ 메뉴로 다시 확인하거나 연결을 끊으며, 연결하지 않은 구독은 Add a subscription 아래 한 줄의 Connect로 더한다.
 - Subscriptions는 ChatGPT·Claude처럼 구독 이름을 표시하고 평상시 CLI 버전은 진단 정보에만 둔다. 설치 중에는 받은 크기와 진행 막대, 내려받기를 멈추고 받던 파일을 지우는 Cancel 하나만 두고(설치 중에는 Connect를 숨긴다), 내려받지 못하면 다시 시도할 시각과 Try again을 둔다.
 - 첫 실행에서 로그인이 끝나지 않은 줄은 Sign-in didn't finish와 Try again 하나만 두고 Connect는 숨긴다(E86).
