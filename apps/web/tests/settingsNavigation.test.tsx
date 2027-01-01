@@ -285,5 +285,105 @@ test("search waits for Show older tasks and continues from its next page", async
   await type(input, "");
   await host.reply("trash", trashPage(1));
   assert.equal(all(screen, ".archive-row").length, 2);
-  assert.equal(model.store.state.trash?.extra, undefined);
+  assert.equal(model.store.state.trash?.browseCount, undefined);
+});
+
+test("refresh keeps older Trash matches through failure and retries only the missing page", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, ".segment")[1]);
+  await host.reply("trash", trashPage(3));
+  const input = screen.querySelector(".settings-search input");
+  await type(input, "Task");
+  await host.reply("trash", trashPage(2));
+  await host.reply("trash", trashPage(1));
+  const titles = () => all(screen, ".archive-row .settings-line-title").map(text);
+  await waitFor(() => titles().length === 3);
+  model.refreshTrash();
+  await host.reply("trash", trashPage(3));
+  await waitFor(() => host.sentCount("trash") === 5);
+  assert.deepEqual(titles(), ["Task 3", "Task 2", "Task 1"]);
+  await host.fail("trash", "offline");
+  await waitFor(() => text(screen).includes("Try again"));
+  assert.deepEqual(titles(), ["Task 3", "Task 2", "Task 1"]);
+  await click(all(screen, "button").find(b => text(b) === "Try again"));
+  assert.deepEqual(host.request("trash").before, trashPage(3).next_before);
+  await host.reply("trash", trashPage(1));
+  await waitFor(() => titles().length === 2);
+  assert.deepEqual(titles(), ["Task 3", "Task 1"]);
+  await type(input, "");
+  assert.deepEqual(titles(), ["Task 3"]);
+});
+
+test("an open Trash disables restore and delete when the task expires", async (t) => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [], archived_ms: {} });
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, ".segment")[1]);
+  const page = trashPage(1);
+  const now = Date.now;
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => now() + elapsed);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  page.tasks[0]!.expires_ms = Date.now() + 60_000;
+  await host.reply("trash", page);
+  const restore = () => screen.querySelector('[aria-label="Restore"]');
+  await waitFor(() => !!restore());
+  assert.equal(restore()?.hasAttribute("disabled"), false);
+  elapsed = 60_000;
+  t.mock.timers.tick(elapsed);
+  await waitFor(() => text(screen).includes("removing soon"), "expiration", 1000);
+  assert.ok(restore()?.hasAttribute("disabled"));
+  assert.ok(screen.querySelector(".archive-row .settings-quiet-action")?.hasAttribute("disabled"));
+  assert.equal(host.sentCount("trash"), 1);
+});
+
+test("Archive and Trash restore their own position after switching or clearing a search", async () => {
+  const host = quiet(setup());
+  host.auto.archive = () => ({ tasks: [task(2)], archived_ms: {} });
+  host.auto.trash = () => trashPage(1);
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  const scroll = screen.querySelector(".page-scroll")!;
+  const input = screen.querySelector(".settings-search input");
+  const tabs = all(screen, ".segment");
+  scroll.scrollTop = 120;
+  await click(tabs[1]);
+  assert.equal(scroll.scrollTop, 0);
+  scroll.scrollTop = 240;
+  await type(input, "Task");
+  assert.equal(scroll.scrollTop, 0);
+  await click(tabs[0]);
+  await type(input, "");
+  assert.equal(scroll.scrollTop, 120);
+  await click(tabs[1]);
+  assert.equal(scroll.scrollTop, 240);
+});
+
+test("Archive and Trash explain a request match outside the displayed title", async () => {
+  const host = quiet(setup());
+  const request = "Release notes\nInclude the changelog";
+  host.auto.archive = () => ({ tasks: [task(2, { request, title: null }), task(3, { request, title: "Saved" })], archived_ms: {} });
+  const page = trashPage(1);
+  page.tasks[0]!.task.request = request;
+  host.auto.trash = () => page;
+  const model = await opened(host);
+  model.openSettings("archive");
+  const screen = await draw(<SettingsScreen model={model} />);
+  const input = screen.querySelector(".settings-search input");
+  for (const tab of all(screen, ".segment")) {
+    await click(tab);
+    await type(input, "CHANGELOG");
+    assert.deepEqual(all(screen, ".archive-row .settings-line-title").map(text), ["Release notes"]);
+    assert.match(text(screen), /Matches request/);
+    await type(input, "release");
+    assert.doesNotMatch(text(screen), /Matches request/);
+    assert.equal(all(screen, ".archive-row").length, 1);
+  }
 });

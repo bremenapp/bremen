@@ -68,6 +68,17 @@ export const AUTO: Who = { kind: "auto" };
 const SIDEBAR_HIDDEN = "sidebarHidden";
 // Set once a task's team was first saved; Save team then drops its hint (E57).
 const TEAM_SAVED = "teamSaved";
+// Most reads append to the list. Only a refresh can overlap older rows.
+function olderIndex(rows: TrashReply["tasks"], cursor: TrashCursor): number {
+  const last = rows.at(-1);
+  if (!last || compareTrash(trashKey(last), cursor) >= 0) return rows.length;
+  return rows.findIndex(row => compareTrash(trashKey(row), cursor) < 0);
+}
+
+function trashKey(row: TrashReply["tasks"][number]): TrashCursor {
+  return { deleted_ms: row.deleted_ms, task_id: row.task.id };
+}
+
 function compareTrash(a: TrashCursor, b: TrashCursor): number {
   return a.deleted_ms - b.deleted_ms || a.task_id - b.task_id;
 }
@@ -203,8 +214,9 @@ export interface AppState {
   readonly creation: TaskCreation | null;
   // One-line notes about how a task started, such as a failed fetch.
   readonly startNotices: Readonly<Record<number, string>>;
-  // Search-only rows never move the browsing cursor.
-  readonly trash: (TrashReply & { extra?: TrashReply["tasks"] }) | null;
+  // During search, browseCount marks the prefix to keep on exit.
+  // next_before always follows that prefix, even after a restore.
+  readonly trash: (TrashReply & { browseCount?: number }) | null;
   // Close applies only to the last observed failure, even across pane changes.
   readonly dismissedPush: Readonly<Record<number, number>>;
   readonly archiveFailed: boolean;
@@ -1843,33 +1855,45 @@ export class AppModel {
   // Publish each page without advancing the browsing cursor.
   olderTrash(): void {
     const { trash } = this.s;
-    if (this.s.trashRead || !trash?.next_before || trash.extra) return;
-    const append = (page: TrashReply) => {
+    if (this.s.trashRead || !trash?.next_before || trash.browseCount != null) return;
+    this.searchTrashPage(trash.next_before);
+  }
+  private searchTrashPage(before: TrashCursor): void {
+    this.readTrashPage(before, page => {
       const current = this.s.trash;
       if (!current) return;
-      const extra = [...(current.extra ?? []), ...page.tasks];
-      this.set({ trash: { ...current, extra } });
-      if (page.next_before) this.readTrashPage(page.next_before, append, true);
+      // Replace the range covered by this page. Keep unconfirmed older
+      // matches visible until their page arrives, including during retry.
+      const browseCount = current.browseCount ?? current.tasks.length;
+      const next = page.next_before;
+      const tasks = current.tasks;
+      const start = olderIndex(tasks, before);
+      const prefix = start === tasks.length ? tasks : tasks.slice(0, start);
+      const tail = next && start < tasks.length ? tasks.slice(olderIndex(tasks, next)) : [];
+      this.set({ trash: { ...current, browseCount, tasks: prefix.concat(page.tasks, tail) } });
+      if (next) this.searchTrashPage(next);
       else this.set({ trashRead: null });
-    };
-    this.readTrashPage(trash.next_before, append, true);
+    }, true);
   }
   clearTrashResults(): void {
     const { trash, trashRead } = this.s;
     if (trashRead?.search) this.set({ trashRead: null });
-    if (trash?.extra) this.set({ trash: { ...trash, extra: undefined } });
-    if (trash?.next_before && !trash.tasks.length && !this.s.trashRead) this.refreshTrash();
+    if (trash?.browseCount != null) {
+      this.set({ trash: { ...trash, tasks: trash.tasks.slice(0, trash.browseCount), browseCount: undefined } });
+    }
+    if (trash?.next_before && !this.s.trash?.tasks.length && !this.s.trashRead) this.refreshTrash();
   }
   refreshTrash(before?: TrashCursor, first?: TrashReply): void {
     if (!this.viewingArchive) return;
     const previous = this.s.trash;
     // A paging click must not supersede a refresh or repeat a pending page.
-    if (before && (this.s.trashRead || !previous?.next_before
+    if (before && (this.s.trashRead || previous?.browseCount != null || !previous?.next_before
       || compareTrash(previous.next_before, before) !== 0)) return;
     // Refresh through the oldest row in view. Publish once so a refresh
     // never shrinks the list to page one while the user is browsing it.
-    const last = before === undefined ? previous?.tasks.at(-1) : undefined;
-    const oldest = last && { deleted_ms: last.deleted_ms, task_id: last.task.id };
+    const count = previous?.browseCount ?? previous?.tasks.length ?? 0;
+    const last = before === undefined ? previous?.tasks[count - 1] : undefined;
+    const oldest = last && trashKey(last);
     const tasks = before === undefined ? [] : [...(previous?.tasks ?? [])];
     const append = (page: TrashReply) => {
       tasks.push(...page.tasks);
@@ -1877,7 +1901,14 @@ export class AppModel {
       if (oldest !== undefined && next != null && compareTrash(next, oldest) > 0) {
         this.readTrashPage(next, append);
       } else {
-        this.set({ trash: { ...page, tasks }, trashRead: null });
+        const current = this.s.trash;
+        if (next && current?.browseCount != null) {
+          const tail = current.tasks.slice(olderIndex(current.tasks, next));
+          this.set({ trash: { ...page, tasks: tasks.concat(tail), browseCount: tasks.length } });
+          this.searchTrashPage(next);
+        } else {
+          this.set({ trash: { ...page, tasks }, trashRead: null });
+        }
       }
     };
     if (first) append(first);
@@ -1956,7 +1987,7 @@ export class AppModel {
       if (previous) {
         const expire = (row: TrashReply["tasks"][number]) =>
           id === undefined || row.task.id === id ? { ...row, expires_ms: 0 } : row;
-        this.set({ trash: { ...previous, tasks: previous.tasks.map(expire), extra: previous.extra?.map(expire) } });
+        this.set({ trash: { ...previous, tasks: previous.tasks.map(expire) } });
       }
       this.refreshTrash(undefined, trash);
     });
@@ -1973,11 +2004,12 @@ export class AppModel {
       // Restore removes exactly one row. The sort key still works even
       // when that row was the last on the page. Refreshes accumulate a
       // private copy, but search appends to the current, filtered rows.
-      const keep = (row: TrashReply["tasks"][number]) => row.task.id !== id;
-      const tasks = trash.tasks.filter(keep);
-      const extra = trash.extra?.filter(keep);
-      this.set({ trash: { ...trash, tasks, extra } });
-      if (!this.s.trashRead?.search && (this.s.trashRead || (!tasks.length && !extra && trash.next_before != null))) this.refreshTrash();
+      const index = trash.tasks.findIndex(row => row.task.id === id);
+      const tasks = index < 0 ? trash.tasks : trash.tasks.filter((_, i) => i !== index);
+      let { browseCount } = trash;
+      if (browseCount != null && index >= 0 && index < browseCount) browseCount--;
+      this.set({ trash: { ...trash, tasks, browseCount } });
+      if (!this.s.trashRead?.search && (this.s.trashRead || (!tasks.length && browseCount == null && trash.next_before != null))) this.refreshTrash();
     });
   }
 
