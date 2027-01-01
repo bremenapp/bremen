@@ -5782,7 +5782,8 @@ fn clean_up_removes_clean_copies_of_tasks_idle_for_a_week_and_keeps_the_branch()
         Ok(String::from_utf8(output.stdout)?)
     };
     git(&p.workspace, &["init", "--quiet"])?;
-    git(&p.workspace, &["add", "tracked.txt"])?;
+    fs::write(p.workspace.join(".gitignore"), ".env.local\n")?;
+    git(&p.workspace, &["add", "tracked.txt", ".gitignore"])?;
     git(&p.workspace, &["commit", "--quiet", "-m", "initial"])?;
     // A limit stops each task before any call, so nothing runs.
     p.mode(FixtureProvider::Codex, "quota-high")?;
@@ -5813,7 +5814,7 @@ fn clean_up_removes_clean_copies_of_tasks_idle_for_a_week_and_keeps_the_branch()
         db.execute("UPDATE events SET at_ms=1 WHERE task_id=?1", [id])?;
         db.execute("UPDATE timeline_entries SET at_ms=1 WHERE task_id=?1", [id])?;
     }
-    let copy = host.store.task_checkout(done)?.unwrap();
+    let copy = host.store.task_checkout(done)?.unwrap().directory;
     let measured = |host: &mut AppHost| -> Result<Value> {
         host.dispatch(Request::MeasureTaskCopies {})?;
         let home = until(host, |_, home| {
@@ -5821,12 +5822,21 @@ fn clean_up_removes_clean_copies_of_tasks_idle_for_a_week_and_keeps_the_branch()
         })?;
         Ok(home["storage"]["task_copies"].clone())
     };
-    // An uncommitted change keeps the copy out.
+    // Neither hidden untracked files nor a missing pointer may look clean.
+    git(&p.workspace, &["config", "status.showUntrackedFiles", "no"])?;
+    fs::rename(copy.join(".git"), copy.join("saved-pointer"))?;
+    assert_eq!(measured(&mut host)?["idle"], json!([]));
+    fs::rename(copy.join("saved-pointer"), copy.join(".git"))?;
     fs::write(copy.join("draft.txt"), "unsaved\n")?;
     let copies = measured(&mut host)?;
     assert_eq!(copies["idle"], json!([]));
     assert!(copies["total_bytes"].as_u64().unwrap() > 0);
     fs::remove_file(copy.join("draft.txt"))?;
+    fs::write(copy.join(".env.local"), "only in this worktree")?;
+    let protected = measured(&mut host)?;
+    assert_eq!(protected["idle"], json!([]));
+    assert_eq!(protected["idle_bytes"], 0);
+    fs::remove_file(copy.join(".env.local"))?;
     let copies = measured(&mut host)?;
     assert_eq!(copies["idle"], json!([done]));
     assert!(copies["idle_bytes"].as_u64().unwrap() > 0);

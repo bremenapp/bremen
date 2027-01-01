@@ -606,7 +606,7 @@ impl AppHost {
                 snapshot
             }).collect::<Vec<_>>(), "sign_in": self.sign_in.progress(),
             "default_accounts": self.store.default_accounts()?,
-            "storage": self.storage_value()?,
+            "storage": self.storage_value(),
             "usage_failures": self.usage_refresh.failures(),
             "pull_request_jobs": self.pull_requests.jobs(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
@@ -736,22 +736,21 @@ impl AppHost {
     }
 
     /// The maintenance pass's last failure and the task copies' sizes.
-    fn storage_value(&self) -> Result<Value> {
+    fn storage_value(&self) -> Value {
         let error = self
             .maintenance
             .as_ref()
             .and_then(|m| m.status().error.clone());
-        Ok(json!({ "error": error, "task_copies": self.task_copies.snapshot() }))
+        json!({ "error": error, "task_copies": self.task_copies.snapshot() })
     }
 
-    fn measure_task_copies(&self) -> Result<()> {
-        let idle = self.runtime.idle_copies(idle_before()?)?;
+    fn measure_task_copies(&self) {
+        let idle = idle_before().and_then(|before| self.runtime.idle_copies(before));
         self.task_copies.measure(
-            self.directory.join("tasks.workspaces"),
+            self.directory.join("tasks.sqlite"),
             idle,
             crate::bridge::storage_changed,
         );
-        Ok(())
     }
 
     /// Each listed task still idle loses its copy; its branch stays, and
@@ -762,7 +761,7 @@ impl AppHost {
             .runtime
             .idle_copies(idle_before()?)?
             .into_iter()
-            .map(|(id, _)| id)
+            .map(|checkout| checkout.task_id)
             .collect();
         let mut removed = 0;
         for id in tasks.iter().filter(|id| idle.contains(id)) {
@@ -774,8 +773,8 @@ impl AppHost {
                 }
             }
         }
-        self.measure_task_copies()?;
-        Ok(json!({"removed": removed, "home": self.home(None)?}))
+        self.measure_task_copies();
+        Ok(json!({"removed": removed, "storage": self.storage_value()}))
     }
 
     pub(super) fn prepare(&mut self, task_id: i64) -> Result<()> {
@@ -912,7 +911,7 @@ impl AppHost {
             "workspace_restore": self.store.workspace_restore_status(task_id)?,
             "blocking_problems": self.store.blocking_problems(task_id)?,
             "result_checks": checks,
-            "storage": self.storage_value()?, "thread": thread }),
+            "storage": self.storage_value(), "thread": thread }),
         )
     }
 
@@ -1076,7 +1075,7 @@ impl AppHost {
                 ensure!(self.cli_idle(provider)?, "Wait for the CLI to finish.");
                 self.cli_copies.remove(provider)?;
                 self.cli_logins.forget(provider);
-                self.measure_task_copies()?;
+                self.measure_task_copies();
                 self.home(None)
             }
             Request::UpdateCli { provider } => {
@@ -1098,7 +1097,7 @@ impl AppHost {
                 self.remove_project(&project)?;
                 self.home(None)
             }
-            Request::Storage {} => self.storage_value(),
+            Request::Storage {} => Ok(self.storage_value()),
             Request::Trash { before } => self.trash_page(before),
             Request::SetChatModel {
                 task_id,
@@ -1573,8 +1572,10 @@ impl AppHost {
                 self.home(None)
             }
             Request::MeasureTaskCopies {} => {
-                self.measure_task_copies()?;
-                self.home(None)
+                if !self.task_copies.snapshot().measuring {
+                    self.measure_task_copies();
+                }
+                Ok(self.storage_value())
             }
             Request::CleanUpTaskCopies { tasks } => self.clean_up_task_copies(&tasks),
             Request::Diagnostics {} => Ok(json!({"text": self.diagnostics_report()?})),

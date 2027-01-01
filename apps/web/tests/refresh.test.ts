@@ -514,7 +514,7 @@ test("late usage and copy measurements cannot undo a rename", async () => {
   model.renameTask(1, "Saved");
   await host.reply("rename_task", home({ tasks: [task(1, { title: "Saved" })] }));
   for (const command of ["refresh_usage", "measure_task_copies"]) {
-    await host.reply(command, home({ tasks: [task(1)] }));
+    await host.reply(command, command === "measure_task_copies" ? storage() : home({ tasks: [task(1)] }));
     assert.equal(model.taskRow(1)?.title, "Saved");
   }
   assert.deepEqual(model.store.state.usageAsked, []);
