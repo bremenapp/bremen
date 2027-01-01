@@ -1157,7 +1157,8 @@ test("Trash search can advance to a higher task ID deleted earlier", async () =>
   await host.reply("trash", { tasks: [{ ...trashRow(9), deleted_ms: 2 }], next_before: trashCursor(9, 2) });
   assert.deepEqual(host.request("trash").before, trashCursor(9, 2));
   await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
-  assert.deepEqual(model.store.state.trash?.extra?.map(row => row.task.id), [9, 1]);
+  assert.deepEqual(model.store.state.trash?.tasks.map(row => row.task.id), [2, 9, 1]);
+  assert.equal(model.store.state.trash?.browseCount, 1);
 });
 
 function trashRow(id: number) {
@@ -1189,7 +1190,7 @@ test("Trash rejects repeated or newer cursors before publishing or following a p
   model.olderTrash();
   await host.reply("trash", first);
   assert.ok(model.store.state.trashRead?.retry);
-  assert.equal(model.store.state.trash?.extra, undefined);
+  assert.equal(model.store.state.trash?.browseCount, undefined);
 });
 
 test("restoring from Trash preserves older rows through the next refresh", async () => {
@@ -1582,4 +1583,27 @@ test("late page errors neither replace the new window’s error nor clear its lo
   await latest;
   await host.fail("thread_later", "Old window");
   assert.equal(task.store.state.error, "Current page");
+});
+
+test("a Trash refresh replaces overlapping search pages without moving the browsing boundary", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openSettings("archive");
+  const ids = () => model.store.state.trash?.tasks.map(row => row.task.id);
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [trashRow(4)], next_before: trashCursor(4) });
+  model.olderTrash();
+  await host.reply("trash", { tasks: [trashRow(3), trashRow(2), trashRow(1)], next_before: null });
+  model.refreshTrash();
+  await host.reply("trash", { tasks: [trashRow(4), trashRow(3)], next_before: trashCursor(3) });
+  assert.deepEqual(ids(), [4, 3, 2, 1]);
+  await host.reply("trash", { tasks: [trashRow(2)], next_before: trashCursor(2) });
+  assert.deepEqual(ids(), [4, 3, 2, 1]);
+  model.restoreTask(3);
+  await host.reply("restore_task", home({ tasks: [task(3)] }));
+  assert.deepEqual(ids(), [4, 2, 1]);
+  model.clearTrashResults();
+  await host.reply("trash", { tasks: [trashRow(1)], next_before: null });
+  assert.deepEqual(ids(), [4]);
+  assert.deepEqual(model.store.state.trash?.next_before, trashCursor(3));
 });

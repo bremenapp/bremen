@@ -12,7 +12,7 @@ import {
 import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, cliCopyLine, cliCopySettled, cliLoginLine, connectionProblemTitle, rowTitle } from "../app/text";
 import { type Appearance, native, type NotificationPermission } from "../native/host";
-import type { CLIConnectionProgress, ClientConfiguration, NotificationPreferences, ProviderConnectionInfo, TrashReply } from "../native/types";
+import type { CLIConnectionProgress, ClientConfiguration, NotificationPreferences, ProviderConnectionInfo, TaskRow, TrashReply } from "../native/types";
 import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
@@ -460,7 +460,7 @@ function ArchiveSection({ model }: { model: AppModel }) {
   const [query, setQuery] = useState("");
   const archived = useStore(model.store, (s) => s.archive?.tasks.length);
   const trash = useStore(model.store, (s) => s.trash);
-  const trashed = trash?.tasks.length;
+  const trashed = trash?.browseCount ?? trash?.tasks.length;
   useEffect(() => {
     model.refreshArchive();
     model.refreshTrash();
@@ -468,43 +468,56 @@ function ArchiveSection({ model }: { model: AppModel }) {
   }, [model]);
   const needle = query.trim().toLocaleLowerCase();
   const search = useRef<HTMLInputElement>(null);
-  const previousTop = useRef(0);
+  const previousTop = useRef({ archive: 0, trash: 0 });
   const searching = needle !== "";
+  const rememberTop = () => {
+    if (!searching) previousTop.current[list] = search.current?.closest(".page-scroll")?.scrollTop ?? 0;
+  };
   useLayoutEffect(() => {
     const scroll = search.current?.closest(".page-scroll");
-    if (scroll) scroll.scrollTop = searching ? 0 : previousTop.current;
-  }, [searching]);
-  const matches: Matches = (row) => needle === "" || (row.title ?? row.request).toLocaleLowerCase().includes(needle)
-    || folderName(model, row).toLocaleLowerCase().includes(needle);
+    if (scroll) scroll.scrollTop = searching ? 0 : previousTop.current[list];
+  }, [list, searching]);
   return (
     <>
       <div class="settings-lists">
-        <Segments value={list} choose={setList}
+        <Segments value={list} choose={next => { rememberTop(); setList(next); }}
           options={[["archive", archived == null ? "Archived" : `Archived ${archived}`], ["trash", trashed == null ? "Trash" : `Trash ${trashed}${trash?.next_before != null ? "+" : ""}`]]} />
         <span class="spacer" />
         <label class="settings-search">
           <Icon name="magnifier" size={11} />
           <input ref={search} type="search" placeholder={list === "trash" ? "Search Trash" : "Search archived tasks"} aria-label="Search"
             value={query} onInput={({ currentTarget }) => {
-              if (!searching) previousTop.current = currentTarget.closest(".page-scroll")?.scrollTop ?? 0;
+              rememberTop();
               setQuery(currentTarget.value);
             }} />
         </label>
       </div>
-      {list === "archive" ? <Archive model={model} matches={matches} />
-        : <Trash model={model} matches={matches} trash={trash} searching={searching} />}
+      {list === "archive" ? <Archive model={model} needle={needle} />
+        : <Trash model={model} needle={needle} trash={trash} />}
     </>
   );
 }
 
-type Matches = (row: { title?: string | null; request: string; project: string; no_folder: boolean }) => boolean;
+type DeletedTask = TrashReply["tasks"][number];
+type Match<T> = { row: T; title: string; folder: string; requestOnly: boolean };
 
-// The row's folder, as the sidebar names it.
-function folderName(model: AppModel, row: { project: string; no_folder: boolean }): string {
-  return model.projectName(row.no_folder ? null : row.project);
+function matchingTasks<T extends TaskRow | DeletedTask>(model: AppModel, rows: readonly T[], needle: string): Match<T>[] {
+  const matches: Match<T>[] = [];
+  const contains = (value: string) => value.toLocaleLowerCase().includes(needle);
+  for (const row of rows) {
+    const request = "task" in row ? row.task.request : row.request;
+    const folder = model.projectName(row.no_folder ? null : row.project);
+    // Without a saved title the whole request remains searchable. Extract
+    // the displayed title only for rows that will appear in the list.
+    const folderMatch = !needle || contains(folder);
+    if (!folderMatch && !contains(row.title ?? request)) continue;
+    const title = rowTitle({ title: row.title, request });
+    matches.push({ row, title, folder, requestOnly: !folderMatch && row.title == null && !contains(title) });
+  }
+  return matches;
 }
 
-function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
+function Archive({ model, needle }: { model: AppModel; needle: string }) {
   const { archive, archiveFailed } = useStoreKeys(model.store, ["archive", "archiveFailed"]);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
   const error = archiveFailed && <div role="alert" class="settings-storage-error">
@@ -512,19 +525,19 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
   </div>;
   if (!archive) return error || <div class="settings-loading"><Spinner size={12} /></div>;
   const tasks = archive.tasks;
-  const rows = tasks.filter(matches);
+  const rows = matchingTasks(model, tasks, needle);
   if (tasks.length === 0) return error || <div class="settings-box"><div class="settings-line archive-empty">Archive is empty</div></div>;
   if (rows.length === 0) return error || <div class="settings-box"><div class="settings-line archive-empty">No archived task matches</div></div>;
   return (
     <>
       {error}
       <div class="settings-box">
-        {rows.map((task) => (
+        {rows.map(({ row: task, title, folder, requestOnly }) => (
           <div key={task.id} class="settings-line archive-row">
             <span class="archive-mark"><Icon name="archive" size={12} /></span>
             <span class="settings-line-text">
-              <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{rowTitle(task)}</span>
-              <span class="settings-line-note">{archiveNote(task, folderName(model, task), archive.archived_ms[String(task.id)])}</span>
+              <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{title}</span>
+              <span class="settings-line-note">{requestOnly && "Matches request · "}{archiveNote(task, folder, archive.archived_ms[String(task.id)])}</span>
             </span>
             <IconAction icon="refresh" title="Unarchive" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
             <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />
@@ -535,26 +548,46 @@ function Archive({ model, matches }: { model: AppModel; matches: Matches }) {
   );
 }
 
+const DAY_MS = 86_400_000;
+function remainingDays(row: DeletedTask, now: number): number {
+  return Math.max(0, Math.ceil((row.expires_ms - now) / DAY_MS));
+}
+
 // Trash rows carry the title or request, the folder, when the task was moved,
 // when it expires and whether cleanup is running.
-function Trash({ model, matches, trash, searching }: { searching: boolean; model: AppModel; matches: Matches; trash: AppState["trash"] }) {
+function Trash({ model, needle, trash }: { model: AppModel; needle: string; trash: AppState["trash"] }) {
+  const searching = needle !== "";
   const next = trash?.next_before;
   const read = useStore(model.store, s => s.trashRead);
   const failed = read?.retry;
-  const extra = searching ? trash?.extra : undefined;
+  const searched = trash?.browseCount != null;
   useEffect(() => {
     if (searching) return () => model.clearTrashResults();
   }, [model, searching]);
   useEffect(() => {
-    if (searching && !read && next && !extra) model.olderTrash();
-  }, [model, searching, read, next, extra]);
-  const loading = searching && next != null && (extra === undefined || read?.search);
+    if (searching && !read && next && !searched) model.olderTrash();
+  }, [model, searching, read, next, searched]);
+  const loading = searching && next != null && (!searched || read?.search);
   const kept = trash?.kept_worktrees ?? [];
   const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
-  const rows = extra ? [...(trash?.tasks ?? []), ...extra] : trash?.tasks ?? [];
-  const shown = rows.filter((row) => matches({ ...row, request: row.task.request }));
+  const rows = !searching && searched ? trash.tasks.slice(0, trash.browseCount) : trash?.tasks ?? [];
+  const shown = matchingTasks(model, rows, needle);
   const now = Date.now();
+  const visible = useStore(model.store, s => s.visible);
+  const [, redraw] = useState(0);
+  // One timer for the next change in a visible row's remaining days.
+  let nextChange = Infinity;
+  for (const { row } of shown) {
+    if (!row.purging && row.expires_ms > now) {
+      nextChange = Math.min(nextChange, row.expires_ms - (remainingDays(row, now) - 1) * DAY_MS);
+    }
+  }
+  useEffect(() => {
+    if (!visible || !Number.isFinite(nextChange)) return;
+    const timer = setTimeout(() => redraw(n => n + 1), Math.max(0, nextChange - Date.now()));
+    return () => clearTimeout(timer);
+  }, [visible, nextChange]);
   let body;
   if ((failed || loading) && !shown.length) {
     body = null;
@@ -565,7 +598,7 @@ function Trash({ model, matches, trash, searching }: { searching: boolean; model
   } else if (shown.length === 0) {
     body = <div class="settings-box"><div class="settings-line archive-empty">No task in Trash matches</div></div>;
   } else {
-    body = <div class="settings-box">{shown.map((row) => <TrashRow key={row.task.id} model={model} row={row} now={now} />)}</div>;
+    body = <div class="settings-box">{shown.map(match => <TrashRow key={match.row.task.id} model={model} match={match} now={now} />)}</div>;
   }
   return (
     <>
@@ -602,23 +635,21 @@ function Trash({ model, matches, trash, searching }: { searching: boolean; model
   );
 }
 
-function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks"][number]; now: number }) {
+function TrashRow({ model, match, now }: { model: AppModel; match: Match<DeletedTask>; now: number }) {
   const blocked = useStore(model.store, (s) => s.busy || s.closing);
-  const title = rowTitle({ title: row.title, request: row.task.request });
-  const folder = folderName(model, row);
-  const expired = row.expires_ms <= now;
-  const removing = row.purging || expired;
-  const daysLeft = Math.max(0, Math.ceil((row.expires_ms - now) / 86_400_000));
+  const { row, title, folder, requestOnly } = match;
+  const daysLeft = remainingDays(row, now);
+  const removing = row.purging || !daysLeft;
   let left;
   if (row.purging) left = "removing now";
-  else if (expired) left = <span class="red">removing soon</span>;
+  else if (!daysLeft) left = <span class="red">removing soon</span>;
   else left = <span class={daysLeft <= 7 ? "red" : undefined}>deleted in {counted(daysLeft, "day")}</span>;
   return (
     <div class="settings-line archive-row">
       <span class="archive-mark"><Icon name="trash" size={12} /></span>
       <span class="settings-line-text">
         <span class="settings-line-title" {...tipped(row.title ?? row.task.request)}>{title}</span>
-        <span class="settings-line-note">{folder} · Moved to Trash {day(row.deleted_ms)} · {left}</span>
+        <span class="settings-line-note">{requestOnly && "Matches request · "}{folder} · Moved to Trash {day(row.deleted_ms)} · {left}</span>
       </span>
       <IconAction icon="refresh" title="Restore" disabled={blocked || removing} onClick={() => model.restoreTask(row.task.id)} />
       <Button tactile="ghost" class="settings-quiet-action" disabled={blocked || removing}
