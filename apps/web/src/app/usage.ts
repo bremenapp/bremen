@@ -1,10 +1,21 @@
-// Which accounts need a fresh reading. All panes share the same deadlines,
+// Usage display rules and refreshes. All panes share the same deadlines,
 // including requests that the host has not acknowledged yet.
 import type { ProviderConnectionInfo, ProviderUsage, UsageAccount } from "../native/types";
 import type { AppState } from "./model";
-import { observedAt, usageFresh } from "./format";
+import { observedAt, usageFresh, usageStale } from "./format";
 
-const usageKey = (provider: string, account: string) => `${provider}/${account}`;
+type UsageWindow = ProviderUsage["windows"][number];
+export type MeasuredWindow = UsageWindow & { readonly used_percent: number };
+
+export function measured(window: UsageWindow): window is MeasuredWindow {
+  return window.used_percent != null;
+}
+
+export function staleMeter(windows: readonly MeasuredWindow[]): boolean {
+  return windows.some(window => usageStale(window.observed_ms));
+}
+
+export const usageKey = (provider: string, account: string) => `${provider}/${account}`;
 
 // Metadata from the latest host response, shared by model menus and usage marks.
 export const providers = {
@@ -41,8 +52,7 @@ export class UsageReads {
     return [...seen.values()];
   }
   scheduled(state: AppState): ProviderUsage[] {
-    const accounts = new Set(this.accounts(state).map((a) => usageKey(a.provider, a.account)));
-    return (state.home?.usage ?? []).filter((usage) => accounts.has(usageKey(usage.provider, usage.account)));
+    return this.accounts(state).map(account => this.savedUsage(state, account) ?? { ...account, windows: [] });
   }
   private usageDue(key: string, observed: number | null, now: number): number {
     const last = Math.max(observed ?? -Infinity, this.usageRequested.get(key) ?? -Infinity);
@@ -52,9 +62,9 @@ export class UsageReads {
     if (!state.visible || !state.active) return null;
     const now = Date.now();
     const refreshing = this.refreshing(state);
-    const dues = this.accounts(state)
+    const dues = this.scheduled(state)
       .filter((a) => !refreshing.has(usageKey(a.provider, a.account)))
-      .map((a) => this.usageDue(usageKey(a.provider, a.account), observedAt(this.savedUsage(state, a)), now));
+      .map((a) => this.usageDue(usageKey(a.provider, a.account), observedAt(a), now));
     if (dues.length === 0) return null;
     return performance.now() + (Math.min(...dues) - now);
   }
@@ -64,18 +74,11 @@ export class UsageReads {
   due(state: AppState, usages: readonly ProviderUsage[], force: boolean): Map<string, UsageAccount> {
     const due = new Map<string, UsageAccount>();
     const now = Date.now();
-    const read = new Set((state.home?.usage ?? []).map((u) => usageKey(u.provider, u.account)));
-    const keys = new Map<string, UsageAccount>();
-    for (const usage of usages) keys.set(usageKey(usage.provider, usage.account), usage);
-    for (const account of this.accounts(state)) {
-      const key = usageKey(account.provider, account.account);
-      if (!read.has(key) && !keys.has(key)) keys.set(key, account);
-    }
     const refreshing = this.refreshing(state);
-    for (const [key, account] of keys) {
-      if (refreshing.has(key)) continue;
-      const observed = observedAt(usages.find((u) => usageKey(u.provider, u.account) === key));
-      if (!force && this.usageDue(key, observed, now) > now) continue;
+    for (const account of usages) {
+      const key = usageKey(account.provider, account.account);
+      if (refreshing.has(key) || due.has(key)) continue;
+      if (!force && this.usageDue(key, observedAt(account), now) > now) continue;
       this.usageRequested.set(key, now);
       due.set(key, account);
     }

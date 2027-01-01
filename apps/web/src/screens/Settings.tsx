@@ -5,7 +5,7 @@
 // support question needs.
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { byteSize, capitalized, countdown, counted, day, stamp, usageWindowLabel } from "../app/format";
+import { byteSize, capitalized, countdown, counted, day, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import {
   type AppModel, type AppState, checkForAccount, connectionCheck, connectionProblem, connectionRunning, workingAccount, signInFor,
 } from "../app/model";
@@ -13,7 +13,7 @@ import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, cliCopyLine, cliCopySettled, cliLoginLine, connectionProblemTitle, rowTitle } from "../app/text";
 import { type Appearance, native, type NotificationPermission } from "../native/host";
 import type { CLIConnectionProgress, ClientConfiguration, NotificationPreferences, ProviderConnectionInfo, TaskRow, TrashReply } from "../native/types";
-import { Button, CopyButton, Icon, IconAction, Spinner, providerLetter } from "../ui/common";
+import { Button, CopyButton, Icon, IconAction, Spinner, UsageRefreshButton, providerLetter, useNow } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { reviewDefault } from "./DefaultAccount";
@@ -132,6 +132,8 @@ function General() {
 // The first run (E84, E86) gives each CLI not connected yet its own box,
 // and once one works, a box that names it with Choose a folder.
 function Subscriptions({ model }: { model: AppModel }) {
+  const visible = useStore(model.store, s => s.visible);
+  useNow(30_000, visible);
   const home = useStore(model.store, (s) => s.home);
   const firstRun = useStore(model.store, (s) => s.firstRun === "subscriptions");
   const connections = home?.connections ?? [];
@@ -323,11 +325,14 @@ function AddLine({ model, info, firstRun = false }: { model: AppModel; info: Pro
 function AccountLine({ model, info, client, many, running }: {
   model: AppModel; info: ProviderConnectionInfo; client: ClientConfiguration; many: boolean; running: CLIConnectionProgress | null;
 }) {
-  const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
+  const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked", "usageChangeAt", "usageAsked"]);
   const name = info.cli_name;
   const usage = client.account != null
     ? model.activeUsage(s).find((u) => u.provider === info.usage_provider && u.account === client.account) : undefined;
   const window = usage ? model.sharedWindows(usage)[0] : undefined;
+  const tip = window ? [usageAge(window.observed_ms),
+    ...(window.resets_ms != null ? [`Resets in ${countdown(window.resets_ms)}`] : [])].join("\n") : null;
+  const failure = usage && model.usageReadHelp(usage);
   const problem = connectionProblem(s, info.provider, client);
   const signIn = signInFor(s.home, info.provider, client);
   const check = () => model.beginConnection(info.provider, client.account ?? undefined);
@@ -354,14 +359,15 @@ function AccountLine({ model, info, client, many, running }: {
           : running ? <ConnectionRunning model={model} check={running} /> : (
           <>
             {usage && window ? (
-              <span class="account-usage" {...tipped(window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : null)}>
+              <span class="account-usage" style={{ opacity: usageStale(window.observed_ms) ? 0.45 : 1 }} {...tipped(tip)}>
                 <Domino windows={[window]} tone={model.usageTone(usage, [window])} />
-                <span class="account-percent">{Math.round(window.used_percent ?? 0)}%</span>
+                <span class="account-percent">{Math.round(window.used_percent)}%</span>
                 {window.resets_ms != null ? (
                   <span class="account-reset"><Icon name="refresh" size={10} />{usageWindowLabel(window)} · {stamp(window.resets_ms)}</span>
                 ) : null}
               </span>
             ) : null}
+            {usage && !problem && (failure || !window) ? <UsageRefreshButton model={model} usages={[usage]} /> : null}
             {isDefault ? <span class="account-default">Default</span>
               : client.account != null ? (
                 <Button class="settings-button" disabled={s.busy}
@@ -381,6 +387,8 @@ function AccountLine({ model, info, client, many, running }: {
           <ConnectionProblemLine problem={problem} title={connectionProblemTitle(problem.failure, name)} check={check}
             signIn={() => model.signIn(info.provider, client.account ?? undefined)} disabled={s.busy} />
         </div>
+      ) : failure && !signIn && !running ? (
+        <div class="account-failure error-line"><span class="error-text selectable">{failure}</span></div>
       ) : null}
     </>
   );

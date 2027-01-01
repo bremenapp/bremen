@@ -140,8 +140,12 @@ export function observedAt(usage: { readonly windows: readonly { readonly observ
   if (!usage || usage.windows.length === 0) return null;
   return Math.max(...usage.windows.map((w) => w.observed_ms));
 }
+// A reading is still current at exactly five minutes.
+export function usageStaleAt(observed: number): number {
+  return observed + usageFresh + 1;
+}
 export function usageStale(observed: number | null | undefined): boolean {
-  return observed == null || Date.now() - observed > usageFresh;
+  return observed == null || Date.now() >= usageStaleAt(observed);
 }
 export function usageAge(observed: number): string {
   const delta = Date.now() - observed;

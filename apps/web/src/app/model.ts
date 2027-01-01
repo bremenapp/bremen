@@ -19,8 +19,8 @@ import type {
   NotificationPreferences, WorkspaceFilesReply,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
-import { providers, UsageReads } from "./usage";
-import { basename, messageLimitError, usageOver } from "./format";
+import { measured, type MeasuredWindow, providers, staleMeter, usageKey, UsageReads } from "./usage";
+import { basename, messageLimitError, usageOver, usageStaleAt } from "./format";
 import { connectionProblemTitle, creationNews, newerCliReason, rowTitle } from "./text";
 import { CreationPoll, canStopCreation, creationActive } from "./creation";
 import { matches, readTaskState, validItems, writeTaskState } from "./taskStorage";
@@ -226,6 +226,8 @@ export interface AppState {
   // A saved record, in a modal card over the window.
   readonly detail: Detail | null;
   // Accounts whose usage the core is reading, or that were just asked for.
+  // Next reset or fade. Display changes never replace the core's readings.
+  readonly usageChangeAt: number | null;
   readonly usageAsked: readonly string[];
   // The provider whose connection check was just asked for, until the host answers.
   readonly connectionAsked: string | null;
@@ -269,7 +271,7 @@ export class AppModel {
     errorOpensSettings: false, projectError: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], seen: {}, panes: [], focus: 0,
     workspaceRetries: new Map(), crews: null, crewLoadFailed: false, records: null, newRequest: "", choicesMade: false, newChoice: AUTO, project: "", base: "",
     projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, dismissedPush: {}, archiveFailed: false, trashRead: null, archive: null, detail: null,
-    usageAsked: [], connectionAsked: null, visible: true, active: true,
+    usageChangeAt: null, usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
   private get s(): AppState {
     return this.store.state;
@@ -493,13 +495,20 @@ export class AppModel {
   activeUsage(state = this.s): ProviderUsage[] {
     const now = Date.now();
     const catalog = state.home?.catalog ?? [];
-    return (state.home?.usage ?? [])
+    const readings = (state.home?.usage ?? [])
       .filter((usage) => catalog.some((row) => {
         const model = (row as { model?: { provider?: string; account?: string } } | null)?.model;
         return model?.provider === usage.provider && model.account === usage.account;
       }))
       .map((usage) => restarted(usage, now));
+    // A first read can fail before there is a saved window to retry.
+    for (const account of this.usage.scheduled(state)) {
+      if (!account.windows.length && !readings.some(r => r.provider === account.provider && r.account === account.account)) readings.push(account);
+    }
+    return readings;
   }
+  // Home reports failures after a read starts. A rejected start has no Home reply.
+  private readonly usageStartErrors = new Map<string, string>();
   // The shared rule for every usage screen: read again what is older than the
   // fresh age, or everything shown when the user asks. Reads run in the
   // background and never mark the model busy.
@@ -508,15 +517,21 @@ export class AppModel {
     for (const [key, account] of this.usage.due(this.s, usages, force)) {
       this.set({ usageAsked: [...this.s.usageAsked, key] });
       this.backgroundHome(requests.refreshUsage(account.provider, account.account))
-        .catch(() => {})
+        .then(() => { this.usageStartErrors.delete(key); }, error => {
+          if (this.scheduledAccount(key)) this.usageStartErrors.set(key, message(error));
+        })
         .finally(() => {
           this.set({ usageAsked: this.s.usageAsked.filter((k) => k !== key) });
           this.scheduleRefresh();
         });
     }
   }
+  private scheduledAccount(key: string): boolean {
+    return this.usage.scheduled(this.s).some(a => usageKey(a.provider, a.account) === key);
+  }
   usageReadHelp(usage: ProviderUsage): string {
-    return this.s.home?.usage_failures?.find((f) => f.provider === usage.provider && f.account === usage.account)?.reason ?? "";
+    return this.usageStartErrors.get(usageKey(usage.provider, usage.account))
+      ?? this.s.home?.usage_failures?.find((f) => f.provider === usage.provider && f.account === usage.account)?.reason ?? "";
   }
   // The saved ceiling for a provider window, from the policy snapshot. Ceilings
   // are kept per account, and older ones carry none.
@@ -527,8 +542,8 @@ export class AppModel {
   // The windows the sidebar domino shows. Known spans come first; a reported
   // cap remains visible without a duration. Uncapped, duration-free meters
   // such as usage credits stay in the popover.
-  sharedWindows(usage: ProviderUsage): ProviderUsage["windows"][number][] {
-    return usage.windows
+  sharedWindows(usage: ProviderUsage): MeasuredWindow[] {
+    return usage.windows.filter(measured)
       .filter((w) => w.scope == null && ((w.duration_minutes ?? 0) > 0 || this.cap(usage.provider, usage.account, w.window) !== null))
       .sort((a, b) => (a.duration_minutes ?? Infinity) - (b.duration_minutes ?? Infinity));
   }
@@ -544,21 +559,39 @@ export class AppModel {
     return [...lines.values()];
   }
   // Red once a window reaches its cap, amber past 70%, else the ink.
-  usageTone(reading: ProviderUsage, windows: readonly ProviderUsage["windows"][number][]): "over" | "warn" | "" {
-    if (windows.some((w) => usageOver(w.used_percent ?? null, this.cap(reading.provider, reading.account, w.window)))) return "over";
-    return windows.some((w) => (w.used_percent ?? 0) > USAGE_WARN_FROM) ? "warn" : "";
+  usageTone(reading: ProviderUsage, windows: readonly MeasuredWindow[]): "over" | "warn" | "" {
+    if (windows.some((w) => usageOver(w.used_percent, this.cap(reading.provider, reading.account, w.window)))) return "over";
+    return windows.some((w) => w.used_percent > USAGE_WARN_FROM) ? "warn" : "";
   }
-  // The menu bar's usage items: each platform's shared windows as the
-  // sidebar's domino shows them, with their figures.
-  private menuBarUsage(home: HomeReply): MenuBarUsage[] {
-    return this.platformUsage(home.usage).flatMap((reading) => {
+  // The menu bar also needs time changes while the window is hidden.
+  // Use the existing refresh timer without requesting new readings.
+  private publishStatus(home: HomeReply): void {
+    const now = Date.now();
+    const readings = this.activeUsage();
+    let next = Infinity;
+    for (const reading of readings) {
+      for (const window of reading.windows) {
+        if (!measured(window)) continue;
+        const fade = usageStaleAt(window.observed_ms);
+        if (fade > now) next = Math.min(next, fade);
+        if (window.resets_ms != null && window.resets_ms > now) next = Math.min(next, window.resets_ms);
+      }
+    }
+    const usageChangeAt = Number.isFinite(next) ? next : null;
+    if (usageChangeAt !== this.s.usageChangeAt) {
+      this.set({ usageChangeAt });
+      this.scheduleRefresh();
+    }
+    const usage: MenuBarUsage[] = this.platformUsage(readings).flatMap((reading) => {
       const windows = this.sharedWindows(reading).slice(0, 2);
       if (windows.length === 0) return [];
       return [{
-        name: providers.name(reading.provider), tone: this.usageTone(reading, windows),
-        windows: windows.map((w) => Math.min(100, Math.max(0, w.used_percent ?? 0))),
+        name: providers.name(reading.provider) + (staleMeter(windows) ? " (last known)" : ""),
+        tone: this.usageTone(reading, windows),
+        windows: windows.map((w) => Math.min(100, Math.max(0, w.used_percent))),
       }];
     });
+    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home, now), usage);
   }
   // Connected accounts of a usage provider (openai, anthropic, google).
   accounts(provider: string): ClientConfiguration[] {
@@ -757,11 +790,13 @@ export class AppModel {
     const deadlines = RefreshTimer.due([this.homeRefresh, this.storageRefresh]);
     const usage = this.usage.next(this.s);
     if (usage !== null) deadlines.push(usage);
+    if (s.usageChangeAt !== null) deadlines.push(performance.now() + s.usageChangeAt - Date.now());
     // At most one outstanding read of each scope. Failed reads back off
     // independently; a missing task view cannot freeze the app summary.
     this.refreshTimer.schedule(deadlines, () => {
       const s = this.s;
       if (!s.opened || s.closing || s.busy) return;
+      if (s.home && s.usageChangeAt !== null && s.usageChangeAt <= Date.now()) this.publishStatus(s.home);
       if (s.visible && s.active) this.refreshUsage(this.usage.scheduled(this.s));
       if (this.homeRefresh.ready) this.readHome();
       if (this.storageRefresh.ready) this.readStorage();
@@ -850,6 +885,9 @@ export class AppModel {
     const defaultsChanged = !sameJSON(this.s.home?.default_accounts, home.default_accounts);
     providers.connections = home.connections ?? [];
     this.set({ home, storage: this.storageSnapshot(home.storage, order), older: this.olderAfterHome(home) });
+    for (const key of this.usageStartErrors.keys()) {
+      if (!this.scheduledAccount(key)) this.usageStartErrors.delete(key);
+    }
     this.continueConnections();
     const writing = this.writingTask();
     // Invalidate the old Git information when a folder disappears, even if
@@ -865,7 +903,7 @@ export class AppModel {
     if (defaultsChanged) for (const pane of this.s.panes) pane.refreshTeam();
     // The Dock badge and the menu bar item count tasks waiting for the user;
     // running work keeps the Mac awake and shows in the menu bar item.
-    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home, Date.now()), this.menuBarUsage(home));
+    this.publishStatus(home);
     this.notify(home);
   }
   // A task that starts waiting, finishes or fails posts a notification; one

@@ -3,10 +3,10 @@
 import { all, click, draw, text, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { opened, quiet, setup } from "./support/app";
-import { home } from "./support/shell";
+import { opened, quiet, setup, shell } from "./support/app";
+import { home, pageClock } from "./support/shell";
 import { SettingsScreen } from "../src/screens/Settings";
-import { goToTask } from "../src/screens/Sidebar";
+import { goToTask, Sidebar } from "../src/screens/Sidebar";
 import { ModalHost } from "../src/ui/Modal";
 import { ChooserHost } from "../src/ui/Chooser";
 
@@ -114,4 +114,87 @@ test("a missing model needs confirmation before switching the default", async ()
   await click(button("Change default"));
   assert.deepEqual(host.request("set_default_account").confirmed_missing, [{ ...multiple, replacement: "model-b" }]);
   await host.reply("set_default_account", data({ default_accounts: { openai: "work" } }));
+});
+
+test("a failed first reading can be retried from either screen without a fake zero", async () => {
+  const host = quiet(setup());
+  const identity = { provider: "openai", account: "personal" };
+  const snapshot = (extra: Record<string, unknown>) => data({
+    clients: [account("personal", "Personal")],
+    catalog: [{ model: { ...identity, product: "codex", model: "gpt" } }], ...extra,
+  });
+  const failed = snapshot({ usage_failures: [{ ...identity, reason: "Usage offline" }] });
+  host.auto.home = () => failed;
+  const model = await opened(host, failed);
+  model.openSettings("subscriptions");
+  await host.reply("refresh_usage", failed);
+  const screen = await draw(<><Sidebar model={model} /><SettingsScreen model={model} /></>);
+  await click(screen.querySelector(".usage-line"));
+  assert.match(text(screen.querySelector(".usage-popover")), /Usage offline/);
+  assert.match(text(screen.querySelector(".account-failure")), /Usage offline/);
+  assert.equal(screen.querySelector(".account-percent"), null);
+  await click(screen.querySelector(".account-line .usage-refresh"));
+  assert.equal(host.count("refresh_usage"), 1);
+  assert.equal(all(screen, ".usage-refresh:disabled").length, 2);
+  const success = snapshot({ usage: [{ ...identity, windows: [
+    { window: "short", duration_minutes: 60, product: "codex", observed_ms: Date.now() },
+    { window: "weekly", duration_minutes: 10080, product: "codex", used_percent: 0, observed_ms: Date.now() },
+  ] }] });
+  host.auto.home = () => success;
+  await update(async () => { await host.reply("refresh_usage", success); });
+  assert.doesNotMatch(text(screen), /Usage offline/);
+  assert.equal(text(screen.querySelector(".account-percent")), "0%");
+  assert.equal(all(screen, ".usage-popover-window").length, 1);
+});
+
+test("usage resets and ages on all surfaces without another Home or CLI read", async t => {
+  const host = quiet(setup());
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const advance = pageClock(t);
+  const identity = { provider: "openai", account: "personal" };
+  const saved = data({
+    clients: [account("personal", "Personal")],
+    catalog: [{ model: { ...identity, product: "codex", model: "gpt" } }],
+    usage: [{ ...identity, windows: [{ window: "short", duration_minutes: 300, product: "codex",
+      used_percent: 97, observed_ms: now, resets_ms: now + 1000 }] }],
+  });
+  const model = await opened(host, saved);
+  await host.reply("refresh_usage", saved);
+  model.openSettings("subscriptions");
+  model.visibility(true, false);
+  const screen = await draw(<><Sidebar model={model} /><SettingsScreen model={model} /></>);
+  const menu = () => shell.calls.findLast(call => call.cmd === "set_status")?.args.usage;
+  const percent = () => text(screen.querySelector(".account-percent"));
+  assert.equal(percent(), "97%");
+  await click(screen.querySelector(".usage-line"));
+  const tick = async (ms: number) => {
+    now += ms;
+    await update(() => advance(ms));
+  };
+  await tick(1000);
+  assert.equal(percent(), "0%");
+  assert.equal(text(screen.querySelector(".usage-popover-percent")), "0%");
+  assert.deepEqual(menu(), [{ name: "Codex", windows: [0], tone: "" }]);
+  await tick(300_000);
+  assert.equal(screen.querySelector<HTMLElement>(".account-usage")?.style.opacity, "0.45");
+  assert.equal(screen.querySelector<HTMLElement>(".usage-line")?.style.opacity, "0.45");
+  assert.deepEqual(menu(), [{ name: "Codex (last known)", windows: [0], tone: "" }]);
+  assert.equal(host.sentCount("refresh_usage"), 1);
+  assert.equal(host.sentCount("home"), 0);
+  assert.equal(model.store.state.home?.usage[0]?.windows[0]?.used_percent, 97);
+});
+
+test("a rejected usage request shows its reason until retry starts a new reading", async () => {
+  const host = quiet(setup());
+  const saved = data({ clients: [account("personal", "Personal")] });
+  host.auto.home = () => saved;
+  const model = await opened(host, saved);
+  model.openSettings("subscriptions");
+  const screen = await draw(<SettingsScreen model={model} />);
+  await update(async () => { await host.fail("refresh_usage", "Cannot start the CLI"); });
+  assert.match(text(screen), /Cannot start the CLI/);
+  await click(screen.querySelector(".account-line .usage-refresh"));
+  await update(async () => { await host.reply("refresh_usage", saved); });
+  assert.doesNotMatch(text(screen), /Cannot start the CLI/);
 });
