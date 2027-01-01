@@ -166,10 +166,10 @@ export const requests = {
   removeProject: (project: string) => request("remove_project", HomeReply, { project }),
   storage: () => request("storage", StorageStatus),
   // Measures task copies in the background; storage's task_copies reports it.
-  measureTaskCopies: () => request("measure_task_copies", HomeReply, {}),
+  measureTaskCopies: () => request("measure_task_copies", StorageStatus, {}),
   // Removes the copies of these idle tasks; a task no longer idle keeps its copy.
   cleanUpTaskCopies: (tasks: readonly number[]) =>
-    request("clean_up_task_copies", obj({ removed: int, home: HomeReply }), { tasks }),
+    request("clean_up_task_copies", obj({ removed: int, storage: StorageStatus }), { tasks }),
   // Versions, a few settings and the last hour of the diagnostics log.
   diagnostics: () => request("diagnostics", obj({ text: str }), {}),
   openTask: (taskID: number) => request("open_task", TaskViewReply, { task_id: taskID }),

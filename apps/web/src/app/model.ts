@@ -155,6 +155,8 @@ export interface AppState {
   readonly older: OlderTasks;
   readonly storage: StorageStatus | null;
   readonly opened: boolean;
+  readonly dataDirectory: string | null;
+  readonly copyingDiagnostics: boolean;
   // Set while quitting; no new work is admitted.
   readonly closing: boolean;
   // A state-changing request is running; one runs at a time.
@@ -267,7 +269,7 @@ export class AppModel {
   constructor(private readonly announce: (text: string, urgent?: boolean) => void = () => {}) {}
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, pending: null },
-    storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
+    storage: null, opened: false, dataDirectory: null, copyingDiagnostics: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, projectError: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], seen: {}, panes: [], focus: 0,
     workspaceRetries: new Map(), crews: null, crewLoadFailed: false, records: null, newRequest: "", choicesMade: false, newChoice: AUTO, project: "", base: "",
     projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, dismissedPush: {}, archiveFailed: false, trashRead: null, archive: null, detail: null,
@@ -685,7 +687,7 @@ export class AppModel {
           base: folder && typeof base === "string" ? base : "",
         });
       }
-      this.set({ opened: true, startupFailure: null, drafted, seen });
+      this.set({ opened: true, dataDirectory: boot.dataDirectory, startupFailure: null, drafted, seen });
       this.prunePurgedTasks();
       if (this.s.newAttachments.length) this.checkDraftAttachments();
       this.updateHome(home);
@@ -1480,17 +1482,20 @@ export class AppModel {
     this.submit(requests.signIn(provider, account), {}, (home) => this.updateHome(home));
   }
   // Task copies (E77): measuring runs in the background and storage reports it.
-  measureTaskCopies(): Promise<void> {
-    return this.backgroundHome(requests.measureTaskCopies());
+  async measureTaskCopies(): Promise<void> {
+    const order = this.beginRead();
+    this.applyStorage(await call(requests.measureTaskCopies()), order);
   }
   cleanUpTaskCopies(tasks: readonly number[], done: (removed: number) => void): void {
     this.submit(requests.cleanUpTaskCopies(tasks), {}, (reply) => {
-      this.updateHome(reply.home);
+      this.applyStorage(reply.storage, this.beginRead());
       done(reply.removed);
     });
   }
   // The diagnostics text goes to the clipboard; a failure shows as any other.
   async copyDiagnostics(): Promise<boolean> {
+    if (this.s.copyingDiagnostics || this.s.closing) return false;
+    this.set({ copyingDiagnostics: true });
     try {
       const { text } = await call(requests.diagnostics());
       await native.copy(text);
@@ -1498,6 +1503,8 @@ export class AppModel {
     } catch (error) {
       this.failed(error);
       return false;
+    } finally {
+      this.set({ copyingDiagnostics: false });
     }
   }
   addAccount(provider: string): void {

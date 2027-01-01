@@ -674,10 +674,14 @@ function homeRelative(path: string): string {
 }
 
 function Advanced({ model }: { model: AppModel }) {
-  const [data, setData] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const home = useStore(model.store, (s) => s.home);
-  const copies = useStore(model.store, (s) => s.storage)?.task_copies;
+  const state = useStoreKeys(model.store, ["home", "storage", "dataDirectory", "busy", "closing", "opened", "copyingDiagnostics"]);
+  const { home, dataDirectory, copyingDiagnostics } = state;
+  const copies = state.storage?.task_copies;
+  const blocked = !model.canAct(state);
+  const reveal = (what: "task_copies" | "logs") => {
+    void native.showAppData(what).catch(error => model.failed(error));
+  };
   const [measurement, setMeasurement] = useState<"starting" | "started" | "failed">("starting");
   const measure = () => {
     setMeasurement("starting");
@@ -686,25 +690,22 @@ function Advanced({ model }: { model: AppModel }) {
   const measuring = measurement === "starting" || copies?.measuring;
   const failed = !measuring && (measurement === "failed" || copies?.failed || copies?.total_bytes == null);
   const [cleanup, setCleanup] = useState<string | null>(null);
-  useEffect(() => {
-    void native.bootstrap().then((boot) => setData(boot?.dataDirectory ?? null));
-    measure();
-  }, [model]);
+  useEffect(measure, [model]);
   const idle = copies?.idle ?? [];
-  const location = data ? homeRelative(`${data}/tasks.workspaces`) : null;
+  const location = dataDirectory ? homeRelative(`${dataDirectory}/tasks.workspaces`) : null;
   const size = measuring ? "Measuring…" : failed || copies?.total_bytes == null ? null : byteSize(copies.total_bytes);
   return (
     <>
       <h2 class="settings-heading">Task copies</h2>
       <div class="settings-box">
         <Row title="Location" note={location ? <span class="selectable">{size ? `${location} · ${size}` : location}</span> : null}>
-          <Button class="settings-button" onClick={() => void native.showAppData("task_copies")}>Show in Finder</Button>
+          <Button class="settings-button" onClick={() => reveal("task_copies")}>Show in Finder</Button>
         </Row>
         {cleanup && <div class="settings-line" role="status">{cleanup}</div>}
         {failed ? <Row title="Couldn’t measure task copies" note="Try measuring again before cleaning up.">
           <Button class="settings-button" onClick={measure}>Try again</Button>
         </Row> : <Row title="Free space" note={measuring ? "Checking task copies…" : idle.length ? "Finished or archived tasks untouched for 7 days" : "No task copies are ready to remove."}>
-          <Button class="settings-button" disabled={!!measuring || idle.length === 0}
+          <Button class="settings-button" disabled={blocked || !!measuring || idle.length === 0} why={model.whyNot(state)}
             onClick={() => confirm(`Remove ${idle.length} task ${idle.length === 1 ? "copy" : "copies"}?`,
               `This can free up to ${byteSize(copies?.idle_bytes ?? 0)}. Copies with uncommitted changes stay. Branches stay, and a task makes its copy again when it runs.`,
               "Remove", () => {
@@ -725,7 +726,7 @@ function Advanced({ model }: { model: AppModel }) {
             const name = info?.cli_name ?? provider;
             const connected = home?.clients.some((client) => client.provider === provider);
             return <Row key={provider} title={name} note={byteSize(bytes)}>
-              {connected ? "Connected" : <Button class="settings-button" disabled={copies.measuring || !!info?.cli?.installing}
+              {connected ? "Connected" : <Button class="settings-button" disabled={blocked || !!measuring || failed || !!info?.cli?.installing} why={model.whyNot(state)}
                 onClick={() => confirm(`Remove Bremen’s copy of ${name}?`,
                   "Your terminal tools and sign-in stay on this Mac. Bremen downloads its copy again when you connect.",
                   "Remove", () => model.removeCliCopy(provider))}>Remove…</Button>}
@@ -736,11 +737,13 @@ function Advanced({ model }: { model: AppModel }) {
       <h2 class="settings-heading">Help</h2>
       <div class="settings-box">
         <Row title="Copy diagnostics" note="Versions, settings and the last hour of the log, without your code or keys">
-          <Button class="settings-button"
-            onClick={() => void model.copyDiagnostics().then((done) => setCopied(done))}>{copied ? "Copied" : "Copy"}</Button>
+          <Button class="settings-button" disabled={copyingDiagnostics || state.closing}
+            onClick={() => void model.copyDiagnostics().then(setCopied)}>
+            {copyingDiagnostics ? "Copying…" : copied ? "Copied" : "Copy"}
+          </Button>
         </Row>
         <Row title="Diagnostics log" note="What Bremen did, without your code or keys">
-          <Button class="settings-button" onClick={() => void native.showAppData("logs")}>Show in Finder</Button>
+          <Button class="settings-button" onClick={() => reveal("logs")}>Show in Finder</Button>
         </Row>
       </div>
     </>

@@ -553,7 +553,7 @@ impl TaskRuntime {
     /// `before_ms`. The branch stays, and running the task again recreates the
     /// checkout. Each comes with its checkout folder; whether it holds
     /// uncommitted changes is not checked here.
-    pub fn idle_copies(&self, before_ms: i64) -> Result<Vec<(i64, std::path::PathBuf)>> {
+    pub fn idle_copies(&self, before_ms: i64) -> Result<Vec<crate::GitWorkspace>> {
         let busy: std::collections::HashSet<i64> = self
             .tasks
             .iter()
@@ -596,7 +596,7 @@ impl TaskRuntime {
                 continue;
             }
             if let Some(checkout) = self.store.task_checkout(id)? {
-                idle.push((id, checkout));
+                idle.push(checkout);
             }
         }
         Ok(idle)

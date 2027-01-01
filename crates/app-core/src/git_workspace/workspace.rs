@@ -2132,6 +2132,55 @@ fn remove_if_empty(directory: &Path) -> Result<bool> {
     }
 }
 
+impl GitWorkspace {
+    /// A background estimate only. Removal still rechecks ownership, users,
+    /// the branch and local files under the retirement hold.
+    pub fn cleanup_candidate(&self, database: &Path) -> Result<bool> {
+        let Some(worktree) = &self.worktree else {
+            return Ok(false);
+        };
+        if self.retired
+            || self.directory.parent() != Some(database.with_extension("workspaces").as_path())
+        {
+            return Ok(false);
+        }
+        validate(self)?;
+        ensure_no_nested_git(&self.directory)?;
+        let lock = Lock::at_waiting(&database.with_extension("git-lock"))?;
+        validate(self)?;
+        Ok(source_repository_present(worktree)?
+            && branch_commit(&lock, worktree).is_ok()
+            && clean_on_saved_branch(&lock, database, self, worktree)?)
+    }
+}
+
+// Only the saved branch survives retirement. Rebuild the index so hidden
+// changes count; ignored files that exist only here must also stay.
+fn clean_on_saved_branch(
+    lock: &Lock,
+    database: &Path,
+    value: &GitWorkspace,
+    worktree: &GitWorktree,
+) -> Result<bool> {
+    if current_branch(lock, &value.directory).as_ref() != Some(&worktree.branch) {
+        return Ok(false);
+    }
+    let mut status = without_filters(lock, &value.directory, true)?;
+    // Rename detection would read staged contents held only by the task.
+    status.extend(args(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ]));
+    Ok(
+        refreshed_status(lock, database, &value.directory, &status)?.is_empty()
+            && !holds_local_files(lock, value)?,
+    )
+}
+
 /// The local branch a checkout's HEAD is on, if it is on one.
 fn current_branch(lock: &Lock, directory: &Path) -> Option<String> {
     let head = metadata(lock, directory, true, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
@@ -2413,17 +2462,15 @@ impl Store {
 
     /// The task's managed checkout while it is on disk and ready, which
     /// `retire_git_workspace` may remove; none for a task without one.
-    pub fn task_checkout(&self, id: i64) -> Result<Option<PathBuf>> {
-        Ok(load(&self.db, id)?
-            .filter(|value| {
-                !value.retired
-                    && value.worktree.is_some()
-                    && matches!(
-                        value.phase,
-                        GitWorkspacePhase::Prepared | GitWorkspacePhase::Ready
-                    )
-            })
-            .map(|value| value.directory))
+    pub fn task_checkout(&self, id: i64) -> Result<Option<GitWorkspace>> {
+        Ok(load(&self.db, id)?.filter(|value| {
+            !value.retired
+                && value.worktree.is_some()
+                && matches!(
+                    value.phase,
+                    GitWorkspacePhase::Prepared | GitWorkspacePhase::Ready
+                )
+        }))
     }
 
     /// `retire_git_workspace` for a task that is still archived and outside
@@ -2559,32 +2606,12 @@ impl Store {
                         return keep();
                     }
                 } else if !unfinished {
-                    // Only the saved branch survives removal, and a restore
-                    // returns to it. A detached HEAD, a stopped rebase, another
-                    // branch or a branch without a commit stands elsewhere.
-                    let head = current_branch(&lock, &value.directory);
-                    if head.as_ref() != Some(&worktree.branch) || tip.is_none() {
+                    if tip.is_none() {
                         return keep();
                     }
-                    let mut status = without_filters(&lock, &value.directory, true)?;
-                    // Only emptiness matters. Rename detection would read
-                    // staged contents that only the task's store holds.
-                    status.extend(args(&[
-                        "status",
-                        "--porcelain=v1",
-                        "-z",
-                        "--no-renames",
-                        "--untracked-files=all",
-                    ]));
-                    if !refreshed_status(&lock, &self.path, &value.directory, &status)?.is_empty() {
-                        return keep();
-                    }
-                    // A check for local files that cannot finish keeps the
-                    // folder, like anything else that cannot be verified, and
-                    // leaves its reason in the task's record.
-                    match holds_local_files(&lock, &value) {
-                        Ok(false) => {}
-                        Ok(true) => return keep(),
+                    match clean_on_saved_branch(&lock, &self.path, &value, &worktree) {
+                        Ok(true) => {}
+                        Ok(false) => return keep(),
                         Err(error) => {
                             audit_kept(&self.db, id, &error)?;
                             return keep();
