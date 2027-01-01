@@ -10,6 +10,7 @@ import type { TaskView } from "../../app/taskView";
 import { call } from "../../native/host";
 import { requests } from "../../native/requests";
 import type { ThreadMatch, ThreadMatches } from "../../native/types";
+import { Button } from "../../ui/common";
 import { markdownText } from "../../ui/Markdown";
 import { composingKey } from "../../ui/sendsOnReturn";
 
@@ -214,6 +215,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   };
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
+  const [failed, setFailed] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   // One search runs at a time; text typed meanwhile is searched when it
   // returns, and replies to older searches no longer apply.
@@ -227,6 +229,11 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   useStore(task.store, (s) => s.threadVersion);
   const head = task.thread.headRevision;
   const researching = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelRefresh = () => {
+    if (researching.current !== null) clearTimeout(researching.current);
+    researching.current = null;
+  };
 
   const show = (move: boolean) => {
     setStatus(matches.total ? `${matches.at + 1} of ${matches.total}` : "No results");
@@ -243,6 +250,9 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   // A new query starts at the latest match, nearest the end; the same query
   // searched again keeps its place.
   const search = (text: string, again = false) => {
+    // This search already covers the changes that scheduled a refresh.
+    cancelRefresh();
+    setFailed(false);
     const words = text.trim().toLowerCase();
     const serial = ++searches.current;
     matches.words = words;
@@ -276,10 +286,15 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
         next();
       },
       () => {
-        if (current()) reset("Search failed");
+        // A refresh still has a usable result. New words already cleared it.
+        if (current()) setFailed(true);
         next();
       },
     );
+  };
+  const retry = () => {
+    field.current?.focus();
+    search(matches.words, matches.total > 0);
   };
   const step = (by: number) => {
     const total = matches.total;
@@ -288,7 +303,9 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     show(true);
   };
   const close = () => {
+    cancelRefresh();
     setShown(false);
+    setFailed(false);
     searches.current++;
     waiting.current = null;
     matches.clear();
@@ -299,7 +316,6 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   useEffect(() => {
     if (!shown || !matches.words || researching.current) return;
     researching.current = setTimeout(() => {
-      researching.current = null;
       if (matches.open && matches.words) search(matches.words, true);
     }, RESEARCH_MS);
   }, [head, questionInSheet]);
@@ -307,7 +323,7 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     matches.open = false;
     searches.current++;
     waiting.current = null;
-    if (researching.current) clearTimeout(researching.current);
+    cancelRefresh();
   }, []);
 
   const owner = useRef(focused);
@@ -356,7 +372,8 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
           if (composingKey(event)) return;
           if (event.key === "Enter") {
             event.preventDefault();
-            step(event.shiftKey ? -1 : 1);
+            if (failed && !event.shiftKey) retry();
+            else step(event.shiftKey ? -1 : 1);
           } else if (event.key === "Escape") {
             event.preventDefault();
             close();
@@ -364,8 +381,9 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
         }}
       />
       <span class="find-count" role="status">
-        {status}
+        {failed ? (matches.total ? `${status} · Refresh failed` : "Search failed") : status}
       </span>
+      {failed && <Button tactile="ghost" onClick={retry}>Retry</Button>}
     </div>
   );
 }

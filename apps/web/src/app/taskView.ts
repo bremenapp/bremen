@@ -284,6 +284,8 @@ export class TaskView {
   // Creation, retry and handoff all return a fresh view, not a thread delta.
   adopt(view: TaskViewReply): void {
     this.generation++;
+    this.reading = false;
+    this.set({ historyLoading: false });
     this.changesKey = null;
     this.applyView(view, this.app.beginRead(), true);
   }
@@ -291,6 +293,7 @@ export class TaskView {
   // A page on its way no longer applies, so the history spinner goes with it.
   detach(): void {
     this.generation++;
+    this.reading = false;
     this.taskRefresh.needed = false;
     this.set({ connected: false, historyLoading: false, pullRequest: null });
   }
@@ -696,7 +699,14 @@ export class TaskView {
   }
   // Back from a window away from the end: the latest items again.
   latest(count = 40): Promise<boolean> {
-    if (!this.live || !this.thread.hasLater) return Promise.resolve(false);
+    if (!this.live) return Promise.resolve(false);
+    if (!this.thread.hasLater) {
+      // A find may still be loading an older window. Stay at the end without rereading it.
+      this.windowsAsked++;
+      this.thread.toLatest = true;
+      this.set({ threadVersion: this.s.threadVersion + 1 });
+      return Promise.resolve(false);
+    }
     return this.page(requests.threadEarlier(this.id, null, count), "window", true);
   }
   // A window replaces the items an earlier or later page would join, so a
@@ -710,32 +720,26 @@ export class TaskView {
     const asked = delivery === "window" ? ++this.windowsAsked : this.windowsAsked;
     const shown = this.windowsShown;
     if (delivery === "later") this.reading = true;
-    const stale = () => this.generation !== epoch
-      || (current && !current())
-      || (delivery === "window" ? this.windowsAsked !== asked : this.windowsShown !== shown);
+    const relevant = () => this.live && this.generation === epoch
+      && (!current || current())
+      && (delivery === "window" ? this.windowsAsked === asked : this.windowsShown === shown);
     return call(request).then(
       (page) => {
-        if (delivery === "later") this.reading = false;
-        if (stale()) {
-          if (delivery === "earlier" && this.generation === epoch) this.set({ historyLoading: false });
-          return false;
-        }
-        if (!this.live) {
-          this.set({ historyLoading: false });
-          return false;
-        }
+        if (!relevant()) return false;
+        // A replacement window owns both paging directions. Late replies
+        // must not clear its loading state or report errors in it.
         if (delivery === "window") this.windowsShown++;
-        // One update, so the spinner leaves in the render the page joins.
+        if (delivery !== "earlier") this.reading = false;
         this.thread.apply(page, delivery);
         if (toLatest) this.thread.toLatest = true;
-        this.set({ historyLoading: delivery === "earlier" ? false : this.s.historyLoading, threadVersion: this.s.threadVersion + 1 });
+        this.set({ historyLoading: delivery === "later" && this.s.historyLoading, threadVersion: this.s.threadVersion + 1 });
         return true;
       },
       (error) => {
+        if (!relevant()) return false;
         if (delivery === "later") this.reading = false;
-        if (this.generation !== epoch || (delivery === "window" && stale())) return false;
         if (delivery === "earlier") this.set({ historyLoading: false });
-        if (this.live) this.failed(error);
+        this.failed(error);
         return false;
       },
     );

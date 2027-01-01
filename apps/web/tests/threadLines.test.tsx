@@ -383,3 +383,23 @@ test("opening a draft for the visible role focuses its existing editor", async (
   assert.equal(document.activeElement, screen.querySelector("textarea"));
   assert.equal(host.sentCount("thread_call"), 0);
 });
+
+test("an idle history window offers Back to latest until the newest page arrives", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const page = { deleted: [], total: 90, head_revision: 5, has_earlier: true, queued: [], changes_revision: 0 };
+  const latest = { ...page, items: [userItem("latest", 90, "Latest")] };
+  await host.reply("open_task", view([], { thread: latest }));
+  const task = pane(model);
+  const jump = task.around(4);
+  await host.reply("thread_around", { ...page, items: [userItem("old", 4, "Earlier")], has_later: true });
+  await jump;
+  const screen = await draw(<Thread task={task} alone={null} openRole={() => {}} />);
+  const back = () => screen.querySelector('[aria-label="Back to latest"]');
+  await waitFor(() => !!back());
+  await click(back());
+  await update(async () => { await host.reply("thread_earlier", latest, r => r.before_ordinal === null); });
+  assert.equal(back(), null);
+  assert.ok(task.thread.entries.has("latest"));
+});
