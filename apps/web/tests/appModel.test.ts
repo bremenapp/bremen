@@ -1536,3 +1536,50 @@ test("removing an unsent chip requests only that task's saved copy once", async 
   await host.reply("discard_task_draft_attachment", {});
   assert.deepEqual(model.drafts.attachments(2), []);
 });
+
+test("sending to the Lead supersedes a pending find even when the latest page is still loaded", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", view([userItem("latest", 9, "Latest")]));
+  const task = pane(model);
+  const jump = task.around(4);
+  task.setDraft("Continue");
+  task.sendMessage();
+  await host.reply("action", { control: control() });
+  await host.reply("thread_around", { items: [userItem("old", 4, "Earlier")], deleted: [], total: 9,
+    head_revision: 5, has_earlier: true, has_later: true, queued: [], changes_revision: 0 });
+  assert.equal(await jump, false);
+  assert.equal(host.sentCount("thread_earlier"), 0);
+  assert.equal(task.thread.hasLater, false);
+  assert.ok(task.thread.entries.has("latest"));
+  assert.equal(task.thread.toLatest, true);
+});
+
+test("late page errors neither replace the new window’s error nor clear its loading state", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (ordinal: number) => ({ items: [userItem(String(ordinal), ordinal, "Item")], deleted: [], total: 9,
+    head_revision: 5, has_earlier: true, has_later: ordinal < 9, queued: [], changes_revision: 0 });
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: page(9) }));
+  const task = pane(model);
+  task.earlier();
+  const jump = task.around(4);
+  await host.reply("thread_around", page(4));
+  await jump;
+  assert.equal(task.store.state.historyLoading, false);
+  task.earlier();
+  await host.fail("thread_earlier", "Old page");
+  assert.equal(task.store.state.error, null);
+  assert.equal(task.store.state.historyLoading, true);
+  await host.fail("thread_earlier", "Current page");
+  assert.equal(task.store.state.error, "Current page");
+  assert.equal(task.store.state.historyLoading, false);
+  task.later();
+  const latest = task.latest();
+  await host.reply("thread_earlier", page(9));
+  await latest;
+  await host.fail("thread_later", "Old window");
+  assert.equal(task.store.state.error, "Current page");
+});

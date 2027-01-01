@@ -386,7 +386,8 @@ export function Thread({ task, alone, openRole, result }: {
   // At once rather than animated: a role at work keeps adding rows. A
   // window away from the end gives way to the latest items first.
   const backToLatest = () => {
-    if (thread.hasLater) return void task.latest(PAGE);
+    void task.latest(PAGE);
+    if (thread.hasLater) return;
     view.following = true;
     toEnd();
     dropRead();
@@ -416,6 +417,10 @@ export function Thread({ task, alone, openRole, result }: {
     const anchor = before.current;
     if (thread.toLatest) {
       thread.toLatest = false;
+      revealing.current = null;
+      heading.current = null;
+      target.current = null;
+      thread.returnTo = null;
       view.following = true;
     }
     // A window away from the latest items has no end to follow: following it
@@ -604,11 +609,14 @@ export function Thread({ task, alone, openRole, result }: {
         </div>
       </div>
       {placed && outlined ? <Outline marks={marks} reading={reading} jump={jump} /> : null}
-      {/* Away from the end while work goes on, the work floats above the message box. */}
-      {placed && (!atEnd || thread.hasLater) && live ? (
-        <button type="button" class="tactile live-chip" onClick={backToLatest} aria-label={`Back to latest, ${live.name}`}>
-          <RoleTile symbol={live.symbol} size={20} />
-          <span class="live-chip-name">{live.name}</span>
+      {/* A history window can be away from the end even when nobody is working. */}
+      {placed && (thread.hasLater || (!atEnd && live)) ? (
+        <button type="button" class="tactile live-chip" onClick={backToLatest}
+          aria-label={live ? `Back to latest, ${live.name}` : "Back to latest"}>
+          {live && <>
+            <RoleTile symbol={live.symbol} size={20} />
+            <span class="live-chip-name">{live.name}</span>
+          </>}
           <span class="live-chip-tail">Back to latest</span>
         </button>
       ) : null}
