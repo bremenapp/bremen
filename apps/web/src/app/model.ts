@@ -350,18 +350,14 @@ export class AppModel {
   attachmentDraftID = crypto.randomUUID();
   // ---- Derived values ------------------------------------------------------
 
-  // Keep already loaded sidebar rows on the same clock as Since you left.
-  async olderActivity(home: AppState["home"], ids: readonly number[]) {
-    const times = await call(requests.taskActivity(ids));
+  // Sidebar pages and activity times may arrive in either order.
+  syncOlderActivity(times: Readonly<Record<string, number | null>>): void {
     const { older } = this.s;
-    if (this.s.home === home && !this.s.closing && older.rows.length) {
-      const rows = older.rows.map(row => {
-        const time = times[row.id];
-        return time == null || time <= (row.last_activity_ms ?? 0) ? row : { ...row, last_activity_ms: time };
-      });
-      if (rows.some((row, i) => row !== older.rows[i])) this.set({ older: { ...older, rows } });
-    }
-    return times;
+    const rows = older.rows.map(row => {
+      const time = times[row.id];
+      return time == null || time <= (row.last_activity_ms ?? 0) ? row : { ...row, last_activity_ms: time };
+    });
+    if (rows.some((row, i) => row !== older.rows[i])) this.set({ older: { ...older, rows } });
   }
 
   // Titles are already in Home. Only the older folders require a read.
