@@ -780,17 +780,10 @@ fn add_account_signs_a_new_profile_in_and_make_default_moves_only_the_default() 
     assert_eq!(host.dispatch(change(Some(vec![])))?, warning);
     assert_eq!(host.store.default_accounts()?["openai"], first_account);
     let confirmed = serde_json::from_value(warning["missing_models"].clone())?;
-    host.dispatch(change(Some(confirmed)))?;
-    assert_eq!(
-        host.store.default_accounts()?["openai"],
-        "second@example.test"
-    );
+    // Confirming without a compatible model cannot change the default.
+    assert_eq!(host.dispatch(change(Some(confirmed)))?, warning);
+    assert_eq!(host.store.default_accounts()?["openai"], first_account);
     host.settings.runtime.catalog = catalog;
-    host.dispatch(Request::SetDefaultAccount {
-        provider: "openai".into(),
-        account: first_account.clone(),
-        confirmed_missing: None,
-    })?;
 
     // Make default changes the default, and only to a connected account.
     assert!(host

@@ -967,7 +967,20 @@ pub(crate) fn saved_copy(db: &Connection, source: &CrewConfig, name: String) -> 
             role: role.reference,
             required: member.required,
         });
-        kept.insert(role.reference.id, member.custom.clone());
+        // Keep the model and effort visible in the source, even if the
+        // shared role changed since the task started. Instructions stay linked.
+        let mut custom = member.custom.clone();
+        if let (Some(model), Some(effort)) =
+            member.selected(source.execution_preferences(&member.id, None)?)
+        {
+            if role.definition.model.as_ref() != Some(&model)
+                || role.definition.effort.as_ref() != Some(&effort)
+                || custom.run.is_some()
+            {
+                custom.run = Some(crate::RoleRun { model, effort });
+            }
+        }
+        kept.insert(role.reference.id, custom);
         roles.push(role);
     }
     let mut config = compose_revisions(

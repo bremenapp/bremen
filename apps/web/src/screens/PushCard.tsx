@@ -40,7 +40,7 @@ export function PushCard({ task }: { task: TaskView }) {
       </Card>
     );
   }
-  return <PushAsk task={task} plan={card} remote={card.remote} />;
+  return <PushAsk key={task.id} task={task} plan={card} remote={card.remote} />;
 }
 
 function gitArg(value: string): string {
@@ -53,16 +53,21 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
     const row = task.app.taskRow(task.id, s);
     return row ? commitTitle(row) : "";
   });
+  const [body, setBody] = useState("");
   const prepare = plan.uncommitted.length > 0;
   const action = prepare ? "Commit and open PR" : "Push and open PR";
-  const allow = () => { if (canAct) task.publishBranch(title); };
+  const allow = () => { if (canAct) task.publishBranch(title, body); };
   const destination = plan.repository ?? remote;
   const ref = gitArg(`${plan.head}:refs/heads/${plan.branch}`);
   return (
     <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">{`Push ${plan.branch} to ${destination}`}</span></>}
       text={prepare ? `Commits the listed files and opens a PR into ${plan.base}.` : `Pushes ${counted(plan.commits.length, "commit")} and opens a PR into ${plan.base}.`}
       block={prepare ? undefined : `git push --porcelain --no-follow-tags --recurse-submodules=no -- ${gitArg(remote)} ${ref}`}
-      extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
+      extra={<>
+        {prepare ? <UncommittedFiles paths={plan.uncommitted} title={title} /> : <div>{title}</div>}
+        <textarea class="pr-description" aria-label="PR description" placeholder="PR description (optional)" rows={3}
+          value={body} onInput={(event) => setBody(event.currentTarget.value)} />
+      </>}>
       <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} key={action} onClick={allow}>
         <span>{action}</span>
       </Button>

@@ -1850,6 +1850,7 @@ impl AppHost {
                 session,
                 plan,
                 title,
+                body,
             } => {
                 self.check_view(task_id, &session)?;
                 self.ensure_idle_for_pull_request(task_id)?;
@@ -1867,7 +1868,7 @@ impl AppHost {
                     self.directory.join("tasks.sqlite"),
                     directory,
                     plan,
-                    crate::pull_requests::Action::Open(title),
+                    crate::pull_requests::Action::Open(title, body),
                     tools,
                 );
                 Ok(json!({ "job": job }))

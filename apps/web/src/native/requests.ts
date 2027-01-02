@@ -266,8 +266,8 @@ export const requests = {
   // commit those files with the task title and push and open the PR.
   pullRequestPlan: (taskID: number, session: string) =>
     request("pull_request_plan", PullRequestPlan, { task_id: taskID, session }),
-  openPullRequest: (taskID: number, session: string, plan: PullRequestPlan, title: string) =>
-    request("open_pull_request", OpenPullRequestReply, { task_id: taskID, session, plan, title }),
+  openPullRequest: (taskID: number, session: string, plan: PullRequestPlan, title: string, body: string) =>
+    request("open_pull_request", OpenPullRequestReply, { task_id: taskID, session, plan, title, body }),
   mergePullRequest: (taskID: number, session: string, plan: PullRequestPlan, number: number) =>
     request("merge_pull_request", OpenPullRequestReply, { task_id: taskID, session, plan, number }),
   // Merge into main, for a task whose repository has no remote: what it would

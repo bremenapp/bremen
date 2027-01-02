@@ -1,10 +1,8 @@
 //! The result card's test and review rows, from what happened rather than from
 //! what a model said. Tests are the commands roles ran with a known test
-//! runner as one of their steps: the latest run per directory and command, passing when
-//! its command finished without an error exit (Claude's command tool reports
-//! no exit code, and a failed command comes back failed) and the runner's own
-//! summary, when kept, counts no failure, which a pipe like `| tail` would
-//! otherwise hide; with the count of passed tests from that summary. Review is the latest finished Review
+//! runner as one of their steps. Keep the latest run per directory and command.
+//! Require a successful exit or an explicit summary before reporting a pass.
+//! Review is the latest finished Review
 //! call with the blocking problems Review recorded and later marked fixed.
 //! A project's check.sh records a command outcome without inferring test coverage.
 //! Each row carries the model and effort its call ran on.
@@ -35,7 +33,7 @@ pub struct TestRun {
     pub label: String,
     /// A project check can run lint or other checks without running tests.
     pub project_check: bool,
-    /// None when a compound command gives no separate runner outcome.
+    /// None when neither an exit status nor a summary establishes the outcome.
     pub passed: Option<bool>,
     pub started_ms: Option<i64>,
     /// A recorded edit or applied restore followed this run.
@@ -168,6 +166,7 @@ impl Store {
             // A shell reports one exit status, even for skipped branches.
             // Only attribute a pipeline summary to a single leading runner.
             let succeeded_chain = finished
+                && exit_code == Some(0)
                 && labels.len() == 1
                 && steps.iter().skip(1).all(|(sep, _)| *sep == " && ");
             let pipeline = labels.len() == 1
@@ -181,11 +180,14 @@ impl Store {
                 }
                 let count = passed_count(&label, text);
                 let failed = failed_count(&label, text);
-                let passed = if steps.len() == 1 || succeeded_chain {
-                    Some(finished && failed.unwrap_or(0) == 0)
-                } else if pipeline && failed.is_some_and(|n| n > 0) {
+                let direct = steps.len() == 1 || succeeded_chain;
+                let passed = if !direct && !pipeline {
+                    None
+                } else if (direct && !finished) || failed.is_some_and(|n| n > 0) {
                     Some(false)
-                } else if pipeline && finished && count.is_some() && failed == Some(0) {
+                } else if finished
+                    && ((direct && exit_code == Some(0)) || (count.is_some() && failed == Some(0)))
+                {
                     Some(true)
                 } else {
                     None

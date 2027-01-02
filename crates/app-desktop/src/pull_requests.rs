@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub(crate) enum Action {
-    Open(String),
+    Open(String, String),
     Merge(u64),
 }
 
@@ -124,7 +124,9 @@ impl PullRequests {
                 text: None,
             };
             let opening = match action {
-                Action::Open(title) => PullRequestOpening::run(&directory, &plan, &title, &tools),
+                Action::Open(title, body) => {
+                    PullRequestOpening::run(&directory, &plan, &title, &body, &tools)
+                }
                 Action::Merge(number) => match PullRequestOpening::merge(&plan, number, &tools) {
                     Ok(result) => result,
                     Err(error) => {

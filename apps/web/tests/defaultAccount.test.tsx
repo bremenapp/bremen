@@ -91,13 +91,14 @@ test("a missing model needs confirmation before switching the default", async ()
     select().value = "";
     select().dispatchEvent(new window.Event("change", { bubbles: true }));
   });
-  assert.ok(button("Change anyway"));
-  assert.match(text(screen.querySelector(".dialog")), /Calls may fail for model-a/);
+  assert.ok(button("Change default").hasAttribute("disabled"));
+  assert.equal(host.count("set_default_account"), 0);
   await click(button("Cancel"));
   await click(button("Make default"));
   await host.reply("set_default_account", { missing_models: [{ ...choice, model_offered: false, alternatives: [] }] });
   await update(() => {});
   assert.match(text(screen.querySelector(".dialog")), /doesn’t offer this model.*No compatible replacement/);
+  assert.ok(button("Change default").hasAttribute("disabled"));
   await click(button("Cancel"));
   assert.equal(host.count("set_default_account"), 0);
   await click(button("Make default"));
@@ -106,7 +107,7 @@ test("a missing model needs confirmation before switching the default", async ()
   await update(() => {});
   const field = select();
   assert.equal(field.value, "");
-  assert.ok(button("Change anyway"));
+  assert.ok(button("Change default").hasAttribute("disabled"));
   await update(() => {
     field.value = "model-b";
     field.dispatchEvent(new window.Event("change", { bubbles: true }));

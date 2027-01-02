@@ -475,6 +475,7 @@ pub(crate) enum Request {
         session: String,
         plan: app_core::PullRequestPlan,
         title: String,
+        body: String,
     },
     /// Merge only the PR and commit the user confirmed in this task.
     #[serde(rename = "merge_pull_request")]

@@ -37,10 +37,6 @@ pub struct PullRequestPlan {
     /// Paths Bremen commits first: changed, deleted or new files Git does
     /// not ignore.
     pub uncommitted: Vec<String>,
-    /// The PR's body: the task's whole first message. The screen neither
-    /// sees nor sends it; the plan the push uses is read again here.
-    #[serde(skip)]
-    pub body: String,
 }
 
 /// Where opening a PR stopped, for the card's reason line.
@@ -367,7 +363,6 @@ impl Store {
             head,
             commits,
             uncommitted,
-            body: self.task(task_id)?.request,
         })
     }
 
@@ -536,12 +531,12 @@ impl PullRequestOpening {
 
     /// Push the plan's branch and open its PR into the starting branch, or
     /// find the one already open. The branch goes only at the commit returned
-    /// by `commit_for_pull_request`. The PR takes the task's short title and, as its body,
-    /// the task's whole first message. Runs Git and gh over the network; no store is held.
+    /// by `commit_for_pull_request`. Only the submitted description goes to GitHub.
     pub fn run(
         directory: &Path,
         plan: &PullRequestPlan,
         title: &str,
+        body: &str,
         tools: &PullRequestTools,
     ) -> Self {
         let stop = |stop, text| Self {
@@ -666,7 +661,7 @@ impl PullRequestOpening {
                 "--title",
                 title,
                 "--body",
-                &plan.body,
+                body,
             ],
         ) {
             Ok(out) if out.status.success() => out,

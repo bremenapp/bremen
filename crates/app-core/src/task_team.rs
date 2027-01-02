@@ -11,7 +11,7 @@
 //! on it can go on with other models for this task in one step (E51).
 use crate::{
     store, CrewRef, CrewRevision, CrewSelection, Effort, ExecutionPreferences, ExecutionSelection,
-    ModelCapabilities, ModelId, Preference, RoleRun, Store, TaskModelChange,
+    ModelCapabilities, ModelId, Preference, Store, TaskModelChange,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -299,21 +299,7 @@ impl Store {
         let from = store::task(&tx, task_id)?
             .crew
             .context("The task has no team to save")?;
-        let mut source = crate::limits::effective_execution(&tx, task_id)?.config;
-        let changed = std::mem::take(&mut source.runtime_models);
-        for role in &mut source.roles {
-            if let Some(ExecutionPreferences {
-                model: Preference::Fixed(model),
-                effort: Preference::Fixed(effort),
-                ..
-            }) = changed.get(&role.id)
-            {
-                role.custom.run = Some(RoleRun {
-                    model: model.clone(),
-                    effort: effort.clone(),
-                });
-            }
-        }
+        let source = crate::limits::effective_execution(&tx, task_id)?.config;
         let crew = crate::crews::save_copy(&tx, &source, name)?;
         tx.execute(
             "INSERT INTO task_saved_teams(task_id,team_id,from_team,from_revision,models_upto)
@@ -583,7 +569,22 @@ mod tests {
             Effort::ModelDefined,
             &catalog(),
         )?;
+        let reference = f.first.config.role(&other)?.definition.unwrap();
+        let mut shared = f.store.role_revision(reference)?.definition;
+        shared.model = Some(model("two"));
+        shared.instructions = "Updated shared instructions".into();
+        f.store.update_role(reference, shared, &catalog())?;
         let saved = f.store.save_task_team(f.task, "Inspect team".into())?;
+        assert_eq!(
+            saved
+                .config
+                .roles
+                .iter()
+                .find(|r| r.definition.is_some_and(|rev| rev.id == reference.id))
+                .context("saved role")?
+                .instructions,
+            "Updated shared instructions"
+        );
         assert_eq!(saved.config.name, "Inspect team");
         assert_eq!(saved.config.composition, crate::CompositionKind::Saved);
         assert_ne!(saved.reference.id, f.first.reference.id);

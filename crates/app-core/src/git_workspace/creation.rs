@@ -280,6 +280,13 @@ pub struct GitStart {
     pub uncommitted: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum StartFrom {
+    NewTask,
+    LocalMerge,
+    RemoteMerge(Duration),
+}
+
 impl Store {
     /// Resolve the default or chosen branch and refresh only that remote branch.
     /// Source files, index and local branch refs are left alone.
@@ -303,23 +310,19 @@ impl Store {
         } else {
             base.to_owned()
         };
-        let mut start = self.refresh_git_start(source, selected, control, None, true)?;
+        let mut start = self.refresh_git_start(source, selected, control, StartFrom::NewTask)?;
         start.uncommitted = summary.uncommitted;
         Ok(Some(start))
     }
 
     /// Resolve a named starting branch and refresh it from its remote, without
     /// reading the rest of the source project. `uncommitted` is left at zero.
-    /// A fetch that outlasts `limit` is stopped and counts as failed. With
-    /// `keep_unpushed`, a local branch with commits its remote lacks keeps
-    /// them; otherwise the remote commit wins, as after a merge there.
     pub(super) fn refresh_git_start(
         &self,
         source: &Path,
         mut selected: String,
         control: &GitCreationControl,
-        limit: Option<Duration>,
-        keep_unpushed: bool,
+        from: StartFrom,
     ) -> Result<GitStart> {
         let mut lock = Lock::acquire_waiting(self)?;
         lock.creation = Some(control.clone());
@@ -414,6 +417,11 @@ impl Store {
             fetch_error: None,
             uncommitted: 0,
         };
+        let limit = match from {
+            StartFrom::LocalMerge => return Ok(start),
+            StartFrom::RemoteMerge(limit) => Some(limit),
+            StartFrom::NewTask => None,
+        };
         if super::metadata(&lock, source, false, &["remote", "get-url", &remote]).is_ok() {
             let fetched = match remote_branch.strip_prefix("refs/heads/") {
                 Some(name) => {
@@ -466,7 +474,7 @@ impl Store {
                             false,
                             &["rev-parse", "--verify", &tracking],
                         )?)?;
-                        let forward = !keep_unpushed
+                        let forward = matches!(from, StartFrom::RemoteMerge(_))
                             || super::metadata(
                                 &lock,
                                 source,
@@ -488,11 +496,14 @@ impl Store {
                     start.source = "refreshed".into();
                 }
                 Ok(None) => {}
+                Err(error) if matches!(from, StartFrom::RemoteMerge(_)) => return Err(error),
                 Err(error) => {
                     start.source = "local_fallback".into();
                     start.fetch_error = Some(format!("{error:#}"));
                 }
             }
+        } else if matches!(from, StartFrom::RemoteMerge(_)) {
+            anyhow::bail!("Could not find the remote {remote}");
         }
         control.check()?;
         Ok(start)

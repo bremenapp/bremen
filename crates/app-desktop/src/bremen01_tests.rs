@@ -2357,6 +2357,7 @@ fn open_pr_rechecks_the_plan_then_commits_and_pushes_in_one_job() -> Result<()> 
         session: session.clone(),
     };
     let open = |plan: &Value| Request::PullRequestOpen {
+        body: String::new(),
         task_id,
         session: session.clone(),
         plan: serde_json::from_value(plan.clone()).unwrap(),
