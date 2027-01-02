@@ -164,10 +164,6 @@ pub struct Workflow {
     /// were last refreshed, so its output was already read.
     #[serde(default)]
     pub observed_through: i64,
-    /// The last `git push` in the task's app-managed worktree, saved when the
-    /// Lead's turn ends.
-    #[serde(default)]
-    pub push: Option<crate::PushResult>,
     /// The task branch merged into its local starting branch by Merge into
     /// main, until the next message continues on a new branch.
     #[serde(default)]
@@ -982,7 +978,6 @@ impl<H: Host> Runner<'_, H> {
         }
         if attempt.is_lead() {
             crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
-            crate::git_protection::refresh_push(store, flow)?;
         }
         // A role that signed out reports how to sign in again.
         let report = if response.terminal == Terminal::Completed {

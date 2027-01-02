@@ -3187,7 +3187,6 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         "",
     )?;
     let rerun = f.store.result_checks(f.flow.task_id)?;
-    assert!(rerun.pr_create_failed);
     f.command(
         work.id,
         "retry-pr",
@@ -3196,7 +3195,6 @@ fn result_checks_name_the_tests_roles_ran_and_the_reviews_blocks() -> Result<()>
         Some(0),
         "",
     )?;
-    assert!(!f.store.result_checks(f.flow.task_id)?.pr_create_failed);
     assert_eq!(rerun.tests.len(), 5);
     for test in rerun.tests {
         assert_eq!(test.outdated, test.label != "npm test");

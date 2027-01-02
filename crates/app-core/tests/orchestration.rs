@@ -3995,7 +3995,7 @@ fn auto_team_approval(which: Provider) -> Result<()> {
     )?;
     assert_eq!(rejected, 1);
 
-    // Approve once: the new role joins the library under a free name.
+    // Approval keeps the new role private until the team is saved.
     let approval: flow::TeamApproval = serde_json::from_value(json!({"roles":[
         {"proposed":0,"model":model,"effort":effort},
         {"proposed":1,"model":model,"effort":effort}]}))?;
@@ -4019,17 +4019,11 @@ fn auto_team_approval(which: Provider) -> Result<()> {
         .store
         .approve_team(p.task.id, revision, &approval, &models.catalog)
         .is_err());
-    // The new role keeps the Lead's description, on one line.
-    let design = p
+    assert!(!p
         .store
         .roles()?
-        .into_iter()
-        .find(|r| r.definition.name == "Design 2")
-        .expect("the new role is saved");
-    assert_eq!(
-        design.definition.description.as_deref(),
-        Some("Tunes how screens enter")
-    );
+        .iter()
+        .any(|r| r.definition.name == "Design 2"));
     let team = p.store.task_crew_revision(p.task.id)?;
     assert_eq!(
         team.config
@@ -4056,7 +4050,17 @@ fn auto_team_approval(which: Provider) -> Result<()> {
     );
 
     // Save as Team keeps the approved roles and the team's own values.
-    let saved = p.store.copy_crew(team.reference, "Onboarding".into())?;
+    let saved = p.store.save_task_team(p.task.id, "Onboarding".into())?;
+    let design = p
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Design 2")
+        .expect("Save team publishes the role");
+    assert_eq!(
+        design.definition.description.as_deref(),
+        Some("Tunes how screens enter")
+    );
     assert_eq!(saved.config.composition, app_core::CompositionKind::Saved);
     assert_eq!(
         saved
@@ -4465,17 +4469,25 @@ fn an_auto_lead_gives_a_new_role_a_connected_model_no_saved_role_uses() -> Resul
         (card.role, card.model.as_ref(), card.effort.as_ref()),
         (None, Some(&other), Some(&low))
     );
-    // Approve sends the card's values unchanged; the new role is saved on them.
+    // Approve sends the card's values unchanged; the new role uses them only in this task.
     let approval: flow::TeamApproval = serde_json::from_value(
         json!({"roles":[{"proposed":0,"model":card.model,"effort":card.effort}]}),
     )?;
     p.store
         .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
-    let library = p.store.roles()?;
-    let motion = library
+    assert!(!p
+        .store
+        .roles()?
         .iter()
-        .find(|r| r.definition.name == "Motion")
-        .expect("the approval saves the new role");
+        .any(|r| r.definition.name == "Motion"));
+    let team = p.store.task_crew_revision(p.task.id)?;
+    let member = team
+        .config
+        .roles
+        .iter()
+        .find(|r| r.name == "Motion")
+        .unwrap();
+    let motion = p.store.role_revision(member.definition.unwrap())?;
     assert_eq!(
         (
             motion.definition.model.as_ref(),

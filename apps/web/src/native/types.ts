@@ -67,19 +67,6 @@ export const LimitQuestion = obj({
 });
 export type LimitQuestion = Infer<typeof LimitQuestion>;
 
-// Another task waiting on a limit with the same cause (the same provider,
-// account and window), which the limit card's answer can also go to. A switch
-// reaches one stopped on the same model whose models include the chosen one;
-// every other waits for its reset, unless it already does.
-export const SameCauseLimit = obj({
-  task_id: int,
-  title: str,
-  model: ModelIdentity,
-  models: arr(ModelIdentity),
-  resets_ms: int,
-  waiting: bool,
-});
-export type SameCauseLimit = Infer<typeof SameCauseLimit>;
 
 export const ProcessOwner = obj({ attempt_id: int });
 export type ProcessOwner = Infer<typeof ProcessOwner>;
@@ -133,7 +120,7 @@ export const QuestionOption = obj({
 export type QuestionOption = Infer<typeof QuestionOption>;
 
 // A role in a team proposal: a saved role (`role` set) or a new one the Lead
-// invented, saved to the library only when the user approves.
+// invented. New roles join the library when the user saves the team.
 // A saved role carries its own model, or the connected model the Lead gave it
 // for this task. A new role carries the connected model the Lead gave it, or
 // null when the Lead named none, and the user picks one. Rows start from these
@@ -185,25 +172,6 @@ export type RunningRoleData = Infer<typeof RunningRoleData>;
 export const QueuedRoleData = obj({ role: optional(RoleIdentity), instructions: str });
 export type QueuedRoleData = Infer<typeof QueuedRoleData>;
 
-// How a push ended. behind: the remote has commits the branch lacks (fetch
-// first, non-fast-forward or a stale lease). rejected: the remote, its hook or
-// Bremen's push guard refused the ref. no_remote: the repository has no remote
-// and the push named none. detached: HEAD is on no branch and the push named
-// no refspec. other: any other failure, such as a branch with no upstream.
-// remote is Git's "To" destination without its account or query, and branch
-// the first pushed ref's name on the remote; each is nil when Git printed
-// none, as after a failure before connecting or a quiet push. text is Git's
-// error lines, masked like diagnostics (accounts, tokens and the home folder)
-// and at most 300 characters; nil on ok. at_ms is when the push ended. A dry
-// run or help is not recorded.
-export const PushResult = obj({
-  outcome: lit("ok", "behind", "rejected", "no_remote", "detached", "other"),
-  remote: nullable(str),
-  branch: nullable(str),
-  text: nullable(str),
-  at_ms: int,
-});
-export type PushResult = Infer<typeof PushResult>;
 
 // Revisions identify accepted actions. Display evidence cannot authorize execution.
 // Store-backed fields share a read transaction; runtime state comes from the live worker.
@@ -334,8 +302,6 @@ export const ControlSnapshot = obj({
   limit_question: nullable(LimitQuestion),
   // The limit a waiting task waits on, naming its model and window.
   waiting_limit: nullable(LimitQuestion),
-  // Other tasks stopped by the same cause as this task's limit.
-  same_cause_limits: arr(SameCauseLimit),
   waiting_until: nullable(int),
   pending_messages: int,
   // The role call whose direct conversation stopped the Lead's work. The task
@@ -344,11 +310,6 @@ export const ControlSnapshot = obj({
   // Direct conversations with role calls the Lead has not received, oldest
   // first. The next message to the Lead carries them.
   direct_exchanges: arr(obj({ call: int, messages: int })),
-  // The last `git push` a role ran in the task's app-managed worktree, saved
-  // when the Lead's turn ends, so it outlasts the worktree. Nil before the
-  // first push and in a current-folder task. It misses Git called by path and
-  // `gh`. The role can write this record, so it is display evidence only.
-  push: nullable(PushResult),
   // Merge into main brought the task branch into its local starting branch;
   // nil once the next message continues on a new branch.
   local_merge: nullable(LocalMerge),
@@ -812,8 +773,6 @@ export const ResultChecks = obj({
   latest_edit_ms: optional(nullable(int)), // Diff observation used to choose each runner’s result.
   // True if the task recorded any finished command, including failed commands.
   has_finished_commands: optional(bool),
-  // Latest standalone gh pr create command, independent of the push.
-  pr_create_failed: optional(bool),
   tests: arr(obj({
     // Open this exact command and its recorded output via reference.
     tool_id: optional(int),

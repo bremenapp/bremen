@@ -2013,7 +2013,6 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
                             revision,
                             workflow_revision,
                             choice: choice.clone(),
-                            same_cause: false,
                         },
                     })
                     .is_err());
@@ -2048,7 +2047,6 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
                         revision: reopened.revision,
                         workflow_revision: reopened.workflow_revision,
                         choice: LimitChoice::Stop,
-                        same_cause: false,
                     },
                 )?;
                 wait(&host, |s| !s.running)?;
@@ -2548,7 +2546,6 @@ fn selected_roles_and_teams_are_pinned_in_plain_and_git_workspaces() -> Result<(
                 revision: question.revision,
                 workflow_revision: question.workflow_revision,
                 choice: LimitChoice::Stop,
-                same_cause: false,
             },
         )?;
         assert_eq!(host.store.task(id)?.state, TaskState::Interrupted);
@@ -2586,7 +2583,6 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
                 effort: None,
                 model: model.clone()
             },
-            same_cause: false,
         }
     )
     .is_err());
@@ -2602,7 +2598,6 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
                 effort: None,
                 model: unknown
             },
-            same_cause: false,
         }
     )
     .is_err());
@@ -2613,7 +2608,6 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
             revision: current.revision,
             workflow_revision: current.workflow_revision,
             choice: LimitChoice::Wait,
-            same_cause: false,
         },
     )?;
     let current = wait(&host, |s| s.waiting_until.is_some())?;
@@ -2627,7 +2621,6 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
                 effort: None,
                 model: model.clone(),
             },
-            same_cause: false,
         },
     )?;
     let resumed = wait(&host, |s| s.pending.is_some() || !s.running)?;
@@ -2850,7 +2843,6 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
             revision: limit.revision,
             workflow_revision: limit.workflow_revision,
             choice: LimitChoice::ContinueTo100,
-            same_cause: false,
         },
     )?;
     let done = wait(&host, |s| {
@@ -3643,7 +3635,6 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
                 revision: stopped.revision,
                 workflow_revision: stopped.workflow_revision,
                 choice: LimitChoice::Stop,
-                same_cause: false,
             },
         )?;
         assert_eq!(finish_creation(&mut host, &id)?, done);
@@ -5571,8 +5562,8 @@ fn retired_antigravity_settings_and_task_history_open_without_the_cli() -> Resul
     let mut definition = lead.definition;
     definition.model = Some(model.clone());
     definition.effort = Some(Effort::ModelDefined);
-    // Even a previously automatic assignment must not be replaced on startup.
-    let lead = host.store.update_role_recommendation(
+    // An existing assignment must not be replaced on startup.
+    let lead = host.store.update_role(
         lead.reference,
         definition,
         std::slice::from_ref(&capability),

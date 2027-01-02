@@ -319,6 +319,7 @@ export interface TurnFacts {
   // the loaded items do not hold the turn's message, or when earlier items are
   // not loaded and no run before the message shows which run was in flight.
   readonly attempt: number | null;
+  readonly rewindRole: string | null;
   // The first line of the message that opened the turn; null without one.
   readonly asked: string | null;
   readonly ms: number | null;
@@ -346,6 +347,7 @@ export function turnFacts(
     let timed = true;
     let spoke = false;
     let first: number | null = null;
+    let rewindRole: string | null = null;
     const runs = new Set<number>();
     const files = new Map<string, FileTouch>();
     const taken = new Set<string>();
@@ -358,7 +360,10 @@ export function turnFacts(
       }
       if (run) {
         runs.add(run.attemptID);
-        if (asked !== null && known && !earlier.has(run.attemptID)) first ??= run.attemptID;
+        if (first === null && asked !== null && known && !earlier.has(run.attemptID)) {
+          first = run.attemptID;
+          if ("lead" in value) rewindRole = value.lead._0.rewindRole ?? null;
+        }
         if (run.startedMs == null || run.endedMs == null) timed = false;
         else {
           start = Math.min(start, run.startedMs);
@@ -377,7 +382,7 @@ export function turnFacts(
     }
     if (finished && spoke && last) {
       facts.set(last.id, {
-        attempt: first, asked,
+        attempt: first, rewindRole, asked,
         ms: timed && end >= start ? end - start : null, markdown: words.join("\n\n"), files: [...files.values()],
         // A file an earlier run of the turn changed is still changed.
         rewound: [...taken].filter((path) => !files.has(path)).length,

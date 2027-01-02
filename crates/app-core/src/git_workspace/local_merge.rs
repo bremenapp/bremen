@@ -22,6 +22,9 @@ pub struct MergePlan {
     pub base: String,
     /// The remote a PR would go to. The card asks to merge only without one.
     pub remote: Option<String>,
+    /// Last locally observed tip of this task branch on that remote.
+    #[serde(default)]
+    pub tracked_head: Option<String>,
     /// The branch's commit now; the merge request must name the same one.
     pub head: String,
     /// The starting branch's commit now.
@@ -140,8 +143,15 @@ impl Store {
             .status
             .success();
         let kept = flow.and_then(|f| f.kept_branch).as_deref() == Some(head.as_str());
+        let remote = branch_remote(directory, &branch, &base, tools)?;
         Ok(Some(MergePlan {
-            remote: branch_remote(directory, &branch, &base, tools)?,
+            tracked_head: super::pull_request_plan::tracked_head(
+                directory,
+                remote.as_deref(),
+                &branch,
+                tools,
+            ),
+            remote,
             branch,
             base,
             head,

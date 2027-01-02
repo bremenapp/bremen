@@ -821,7 +821,7 @@ export class TaskView {
         break;
       case "answerLimit":
         if (!control.limit_question) return;
-        action = actions.answerLimit({ ...workflow, choice: name.choice, sameCause: name.sameCause });
+        action = actions.answerLimit({ ...workflow, choice: name.choice });
         break;
       case "approveTeam":
         if (!control.team_proposal) return;

@@ -29,6 +29,8 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS thread_rows_streaming ON thread_rows(task_id,attempt_id) WHERE json_extract(data,'$.status')='streaming';
         CREATE INDEX IF NOT EXISTS thread_rows_questions ON thread_rows(task_id,attempt_id,ordinal) WHERE json_extract(data,'$.payload.kind')='role_question';
         CREATE TABLE IF NOT EXISTS thread_facts(task_id INTEGER NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,id INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,kind,id)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS rewind_starts ON checkpoints(task_id,json_extract(data,'$.attempt_id'))
+            WHERE json_extract(data,'$.workspace_snapshot.phase')='start' AND json_extract(data,'$.workspace_snapshot.commit') IS NOT NULL;
         CREATE INDEX IF NOT EXISTS thread_chapter_roles ON thread_facts(task_id,json_extract(data,'$.source.role'),json_extract(data,'$.started_ms'),id) WHERE kind='chapter';
         CREATE INDEX IF NOT EXISTS thread_conversations ON thread_facts(task_id) WHERE kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation';
         CREATE INDEX IF NOT EXISTS thread_question_replies ON thread_facts(task_id,json_extract(data,'$.question_for')) WHERE kind='chapter';
@@ -1014,6 +1016,27 @@ enum Reach {
     After(i64),
     Around(i64),
 }
+// Read snapshot availability for the displayed runs, including thread rows
+// written before a solo task was handed to a team. No Git or CLI calls.
+fn rewind_roles(db: &Connection, task: i64, items: &mut [ThreadItem]) -> Result<()> {
+    let mut lookup = db.prepare_cached(
+        "SELECT coalesce(json_extract(f.data,'$.role_name'), json_extract(f.data,'$.source.role'))
+         FROM thread_facts f WHERE f.task_id=?1 AND f.kind='chapter' AND f.id=?2
+         AND EXISTS(SELECT 1 FROM checkpoints WHERE task_id=?1 AND json_extract(data,'$.attempt_id')=?2
+           AND json_extract(data,'$.workspace_snapshot.phase')='start'
+           AND json_extract(data,'$.workspace_snapshot.commit') IS NOT NULL)")?;
+    for item in items {
+        if let Item::Lead { lead } = &mut item.value {
+            if lead.ended_ms.is_some() {
+                lead.rewind_role = lookup
+                    .query_row(params![task, lead.attempt_id], |row| row.get(0))
+                    .optional()?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_page(db: &Connection, task: i64, reach: Reach, count: usize) -> Result<ThreadPage> {
     ensure!(
         (1..=200).contains(&count),
@@ -1055,6 +1078,7 @@ fn read_page(db: &Connection, task: i64, reach: Reach, count: usize) -> Result<T
     for item in &mut items {
         item.ordinal = display_ordinal(item.ordinal);
     }
+    rewind_roles(db, task, &mut items)?;
     Ok(ThreadPage {
         items,
         deleted: vec![],
@@ -1270,6 +1294,7 @@ impl Store {
             }
         }
         drop(query);
+        rewind_roles(&tx, task_id, &mut items)?;
         let changes = ThreadChanges {
             items,
             deleted,

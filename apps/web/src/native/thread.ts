@@ -205,6 +205,8 @@ export const TrunkBranch: Schema<TrunkBranch> = obj({
 
 export const TrunkLead = obj({
   attemptID: int,
+  // Historical role name when this attempt has a saved start snapshot.
+  rewindRole: optional(str),
   // The model this Lead attempt ran on.
   model: str,
   provider: str,

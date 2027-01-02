@@ -221,6 +221,20 @@ impl PullRequestPlan {
     }
 }
 
+/// The last locally observed remote tip. Never contact a remote to draw a card.
+pub(super) fn tracked_head(
+    directory: &Path,
+    remote: Option<&str>,
+    branch: &str,
+    tools: &PullRequestTools,
+) -> Option<String> {
+    let reference = format!("refs/remotes/{}/{branch}", remote?);
+    let output = tools
+        .git(directory, &["rev-parse", "--verify", "--quiet", &reference])
+        .ok()?;
+    stdout(&output, "Reading the remote branch").ok()
+}
+
 /// The remote a task branch goes to: the branch's own, then the base
 /// branch's, then origin, then the only one; none without remotes.
 pub(super) fn branch_remote(
@@ -317,15 +331,8 @@ impl Store {
         let remote = branch_remote(directory, &branch, &base, tools)?;
         // Commits the remote branch lacks; before the first push, the ones
         // the starting branch lacks.
-        let pushed = remote.as_ref().and_then(|remote| {
-            let reference = format!("refs/remotes/{remote}/{branch}");
-            tools
-                .git(directory, &["rev-parse", "--verify", "--quiet", &reference])
-                .ok()
-                .filter(|out| out.status.success())
-                .map(|_| reference)
-        });
-        let since = pushed.unwrap_or_else(|| format!("refs/heads/{base}"));
+        let since = tracked_head(directory, remote.as_deref(), &branch, tools)
+            .unwrap_or_else(|| format!("refs/heads/{base}"));
         let log = tools.git(
             directory,
             &[

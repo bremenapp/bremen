@@ -68,17 +68,15 @@ export const actions = {
     ({ action: "resume", session: a.session, revision: a.revision, workflow_revision: a.workflow, hand_back: a.handBack ?? false }),
   cancel: (a: Revisioned & { workflow?: number; owner?: ProcessOwner }): TaskAction =>
     ({ action: "cancel", session: a.session, revision: a.revision, workflow_revision: a.workflow, owner: a.owner }),
-  answerLimit: (a: Workflow & { choice: LimitChoice; sameCause?: boolean }): TaskAction =>
+  answerLimit: (a: Workflow & { choice: LimitChoice }): TaskAction =>
     ({
       action: "answer_limit", session: a.session, revision: a.revision, workflow_revision: a.workflow, choice: a.choice,
-      same_cause: a.sameCause ?? false,
     }),
   // Move roles whose account signed out to other models for this task, then
   // resume or run it.
   continueOnModels: (a: Workflow & { models: readonly RoleModelChoice[] }): TaskAction =>
     ({ action: "continue_on_models", session: a.session, revision: a.revision, workflow_revision: a.workflow, models: a.models }),
-  // Fix the edited team as the task's team and save its new roles to the
-  // library. Allowed once, while the proposal is the pending question.
+  // Approve once for this task. Save team adds new roles to the library.
   approveTeam: (a: Workflow & { team: TeamApproval }): TaskAction =>
     ({ action: "approve_team", session: a.session, revision: a.revision, workflow_revision: a.workflow, team: a.team }),
   // Move the task to a saved team. While the task works, the Lead's next

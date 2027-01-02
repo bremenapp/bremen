@@ -306,6 +306,9 @@ impl Item {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lead {
+    /// Name at execution time, present only for a saved start snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind_role: Option<String>,
     #[serde(rename = "attemptID")]
     pub attempt_id: i64,
     pub model: String,

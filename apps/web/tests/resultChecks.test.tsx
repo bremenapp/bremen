@@ -115,11 +115,6 @@ test("a change after the last run no longer reports passing tests", async () => 
   assert.equal(text(screen.querySelector(".result-check-text")), "Changes since last run · cargo test");
 });
 
-test("a failed PR creation stands on its own without a push failure", async () => {
-  const { screen } = await card({ tests: [], review: null, pr_create_failed: true }, "");
-  assert.equal(text(screen.querySelector(".result-check.failed")), "Couldn’t create the pull request");
-});
-
 test("a verification-only task opens only the selected command on demand", async () => {
   const { host, screen } = await card({ tests: [
     { label: "npm test", passed: true, count: 12, attempt_id: 7, tool_id: 101, role: code },

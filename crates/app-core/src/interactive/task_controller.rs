@@ -172,10 +172,6 @@ pub enum Action {
         revision: u64,
         workflow_revision: i64,
         choice: crate::LimitChoice,
-        /// Also give the answer to the other tasks stopped by the same cause
-        /// (`SameCauseLimit::answer`).
-        #[serde(default)]
-        same_cause: bool,
     },
     /// Move roles whose account signed out to other models for this task,
     /// then resume or run it (E51).
