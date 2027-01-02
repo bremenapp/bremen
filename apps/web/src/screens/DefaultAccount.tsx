@@ -8,8 +8,7 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
   function Review() {
     const [choices, setChoices] = useState(() => missing.map((choice) =>
       choice.alternatives.length === 1 ? { ...choice, replacement: choice.alternatives[0]! } : choice));
-    const unresolved = choices.filter((choice) => !choice.replacement);
-    const incomplete = unresolved.length > 0;
+    const incomplete = choices.some((choice) => !choice.replacement);
     return (
       <div class="dialog" role="alertdialog" aria-label="Change the default account?">
         <div class="dialog-title">Change the default account?</div>
@@ -27,7 +26,7 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
                     const replacement = event.currentTarget.value || null;
                     setChoices(choices.map((item) => item === choice ? { ...choice, replacement } : item));
                   }}>
-                  <option value="">Keep {choice.model}</option>
+                  <option value="">Choose a replacement</option>
                   {choice.alternatives.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
               ) : <div>No compatible replacement. Cancel to adjust the affected roles first.</div>}
@@ -38,11 +37,10 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
             </div>
           ))}
         </div>
-        {incomplete && <div class="dialog-message">Calls may fail for {unresolved.map((choice) => choice.model).join(", ")}.</div>}
         <div class="dialog-buttons">
           <button class="dialog-button secondary" data-default="" onClick={() => dismiss()}>Cancel</button>
-          <button class={`dialog-button ${incomplete ? "destructive" : "primary"}`}
-            onClick={() => { dismiss(); accept(choices); }}>{incomplete ? "Change anyway" : "Change default"}</button>
+          <button class="dialog-button primary" disabled={incomplete}
+            onClick={() => { dismiss(); accept(choices); }}>Change default</button>
         </div>
       </div>
     );

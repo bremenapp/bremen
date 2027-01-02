@@ -452,7 +452,7 @@ fn cancel_hanging_fetch_stops_the_transfer_and_does_not_start_locally() {
 }
 
 #[test]
-fn a_fetch_past_its_limit_stops_and_starts_from_the_local_commit() {
+fn a_remote_merge_fetch_timeout_blocks_continuation() {
     use std::net::TcpListener;
     let p = Project::new();
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -466,20 +466,16 @@ fn a_fetch_past_its_limit_stops_and_starts_from_the_local_commit() {
             server.local_addr().unwrap().port()
         ),
     ]);
-    let local = String::from_utf8(p.git(&["rev-parse", "main"])).unwrap();
-    let start = p
+    let error = p
         .store
         .refresh_git_start(
             &p.source,
             "refs/heads/main".into(),
             &control(),
-            Some(Duration::from_millis(500)),
-            true,
+            crate::git_workspace::creation::StartFrom::RemoteMerge(Duration::from_millis(500)),
         )
-        .unwrap();
-    assert_eq!(start.source, "local_fallback");
-    assert_eq!(start.commit, local.trim());
-    assert!(start.fetch_error.unwrap().contains("did not finish"));
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("did not finish"));
 }
 
 #[test]
@@ -740,6 +736,14 @@ fn post_merge_continuation_starts_from_the_remote_and_lists_the_checkout_it_left
         .preserved_paths
         .is_empty());
 
+    let offline = remote.with_extension("offline");
+    fs::rename(&remote, &offline)?;
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    assert_eq!(
+        p.store.git_workspace(task.id)?.unwrap().directory,
+        task.workspace
+    );
+    fs::rename(&offline, &remote)?;
     let next = p.store.continue_git_workspace(task.id)?.unwrap();
     assert_eq!(next.source_head, merged.trim());
     assert_eq!(
@@ -795,6 +799,17 @@ fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_
     let current = String::from_utf8(p.git(&["rev-parse", "HEAD"]))?
         .trim()
         .to_owned();
+    // A missing remote blocks continuation until it is restored.
+    assert!(p.store.continue_git_workspace(task.id).is_err());
+    let remote = p.root.path().join("remote.git");
+    p.git(&[
+        "clone",
+        "-q",
+        "--bare",
+        p.source.to_str().unwrap(),
+        remote.to_str().unwrap(),
+    ]);
+    p.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
     let next = p.store.continue_git_workspace(task.id)?.unwrap();
     assert_ne!(next.worktree.as_ref().unwrap().branch, old_branch);
     assert_eq!(next.source_head, current);

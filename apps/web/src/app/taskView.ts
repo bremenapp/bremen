@@ -1070,11 +1070,11 @@ export class TaskView {
       onFailure: () => this.set({ pullRequest: merge ? null : "retry" }),
     }, plan => this.set({ pullRequest: merge ? { merge, plan } : plan }));
   }
-  publishBranch(title: string): void {
+  publishBranch(title: string, body: string): void {
     const { control, pullRequest: plan } = this.s;
     if (!this.canAct() || this.pushing() || !control || !plan || typeof plan !== "object" || "merge" in plan) return;
     this.set({ pullRequest: "submitting" });
-    this.submit(requests.openPullRequest(this.id, control.session, plan, title), {
+    this.submit(requests.openPullRequest(this.id, control.session, plan, title, body), {
       onFailure: () => {
         // A stale plan cannot authorize another push, even if the read fails.
         this.set({ pullRequest: "retry" });

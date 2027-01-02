@@ -767,7 +767,7 @@ fn standalone_chat_has_no_report_contract_or_coordination_tools_but_names_itself
     assert_eq!(names(true)?, [json!(crate::role_tools::TITLE)]);
     assert!(names(false)?.is_empty());
     let rules = format!(
-        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.\nNever push to main or the base branch. Do not merge a PR, enable auto-merge or merge into the base branch. Leave merging to the user in Bremen.\n{}",
+        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.\nNever push to main or the base branch. Do not merge a PR, enable auto-merge or merge into the base branch. Leave merging to the user in Bremen. When opening a PR, describe the changes and verification without quoting private task messages.\n{}",
         crate::task_port::instruction(attempt.task_id)
     );
     let alone = |host_tools| {
@@ -3001,8 +3001,24 @@ fn ambiguous_commands_do_not_claim_a_test_ran() -> Result<()> {
             "",
         )?;
     }
+    f.command(
+        work.id,
+        "no-code",
+        AgentToolStatus::Completed,
+        "node --test",
+        None,
+        "started",
+    )?;
+    f.command(
+        work.id,
+        "no-summary",
+        AgentToolStatus::Completed,
+        "npm test",
+        None,
+        "Tests: 2 passed",
+    )?;
     let checks = f.store.result_checks(f.flow.task_id)?;
-    assert_eq!(checks.tests.len(), 4);
+    assert_eq!(checks.tests.len(), 5);
     assert!(checks.tests.iter().all(|test| test.passed.is_none()));
     f.command(
         work.id,

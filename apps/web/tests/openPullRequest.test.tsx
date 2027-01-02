@@ -2,7 +2,7 @@
 // Open PR shows the destination with the files Bremen commits
 // first, and the card follows the push until the PR line replaces the branch,
 // or says why it stopped with what to do.
-import { all, click, draw, text, update } from "./support/dom";
+import { all, click, draw, text, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, pane, setup, changes } from "./support/app";
@@ -48,15 +48,19 @@ test("Open PR shows the branch, lists the files Bremen commits, and follows the 
   assert.equal(all(card, ".push-file").length, 0);
   await click(card.querySelector(".push-files-head"));
   assert.deepEqual(all(card, ".push-file").map(text), ["README.md", "notes.txt"]);
+  const body = card.querySelector<HTMLTextAreaElement>(".pr-description");
+  assert.equal(body?.value, "");
+  await type(body, "Reviewed description");
 
   await click([...all(card, "button")].find((b) => text(b) === "Commit and open PR"));
   assert.match(text(card), /Opening PR/);
   assert.doesNotMatch(text(card), /Keep local|Allow push/);
   pane(model).closePullRequest();
   assert.equal(pane(model).store.state.pullRequest, "submitting");
-  pane(model).publishBranch("Duplicate");
+  pane(model).publishBranch("Duplicate", "");
   assert.equal(host.sentCount("open_pull_request"), 1);
   const sent = host.request("open_pull_request");
+  assert.equal(field(sent, "body"), "Reviewed description");
   assert.deepEqual([field(sent, "plan", "head"), field(sent, "title")], ["abc123", "Add a greeting"]);
   extra = { ...extra, pull_request_jobs: [job({ working: true })] };
   await host.reply("open_pull_request", { job: 4 });

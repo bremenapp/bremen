@@ -104,7 +104,13 @@ esac
             .store
             .commit_for_pull_request(self.task.id, &plan, title, &self.tools())
             .unwrap();
-        PullRequestOpening::run(&self.directory(), &plan, title, &self.tools())
+        PullRequestOpening::run(
+            &self.directory(),
+            &plan,
+            title,
+            "Reviewed description",
+            &self.tools(),
+        )
     }
     fn remote_git(&self, args: &[&str]) -> String {
         let out = Command::new("/usr/bin/git")
@@ -163,13 +169,13 @@ fn open_pr_commits_what_git_does_not_ignore_then_pushes_and_shows_the_pr() {
         files.contains("greeting.txt") && !files.contains("build.log"),
         "{files}"
     );
-    // The PR goes into the starting branch, titled by the task, its body the
-    // task's whole first message.
+    // The request stays private.
     let log = fs::read_to_string(f.log()).unwrap();
     let request = f.p.store.task(f.task.id).unwrap().request;
+    assert!(!log.contains(&request));
     assert!(
         log.contains(&format!(
-            "pr create --base main --head {branch} --title Add a greeting --body {request}"
+            "pr create --base main --head {branch} --title Add a greeting --body Reviewed description"
         )),
         "{log}"
     );
@@ -278,7 +284,7 @@ fn a_repository_without_a_remote_pushes_nothing() {
     f.p.git(&["remote", "remove", "origin"]);
     let plan = f.plan();
     assert_eq!(plan.remote, None);
-    let opened = PullRequestOpening::run(&f.directory(), &plan, "Add a greeting", &f.tools());
+    let opened = PullRequestOpening::run(&f.directory(), &plan, "Add a greeting", "", &f.tools());
     assert_eq!(opened.stop, Some(PullRequestStop::NoRemote));
 }
 
@@ -342,7 +348,7 @@ fn approval_is_bound_to_the_branch_base_remote_and_push_urls() {
         assert!(error.to_string().contains("destination"), "{error:#}");
         assert_eq!(f.plan().head, plan.head);
     }
-    let result = PullRequestOpening::run(&f.directory(), &plan, "Greeting", &f.tools());
+    let result = PullRequestOpening::run(&f.directory(), &plan, "Greeting", "", &f.tools());
     assert_eq!(result.stop, Some(PullRequestStop::DestinationChanged));
 }
 
@@ -358,7 +364,8 @@ fn changing_the_branch_after_review_stops_the_background_push() {
             .unwrap();
     assert_ne!(before.head, committed.head);
     for plan in [before, dirty] {
-        let result = PullRequestOpening::run(&f.directory(), &plan, "Do not publish", &f.tools());
+        let result =
+            PullRequestOpening::run(&f.directory(), &plan, "Do not publish", "", &f.tools());
         assert_eq!(result.stop, Some(PullRequestStop::DestinationChanged));
         assert_eq!(f.remote_git(&["branch", "--list", &plan.branch]), "");
     }

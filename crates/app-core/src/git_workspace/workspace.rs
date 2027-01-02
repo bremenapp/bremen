@@ -1055,9 +1055,7 @@ pub(super) fn tree(
 
 pub(super) const BRANCH_LIMIT: usize = 200;
 
-/// Product decision: continuing after a merge has no screen to cancel from,
-/// so its fetch gets this long. After it the new branch starts from the local
-/// commit, as when a fetch fails.
+/// Product decision: stop a slow fetch and keep the message for retry.
 const CONTINUATION_FETCH_LIMIT: Duration = Duration::from_secs(60);
 
 impl Store {
@@ -1745,20 +1743,21 @@ impl Store {
                 .base_reference
                 .as_deref()
                 .context("This task has no saved starting branch")?;
-            // The merge happened on the remote, so refresh the starting branch
-            // the way a new task does. This takes the Git lock itself. It runs
-            // first: a starting branch that is gone leaves the old checkout.
+            // Do not retire the old checkout until the next base is available.
             let start = self
                 .refresh_git_start(
                     &value.source,
                     base.to_owned(),
                     &GitCreationControl::new(|| {}),
-                    Some(CONTINUATION_FETCH_LIMIT),
-                    false,
+                    if merged_locally {
+                        creation::StartFrom::LocalMerge
+                    } else {
+                        creation::StartFrom::RemoteMerge(CONTINUATION_FETCH_LIMIT)
+                    },
                 )
                 .with_context(|| {
                     format!(
-                        "The starting branch {base} could not be read to continue after the merge"
+                        "Could not refresh {base} after the merge. Check the branch and connection, then retry."
                     )
                 })?;
             // A dirty old checkout remains on its old branch. It never becomes

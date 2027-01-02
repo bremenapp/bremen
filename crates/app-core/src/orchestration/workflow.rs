@@ -1215,7 +1215,7 @@ pub(crate) fn session_instructions_in(
             rules.push_str("\nDo not publish changes from this role.");
         }
     }
-    rules.push_str("\nNever push to main or the base branch. Do not merge a PR, enable auto-merge or merge into the base branch. Leave merging to the user in Bremen.");
+    rules.push_str("\nNever push to main or the base branch. Do not merge a PR, enable auto-merge or merge into the base branch. Leave merging to the user in Bremen. When opening a PR, describe the changes and verification without quoting private task messages.");
     Ok(format!(
         "{rules}\n{}",
         crate::task_port::instruction(task_id)

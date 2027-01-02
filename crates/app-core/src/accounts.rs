@@ -405,7 +405,7 @@ impl Store {
                     let mut answer = answer.clone();
                     let replacement = answer.replacement.take();
                     answer != *expected
-                        || replacement.is_some_and(|v| !expected.alternatives.contains(&v))
+                        || replacement.is_none_or(|v| !expected.alternatives.contains(&v))
                 })
             {
                 return Ok(Some(missing));
@@ -684,6 +684,15 @@ mod tests {
             .unwrap();
         assert!(!absent[0].model_offered);
         assert_eq!(preview[0].alternatives, ["other"]);
+        assert_eq!(accounts(&store), ["personal"]);
+        assert_eq!(change(Some(&preview)), Some(preview.clone()));
+        assert_eq!(accounts(&store), ["personal"]);
+        assert_eq!(
+            store
+                .change_default_account("openai", "company", &offered[..1], Some(&absent))
+                .unwrap(),
+            Some(absent.clone())
+        );
         assert_eq!(accounts(&store), ["personal"]);
         preview[0].replacement = Some("not offered".into());
         assert!(change(Some(&preview)).is_some());
