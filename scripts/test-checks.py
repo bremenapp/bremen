@@ -1,5 +1,8 @@
 # Run with python3 scripts/test-checks.py. No Cargo build or fixtures needed.
+import hashlib
 import json
+import os
+import tarfile
 import runpy
 import tempfile
 from contextlib import redirect_stderr
@@ -10,6 +13,54 @@ import unittest
 from unittest.mock import patch
 
 runner = runpy.run_path(str(Path(__file__).with_name("run-tests.py")))
+
+
+class Install(unittest.TestCase):
+    def test_reinstall_keeps_the_previous_app_until_the_new_one_is_ready(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, output in [("uname", 'case "$1" in -m) echo arm64;; *) echo Darwin;; esac'),
+                                 ("sw_vers", "echo 26.0")]:
+                tool = root / name
+                tool.write_text("#!/bin/sh\n" + output + "\n")
+                tool.chmod(0o755)
+            apps = root / "My Apps"
+            binary = Path("Bremen.app/Contents/MacOS/DesktopApp")
+            installed = apps / binary
+            installed.parent.mkdir(parents=True)
+            installed.write_text("original")
+            installed.chmod(0o755)
+            source = root / binary
+            source.parent.mkdir(parents=True)
+            archive = root / "Bremen.app.tar.gz"
+
+            def install():
+                with tarfile.open(archive, "w:gz") as tar:
+                    tar.add(root / "Bremen.app", arcname="Bremen.app")
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                (root / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
+                return subprocess.run(["sh", str(Path(__file__).with_name("install.sh"))],
+                    env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", BREMEN_APPLICATIONS=str(apps),
+                             BREMEN_DOWNLOAD=root.as_uri(), BREMEN_NO_OPEN="1"), capture_output=True)
+
+            self.assertNotEqual(install().returncode, 0)
+            self.assertEqual(installed.read_text(), "original")
+            source.write_text("updated")
+            source.chmod(0o755)
+            move = root / "mv"
+            move.write_text('#!/bin/sh\ncase "$1" in */.bremen.*/Bremen.app) exit 1;; esac\nexec /bin/mv "$@"\n')
+            move.chmod(0o755)
+            failed = install()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(installed.read_text(), "original")
+            move.unlink()
+            result = install()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(installed.read_text(), "updated")
+            self.assertEqual(list(apps.iterdir()), [apps / "Bremen.app"])
+            (root / "sw_vers").write_text("#!/bin/sh\necho 15.7\n")
+            self.assertIn(b"macOS 26", install().stderr)
+            self.assertEqual(installed.read_text(), "updated")
 
 
 class JobTimes(unittest.TestCase):

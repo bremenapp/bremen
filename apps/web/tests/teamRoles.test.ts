@@ -36,10 +36,17 @@ test("roles follow the team's order, waiting members included, and the calls at 
   assert.deepEqual(workingAttempts(control([{ attempt_id: 3 }]), attempts), [1, 3]);
   const roles = teamRoles(attempts, crew, workingAttempts(control([{ attempt_id: 3 }]), attempts), label);
   assert.deepEqual(roles.map((r) => r.id), ["lead", "coding", "review", "outsider"]);
-  assert.deepEqual(roles.map((r) => r.tokens), [110, 275, 0, 2]);
+  assert.deepEqual(roles.map((r) => r.tokens), [110, 275, null, 2]);
   assert.deepEqual(roles.map((r) => r.working), [true, true, false, false]);
   assert.deepEqual(roles[1]!.calls.map((c) => c.attempt), [2, 3]);
   assert.equal(roles[2]!.calls.length, 0);
+});
+
+test("reported zero tokens differ from a call without a reading", () => {
+  const silent = attempt(1, "coding", [0, 0], 1);
+  silent.usage = [];
+  const roles = teamRoles(report([silent, attempt(2, "review", [0, 0], 2)]), null, [], label);
+  assert.deepEqual(roles.map(role => role.tokens), [null, 0]);
 });
 
 test("a role's context is its latest call's last reported prompt and window", () => {

@@ -15,12 +15,13 @@ import { useStore, useStoreKeys } from "../app/store";
 import type {
   CallTotals, Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, RecordBook, RepoFiles, RoleDefinition, RoleOverride, RoleRevision,
 } from "../native/types";
-import { Chooser } from "../ui/Chooser";
+import { composingKey } from "../ui/sendsOnReturn";
+import { Chooser, chooserOpen } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
 import { RoleGrass } from "../ui/Grass";
 import { showMenu } from "../ui/menu";
 import { ErrorLine } from "../ui/messageBox";
-import { askName, confirm } from "../ui/Modal";
+import { askName, confirm, modal } from "../ui/Modal";
 import { ModelEffortChip, ModelName } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
 import { tipped } from "../ui/tips";
@@ -287,6 +288,18 @@ function RunCells({ capabilities, waiting, model, effort, choose }: {
   );
 }
 
+function useSheetEscape(close: () => void) {
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || composingKey(event) || modal.state.card || chooserOpen()) return;
+      event.preventDefault();
+      close();
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [close]);
+}
+
 // One role in one team: the team's own instructions, sent after the role's,
 // beside the role's for reference and the repository files the CLIs read.
 // Instructions saved before adding existed still replace the role's; one
@@ -310,11 +323,7 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
     model.teamRepoFiles(team.reference.id).then((files) => { if (live) setRepo(files); });
     return () => { live = false; };
   }, [team.reference.id]);
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
-    addEventListener("keydown", key);
-    return () => removeEventListener("keydown", key);
-  }, []);
+  useSheetEscape(close);
   if (!role || !member) return null;
   return (
     <aside class="team-sheet" aria-label={`${role.definition.name} in ${team.config.name}`}>
@@ -386,11 +395,7 @@ function TeamRoleSheet({ model, team, roleID, close, open }: {
 function CompareSheet({ name, edits, reset, close }: {
   name: string; edits: readonly RoleFieldEdit[]; reset: () => void; close: () => void;
 }) {
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
-    addEventListener("keydown", key);
-    return () => removeEventListener("keydown", key);
-  }, []);
+  useSheetEscape(close);
   return (
     <aside class="team-sheet" aria-label={`${name} compared with Bremen's default`}>
       <div class="team-sheet-head">
@@ -492,7 +497,7 @@ function RoleDetail({ model, role, open }: { model: AppModel; role: RoleRevision
       <input class="role-does" placeholder="What this role does, in one line" aria-label="What this role does"
         maxLength={DESCRIPTION_CHARS} value={draft.description ?? ""}
         onInput={(event) => edit({ description: event.currentTarget.value })}
-        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+        onKeyDown={(event) => { if (event.key === "Enter" && !composingKey(event)) event.currentTarget.blur(); }} />
       <div class="role-section-label"><b>Instructions</b><span>sent with every call this role makes, in every team</span></div>
       <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
         onInput={(event) => edit({ instructions: event.currentTarget.value })} />

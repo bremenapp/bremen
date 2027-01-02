@@ -60,3 +60,17 @@ test("retrying a folder read reveals a missing branch and keeps Send disabled un
   await click(send);
   assert.equal(host.request("new_task").base, "refs/heads/main");
 });
+
+test("arrow keys choose one folder and Enter confirms the focused choice", async () => {
+  const host = setup();
+  const model = await opened(host, home({ projects: ["/a", "/b"] }));
+  model.chooseFirstFolder();
+  const screen = await draw(<FirstFolderScreen model={model} />);
+  const rows = all(screen, "[role=radio]");
+  rows[0]!.focus();
+  await update(() => { rows[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  assert.equal(rows[1]!.getAttribute("aria-checked"), "true");
+  assert.ok(rows[1] === document.activeElement);
+  await update(() => { rows[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  assert.equal(model.store.state.project, "/b");
+});

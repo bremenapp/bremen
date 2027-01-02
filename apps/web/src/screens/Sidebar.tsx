@@ -410,7 +410,7 @@ export function Sidebar({ model, obscured = false }: { model: AppModel; obscured
       </div>
       {/* E84: New task waits for the first subscription. */}
       <NavRow glyph="plus" title="New task" shortcut="⌘N" selected={newTaskOpen}
-        disabled={!model.canStartNewTask(s)}
+        disabled={!model.canStartNewTask(s)} why={s.firstRun === "subscriptions" ? "Connect a subscription in Settings to start a task" : undefined}
         action={() => model.startNewTask()} />
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       {needed > 0 ? (
@@ -479,11 +479,11 @@ function stepRows(event: KeyboardEvent): void {
   rows[to]?.focus();
 }
 
-function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
-  glyph: GlyphKind; title: string; shortcut?: string; selected: boolean; disabled?: boolean; action: () => void;
+function NavRow({ glyph, title, shortcut, selected, disabled, why, action }: {
+  glyph: GlyphKind; title: string; shortcut?: string; selected: boolean; disabled?: boolean; why?: string; action: () => void;
 }) {
   return (
-    <Button class={`nav-row${selected ? " selected" : ""}`} disabled={disabled} onClick={action} aria-current={selected ? "page" : undefined}>
+    <Button class={`nav-row${selected ? " selected" : ""}`} disabled={disabled} why={why} onClick={action} aria-current={selected ? "page" : undefined}>
       <span class="nav-glyph"><Glyph kind={glyph} /></span>
       <span class="nav-title">{title}</span>
       <span class="spacer" />

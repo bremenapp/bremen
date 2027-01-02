@@ -1,7 +1,7 @@
 // The half-moon under the Lead's message box: how full the Lead's context
 // is, as a pie and a percentage. Pressing it opens a popover with every
 // role's context grouped by platform: the latest call's last reported prompt
-// over the model's window, or "not started". Each role keeps its own
+// over the model's window, or whether it has reported context. Each role keeps its own
 // conversation, so the numbers do not add up.
 //
 // It reads only the usage report the task view already keeps.
@@ -26,7 +26,7 @@ export function ContextMeter({ task }: { task: TaskView }) {
   return (
     <span class="context-meter" ref={host}>
       <Button tactile="ghost" class={`context-button${open ? " open" : ""}`} aria-expanded={open}
-        aria-label={fill === null ? "Context" : `Context, Lead ${Math.round(fill * 100)}% full`} tip={open ? undefined : "Context"}
+        aria-label={fill === null ? "Context" : `Context, ${lead.name} ${Math.round(fill * 100)}% full`} tip={open ? undefined : "Context"}
         onClick={() => setOpen(!open)}>
         <Pie fill={fill} size={12} />
         {fill === null ? null : <span>{`${Math.round(fill * 100)}%`}</span>}
@@ -93,7 +93,7 @@ function ContextPopover({ roles, close, host }: { roles: readonly TeamRole[]; cl
               <span class="context-name">{role.name}</span>
               <span class="context-model">{role.model ? modelTitle(role.model.model) : ""}</span>
               <span class="context-count">
-                {role.context ? <>{tokenCount(role.context.tokens)}{role.context.window ? <> / {tokenCount(role.context.window)}</> : null}</> : "not started"}
+                {role.context ? <>{tokenCount(role.context.tokens)}{role.context.window ? <> / {tokenCount(role.context.window)}</> : null}</> : role.calls.length ? "not reported" : "not started"}
               </span>
               <Pie fill={share(role)} size={12} />
             </div>

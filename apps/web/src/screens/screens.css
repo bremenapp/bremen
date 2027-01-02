@@ -890,6 +890,7 @@
 .first-folder-title { margin: 0; font-size: 20px; font-weight: 600; }
 .first-folder-lead { margin: 6px 0 22px; font-size: 13px; color: var(--quiet); }
 .first-folder-list { align-self: stretch; padding: 3px; border-radius: var(--radius-l); background: var(--soft); display: flex; flex-direction: column; gap: 2px; }
+.first-folder-list [role="radiogroup"] { display: flex; flex-direction: column; gap: 2px; }
 .first-folder-row { min-height: 46px; padding: 8px 12px; display: flex; align-items: center; gap: 12px; border: 1px solid transparent; border-radius: var(--radius-m); background-color: transparent; color: var(--quiet); text-align: left; }
 .first-folder-row.chosen { border-color: var(--rule); background-color: var(--card); color: var(--text); }
 .first-folder-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
