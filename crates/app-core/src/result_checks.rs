@@ -6,6 +6,7 @@
 //! summary, when kept, counts no failure, which a pipe like `| tail` would
 //! otherwise hide; with the count of passed tests from that summary. Review is the latest finished Review
 //! call with the blocking problems Review recorded and later marked fixed.
+//! A project's check.sh records a command outcome without inferring test coverage.
 //! Each row carries the model and effort its call ran on.
 use crate::{
     store, AgentTool, AgentToolRun, AgentToolStatus, Effort, Purpose, RoleIdentity, Store,
@@ -34,6 +35,8 @@ pub struct TestRun {
     pub tool_id: i64,
     /// The runner as a short command, such as `cargo test` or `pytest`.
     pub label: String,
+    /// A project check can run lint or other checks without running tests.
+    pub project_check: bool,
     /// None when a compound command gives no separate runner outcome.
     pub passed: Option<bool>,
     pub started_ms: Option<i64>,
@@ -184,6 +187,11 @@ impl Store {
                 && steps.first().is_some_and(|(_, s)| test_label(s).is_some())
                 && steps.iter().skip(1).all(|(sep, _)| *sep == " | ");
             for label in labels {
+                // A project script has no known test summary. Only its own
+                // exit status can establish whether it succeeded.
+                if label == PROJECT_CHECK && steps.len() != 1 {
+                    continue;
+                }
                 let count = passed_count(&label, text);
                 let failed = failed_count(&label, text);
                 let passed = if steps.len() == 1 || succeeded_chain {
@@ -199,6 +207,7 @@ impl Store {
                     tool_id,
                     outdated: restore
                         .is_some_and(|time| run.started_ms.is_none_or(|start| start <= time)),
+                    project_check: label == PROJECT_CHECK,
                     count: passed.and(count),
                     passed,
                     started_ms: run.started_ms,
@@ -274,6 +283,8 @@ impl Store {
     }
 }
 
+const PROJECT_CHECK: &str = "check.sh";
+
 /// The test runner a command step runs, as a short label; none for any other
 /// step. Leading variable assignments and `env`, `time` and `caffeinate`
 /// (with its flags) are skipped.
@@ -329,7 +340,9 @@ fn test_label(step: &str) -> Option<String> {
         "xcodebuild" if rest.contains(&"test") => "xcodebuild test".to_owned(),
         "bundle" if first == "exec" && rest.get(1) == Some(&"rspec") => "rspec".to_owned(),
         // A project's own test script, such as `./run-tests.sh`.
-        _ if program.contains('/') && is_test_script(name) => name.to_owned(),
+        _ if program.contains('/') && (is_test_script(name) || name == PROJECT_CHECK) => {
+            name.to_owned()
+        }
         _ => return None,
     };
     Some(label)
@@ -359,6 +372,7 @@ fn failed_count(label: &str, output: &str) -> Option<u64> {
 fn summary_count(label: &str, output: &str, short: &str, word: &str) -> Option<u64> {
     let lines = output.lines().map(str::trim);
     match label {
+        PROJECT_CHECK => None,
         // `test result: ok. 14 passed; 0 failed; …`, one per test binary.
         "cargo test" => {
             let counts: Vec<u64> = lines
@@ -419,6 +433,11 @@ mod tests {
                 "caffeinate -is ./scripts/run-tests.py",
                 Some("run-tests.py"),
             ),
+            (
+                "npm_config_cache=/tmp/cache ./scripts/check.sh",
+                Some("check.sh"),
+            ),
+            ("echo ./scripts/check.sh", None),
             ("./run-tests.sh", Some("run-tests.sh")),
             ("cargo build", None),
             ("git commit -m test", None),

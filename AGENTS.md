@@ -43,6 +43,8 @@ DESKTOP_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents
 
 실구독 없이 역할 호출·진행 중·결과 카드가 있는 작업 화면을 보려면 `scripts/app-check-data.sh`를 돌린다. 가짜 CLI로 데이터를 만들고, 실제 CLI를 받지 않도록 `DESKTOP_CLI_DOWNLOADS=off`로 앱 사본을 그 데이터로 연다.
 
+샌드박스에서 기본 npm 캐시에 쓰지 못하면 `npm_config_cache="$PWD/target/npm-cache" ./scripts/check.sh`로 다시 검사한다.
+
 로컬에서 전체 검사가 필요하면 `./scripts/check.sh --all`을 실행한다. 작업 트리가 깨끗하면 스크립트가 같은 소스와 도구로 통과한 결과를 재사용한다. 변경 범위 검사 결과는 비교 기준까지 같아야 재사용한다.
 
 다른 PR이 먼저 병합돼 뒤처진 PR은 main을 합친 뒤 `./scripts/check.sh`로 확인한다. main에서 합친 변경이 이 PR의 파일·모듈·빌드 설정과 겹치지 않고 서로의 동작이나 테스트에 영향을 줄 수 없으면 합친 뒤의 확인을 생략한다.

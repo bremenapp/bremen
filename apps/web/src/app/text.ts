@@ -219,7 +219,7 @@ export function failedLine(recap: TaskRecap): string | null {
 
 export function resultParts(pullRequest: number | null, recap: TaskRecap | null): string[] {
   const blocks = (n: number) => (n === 1 ? "1 Review block" : `${n} Review blocks`);
-  const tests = recap?.checks.tests ?? [];
+  const tests = recap?.checks.tests.filter(run => !run.project_check) ?? [];
   const review = recap?.checks.review ?? null;
   return [
     pullRequest !== null ? `PR #${pullRequest}` : null,

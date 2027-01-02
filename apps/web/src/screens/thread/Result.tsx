@@ -261,7 +261,9 @@ function CheckRows({ task, changed }: { task: TaskView; changed: boolean }) {
     <div class="result-checks">
       {ordered.map((t) => {
         const state = t.outdated || t.passed === null ? "outdated" : t.passed ? "passed" : "failed";
-        const title = t.outdated ? "Changes since last run" : t.passed === null ? "Result unknown" : t.passed ? "Tests pass" : "Tests fail";
+        const title = t.outdated ? "Changes since last run" : t.passed === null ? "Result unknown"
+          : t.project_check ? (t.passed ? "Check passed" : "Check failed")
+          : t.passed ? "Tests pass" : "Tests fail";
         const count = !t.outdated && t.count !== null ? ` ${t.count}` : "";
         const tool = t.tool_id;
         return (

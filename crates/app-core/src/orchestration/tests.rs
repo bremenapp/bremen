@@ -2993,6 +2993,7 @@ fn ambiguous_commands_do_not_claim_a_test_ran() -> Result<()> {
         ("a", "npm test && cargo test", 1),
         ("b", "true || pytest", 0),
         ("c", "go test | tail", 0),
+        ("d", "false; ./scripts/check.sh", 1),
     ] {
         f.command(
             work.id,
@@ -3006,6 +3007,18 @@ fn ambiguous_commands_do_not_claim_a_test_ran() -> Result<()> {
     let checks = f.store.result_checks(f.flow.task_id)?;
     assert_eq!(checks.tests.len(), 4);
     assert!(checks.tests.iter().all(|test| test.passed.is_none()));
+    f.command(
+        work.id,
+        "e",
+        AgentToolStatus::Completed,
+        "npm_config_cache=/tmp/cache ./scripts/check.sh",
+        Some(0),
+        "",
+    )?;
+    let checks = f.store.result_checks(f.flow.task_id)?;
+    let check = checks.tests.iter().find(|run| run.project_check).unwrap();
+    assert_eq!(check.passed, Some(true));
+    assert_eq!(check.count, None);
     Ok(())
 }
 

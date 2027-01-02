@@ -1215,6 +1215,8 @@ pub(crate) fn session_instructions_in(
             .git_workspace(task_id)?
             .is_some_and(|git| git.worktree.is_some())
     {
+        let fields = crate::publication::PR_FIELDS;
+        write!(rules, "\nAfter creating or merging a pull request with gh, record its status for Bremen by running `gh pr view <PR URL> --json {fields}` as a standalone command.")?;
         let fetch = crate::git_protection::FETCH_TIP.join(" ");
         write!(rules, "\nTo check or integrate a remote branch, run `git {fetch} <remote> <branch>` and use FETCH_HEAD before the next fetch. This keeps shared remote-tracking refs unchanged.")?;
     }

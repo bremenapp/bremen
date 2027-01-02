@@ -228,6 +228,9 @@ test("the records name who asks, the PR and tests, and the role that failed", ()
   assert.equal(TaskAlerts.recorded(done, recap({ checks: {
     tests: tests.map(t => ({ ...t, passed: null, count: null })), review: null,
   } })), "Done · test result unknown");
+  assert.equal(TaskAlerts.recorded(done, recap({ checks: {
+    tests: tests.map(t => ({ ...t, label: "check.sh", project_check: true, count: null })), review: null,
+  } })), "Done");
   assert.equal(TaskAlerts.recorded(done, recap()), "Done");
   assert.equal(TaskAlerts.recorded(failed, recap({ failed: coding })), "Coding failed");
   assert.equal(TaskAlerts.recorded(failed, recap()), "Stopped with an error");

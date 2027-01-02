@@ -139,3 +139,13 @@ test("an ambiguous command and a later local edit cannot show a pass", async () 
   assert.deepEqual([...all(screen, ".result-check-text")].map(r => text(r)),
     ["Result unknown · pytest", "Changes since last run · npm test"]);
 });
+
+test("a project check reports its exit status without claiming tests ran", async () => {
+  for (const passed of [true, false]) {
+    const { screen } = await card({
+      tests: [{ label: "check.sh", project_check: true, passed, count: null, attempt_id: 7, role: code }],
+      review: null,
+    });
+    assert.equal(text(screen.querySelector(".result-check-text")), passed ? "Check passed · check.sh" : "Check failed · check.sh");
+  }
+});
