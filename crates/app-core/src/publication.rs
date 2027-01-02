@@ -1,9 +1,6 @@
 //! Provider-observed PR results attached by the lead from any role's commands.
-//! Git/gh execution belongs to the lead's native tools, except Open PR of a
-//! task where one role works alone (`git_workspace::pull_request_plan`),
-//! whose PR this module's parser reads the same way, and the one merge-time
-//! lookup per merged PR whose observed output carried no time. That lookup
-//! keeps its answer apart from the workflow, so a working task never
+//! Open PR records the host's approved push and PR using the same parser.
+//! A missing merge time is looked up separately so no active workflow
 //! conflicts with it.
 use crate::store;
 use crate::{PublishedPullRequest, PullRequestObservation};

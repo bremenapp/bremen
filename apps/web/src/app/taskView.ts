@@ -809,7 +809,6 @@ export class TaskView {
         if (!control.pending) return;
         action = actions.respondNative({
           ...base, request: control.pending.id, response: name.response, instructions: name.instructions,
-          forTask: name.forTask,
         });
         break;
       case "stopRole": action = actions.stopRole({ ...base, attempt: name.attempt }); break;
@@ -1084,6 +1083,7 @@ export class TaskView {
         this.set({ error });
       },
     }, value => {
+      if ("plan" in value) { this.set({ pullRequest: value.plan }); return; }
       this.set({ pullRequest: value.job });
       this.app.refreshHome();
     });

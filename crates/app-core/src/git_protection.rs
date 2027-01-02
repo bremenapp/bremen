@@ -25,6 +25,7 @@ pub(crate) use push_result::refresh as refresh_push;
 pub use push_result::{PushOutcome, PushResult};
 
 /// Fetch a single tip into this worktree's `FETCH_HEAD` without moving shared refs.
+#[cfg(test)]
 pub(crate) const FETCH_TIP: &[&str] = &[
     "fetch",
     "--no-tags",
@@ -321,6 +322,18 @@ fi
     }
 
     pub fn environment(&self, spec: &mut ProcessCommand) -> Result<()> {
+        for key in [
+            "GH_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GIT_ASKPASS",
+            "SSH_ASKPASS",
+            "SSH_AUTH_SOCK",
+        ] {
+            spec.env.remove(std::ffi::OsStr::new(key));
+            spec.env_remove.push(key.into());
+        }
         if !self.managed() {
             require_hooks_path(
                 &spec

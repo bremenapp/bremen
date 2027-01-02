@@ -274,6 +274,8 @@ pub(super) fn update_quota_snapshot(
 
 #[derive(Clone, Debug)]
 pub struct CodexDiscovery {
+    disabled_hooks: Vec<String>,
+    disabled_servers: Vec<String>,
     pub(crate) cli_version: String,
     pub(crate) rehearsal: Option<crate::providers::Rehearsal>,
     /// Optional checks this connection could not confirm; see `CliCompatibility`.
@@ -305,7 +307,35 @@ pub(super) fn included_speed(
                     && matches!(plan, "plus" | "team" | "business" | "enterprise"))))
 }
 
-impl Store {}
+// Codex merges an empty table with user settings. Disable each discovered
+// server by name in this process, then verify the effective configuration.
+fn disabled_entries(config: &Value, path: &str) -> Result<Vec<String>> {
+    let mut disabled = Vec::new();
+    if let Some(entries) = config.pointer(path).and_then(Value::as_object) {
+        for name in entries.keys() {
+            ensure!(
+                !name.chars().any(char::is_control),
+                "Invalid external tool name"
+            );
+            if path == "/hooks/state" && name.starts_with("/<session-flags>/") {
+                continue;
+            }
+            disabled.push(format!(
+                "{}={{enabled=false}}",
+                serde_json::to_string(name)?
+            ));
+        }
+    }
+    Ok(disabled)
+}
+
+const EXTERNAL_FEATURES: &[&str] = &[
+    "apps",
+    "plugins",
+    "skill_mcp_dependency_install",
+    "shell_snapshot",
+    "shell_snapshot_v2",
+];
 
 impl CodexDiscovery {
     pub(crate) fn read_for_execution(
@@ -371,6 +401,8 @@ impl CodexDiscovery {
         }
         guard.stop()?;
         Ok(Self {
+            disabled_hooks: disabled_entries(&config["config"], "/hooks/state")?,
+            disabled_servers: disabled_entries(&config["config"], "/mcp_servers")?,
             cli_version: runtime.version,
             rehearsal: client.rehearsal.clone(),
             unverified: client
@@ -572,6 +604,8 @@ impl CodexDiscovery {
             runtime::settings(&config["config"], true),
         )?;
         let mut discovery = Self {
+            disabled_hooks: disabled_entries(&config["config"], "/hooks/state")?,
+            disabled_servers: disabled_entries(&config["config"], "/mcp_servers")?,
             rehearsal,
             cli_version,
             unverified: Vec::new(),
@@ -731,7 +765,15 @@ impl CodexAttempt {
         if tools.lead {
             runtime::restrict_lead(&mut spec);
         }
-        super::tool_guard::apply(&mut spec);
+        spec.args.extend(["-c".into(), "notify=[]".into()]);
+        spec.args.extend([
+            "-c".into(),
+            format!("mcp_servers={{{}}}", discovery.disabled_servers.join(",")).into(),
+        ]);
+        super::tool_guard::apply(&mut spec, &discovery.disabled_hooks);
+        for &feature in EXTERNAL_FEATURES {
+            spec.args.extend(["--disable".into(), feature.into()]);
+        }
         let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
         if let Some(git) = &git {
             git.environment(&mut spec)?;
@@ -838,6 +880,11 @@ impl CodexAttempt {
             .get("config")
             .context("Codex effective configuration is unavailable")?;
         runtime::settings(config, false)?;
+        ensure!(config.get("mcp_servers").is_none_or(|v| v.is_null() || v.as_object().is_some_and(|servers|
+            servers.values().all(|server| server["enabled"] == false)))
+            && EXTERNAL_FEATURES.iter().all(|feature| runtime::feature_off(config, feature))
+            && config.get("notify").and_then(Value::as_array).is_some_and(Vec::is_empty),
+            "Codex could not isolate external tools. Check the active profile’s MCP and plugin settings.");
         if this.tools.lead {
             runtime::lead_settings(config)?;
         }
@@ -847,6 +894,10 @@ impl CodexAttempt {
             super::tool_guard::verify_config(config)?;
             let hooks = this.rpc(store, "hooks/list", json!({"cwds":[&workspace]}))?;
             super::tool_guard::verify_list(&hooks)?;
+            ensure!(hooks["data"].as_array().is_some_and(|groups| groups.iter().all(|group|
+                group["hooks"].as_array().is_some_and(|items| items.iter().all(|hook|
+                    hook["enabled"] == false || hook["source"] == "sessionFlags")))),
+                "Codex has external hooks enabled. Disable them for this profile before starting work.");
         }
         let storage =
             super::cleanup::Storage::capture(&discovery.executable, &initialized, runtime.pid)?;

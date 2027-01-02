@@ -1,7 +1,3 @@
-// The task's push permission (core-issues 38): Auto's team proposal ends
-// with "If the CLI asks · push the branch or open a PR" and Ask me /
-// Allow, Allow by default (E08), and a role's push card offers Allow for this
-// task beside the main Allow (E11).
 import { all, click, draw, text } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -30,22 +26,11 @@ const proposal = {
   ] },
 };
 
-test("the team proposal allows the push and PR unless the user picks Ask me", async () => {
-  for (const ask of [false, true]) {
-    const { host, card } = await sheet(proposal);
-    const gate = card.querySelector(".proposal-push");
-    assert.match(text(gate), /If the CLI asks · push the branch or open a PR/);
-    const selected = () => all(card, ".proposal-push .segment.on").map(text);
-    assert.deepEqual(selected(), ["Allow"]);
-    if (ask) {
-      await click(button(card, "Ask me"));
-      assert.deepEqual(selected(), ["Ask me"]);
-    }
-    await click(button(card, "Start with this team"));
-    const sent = actionOf(host.request("action"));
-    assert.equal(sent.action, "approve_team");
-    assert.equal(field(sent, "team", "allow_push"), !ask);
-  }
+test("approving a team grants no remote permissions", async () => {
+  const { host, card } = await sheet(proposal);
+  assert.equal(card.querySelector(".proposal-push"), null);
+  await click(button(card, "Start with this team"));
+  assert.equal(Object.hasOwn(actionOf(host.request("action")).team as object, "allow_push"), false);
 });
 
 test("adding roles never offers push permission, whatever the question says", async () => {
@@ -68,12 +53,12 @@ const push = (pushes: boolean) => ({
   } },
 });
 
-test("a push request offers Allow for this task, which answers for the rest of the task", async () => {
+test("even a legacy push card grants no task-wide permission", async () => {
   const { host, card } = await sheet(push(true));
-  assert.deepEqual(all(card, ".card-actions button").map(text).filter(Boolean), ["Allow push", "Allow for this task", "Keep local"]);
-  await click(button(card, "Allow for this task"));
+  assert.deepEqual(all(card, ".card-actions button").map(text).filter(Boolean), ["Allow push", "Keep local"]);
+  await click(button(card, "Allow push"));
   const sent = actionOf(host.request("action"));
-  assert.deepEqual([sent.action, sent.request_id, sent.for_task], ["respond_native", 5, true]);
+  assert.deepEqual([sent.action, sent.request_id, sent.for_task], ["respond_native", 5, undefined]);
   assert.deepEqual(sent.response, { decision: "accept" });
 });
 

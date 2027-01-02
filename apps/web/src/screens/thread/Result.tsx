@@ -55,12 +55,12 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
   const failedCreate = checks?.pr_create_failed && prs.length === 0;
   if (!gitError && prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate && !checks?.tests.length && !checks?.review) return null;
-  // Product decision (E26): one role working alone in a worktree opens its own
+  // Product decision (E26): a team or solo role in a worktree can open a
   // PR. Until one is open or merged, the branch heads the card, as in E28, and
   // Open PR ends it; the PR line then takes the branch's place.
   // Without a remote the branch merges locally instead (E28), and the head
   // says so; after the merge it says where the branch went.
-  const opens = !gitError?.sync && row.alone !== null && branch !== null && !noRemote && local === null
+  const opens = !gitError?.sync && branch !== null && !noRemote && local === null
     && !hasOpenOrMergedPR(row);
   const headed = branch !== null && (opens || noRemote || local !== null);
   return (

@@ -224,9 +224,6 @@ pub enum Action {
         response: Value,
         #[serde(default)]
         instructions: Option<String>,
-        /// Allow this push or PR request and the task's later ones.
-        #[serde(default)]
-        for_task: bool,
     },
     RespondElicitation {
         session: String,

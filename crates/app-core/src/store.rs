@@ -894,7 +894,7 @@ fn install_tables(db: &Connection) -> Result<()> {
     crate::crews::install(db)?;
     crate::accounts::install(db)?;
     crate::publication::install(db)?;
-    crate::push_permission::install(db)?;
+    db.execute_batch("DROP TABLE IF EXISTS task_push_permissions")?;
     #[cfg(target_os = "macos")]
     crate::git_workspace::install_retries(db)?;
     crate::git_workspace::install_restores(db)?;

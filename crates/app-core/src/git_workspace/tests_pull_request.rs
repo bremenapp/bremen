@@ -1,4 +1,4 @@
-//! Open PR for a task where one role works alone: what the card names, the
+//! Open PR for team and solo tasks: what the card names, the
 //! commit Bremen makes, the push to a local bare remote, and a fake `gh`
 //! that logs what it was asked and answers as GitHub's CLI does.
 use super::creation::task_with_workflow;
@@ -297,17 +297,27 @@ fn files_that_changed_after_the_card_showed_are_not_committed() {
 }
 
 #[test]
-fn a_team_task_does_not_open_its_own_pr() {
+fn a_team_uses_the_same_plan_as_a_solo_role() {
     let mut p = Project::new();
     let (task, _) = task_with_workflow(&mut p).unwrap();
-    let error = p
+    let plan = p
         .store
         .pull_request_plan(task.id, &PullRequestTools::user())
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("one role works alone"),
-        "{error:#}"
-    );
+        .unwrap();
+    assert_eq!(plan.base, "main");
+    assert!(!plan.head.is_empty());
+}
+
+#[test]
+fn a_second_push_url_blocks_publication() {
+    let f = Fixture::new();
+    f.p.git(&["remote", "set-url", "--add", "--push", "origin", "/first"]);
+    f.p.git(&["remote", "set-url", "--add", "--push", "origin", "/second"]);
+    let error =
+        f.p.store
+            .pull_request_plan(f.task.id, &f.tools())
+            .unwrap_err();
+    assert!(error.to_string().contains("single push destination"));
 }
 
 #[test]
@@ -334,4 +344,36 @@ fn approval_is_bound_to_the_branch_base_remote_and_push_urls() {
     }
     let result = PullRequestOpening::run(&f.directory(), &plan, "Greeting", &f.tools());
     assert_eq!(result.stop, Some(PullRequestStop::DestinationChanged));
+}
+
+#[test]
+fn changing_the_branch_after_review_stops_the_background_push() {
+    let f = Fixture::new();
+    let before = f.plan();
+    fs::write(f.directory().join("new.txt"), "new").unwrap();
+    let dirty = f.plan();
+    let committed =
+        f.p.store
+            .commit_for_pull_request(f.task.id, &dirty, "Local change", &f.tools())
+            .unwrap();
+    assert_ne!(before.head, committed.head);
+    for plan in [before, dirty] {
+        let result = PullRequestOpening::run(&f.directory(), &plan, "Do not publish", &f.tools());
+        assert_eq!(result.stop, Some(PullRequestStop::DestinationChanged));
+        assert_eq!(f.remote_git(&["branch", "--list", &plan.branch]), "");
+    }
+}
+
+#[test]
+fn github_plan_names_the_destination_without_credentials() {
+    let f = Fixture::new();
+    for url in [
+        "git@github.com:org/project.git",
+        "https://example:secret@github.com/org/project.git",
+    ] {
+        f.p.git(&["remote", "set-url", "--push", "origin", url]);
+        let plan = f.plan();
+        assert_eq!(plan.repository.as_deref(), Some("github.com/org/project"));
+        assert!(!serde_json::to_string(&plan).unwrap().contains("secret"));
+    }
 }

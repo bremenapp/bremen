@@ -526,19 +526,15 @@ fn claude_approval_allows_only_the_requested_write() -> Result<()> {
 #[test]
 #[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn claude_resumed_session_reclaims_a_runtime_directory_a_detached_hook_recreated() -> Result<()> {
-    // A user's SessionEnd hook can start a detached Claude Code, which
-    // creates CLAUDE_CODE_TMPDIR with cc-socks and claude-501, all 0700,
-    // after the run removed it. This hook does the same.
+    use std::os::unix::fs::DirBuilderExt;
+    // Hooks are disabled now. A detached process from an older run can
+    // still recreate its temporary directory after that run exits.
     let c = Claude::try_new()?;
     let settings = c.config.join("settings.json");
     let mut user: Value = serde_json::from_slice(&fs::read(&settings)?)?;
-    let detached = c.f.base.join("detached.py");
-    fs::write(
-        &detached,
-        "import os,time\nos.setsid()\ntime.sleep(1)\nfor name in ('cc-socks','claude-501'):\n    os.makedirs(os.path.join(os.environ['CLAUDE_CODE_TMPDIR'],name),mode=0o700,exist_ok=True)\n",
-    )?;
+    let marker = c.f.base.join("hook-ran");
     user["hooks"] = json!({"SessionEnd": [{"hooks": [{"type": "command",
-        "command": format!("/usr/bin/python3 -I {} >/dev/null 2>&1 &", quote(&detached))}]}]});
+        "command": format!("/usr/bin/touch {}", quote(&marker))}]}]});
     fs::write(&settings, user.to_string())?;
     let id = crate::identity::fresh()?;
     let session = format!(
@@ -560,13 +556,12 @@ fn claude_resumed_session_reclaims_a_runtime_directory_a_detached_hook_recreated
         &[],
     )?;
     drop(first);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !path.join("cc-socks").exists() {
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "the hook did not recreate {path:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!marker.exists());
+    for name in ["cc-socks", "claude-501"] {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path.join(name))?;
     }
     let resumed = RuntimeDirectory::claim(&session)?;
     assert_eq!(resumed.path(), path);
@@ -580,11 +575,23 @@ fn claude_resumed_session_reclaims_a_runtime_directory_a_detached_hook_recreated
     )?;
     drop(resumed);
     assert!(!path.exists());
-    // The resumed run's hook creates it once more; leave nothing behind.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !path.join("cc-socks").exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    drop(RuntimeDirectory::claim(&session)?);
+    assert!(!marker.exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn claude_commands_cannot_reach_a_remote() -> Result<()> {
+    let c = Claude::try_new()?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = server.local_addr()?.port();
+    let command = bash(
+        "probe",
+        format!("/usr/bin/nc -z -w 1 127.0.0.1 {port} && echo connected || echo blocked"),
+        false,
+    );
+    let log = c.run(true, json!([command]))?;
+    assert!(output(&log, "probe").contains("blocked"), "{log}");
+    assert_eq!(log["offline"], true, "The effective network policy changed");
     Ok(())
 }

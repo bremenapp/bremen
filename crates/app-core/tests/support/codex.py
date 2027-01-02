@@ -403,7 +403,7 @@ for argument in sys.argv:
 for i, arg in enumerate(sys.argv[:-1]):
     if arg == '--disable': features[sys.argv[i+1]] = False
     if arg == '--enable': features[sys.argv[i+1]] = True
-mcp_disabled = 'mcp_servers.fixture.enabled=false' in sys.argv
+mcp_disabled = 'mcp_servers={"fixture"={enabled=false}}' in sys.argv and mode() != 'external-mcp'
 # The session-flag hooks that block resume_agent and request_user_input_async,
 # and their trust state, as Codex reads them.
 hook_groups = next((a for a in sys.argv if a.startswith('hooks.PreToolUse=')), None)

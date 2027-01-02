@@ -139,7 +139,6 @@ fn every_reply_checks_the_pending_request_before_validating_its_contents() -> Re
                 request_id,
                 response: json!({}),
                 instructions: None,
-                for_task: true,
             },
             Action::RespondElicitation {
                 session,

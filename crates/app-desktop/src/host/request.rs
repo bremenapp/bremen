@@ -463,14 +463,12 @@ pub(crate) enum Request {
         task_id: i64,
         session: String,
     },
-    /// What Open PR would push for a task where one role works alone.
+    /// What Open PR would push for a managed task branch.
     PullRequestPlan {
         task_id: i64,
         session: String,
     },
-    /// Commits the files the plan named with the task title, then pushes and
-    /// opens the PR in the background; answers the job's id, which Home's
-    /// `pull_request_jobs` then reports.
+    /// A dirty plan returns a local commit for review. A clean plan starts a push job.
     #[serde(rename = "open_pull_request")]
     PullRequestOpen {
         task_id: i64,

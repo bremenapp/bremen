@@ -902,7 +902,8 @@ impl ClaudeAttempt {
         if !disallowed.is_empty() {
             native::restrict_tools(&mut spec, &disallowed);
         }
-        let inherit_extensions = store.task_settings(attempt.task_id)?.inherit_cli_extensions;
+        let inherit_extensions = store.git_write_directories(attempt.task_id)?.is_empty()
+            && store.task_settings(attempt.task_id)?.inherit_cli_extensions;
         if !inherit_extensions {
             native::isolate_extensions(&mut spec, &store.task(attempt.task_id)?.workspace)?;
         }
@@ -1143,6 +1144,22 @@ impl ClaudeAttempt {
         let settings = self.rpc(store, "get_settings", json!({}))?;
         let selected = Some((&*self.assignment.model.model, self.effort.as_deref()));
         validate_native_settings(&settings, selected)?;
+        let effective = &settings["effective"];
+        let sandbox = &effective["sandbox"];
+        ensure!(
+            effective["disableAllHooks"] == true
+                && sandbox["network"]["deniedDomains"]
+                    .as_array()
+                    .is_some_and(|domains| domains.iter().any(|d| d == "*"))
+                && sandbox["excludedCommands"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+                && sandbox["network"]["allowAllUnixSockets"] != true
+                && sandbox["network"]["allowUnixSockets"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+            "Claude Code could not isolate commands. Check sandbox exceptions and hook settings."
+        );
         if !self.inherit_extensions {
             native::validate_extension_settings(&settings)?;
         }

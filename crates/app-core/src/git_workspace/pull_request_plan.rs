@@ -1,4 +1,4 @@
-//! Open PR for a task where one role works alone: what the push would send,
+//! Open PR for a managed task branch: what the push would send,
 //! the commit Bremen makes of the files left uncommitted, and the push and
 //! `gh pr create` Bremen runs once the user allows the push. The plan and the
 //! commit are local and quick; `PullRequestOpening::run` touches the network
@@ -20,6 +20,8 @@ use std::process::{Command, Output};
 /// What Allow push sends, read from the task's worktree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestPlan {
+    /// Identifies this one review, even if another card shows the same SHA.
+    pub review: String,
     pub branch: String,
     /// The branch the PR goes into: the task's starting branch.
     pub base: String,
@@ -27,6 +29,8 @@ pub struct PullRequestPlan {
     pub remote: Option<String>,
     /// Detect a changed push URL without sending credentials to the page.
     push_target: Option<String>,
+    /// Owner and repository parsed from a GitHub push URL, without credentials.
+    pub repository: Option<String>,
     /// The branch's commit now; the open request must name the same one.
     pub head: String,
     /// Commits the remote branch lacks, newest first, by subject; the task's
@@ -159,13 +163,48 @@ pub(super) fn stdout(output: &Output, what: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn push_target(directory: &Path, remote: &str, tools: &PullRequestTools) -> Result<String> {
+fn github_repository(url: &str) -> Option<String> {
+    let path = url.strip_prefix("git@github.com:").or_else(|| {
+        let (host, path) = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("ssh://"))?
+            .split_once('/')?;
+        (host.rsplit('@').next()? == "github.com").then_some(path)
+    })?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    [owner, repo]
+        .iter()
+        .all(|s| {
+            !s.is_empty()
+                && *s != "."
+                && *s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        .then(|| format!("github.com/{path}"))
+}
+
+fn push_target(
+    directory: &Path,
+    remote: &str,
+    tools: &PullRequestTools,
+) -> Result<(String, Option<String>)> {
     let urls = tools.git(directory, &["remote", "get-url", "--push", "--all", remote])?;
     ensure!(
         urls.status.success(),
         "Could not read the Git push destination."
     );
-    Ok(format!("{:x}", Sha256::digest(urls.stdout)))
+    let url = std::str::from_utf8(&urls.stdout)?.trim_end_matches('\n');
+    ensure!(
+        !url.is_empty() && !url.contains(['\r', '\n']),
+        "Open PR needs a single push destination."
+    );
+    Ok((
+        format!("{:x}", Sha256::digest(&urls.stdout)),
+        github_repository(url),
+    ))
 }
 
 impl PullRequestPlan {
@@ -174,7 +213,8 @@ impl PullRequestPlan {
             self.branch == allowed.branch
                 && self.base == allowed.base
                 && self.remote == allowed.remote
-                && self.push_target == allowed.push_target,
+                && self.push_target == allowed.push_target
+                && self.repository == allowed.repository,
             "The push destination or PR base changed. Review the new plan before pushing."
         );
         Ok(())
@@ -234,17 +274,12 @@ pub(super) fn uncommitted(directory: &Path, tools: &PullRequestTools) -> Result<
 }
 
 impl Store {
-    /// What Open PR would push for this task now. Only a task whose one role
-    /// works alone in a worktree Bremen made has one.
+    /// What Open PR would push for this task now. Teams and solo roles share this path.
     pub fn pull_request_plan(
         &self,
         task_id: i64,
         tools: &PullRequestTools,
     ) -> Result<PullRequestPlan> {
-        ensure!(
-            self.is_standalone_chat(task_id)?,
-            "Only a task where one role works alone opens its own PR"
-        );
         let workspace = load(&self.db, task_id)?.context("This task has no Git worktree")?;
         let branch = workspace
             .worktree
@@ -309,13 +344,19 @@ impl Store {
             Vec::new()
         };
         let uncommitted = uncommitted(directory, tools)?;
+        let (push_target, repository) = match remote.as_deref() {
+            Some(name) => {
+                let (hash, repository) = push_target(directory, name, tools)?;
+                (Some(hash), repository)
+            }
+            None => (None, None),
+        };
         Ok(PullRequestPlan {
+            review: crate::identity::fresh()?,
             branch,
             base,
-            push_target: remote
-                .as_deref()
-                .map(|name| push_target(directory, name, tools))
-                .transpose()?,
+            push_target,
+            repository,
             remote,
             head,
             commits,
@@ -419,13 +460,36 @@ impl PullRequestOpening {
         let Some(remote) = plan.remote.as_deref() else {
             return stop(PullRequestStop::NoRemote, None);
         };
-        if !push_target(directory, remote, tools)
-            .is_ok_and(|target| Some(&target) == plan.push_target.as_ref())
+        if !push_target(directory, remote, tools).is_ok_and(|(target, repo)| {
+            Some(&target) == plan.push_target.as_ref() && repo == plan.repository
+        }) {
+            return stop(PullRequestStop::DestinationChanged, None);
+        }
+        let reference = format!("refs/heads/{}", plan.branch);
+        if !plan.uncommitted.is_empty()
+            || !tools
+                .git(directory, &["rev-parse", "--verify", &reference])
+                .is_ok_and(|out| {
+                    out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == plan.head
+                })
         {
             return stop(PullRequestStop::DestinationChanged, None);
         }
         let refspec = format!("{}:refs/heads/{}", plan.head, plan.branch);
-        let push = match tools.git(directory, &["push", "--porcelain", remote, &refspec]) {
+        let push = match tools.git(
+            directory,
+            &[
+                "-c",
+                &format!("remote.{remote}.mirror=false"),
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "--",
+                remote,
+                &refspec,
+            ],
+        ) {
             Ok(out) => out,
             Err(error) => return stop(PullRequestStop::PushFailed, Some(format!("{error:#}"))),
         };
@@ -451,6 +515,11 @@ impl PullRequestOpening {
                 &plan.branch,
             ],
         );
+        let mut scoped = tools.clone();
+        if let Some(repo) = &plan.repository {
+            scoped.env.push(("GH_REPO".into(), repo.into()));
+        }
+        let tools = &scoped;
         match tools.gh(directory, &["auth", "status"]) {
             Err(_) => return stop(PullRequestStop::GhMissing, None),
             Ok(out) if !out.status.success() => {
@@ -464,6 +533,8 @@ impl PullRequestOpening {
             &[
                 "pr",
                 "list",
+                "--base",
+                &plan.base,
                 "--head",
                 &plan.branch,
                 "--state",

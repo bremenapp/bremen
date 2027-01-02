@@ -317,6 +317,7 @@ fn execution_requires_the_trusted_tool_hooks_before_any_thread() {
     drop(session);
     for (mode, message) in [
         ("hooks-off", "Codex hooks are off"),
+        ("external-mcp", "could not isolate external tools"),
         (
             "hook-missing",
             "did not load the hook that blocks resume_agent",
@@ -866,11 +867,36 @@ fn live_edit_reuse_and_cancel() {
         PathBuf::from(std::env::var_os("APP_CODEX_BIN").expect("set APP_CODEX_BIN explicitly"));
     let model_name = std::env::var("APP_CODEX_MODEL").expect("set APP_CODEX_MODEL explicitly");
     let root = crate::TestDirectory::live().unwrap();
-    let workspace = root.path().join("workspace");
-    fs::create_dir(&workspace).unwrap();
+    let source = root.path().join("workspace");
+    fs::create_dir(&source).unwrap();
+    let remote = root.path().join("remote.git");
+    let git = |args: &[&str]| {
+        let out = Command::new("/usr/bin/git")
+            .current_dir(&source)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main", "--template="]);
+    git(&["config", "user.name", "Bremen fixture"]);
+    git(&["config", "user.email", "fixture@example.test"]);
+    git(&["commit", "-qm", "initial", "--allow-empty"]);
+    git(&["init", "--bare", "--quiet", remote.to_str().unwrap()]);
+    git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&["push", "--quiet", "origin", "main"]);
     let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
     let admit = |store: &mut Store, discovery: &CodexDiscovery, request: &str| {
-        let task = store.create_task(request, &workspace).unwrap();
+        let task = store
+            .create_git_task_from(request, &source, "main")
+            .unwrap();
         let model = ModelId {
             provider: "openai".into(),
             account: discovery.account.clone(),
@@ -937,12 +963,13 @@ fn live_edit_reuse_and_cancel() {
         session.events.clear();
     };
     eprintln!("live: discover subscription and connect");
-    let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    let discovery = CodexDiscovery::read(&mut store, &executable, &source).unwrap();
     let (task, attempt) = admit(
         &mut store,
         &discovery,
         "Create and extend two pure arithmetic functions",
     );
+    let workspace = task.workspace.clone();
     let mut session = CodexAttempt::connect_native(&mut store, attempt.id, &discovery).unwrap();
     let pid = session.running.as_ref().unwrap().record().leader.clone();
     let prompts = [
@@ -1062,6 +1089,39 @@ fn live_edit_reuse_and_cancel() {
         "meters":report.attempts[0].usage}))
         .unwrap()
     );
+
+    // The real subscription edits a managed Git task. Use a disposable bare
+    // remote and a PATH without gh so no GitHub PR can be created here.
+    let tools = crate::PullRequestTools {
+        git: "/usr/bin/git".into(),
+        path: "/usr/bin:/bin".into(),
+        env: vec![
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ],
+    };
+    let dirty = store.pull_request_plan(task.id, &tools).unwrap();
+    assert_eq!(dirty.uncommitted, ["arithmetic.py"]);
+    let title = "Add arithmetic functions";
+    let review = store
+        .commit_for_pull_request(task.id, &dirty, title, &tools)
+        .unwrap();
+    let branch = format!("refs/heads/{}", review.branch);
+    assert!(git(&["ls-remote", "origin", &branch]).is_empty());
+    let approved = store
+        .commit_for_pull_request(task.id, &review, title, &tools)
+        .unwrap();
+    let result = crate::PullRequestOpening::run(&workspace, &approved, title, &tools);
+    assert_eq!(
+        result.stop,
+        Some(crate::PullRequestStop::GhMissing),
+        "{result:?}"
+    );
+    assert_eq!(
+        git(&["ls-remote", "origin", &branch]),
+        format!("{}\t{branch}", review.head)
+    );
+    eprintln!("live: only the reviewed commit reached the bare remote");
 
     eprintln!("live: new attempt and explicit cancellation");
     let discovery = CodexDiscovery::read(&mut store, &executable, &workspace).unwrap();
