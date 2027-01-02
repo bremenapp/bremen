@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { opened, setup, shell } from "./support/app";
-import { home, waitFor } from "./support/shell";
+import { home, task, waitFor } from "./support/shell";
 
 const row = (status: Record<string, unknown> | null) =>
   home({ notification_tasks: [{ id: 5, request: "Show worktree steps", title: null, status, limit: null }] });
@@ -89,4 +89,32 @@ test("muting completions while the records load cancels a pending notification",
   await host.reply("home", { ...row(done), notifications: { response_needed: "sound", completed: "off", failed: "silent" } });
   await host.reply("task_recaps", [recap]);
   assert.deepEqual(posted(), []);
+});
+
+test("an alert waiting on records uses the latest title and permitted sound", async () => {
+  const host = setup();
+  const model = await opened(host, row(running));
+  shell.calls.length = 0;
+  model.refreshHome();
+  await host.reply("home", { ...row(done), notifications: { response_needed: "sound", completed: "sound", failed: "silent" } });
+  model.refreshHome();
+  await host.reply("home", home({ notification_tasks: [{ id: 5, request: "Original", title: "Renamed", status: done }] }));
+  await host.reply("task_recaps", [recap]);
+  assert.deepEqual(posted(), [["Renamed", "Done · PR #631 · tests pass"]]);
+  assert.equal(shell.calls.find(c => c.cmd === "notify")?.args.sound, null);
+});
+
+test("a question without a recap names only a known speaker", async () => {
+  const host = setup();
+  const model = await opened(host, row(running));
+  shell.calls.length = 0;
+  const ask = { kind: "response_needed", reason: "question", detail: "Continue?" };
+  for (const tasks of [[], [task(5, { alone: { id: "r1", name: "Coding", symbol: "code" } })]]) {
+    model.refreshHome();
+    await host.reply("home", { ...row(ask), tasks });
+    await host.fail("task_recaps", "Offline");
+    model.refreshHome();
+    await host.reply("home", row(running));
+  }
+  assert.deepEqual(posted().map(pair => pair[1]), ["Continue?", "Coding asks: Continue?"]);
 });

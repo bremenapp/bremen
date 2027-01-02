@@ -1,5 +1,5 @@
 // The selected settings row and the page it opens share a title.
-import { all, click, draw, text, type } from "./support/dom";
+import { all, click, draw, text, type, update } from "./support/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { every, opened, quiet, Scope, setup, shell } from "./support/app";
@@ -386,4 +386,55 @@ test("Archive and Trash explain a request match outside the displayed title", as
     assert.doesNotMatch(text(screen), /Matches request/);
     assert.equal(all(screen, ".archive-row").length, 1);
   }
+});
+
+test("General waits for macOS and shows what it kept after a failed save", async t => {
+  const model = await opened(quiet(setup()));
+  model.openSettings("general");
+  let finish!: (value: boolean) => void;
+  shell.commands.menu_bar_shown = () => new Promise<boolean>(resolve => { finish = resolve; });
+  t.after(() => { delete shell.commands.menu_bar_shown; delete shell.commands.set_menu_bar_shown; });
+  const screen = await draw(<SettingsScreen model={model} />);
+  const menu = () => screen.querySelector<HTMLInputElement>('[aria-label="Show in menu bar"]');
+  assert.ok(!menu());
+  finish(false);
+  await waitFor(() => !!menu());
+  assert.equal(menu()?.checked, false);
+  shell.commands.menu_bar_shown = () => false;
+  shell.commands.set_menu_bar_shown = () => { throw new Error("Save failed"); };
+  await click(menu());
+  await waitFor(() => text(screen).includes("Save failed") && !!menu());
+  assert.equal(menu()?.checked, false);
+});
+
+test("returning from System Settings supersedes an older permission read", async t => {
+  const model = await opened(quiet(setup()));
+  model.openSettings("notifications");
+  let finish!: (value: string) => void;
+  shell.commands.notification_permission = () => new Promise<string>(resolve => { finish = resolve; });
+  t.after(() => { delete shell.commands.notification_permission; });
+  const screen = await draw(<SettingsScreen model={model} />);
+  shell.commands.notification_permission = () => "allowed";
+  await update(() => model.visibility(true, false));
+  await update(() => model.visibility(true, true));
+  await waitFor(() => text(screen).includes("macOS notifications allowed"));
+  await update(async () => {
+    finish("denied");
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  assert.match(text(screen), /macOS notifications allowed/);
+});
+
+test("a failed permission check can be retried without leaving Notifications", async t => {
+  const model = await opened(quiet(setup()));
+  model.openSettings("notifications");
+  shell.commands.notification_permission = () => { throw new Error("Permission unavailable"); };
+  t.after(() => { delete shell.commands.notification_permission; });
+  const screen = await draw(<SettingsScreen model={model} />);
+  await waitFor(() => text(screen).includes("Permission unavailable"));
+  shell.commands.notification_permission = ({ ask }) => ask ? "allowed" : "not_asked";
+  await click(screen.querySelector(".settings-button"));
+  await waitFor(() => text(screen).includes("Ask now"));
+  await click(screen.querySelector(".settings-button"));
+  await waitFor(() => text(screen).includes("macOS notifications allowed"));
 });
