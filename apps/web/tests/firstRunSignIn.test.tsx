@@ -41,6 +41,7 @@ test("⌘N returns to Subscriptions until the first account works", async () => 
   assert.equal(model.canStartNewTask(), false);
   const screen = await draw(<SettingsScreen model={model} />);
   assert.match(text(screen), /Connect one to start/);
+  assert.match(text(screen), /uses that account.*browser opens/);
   assert.match(text(screen), /ChatGPT/);
   assert.doesNotMatch(text(screen), /Codex|0\.9\.0/);
   host.auto.home = () => home({ connections: [codex], clients: [{ provider: "openai", executable: "codex", account: "account" }] });

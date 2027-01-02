@@ -49,8 +49,8 @@ test("an Add account sign-in waits on the box's head, not on an account line", a
   const model = await opened(host, waiting);
   model.openSettings("subscriptions");
   const screen = await draw(<SettingsScreen model={model} />);
-  assert.match(text(screen.querySelector(".settings-box-head")!), /Finish signing in in your browser/);
-  for (const line of all(screen, ".account-line")) assert.doesNotMatch(text(line), /Finish signing in/);
+  assert.match(text(screen.querySelector(".settings-box-head")!), /Continue in your browser/);
+  for (const line of all(screen, ".account-line")) assert.doesNotMatch(text(line), /Continue in your browser/);
 });
 
 test("⌘K's Switch default account lists the accounts with the default selected", async () => {

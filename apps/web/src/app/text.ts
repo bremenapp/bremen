@@ -174,9 +174,10 @@ export function cliCopyLine(copy: CliCopy | null | undefined, automatic: boolean
   if (!copy) return "";
   if (copy.installing) {
     const { received, total } = copy.installing;
-    const mb = (bytes: number) => Math.round(bytes / 1_000_000);
     const label = copy.version ? "Downloading update" : "Preparing connection";
-    return total ? `${label} · ${mb(received)} of ${mb(total)} MB` : label;
+    if (!total) return label;
+    if (received >= total) return copy.version ? "Preparing update" : "Finishing setup";
+    return `${label} · ${Math.floor(received / 1_000_000)} of ${Math.ceil(total / 1_000_000)} MB`;
   }
   if (copy.failure) {
     const retry = copy.failure.retry_at_ms;
