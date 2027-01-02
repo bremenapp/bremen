@@ -767,7 +767,7 @@ fn standalone_chat_has_no_report_contract_or_coordination_tools_but_names_itself
     assert_eq!(names(true)?, [json!(crate::role_tools::TITLE)]);
     assert!(names(false)?.is_empty());
     let rules = format!(
-        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.\n{}",
+        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.\nCommands can reach only the public npm and crates.io registries. Report checks that need other destinations or a local listener.\n{}",
         crate::task_port::instruction(attempt.task_id)
     );
     let alone = |host_tools| {

@@ -590,8 +590,19 @@ fn claude_commands_cannot_reach_a_remote() -> Result<()> {
         format!("/usr/bin/nc -z -w 1 127.0.0.1 {port} && echo connected || echo blocked"),
         false,
     );
-    let log = c.run(true, json!([command]))?;
+    let proxied = bash(
+        "proxy",
+        format!("/usr/bin/curl --noproxy '' --max-time 4 -s -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{port}/"),
+        false,
+    );
+    let log = c.run(true, json!([command, proxied]))?;
     assert!(output(&log, "probe").contains("blocked"), "{log}");
-    assert_eq!(log["offline"], true, "The effective network policy changed");
+    assert!(output(&log, "proxy").starts_with("403"), "{log}");
+    assert!(log["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|request| request["tool"] == "SandboxNetworkAccess" && request["allowed"] == false));
+    assert_eq!(log["hooks_disabled"], true);
     Ok(())
 }

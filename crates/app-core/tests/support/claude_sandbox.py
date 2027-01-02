@@ -129,13 +129,13 @@ try:
     threading.Thread(target=read, daemon=True).start()
     control("initialize")
     effective = control("get_settings")["response"]["effective"]
-    offline = effective.get("disableAllHooks") and "*" in effective.get("sandbox", {}).get("network", {}).get("deniedDomains", [])
+    hooks_disabled = effective.get("disableAllHooks")
     dialog = control("get_sandbox_dialog")
     rules = control("list_permission_rules")
     send({"type": "user", "message": {"role": "user", "content": "run the fixture calls"}})
     assert finished.wait(120), 'The offline Claude turn did not finish'
     assert not calls and set(results) == expected_results, {"unsubmitted": calls, "results": results}
-    json.dump({"offline": offline, "dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results, "init_tools": init_tools, "api_tools": sorted(api_tools)}, sys.stdout)
+    json.dump({"hooks_disabled": hooks_disabled, "dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results, "init_tools": init_tools, "api_tools": sorted(api_tools)}, sys.stdout)
 except BaseException:
     stderr.seek(0)
     sys.stderr.write(stderr.read())

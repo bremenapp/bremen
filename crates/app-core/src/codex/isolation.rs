@@ -1,4 +1,4 @@
-//! Enforce the role's filesystem boundary while retaining platform rules.
+//! Enforce filesystem and registry access while retaining platform rules.
 //! A run that does not write the task extends `:read-only`, a writing run
 //! `:workspace`, and every run denies Bremen's control database. The profile
 //! and the switch from inline extra permissions to `request_permissions` are
@@ -76,7 +76,12 @@ impl NativePolicy {
                 filesystem.insert(path.to_string_lossy().into_owned(), json!(access));
             }
         }
-        let mut profile = json!({"extends":parent, "network":{"enabled":false}});
+        let domains = crate::providers::network::REGISTRIES.map(|host| (host, "allow"));
+        let mut profile = json!({"extends":parent, "network":{"enabled":true,
+            "allow_upstream_proxy":false,"domains":std::collections::BTreeMap::from(domains)}});
+        let entries = domains
+            .map(|(host, access)| format!(r#""{host}"="{access}""#))
+            .join(",");
         if !filesystem.is_empty() {
             profile["filesystem"] = json!(filesystem);
         }
@@ -101,8 +106,14 @@ impl NativePolicy {
             .into(),
         ]);
         spec.args.extend([
+            "--enable".into(),
+            "network_proxy".into(),
             "-c".into(),
-            format!("permissions.{name}.network.enabled=false").into(),
+            format!("permissions.{name}.network.enabled=true").into(),
+            "-c".into(),
+            format!("permissions.{name}.network.allow_upstream_proxy=false").into(),
+            "-c".into(),
+            format!("permissions.{name}.network.domains={{{entries}}}").into(),
         ]);
         // One inline table: Codex splits a dotted -c key at every dot, so a
         // path such as tasks.sqlite can't be part of the key.
@@ -155,6 +166,10 @@ impl NativePolicy {
                     .and_then(Value::as_bool)
                     == Some(true),
             "Codex filesystem permission approvals were not applied"
+        );
+        ensure!(
+            config.pointer("/features/network_proxy") == Some(&Value::Bool(true)),
+            "Codex network proxy is unavailable"
         );
         fn without_null_fields(value: &Value) -> Value {
             match value {
@@ -329,8 +344,14 @@ mod tests {
         let store = Store::open(&root.join("control.db"))?;
         let mut spec = ProcessCommand::new("/usr/bin/python3".into());
         let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false, None)?;
-        let mut config = json!({"permissions":{&policy.name:policy.profile},"features":{"exec_permission_approvals":false,"request_permissions_tool":true}});
+        let mut config = json!({"permissions":{&policy.name:policy.profile},"features":{"network_proxy":true,"exec_permission_approvals":false,"request_permissions_tool":true}});
         policy.verify(&config)?;
+        config["features"]["network_proxy"] = json!(false);
+        assert!(policy.verify(&config).is_err());
+        config["features"]["network_proxy"] = json!(true);
+        let mut wider = config.clone();
+        wider["permissions"][&policy.name]["network"]["domains"]["example.org"] = json!("allow");
+        assert!(policy.verify(&wider).is_err());
         config["features"]["exec_permission_approvals"] = json!(true);
         assert!(policy.verify(&config).is_err());
         let output = Command::new(&spec.program)

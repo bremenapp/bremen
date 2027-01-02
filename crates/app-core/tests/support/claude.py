@@ -423,7 +423,8 @@ for line in sys.stdin:
  elif name=='get_sandbox_dialog':
   # A managed policy can outrank the flag settings.
   sandbox={} if mode()=='managed-sandbox-off' else settings.get('sandbox',{})
-  reply(i,{'supported':True,'enabled':sandbox.get('enabled',False),'unsandboxed_fallback':sandbox.get('allowUnsandboxedCommands',True),'restrictions':{'fs_deny_write':sandbox.get('filesystem',{}).get('denyWrite',[])}})
+  if mode()=='extra-network-host':sandbox['network']['allowedDomains'].append('example.org')
+  reply(i,{'supported':True,'enabled':sandbox.get('enabled',False),'unsandboxed_fallback':sandbox.get('allowUnsandboxedCommands',True),'restrictions':{'network_allowed_domains':sandbox.get('network',{}).get('allowedDomains',[]),'fs_deny_write':sandbox.get('filesystem',{}).get('denyWrite',[])}})
  elif name=='get_usage':
   usage_reads+=1
   count=state/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))

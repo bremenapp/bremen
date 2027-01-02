@@ -1148,9 +1148,10 @@ impl ClaudeAttempt {
         let sandbox = &effective["sandbox"];
         ensure!(
             effective["disableAllHooks"] == true
-                && sandbox["network"]["deniedDomains"]
-                    .as_array()
-                    .is_some_and(|domains| domains.iter().any(|d| d == "*"))
+                && sandbox["network"]["httpProxyPort"].is_null()
+                && sandbox["network"]["socksProxyPort"].is_null()
+                && sandbox["network"]["allowLocalBinding"] != true
+                && sandbox["enableWeakerNetworkIsolation"] == false
                 && sandbox["excludedCommands"]
                     .as_array()
                     .is_none_or(Vec::is_empty)
@@ -1750,6 +1751,9 @@ impl ClaudeAttempt {
             return Ok(());
         }
         if r.get("subtype").and_then(Value::as_str) == Some("can_use_tool") {
+            if r["tool_name"] == "SandboxNetworkAccess" {
+                return self.wire.reply(&id, json!({"behavior":"deny","message":"Commands can only connect to public npm and crates.io registries."}));
+            }
             return self.native_permission(store, &id, r);
         }
         self.wire.deny(&id)?;
