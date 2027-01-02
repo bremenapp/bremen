@@ -915,11 +915,16 @@ export class AppModel {
     this.notificationsSeen(home);
     const alerts = this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active);
     if (alerts.length === 0) return;
-    const post = (alert: typeof alerts[number], recap?: TaskRecap) => {
-      const status = alert.recapStatus;
-      if (status && !this.alerts.take(alert)) return;
-      if (this.s.closing || (alert.shown && (!this.s.active || !this.showing().includes(alert.task)))) return;
-      const body = status && recap ? TaskAlerts.recorded(status, recap) ?? alert.body : alert.body;
+    const post = (original: typeof alerts[number], recap?: TaskRecap) => {
+      const status = original.recapStatus;
+      const alert = status ? this.alerts.take(original, this.s.home) : original;
+      if (!alert || this.s.closing || (alert.shown && (!this.s.active || !this.showing().includes(alert.task)))) return;
+      let body = alert.body;
+      if (status && recap) body = TaskAlerts.recorded(status, recap) ?? body;
+      else if (status?.reason === "question") {
+        const row = this.taskRow(alert.task);
+        if (row) body = TaskAlerts.question(status, row.alone?.name ?? "Lead");
+      }
       if (alert.shown) this.announce(`${alert.title}: ${body}`);
       else void native.notify(alert.task, alert.title, body, alert.sound);
     };

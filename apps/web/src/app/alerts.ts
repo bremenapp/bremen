@@ -32,9 +32,14 @@ export class TaskAlerts {
     for (const id of ids) if (!this.pending.get(id)?.shown) this.pending.delete(id);
   }
 
-  take(alert: Alert): boolean {
-    if (this.pending.get(alert.task) !== alert) return false;
-    return this.pending.delete(alert.task);
+  // A task can be renamed or muted while its records are loading.
+  take(alert: Alert, home: HomeReply | null): Alert | null {
+    if (!home || !alert.recapStatus || this.pending.get(alert.task) !== alert) return null;
+    this.pending.delete(alert.task);
+    const row = home.notification_tasks.find(task => task.id === alert.task);
+    if (!row) return null;
+    const delivery = TaskAlerts.delivery(alert.recapStatus, home.notifications);
+    return { ...alert, title: rowTitle(row), sound: alert.shown ? null : TaskAlerts.sound(alert.recapStatus, delivery) };
   }
 
   // Limit causes some task waited on at the previous look.
@@ -59,12 +64,12 @@ export class TaskAlerts {
     }
     const alerted = new Set<string>();
     for (const row of rows) {
-      const key = TaskAlerts.key(row.status ?? null);
+      const cause = TaskAlerts.cause(row);
+      const key = cause ?? TaskAlerts.key(row.status ?? null);
       next.set(row.id, key);
       const before = this.seen.get(row.id);
       const status = row.status;
       if (before === undefined || before === key || !status) continue;
-      const cause = TaskAlerts.cause(row);
       if (cause !== null) {
         if (this.causes.has(cause) || alerted.has(cause)) continue;
         alerted.add(cause);
@@ -147,7 +152,7 @@ export class TaskAlerts {
     const { kind, reason } = status;
     if (kind === "response_needed") {
       switch (reason) {
-        case "question": return status.detail ? "Lead asks: " + status.detail.replaceAll("\n", " ") : "Lead has a question";
+        case "question": return status.detail?.replaceAll("\n", " ") || "Waiting for your answer";
         case "role_paused": return "Paused while you talk with a role";
         case "approval": return "Waiting for your approval";
         case "limit": return "Hit a usage limit";
@@ -173,13 +178,15 @@ export class TaskAlerts {
     return (status.kind === "response_needed" && status.reason === "question") || status.kind === "done"
       || (status.kind === "stopped" && status.reason === "error" && !status.label);
   }
+  static question(status: TaskStatus, asker: string): string {
+    return status.detail ? `${asker} asks: ${status.detail.replaceAll("\n", " ")}` : `${asker} has a question`;
+  }
   // The body with what the task's records add: who asks in a one-role task,
   // the PR, tests and Review of a finished one, the role whose call failed.
   static recorded(status: TaskStatus, recap: TaskRecap): string | null {
     const plain = TaskAlerts.body(status);
-    if (status.kind === "response_needed" && status.reason === "question" && recap.alone) {
-      const asker = recap.alone.name;
-      return status.detail ? `${asker} asks: ${status.detail.replaceAll("\n", " ")}` : `${asker} has a question`;
+    if (status.kind === "response_needed" && status.reason === "question") {
+      return TaskAlerts.question(status, recap.alone?.name ?? "Lead");
     }
     if (status.kind === "done") {
       const parts = resultParts(recap.pull_request, recap);

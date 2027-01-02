@@ -71,7 +71,7 @@ test("the oldest task still alerts once beside 54 newer rows, and only once", ()
   const newer = Array.from({ length: 54 }, (_, i) => named(i + 2, running));
   assert.deepEqual(alerts.update([named(1, running), ...newer], prefs, [], false), []);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false),
-    [{ task: 1, title: "Task 1", body: "Lead asks: Keep the label?", sound: "turn", recapStatus: question }]);
+    [{ task: 1, title: "Task 1", body: "Keep the label?", sound: "turn", recapStatus: question }]);
   assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, [], false), []);
   // The task shown to an active app is heard; another finished task notifies.
   assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, [1], true), [
@@ -234,4 +234,14 @@ test("the records name who asks, the PR and tests, and the role that failed", ()
   // A labelled stop keeps its label.
   assert.equal(TaskAlerts.recorded({ ...failed, label: "message_not_started" }, recap({ failed: coding })),
     "Message saved, not sent yet");
+});
+
+test("a different account or window can stop the same task without an intervening run", () => {
+  const alerts = codex();
+  const update = (account: string, window: string) =>
+    alerts.update([limited(1, asked, account, window)], prefs, [], false);
+  assert.equal(update("work", "daily").length, 0);
+  assert.equal(update("home", "daily").length, 1);
+  assert.equal(update("home", "weekly").length, 1);
+  assert.equal(update("home", "weekly").length, 0);
 });

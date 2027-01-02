@@ -126,10 +126,14 @@ function AttachmentThumb({ path }: { path: string }) {
   );
 }
 
+export function openPrivacySettings(model: Pick<AppModel, "failed">, pane?: "notifications"): void {
+  void native.openPrivacySettings(pane).catch(error => model.failed(error));
+}
+
 // The latest failure of the app, or of one task under its own conversation.
 export function ErrorLine({ model, retry }: {
   retry?: () => void;
-  model: { store: Store<{ error: string | null; errorOpensSettings: boolean }>; dismissError: () => void };
+  model: Pick<AppModel, "failed"> & { store: Store<{ error: string | null; errorOpensSettings: boolean }>; dismissError: () => void };
 }) {
   const error = useStore(model.store, (s) => s.error);
   const settings = useStore(model.store, (s) => s.errorOpensSettings);
@@ -140,7 +144,7 @@ export function ErrorLine({ model, retry }: {
       <CopyButton text={() => error} tip="Copy error" />
       {retry && !settings && <Button tactile="ghost" class="error-settings" onClick={retry}>Retry</Button>}
       {/* Privacy & Security › Files & Folders, where macOS grants folder access. */}
-      {settings ? <Button tactile="ghost" class="error-settings" onClick={() => void native.openPrivacySettings()}>Open Settings</Button> : null}
+      {settings ? <Button tactile="ghost" class="error-settings" onClick={() => openPrivacySettings(model)}>Open Settings</Button> : null}
       <button type="button" class="error-close" aria-label="Dismiss" onClick={() => model.dismissError()}>
         <Icon name="xmark" size={10} />
       </button>

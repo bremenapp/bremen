@@ -11,10 +11,10 @@ import {
 } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { archiveNote, cliCopyLine, cliCopySettled, cliLoginLine, connectionProblemTitle, rowTitle } from "../app/text";
-import { type Appearance, native, type NotificationPermission } from "../native/host";
+import { native } from "../native/host";
 import type { CLIConnectionProgress, ClientConfiguration, NotificationPreferences, ProviderConnectionInfo, TaskRow, TrashReply } from "../native/types";
 import { Button, CopyButton, Icon, IconAction, Spinner, UsageRefreshButton, providerLetter, useNow } from "../ui/common";
-import { ErrorLine } from "../ui/messageBox";
+import { ErrorLine, openPrivacySettings } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { reviewDefault } from "./DefaultAccount";
 import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
@@ -86,41 +86,68 @@ function Switch({ label, on, disabled, change }: { label: string; on: boolean; d
 
 // ---- General -----------------------------------------------------------------
 
-// The shell keeps these three choices; the page only shows and changes them.
-function General() {
-  const [appearance, setAppearance] = useState<Appearance>("system");
-  const [menuBar, setMenuBar] = useState(true);
-  const [login, setLogin] = useState(false);
-  const [loginError, setLoginError] = useState<string | null>(null);
+// Ignore a late reply if the window has already requested a newer value.
+function useMacSetting<T>(read: () => Promise<T>, active = true) {
+  const [value, setValue] = useState<T>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const latest = useRef(0);
+  async function load(write?: () => Promise<T>) {
+    const request = ++latest.current;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const result = await (write ?? read)();
+      if (request === latest.current) setValue(result);
+    } catch (failure) {
+      if (request !== latest.current) return;
+      setError(String(failure));
+      setValue(undefined);
+      // A refused login item change can leave a different value in macOS.
+      if (write) {
+        const kept = await read().catch(() => undefined);
+        if (request === latest.current) setValue(kept);
+      }
+    } finally {
+      if (request === latest.current) setBusy(false);
+    }
+  }
   useEffect(() => {
-    void native.appearance().then(setAppearance);
-    void native.menuBarShown().then(setMenuBar);
-    void native.openAtLogin().then(setLogin);
-  }, []);
+    if (active) void load();
+    return () => { latest.current++; };
+  }, [active, read]);
+  return { value, error, busy, load };
+}
+
+function MacSetting<T extends string | boolean>({ title, note, read, write, children }: {
+  title: string; note?: string; read: () => Promise<T>; write: (next: T) => Promise<T | void>;
+  children: (value: T, change: (next: T) => void, busy: boolean) => ComponentChildren;
+}) {
+  const { value, error, busy, load } = useMacSetting(read);
   return (
-    <>
-      <div class="settings-box">
-        <Row title="Appearance">
-          <Segments value={appearance} width={102} choose={(value) => { setAppearance(value); void native.setAppearance(value); }}
-            options={[["light", <Icon name="sun" size={12} />, "Light"], ["dark", <Icon name="moon" size={12} />, "Dark"],
-              ["system", <Icon name="display" size={12} />, "System"]]} />
-        </Row>
-        <Row title="Show in menu bar" note="Waiting and running tasks">
-          <Switch label="Show in menu bar" on={menuBar} change={(shown) => { setMenuBar(shown); void native.setMenuBarShown(shown); }} />
-        </Row>
-        <Row title="Open at login" note={loginError}>
-          <Switch label="Open at login" on={login} change={(on) => {
-            setLogin(on);
-            setLoginError(null);
-            // macOS may refuse, as for a copy outside Applications; the switch shows what it kept.
-            native.setOpenAtLogin(on).then(setLogin, (error: unknown) => {
-              setLoginError(String(error));
-              void native.openAtLogin().then(setLogin);
-            });
-          }} />
-        </Row>
-      </div>
-    </>
+    <Row title={title} note={error ?? note}>
+      {value !== undefined ? children(value, next => void load(async () => (await write(next)) ?? next), busy)
+        : error && !busy ? <Button class="settings-button" onClick={() => void load()}>Try again</Button>
+        : <Spinner />}
+    </Row>
+  );
+}
+
+function General() {
+  return (
+    <div class="settings-box">
+      <MacSetting title="Appearance" read={native.appearance} write={native.setAppearance}>
+        {(value, choose, busy) => <Segments value={value} width={102} choose={choose} disabled={busy}
+          options={[["light", <Icon name="sun" size={12} />, "Light"], ["dark", <Icon name="moon" size={12} />, "Dark"],
+            ["system", <Icon name="display" size={12} />, "System"]]} />}
+      </MacSetting>
+      <MacSetting title="Show in menu bar" note="Waiting and running tasks" read={native.menuBarShown} write={native.setMenuBarShown}>
+        {(on, change, busy) => <Switch label="Show in menu bar" on={on} change={change} disabled={busy} />}
+      </MacSetting>
+      <MacSetting title="Open at login" read={native.openAtLogin} write={native.setOpenAtLogin}>
+        {(on, change, busy) => <Switch label="Open at login" on={on} change={change} disabled={busy} />}
+      </MacSetting>
+    </div>
   );
 }
 
@@ -411,12 +438,13 @@ function Notifications({ model }: { model: AppModel }) {
   const active = useStore(model.store, (s) => s.active);
   const s = useStoreKeys(model.store, ["home", "busy"]);
   const preferences = s.home?.notifications ?? null;
-  const [permission, setPermission] = useState<NotificationPermission | null | undefined>(undefined);
-  useEffect(() => {
-    if (active) void native.notificationPermission().then(setPermission);
-  }, [active]);
+  const { value: permission, busy, error, load } = useMacSetting(native.notificationPermission, active);
   let line = null;
-  if (permission === "allowed") {
+  if (error) {
+    line = <Row title="macOS notifications" note={error}>
+      <Button class="settings-button" onClick={() => void load()}>Try again</Button>
+    </Row>;
+  } else if (permission === "allowed") {
     line = (
       <div class="settings-notice">
         <Icon name="bell" size={13} />
@@ -430,7 +458,7 @@ function Notifications({ model }: { model: AppModel }) {
         <span class="settings-notice-text">
           <b>macOS notifications are off for Bremen.</b> Until then, only the sidebar and Dock badge show your turn.
         </span>
-        <Button class="settings-button" onClick={() => void native.openPrivacySettings("notifications")}>Open System Settings</Button>
+        <Button class="settings-button" onClick={() => openPrivacySettings(model, "notifications")}>Open System Settings</Button>
       </div>
     );
   } else if (permission === "not_asked") {
@@ -438,7 +466,7 @@ function Notifications({ model }: { model: AppModel }) {
       <div class="settings-notice">
         <Icon name="bell" size={13} />
         <span class="settings-notice-text">macOS will ask when a task first needs you</span>
-        <Button class="settings-button" onClick={() => void native.notificationPermission(true).then(setPermission)}>Ask now</Button>
+        <Button class="settings-button" disabled={busy} onClick={() => void load(() => native.notificationPermission(true))}>Ask now</Button>
       </div>
     );
   }
