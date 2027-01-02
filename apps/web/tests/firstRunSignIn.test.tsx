@@ -179,3 +179,22 @@ test("a previous sign-in error does not offer another retry during installation"
   const screen = await draw(<SettingsScreen model={model} />);
   assert.deepEqual(all(screen.querySelector(".settings-box .settings-line")!, "button").map(text), ["Cancel"]);
 });
+
+test("cancelling a new browser sign-in leaves only Connect and can start again", async () => {
+  const host = quiet(setup());
+  const check = { provider: "openai", stage: "failed", stages: ["checking_login", "failed"],
+    failure: { kind: "signed_out", command: "codex login" }, inheritance: [] };
+  const data = { connections: [codex], connection_checks: [check] };
+  const waiting = home({ ...data, sign_in: { provider: "openai", running: true } });
+  host.auto.home = () => waiting;
+  const model = await opened(host, waiting);
+  const screen = await draw(<SettingsScreen model={model} />);
+  await click(all(screen, "button").find(b => text(b) === "Cancel")!);
+  host.auto.home = () => home(data);
+  await host.reply("cancel_sign_in", home(data));
+  assert.equal(screen.querySelector(".account-failure"), null);
+  assert.deepEqual(all(screen.querySelector(".settings-box")!, "button").map(text), ["Connect"]);
+  await click(all(screen, "button").find(b => text(b) === "Connect")!);
+  await host.reply("begin_connection", home(data));
+  await waitFor(() => host.sentCount("sign_in") === 1, "one new browser sign-in");
+});

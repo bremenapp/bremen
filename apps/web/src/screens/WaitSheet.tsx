@@ -617,9 +617,10 @@ function TeamProposalCard({ task, proposal, whole }: { task: TaskView; proposal:
   const capabilities = model.modelChoices(app);
   const shown = rows.map((row) => ({ row, levels: effortLevelsFor(capabilities, row.model) }));
   const canAct = useCanAct(task);
-  // Only Auto's whole-team proposal sets the push permission (E08).
+  const branch = useStore(task.store, (s) => s.workspace?.branch);
+  const offerPush = whole && !!branch;
   const rowsApproval = teamApproval(rows);
-  const team = rowsApproval && whole ? { ...rowsApproval, allow_push: !draft.askPush } : rowsApproval;
+  const team = rowsApproval && offerPush ? { ...rowsApproval, allow_push: !draft.askPush } : rowsApproval;
   const approvable = canAct && team !== null && shown.every(({ row, levels }) => row.effort !== null || levels.length === 0);
   const changeRow = (key: string, update: Partial<TeamRow>) =>
     change((d) => { d.team = rows.map((row) => (row.key === key ? { ...row, ...update } : row)); });
@@ -671,7 +672,7 @@ function TeamProposalCard({ task, proposal, whole }: { task: TaskView; proposal:
           </div>
         ))}
       </div>
-      {whole ? (
+      {offerPush ? (
         <div class="proposal-push">
           <PullRequestGlyph state="open" size={12} />
           <span><b>When the work is done</b> · push the branch and open a PR</span>

@@ -183,7 +183,7 @@
 - 대기 요청과 전역 알림에는 요청 역할의 이름·표식을, 현재 요청에는 뒤에 기다리는 요청 수를 제공한다. 이전 요청의 응답을 다른 실행에 적용하지 않는다.
 - Codex의 `item/tool/requestUserInput`은 질문 ID별 답변을 전달하고 Claude의 AskUserQuestion은 원래 질문별 답변을 전달한다. 답변 없는 승인이나 시간 경과를 답변으로 처리하지 않는다.
 - 푸시와 기준 브랜치 반영은 대상과 커밋을 밝혀 승인받고, Bremen이 명령 문구를 해석하는 별도 허가 판단 모델을 두지 않는다. 역할의 승인 요청이 `git push`나 `gh pr create` 명령 하나뿐이면 카드에 Allow for this task를 두고, 고르면 그 작업의 나머지 같은 요청에는 묻지 않고 한 번 허락으로 답해 대화에 Allowed for this task로 남긴다.
-- Auto의 팀 제안 카드에는 When the work is done · push the branch and open a PR 줄과 Ask me / Allow(기본 Allow)를 두고, Allow로 승인하면 처음부터 같은 허락을 준다. 저장한 팀과 역할 하나 작업은 Ask me로 시작하며, 강제·삭제·미러·전체 push(`--force` 계열, `--delete`, `--mirror`, `--tags`, `--all`, `+`·`:` refspec)와 다른 명령과 이어 쓴 push는 허락이 있어도 카드를 보인다.
+- 작업 브랜치가 있을 때만 Auto의 팀 제안 카드에 When the work is done · push the branch and open a PR 줄과 Ask me / Allow(기본 Allow)를 두고, Allow로 승인하면 처음부터 같은 허락을 준다. 저장한 팀과 역할 하나 작업은 Ask me로 시작하며, 강제·삭제·미러·전체 push(`--force` 계열, `--delete`, `--mirror`, `--tags`, `--all`, `+`·`:` refspec)와 다른 명령과 이어 쓴 push는 허락이 있어도 카드를 보인다.
 - 로그인 해제는 Sign in again을 보이고 로그인이 끝나 다시 연결되면 Resume, 연결 단절과 CLI 무응답은 Try again과 자동 재시도 후 재개, 구독 한도는 해제 시각과 같은 모델의 자동 재개, 워크트리 실패는 Try again, Lead 오류는 Retry, 사용자 중지는 Resume으로 처리한다. 작업 중 Bremen이 꺼진 작업(종료와 충돌)은 사용자 중지와 구분해, 결정 카드의 Resume이 멈춘 역할 호출을 같은 지시로 새로 시작하고 Lead 턴이 끊겼으면 Lead도 잇게 하며, Hand back to Lead는 호출을 다시 시작하지 않고 Lead가 정하게 한다.
 - 로그인 해제 카드는 다른 구독이 연결돼 있으면 그 계정에서 돌던 역할마다 다른 모델(첫 모델을 미리 고름)을 두고, Continue with these models가 이 작업에서만 그 역할들을 그 모델로 바꿔 이어 간다(E51). 혼자 일하는 역할은 작성기에서 모델을 바꾼다.
 - CLI가 모델 요청 전에 세션 시작 요청(Codex `initialize`·`thread/start`·`thread/resume`, Claude 첫 `initialize`)에 답하지 않거나 Claude가 첫 턴의 `system/init`을 보내지 않으면 연결 단절이 아니라 CLI 무응답으로 보이고, 첫 무응답은 바로 재시도하고 이후에는 연결 단절과 같은 간격으로 재시도한다.
@@ -526,7 +526,7 @@
 - Settings는 왼쪽 목록의 General(모양·메뉴 막대·로그인 시 열기), Subscriptions, Notifications, Archive, Advanced(작업 사본 위치·정리, CLI 사본, 진단)다. Subscriptions는 연결한 구독마다 상자 하나에 계정·플랜과 가장 짧은 창의 사용량을 보이고, 계정의 ⋯ 메뉴로 다시 확인하거나 연결을 끊으며, 연결하지 않은 구독은 Add a subscription 아래 한 줄의 Connect로 더한다.
 - Subscriptions는 ChatGPT·Claude처럼 구독 이름을 표시하고 평상시 CLI 버전은 진단 정보에만 둔다. 다운로드 중에는 받은 크기와 진행 막대를 표시하고, 전체 크기만큼 받으면 크기 대신 설치나 업데이트를 준비 중이라고 알린다.
 - 설치 중에는 Connect를 숨기고 다운로드를 멈춰 받던 파일을 지우는 Cancel만 둔다. 내려받지 못하면 다시 시도할 시각과 Try again을 둔다.
-- 첫 실행에서 로그인이 끝나지 않은 줄은 Sign-in didn't finish와 Try again 하나만 두고 Connect는 숨긴다(E86).
+- 새 구독의 브라우저 로그인을 Cancel로 취소하면 Connect만 다시 표시한다. 첫 실행에서 로그인이 실패하거나 시간이 초과된 줄은 Sign-in didn't finish와 Try again 하나만 두고 Connect는 숨긴다(E86).
 - 새 버전이 준비되면 그 상자는 그 CLI 역할이 일하지 않을 때 설치한다고 알리고, 자동 업데이트가 꺼져 있으면 Bremen을 업데이트해도 사용자가 Update를 눌러야 기존 사본을 바꾼다.
 - 제공사 상자 아래 Update automatically 스위치 하나가 검사를 통과한 새 버전으로 바꿀지 정하며, 기본은 켬이다. 첫 실행 중에는 두지 않는다.
 - 새 버전에만 있는 모델은 모델 메뉴에 흐리게 남기고 이유 한 줄을 단다. 자동 업데이트가 꺼져 있으면 그 줄을 고르는 것이 Update이고, Bremen의 검사를 통과하지 못한 버전의 모델에는 Update가 없다.

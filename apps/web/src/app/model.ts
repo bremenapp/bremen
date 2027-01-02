@@ -1997,7 +1997,10 @@ export class AppModel {
     };
     const settled = () => {
       if (!moved.length) return;
-      if (!archived) this.retireUndo("archived", moved);
+      if (!archived) {
+        this.retireUndo("archived", moved);
+        this.announce(moved.length === 1 ? "Unarchived 1 task" : `Unarchived ${moved.length} tasks`);
+      }
       this.reloadPages = true;
       this.refreshHome();
       this.refreshArchive(archived ? [] : moved);
@@ -2046,6 +2049,7 @@ export class AppModel {
   restoreTask(id: number): boolean {
     return this.submit(requests.restoreTask(id), {}, (home) => {
       this.retireUndo("trashed", [id]);
+      this.announce("Restored task from Trash");
       this.updateHome(home);
       this.reloadOlderTasks();
       // Restoring a task keeps its archive flag. Home omits archived rows.
