@@ -1216,7 +1216,8 @@ test("restoring from Trash preserves older rows through the next refresh", async
 
 test("permanent deletion keeps older Trash rows and reuses the returned first page", async () => {
   const host = quiet(setup());
-  const model = await opened(host);
+  const heard: string[] = [];
+  const model = await opened(host, home(), text => heard.push(text));
   model.openSettings("archive");
   const ids = () => model.store.state.trash?.tasks.map(row => row.task.id);
   model.refreshTrash();
@@ -1226,6 +1227,7 @@ test("permanent deletion keeps older Trash rows and reuses the returned first pa
   model.setNote({ kind: "trashed", ids: [2], name: "Two" });
   model.deleteTrashed(2);
   await host.reply("delete_trashed", { tasks: [trashRow(4), trashRow(3)], next_before: trashCursor(3) });
+  assert.equal(heard.at(-1), "Deleting task permanently");
   assert.equal(model.store.state.note, null);
   assert.deepEqual(ids(), [4, 3, 2, 1]);
   assert.deepEqual(host.request("trash").before, trashCursor(3));
@@ -1234,6 +1236,7 @@ test("permanent deletion keeps older Trash rows and reuses the returned first pa
   assert.deepEqual(ids(), [4, 3, 2, 1]);
   model.deleteTrashed();
   await host.reply("delete_trashed", { tasks: [], next_before: null });
+  assert.equal(heard.at(-1), "Emptying Trash");
   assert.deepEqual(ids(), []);
 });
 

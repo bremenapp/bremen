@@ -1,5 +1,5 @@
 // The task's push permission (core-issues 38): Auto's team proposal ends
-// with "When the work is done · push the branch and open a PR" and Ask me /
+// with "If the CLI asks · push the branch or open a PR" and Ask me /
 // Allow, Allow by default (E08), and a role's push card offers Allow for this
 // task beside the main Allow (E11).
 import { all, click, draw, text } from "./support/dom";
@@ -34,7 +34,7 @@ test("the team proposal allows the push and PR unless the user picks Ask me", as
   for (const ask of [false, true]) {
     const { host, card } = await sheet(proposal);
     const gate = card.querySelector(".proposal-push");
-    assert.match(text(gate), /When the work is done · push the branch and open a PR/);
+    assert.match(text(gate), /If the CLI asks · push the branch or open a PR/);
     const selected = () => all(card, ".proposal-push .segment.on").map(text);
     assert.deepEqual(selected(), ["Allow"]);
     if (ask) {

@@ -2036,6 +2036,7 @@ export class AppModel {
   deleteTrashed(id?: number): void {
     this.submit(requests.deleteTrashed(id), {}, (trash) => {
       this.retireUndo("trashed", id === undefined ? undefined : [id]);
+      this.announce(id === undefined ? "Emptying Trash" : "Deleting task permanently");
       // The host has expired these rows even if fetching later pages fails.
       const previous = this.s.trash;
       if (previous) {

@@ -675,7 +675,7 @@ function TeamProposalCard({ task, proposal, whole }: { task: TaskView; proposal:
       {offerPush ? (
         <div class="proposal-push">
           <PullRequestGlyph state="open" size={12} />
-          <span><b>When the work is done</b> · push the branch and open a PR</span>
+          <span><b>If the CLI asks</b> · push the branch or open a PR</span>
           <span class="spacer" />
           <Segments value={draft.askPush ? "ask" : "allow"} choose={(value) => change((d) => { d.askPush = value === "ask"; })}
             options={[["ask", "Ask me"], ["allow", "Allow"]]} />

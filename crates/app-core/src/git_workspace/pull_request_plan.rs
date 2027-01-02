@@ -7,6 +7,7 @@
 //! without hooks, as every Git Bremen runs; `gh` comes from the login PATH.
 use super::load;
 use super::workspace::Lock;
+use crate::publication::PR_FIELDS;
 use crate::store::Store;
 use crate::{PublishedPullRequest, PullRequestObservation};
 use anyhow::{ensure, Context, Result};
@@ -231,11 +232,6 @@ pub(super) fn uncommitted(directory: &Path, tools: &PullRequestTools) -> Result<
     paths.sort();
     Ok(paths)
 }
-
-/// Fields `gh pr view` and `gh pr list` give, the ones Bremen observes from
-/// a role's own `gh` output.
-const PR_FIELDS: &str =
-    "url,number,state,headRefOid,baseRefName,title,additions,deletions,mergedAt,isDraft";
 
 impl Store {
     /// What Open PR would push for this task now. Only a task whose one role

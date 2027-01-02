@@ -12,6 +12,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+/// Fields `gh pr view` and `gh pr list` give, the ones Bremen observes from
+/// a role's own `gh` output.
+pub(crate) const PR_FIELDS: &str =
+    "url,number,state,headRefOid,baseRefName,title,additions,deletions,mergedAt,isDraft";
+
 /// GitHub's merge time Bremen looked up for a merged PR, by URL. A row with no
 /// time means the lookup failed and is not tried again.
 pub(crate) fn install(db: &Connection) -> Result<()> {

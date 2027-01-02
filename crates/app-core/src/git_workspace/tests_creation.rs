@@ -1241,3 +1241,26 @@ fn a_chat_whose_promotion_failed_still_hands_over_to_the_lead() {
     let git = p.store.git_workspace(chat.id).unwrap().unwrap();
     assert_eq!(git.base_branch.as_deref(), Some("main"));
 }
+
+#[test]
+fn git_writers_get_the_same_pr_fields_as_open_pr() -> Result<()> {
+    let mut p = Project::new();
+    let (task, _) = task_with_workflow(&mut p)?;
+    let crew = p.store.task_crew_revision(task.id)?;
+    let role = crew.config.orchestrator.as_deref().unwrap();
+    let mut assignment: crate::Assignment = serde_json::from_value(serde_json::json!({
+        "model": {"provider":"fixture","account":"a","product":"p","model":"m"},
+        "role": role, "billing": "Subscription", "writes_workspace": true,
+    }))?;
+    let instructions = |assignment: &crate::Assignment| {
+        crate::orchestration::session_instructions_in(&p.store, task.id, assignment, &crew.config)
+    };
+    let command = format!(
+        "gh pr view <PR URL> --json {}",
+        crate::publication::PR_FIELDS
+    );
+    assert!(instructions(&assignment)?.contains(&command));
+    assignment.writes_workspace = false;
+    assert!(!instructions(&assignment)?.contains(&command));
+    Ok(())
+}
