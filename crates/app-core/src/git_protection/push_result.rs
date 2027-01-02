@@ -135,7 +135,7 @@ fn parse(bytes: &[u8], at_ms: i64) -> Result<PushResult> {
                 }
                 errors.push(line.trim());
             }
-        } else if line.starts_with("App: ") {
+        } else if line.starts_with(super::PUSH_REJECTION) {
             // Bremen's pre-push guard refused the ref.
             rejected = true;
             errors.push(line.trim());

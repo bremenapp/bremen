@@ -1108,10 +1108,7 @@ fn live_edit_reuse_and_cancel() {
         .unwrap();
     let branch = format!("refs/heads/{}", review.branch);
     assert!(git(&["ls-remote", "origin", &branch]).is_empty());
-    let approved = store
-        .commit_for_pull_request(task.id, &review, title, &tools)
-        .unwrap();
-    let result = crate::PullRequestOpening::run(&workspace, &approved, title, &tools);
+    let result = crate::PullRequestOpening::run(&workspace, &review, title, &tools);
     assert_eq!(
         result.stop,
         Some(crate::PullRequestStop::GhMissing),

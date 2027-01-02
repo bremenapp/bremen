@@ -273,6 +273,8 @@ export const requests = {
     request("pull_request_plan", PullRequestPlan, { task_id: taskID, session }),
   openPullRequest: (taskID: number, session: string, plan: PullRequestPlan, title: string) =>
     request("open_pull_request", OpenPullRequestReply, { task_id: taskID, session, plan, title }),
+  mergePullRequest: (taskID: number, session: string, plan: PullRequestPlan, number: number) =>
+    request("merge_pull_request", OpenPullRequestReply, { task_id: taskID, session, plan, number }),
   // Merge into main, for a task whose repository has no remote: what it would
   // bring, then merge it, or Keep the branch until it moves.
   // Since you left's rows: the roles, checks and failed role of these tasks.

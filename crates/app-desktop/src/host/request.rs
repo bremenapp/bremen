@@ -468,13 +468,21 @@ pub(crate) enum Request {
         task_id: i64,
         session: String,
     },
-    /// A dirty plan returns a local commit for review. A clean plan starts a push job.
+    /// Commit any listed changes and start the push and PR job.
     #[serde(rename = "open_pull_request")]
     PullRequestOpen {
         task_id: i64,
         session: String,
         plan: app_core::PullRequestPlan,
         title: String,
+    },
+    /// Merge only the PR and commit the user confirmed in this task.
+    #[serde(rename = "merge_pull_request")]
+    PullRequestMerge {
+        task_id: i64,
+        session: String,
+        plan: app_core::PullRequestPlan,
+        number: u64,
     },
     /// What Merge into main would bring into the local starting branch; null
     /// while the task works or when nothing is left to merge.

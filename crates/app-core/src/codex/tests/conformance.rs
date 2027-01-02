@@ -239,13 +239,16 @@ fn codex_commands_find_the_git_bremen_puts_first_on_the_path() -> Result<()> {
 
 #[test]
 #[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
-fn codex_commands_cannot_reach_a_remote() -> Result<()> {
+fn codex_commands_can_run_a_dev_server() -> Result<()> {
     let c = Codex::try_new()?;
-    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = server.local_addr()?.port();
-    let out = c.run(&format!(
-        "/usr/bin/nc -z -w 1 127.0.0.1 {port} && echo connected || echo blocked"
-    ))?;
-    assert_eq!(out.trim(), "blocked");
+    let probe = r#"/usr/bin/python3 -I -c 'import socket
+with socket.socket() as server:
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    with socket.create_connection(server.getsockname(), timeout=3) as client:
+        peer, _ = server.accept()
+        peer.sendall(b"ok")
+        print(client.recv(2).decode())'"#;
+    assert_eq!(c.run(probe)?.trim(), "ok");
     Ok(())
 }

@@ -72,7 +72,7 @@ export interface TaskState {
   readonly outgoing: readonly Receipt[];
   readonly servers: TaskServersReply["servers"];
   // Local approval state. A job ID bridges the wait for Home's first report.
-  readonly pullRequest: PullRequestPlan | "reading" | "retry" | "submitting" | number | null;
+  readonly pullRequest: PullRequestPlan | { merge: number; plan: PullRequestPlan } | "merging" | "reading" | "retry" | "submitting" | number | null;
   // What Merge into main would bring, read when a run ends, and where the
   // last merge stopped. Null while the task works or has nothing to merge.
   readonly gitError: { sync: boolean; text: string } | null;
@@ -916,7 +916,7 @@ export class TaskView {
     const { draft, roleDraft, control, attachments } = this.s;
     const text = role ? roleDraft : draft;
     const limit = messageLimitError(text + suffix, control?.message_limit_bytes);
-    const why = this.whyNot() ?? (this.pushing() ? "Opening PR"
+    const why = this.whyNot() ?? (this.pushing() ? "Updating PR"
       : !control || control.recovering ? "Checking the last run"
       : !role && this.app.store.state.importing.includes(this.id) ? "Waiting for attachments"
       : !text.trim() && (role || !attachments.length) ? "Write a message first" : limit);
@@ -1049,30 +1049,30 @@ export class TaskView {
   pushCard() {
     const job = this.app.pullRequestJob(this.id);
     const card = this.s.pullRequest;
-    if (this.pushing(job)) return job?.working ? job : "submitting";
+    if (this.pushing(job)) return job?.working ? job : card === "merging" ? "merging" : "submitting";
     if (card !== null && typeof card !== "number") return card;
     if (!job?.stop || job.id === this.app.store.state.dismissedPush[this.id]
       || job.branch !== this.s.workspace?.branch || this.s.control?.running) return null;
     const row = this.app.taskRow(this.id);
-    if (!row?.alone || hasOpenOrMergedPR(row)) return null;
+    if (!row || (!job.merging && hasOpenOrMergedPR(row))) return null;
     return job;
   }
   pushing(job = this.app.pullRequestJob(this.id)): boolean {
     const card = this.s.pullRequest;
-    return card === "submitting" || !!job?.working || (typeof card === "number" && (!job || job.id < card));
+    return card === "submitting" || card === "merging" || !!job?.working || (typeof card === "number" && (!job || job.id < card));
   }
-  // Reads what the push would send and shows the card that asks to allow it.
-  openPullRequest(): void {
+  // Preview the branch and any files Bremen will commit.
+  openPullRequest(merge?: number): void {
     const control = this.s.control;
     if (!this.canAct() || !control || this.pushing()) return;
     this.set({ pullRequest: "reading" });
     this.submit(requests.pullRequestPlan(this.id, control.session), {
-      onFailure: () => this.set({ pullRequest: "retry" }),
-    }, plan => this.set({ pullRequest: plan }));
+      onFailure: () => this.set({ pullRequest: merge ? null : "retry" }),
+    }, plan => this.set({ pullRequest: merge ? { merge, plan } : plan }));
   }
-  allowPush(title: string): void {
+  publishBranch(title: string): void {
     const { control, pullRequest: plan } = this.s;
-    if (!this.canAct() || this.pushing() || !control || !plan || typeof plan !== "object") return;
+    if (!this.canAct() || this.pushing() || !control || !plan || typeof plan !== "object" || "merge" in plan) return;
     this.set({ pullRequest: "submitting" });
     this.submit(requests.openPullRequest(this.id, control.session, plan, title), {
       onFailure: () => {
@@ -1083,13 +1083,23 @@ export class TaskView {
         this.set({ error });
       },
     }, value => {
-      if ("plan" in value) { this.set({ pullRequest: value.plan }); return; }
+      this.set({ pullRequest: value.job });
+      this.app.refreshHome();
+    });
+  }
+  confirmMerge(): void {
+    const { control, pullRequest: card } = this.s;
+    if (!this.canAct() || this.pushing() || !control || !card || typeof card !== "object" || !("merge" in card)) return;
+    this.set({ pullRequest: "merging" });
+    this.submit(requests.mergePullRequest(this.id, control.session, card.plan, card.merge), {
+      onFailure: () => this.set({ pullRequest: null }),
+    }, value => {
       this.set({ pullRequest: value.job });
       this.app.refreshHome();
     });
   }
   closePullRequest(): void {
-    if (this.s.pullRequest === "submitting" || this.s.pullRequest === "reading") return;
+    if (this.s.pullRequest === "merging" || this.s.pullRequest === "submitting" || this.s.pullRequest === "reading") return;
     const job = this.app.pullRequestJob(this.id);
     if (job?.stop) this.app.dismissPush(this.id, job.id);
     this.set({ pullRequest: null });

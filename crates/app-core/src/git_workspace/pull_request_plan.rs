@@ -1,6 +1,6 @@
 //! Open PR for a managed task branch: what the push would send,
 //! the commit Bremen makes of the files left uncommitted, and the push and
-//! `gh pr create` Bremen runs once the user allows the push. The plan and the
+//! `gh pr create` Bremen runs when the user chooses Open PR. The plan and the
 //! commit are local and quick; `PullRequestOpening::run` touches the network
 //! and runs outside the store, on the caller's thread. Bremen's own Git here
 //! runs the user's configuration (identity, credential helpers, signing)
@@ -17,11 +17,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// What Allow push sends, read from the task's worktree.
+/// What Open PR sends, read from the task's worktree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequestPlan {
-    /// Identifies this one review, even if another card shows the same SHA.
-    pub review: String,
     pub branch: String,
     /// The branch the PR goes into: the task's starting branch.
     pub base: String,
@@ -51,7 +49,7 @@ pub struct PullRequestPlan {
 pub enum PullRequestStop {
     /// The repository has no remote; nothing was pushed.
     NoRemote,
-    /// The approved push target could not be confirmed. Read a fresh plan.
+    /// The planned push target could not be confirmed. Read a fresh plan.
     DestinationChanged,
     /// The remote refused the branch, as `git push --porcelain` marks it with
     /// `!` (the remote is ahead, or a rule refused it).
@@ -64,6 +62,8 @@ pub enum PullRequestStop {
     GhSignedOut,
     /// Pushed; `gh pr create` or `gh pr view` failed.
     CreateFailed,
+    /// GitHub could not confirm a merge of the selected PR and commit.
+    MergeFailed,
 }
 
 /// The end of one Open PR: the PR, opened or already open for the branch,
@@ -352,7 +352,6 @@ impl Store {
             None => (None, None),
         };
         Ok(PullRequestPlan {
-            review: crate::identity::fresh()?,
             branch,
             base,
             push_target,
@@ -367,7 +366,7 @@ impl Store {
 
     /// Commit what the plan named as uncommitted, with the task title as the
     /// message, and answer the plan the push then sends. A plan that no
-    /// longer matches the worktree is refused, so the user allowed what goes.
+    /// longer matches the worktree is refused.
     pub fn commit_for_pull_request(
         &self,
         task_id: i64,
@@ -402,6 +401,39 @@ impl Store {
         let committed = self.pull_request_plan(task_id, tools)?;
         committed.check_destination(allowed)?;
         Ok(committed)
+    }
+
+    /// Only the active task's recorded PR can be selected in the result card.
+    pub fn reviewed_pull_request(
+        &self,
+        task_id: i64,
+        plan: &PullRequestPlan,
+        number: u64,
+        tools: &PullRequestTools,
+    ) -> Result<PullRequestPlan> {
+        let current = self.pull_request_plan(task_id, tools)?;
+        current.check_destination(plan)?;
+        let repository = current
+            .repository
+            .as_deref()
+            .context("Review this PR on GitHub.")?;
+        let flow =
+            crate::orchestration::storage::read(&self.db, task_id)?.context("Missing task")?;
+        let last = &flow.pull_requests.last().context("This task has no PR")?.pr;
+        ensure!(
+            flow.active.is_none()
+                && last.number == number
+                && last
+                    .url
+                    .eq_ignore_ascii_case(&format!("https://{repository}/pull/{number}"))
+                && last.state == "open"
+                && last.is_draft != Some(true)
+                && current.head == plan.head
+                && current.uncommitted.is_empty()
+                && plan.uncommitted.is_empty(),
+            "The PR or worktree changed. Review the latest changes before merging."
+        );
+        Ok(current)
     }
 
     /// Keep the PR Open PR opened, as a role's observed PR is kept, so the
@@ -441,9 +473,63 @@ fn parse_observed(raw: &str) -> Result<PublishedPullRequest> {
 }
 
 impl PullRequestOpening {
+    /// The host checks the remote PR against the local branch shown on the
+    /// card. GitHub compares the head again atomically when merging.
+    pub fn merge(plan: &PullRequestPlan, number: u64, tools: &PullRequestTools) -> Result<Self> {
+        let repo = plan
+            .repository
+            .as_deref()
+            .and_then(|name| name.strip_prefix("github.com/"))
+            .context("Review this PR on GitHub.")?;
+        let url = format!("https://github.com/{repo}/pull/{number}");
+        let fields = format!("{PR_FIELDS},headRefName,isCrossRepository");
+        let view = tools.gh(Path::new("/"), &["pr", "view", &url, "--json", &fields])?;
+        let mut pr: serde_json::Value = serde_json::from_str(&stdout(&view, "Reading the PR")?)?;
+        ensure!(
+            pr["state"] == "OPEN"
+                && pr["isDraft"] == false
+                && pr["isCrossRepository"] == false
+                && pr["headRefName"] == plan.branch
+                && pr["headRefOid"] == plan.head
+                && pr["baseRefName"] == plan.base
+                && pr["number"] == number
+                && pr["url"]
+                    .as_str()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(&url)),
+            "The PR, branch or commit changed. Review it on GitHub."
+        );
+        let endpoint = format!("repos/{repo}/pulls/{number}/merge");
+        let sha = format!("sha={}", plan.head);
+        let result = tools.gh(
+            Path::new("/"),
+            &[
+                "api",
+                "--hostname",
+                "github.com",
+                "--method",
+                "PUT",
+                &endpoint,
+                "-f",
+                &sha,
+            ],
+        )?;
+        let result: serde_json::Value = serde_json::from_str(&stdout(&result, "Merging the PR")?)?;
+        ensure!(
+            result["merged"] == true,
+            "Check the merge status on GitHub."
+        );
+        pr["state"] = "MERGED".into();
+        Ok(Self {
+            observed: Some(pr.to_string()),
+            existing: true,
+            stop: None,
+            text: None,
+        })
+    }
+
     /// Push the plan's branch and open its PR into the starting branch, or
-    /// find the one already open. The branch goes only at the commit the
-    /// user allowed. The PR takes the task's short title and, as its body,
+    /// find the one already open. The branch goes only at the commit returned
+    /// by `commit_for_pull_request`. The PR takes the task's short title and, as its body,
     /// the task's whole first message. Runs Git and gh over the network; no store is held.
     pub fn run(
         directory: &Path,

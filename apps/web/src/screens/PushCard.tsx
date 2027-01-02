@@ -1,4 +1,4 @@
-// Commit locally first. Only the next card can authorize the displayed SHA.
+// Preview the files and destination before starting a manual PR.
 import { useState } from "preact/hooks";
 import { counted } from "../app/format";
 import { commitTitle } from "../app/text";
@@ -11,8 +11,9 @@ import { useCanAct, usePushCard } from "./paneHooks";
 export function PushCard({ task }: { task: TaskView }) {
   const card = usePushCard(task);
   if (!card) return null;
+  if (card === "merging") return <Progress text="Merging PR…" />;
   if (card === "submitting") return <Progress text="Opening PR…" />;
-  if (card === "reading") return <Progress text="Checking what to push…" />;
+  if (card === "reading") return <Progress text="Checking the branch…" />;
   if (card === "retry") return (
     <Card failure head="Couldn’t check what to push">
       <Button tactile="solid" onClick={() => task.openPullRequest()}>Try again</Button>
@@ -20,6 +21,17 @@ export function PushCard({ task }: { task: TaskView }) {
     </Card>
   );
   if ("working" in card) return <PushJob task={task} job={card} />;
+  if ("merge" in card) {
+    const { plan, merge } = card;
+    const problem = !plan.repository ? "Review and merge this PR on GitHub."
+      : plan.uncommitted.length ? "Commit and push your changes before merging." : null;
+    return <Card head={`Merge PR #${merge} into ${plan.base}?`}
+      text={problem ?? `${plan.repository} · ${plan.branch} → ${plan.base}`}
+      block={problem ? undefined : plan.head}>
+      {!problem && <Button tactile="solid" disabled={!task.canAct()} onClick={() => task.confirmMerge()}>Merge PR</Button>}
+      <Button tactile="ghost" onClick={() => task.closePullRequest()}>Cancel</Button>
+    </Card>;
+  }
   if (card.remote === null) {
     return (
       <Card failure head={<span class="card-who">No remote to push to</span>}
@@ -42,19 +54,19 @@ function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan
     return row ? commitTitle(row) : "";
   });
   const prepare = plan.uncommitted.length > 0;
-  const action = prepare ? "Commit locally" : "Allow push";
-  const allow = () => { if (canAct) task.allowPush(title); };
+  const action = prepare ? "Commit and open PR" : "Push and open PR";
+  const allow = () => { if (canAct) task.publishBranch(title); };
   const destination = plan.repository ?? remote;
   const ref = gitArg(`${plan.head}:refs/heads/${plan.branch}`);
   return (
-    <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">{prepare ? "Commit before pushing" : `Push to ${destination} and open a PR`}</span></>}
-      text={prepare ? "Review the commit before anything is pushed." : `Pushes ${counted(plan.commits.length, "commit")} and opens a PR into ${plan.base}.`}
+    <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">{`Push ${plan.branch} to ${destination}`}</span></>}
+      text={prepare ? `Commits the listed files and opens a PR into ${plan.base}.` : `Pushes ${counted(plan.commits.length, "commit")} and opens a PR into ${plan.base}.`}
       block={prepare ? undefined : `git push --porcelain --no-follow-tags --recurse-submodules=no -- ${gitArg(remote)} ${ref}`}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
       <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} key={action} onClick={allow}>
         <span>{action}</span>
       </Button>
-      <Button tactile="ghost" class="card-tertiary" onClick={() => task.closePullRequest()}>Keep local</Button>
+      <Button tactile="ghost" class="card-tertiary" onClick={() => task.closePullRequest()}>Cancel</Button>
     </Card>
   );
 }
@@ -70,6 +82,7 @@ const STOP: Record<PullRequestStop, { head: (job: PullRequestJob) => string; tex
   push_failed: { head: () => "Push failed", text: "", failure: true },
   gh_missing: { head: (j) => `Pushed ${j.branch} to ${j.remote ?? "the remote"}`, text: "GitHub CLI isn't installed, so Bremen can't open the PR. Install it, sign in, then choose Try again.", failure: false },
   gh_signed_out: { head: (j) => `Pushed ${j.branch} to ${j.remote ?? "the remote"}`, text: "GitHub CLI isn't signed in, so Bremen can't open the PR. Sign in, then choose Try again.", failure: false },
+  merge_failed: { head: () => "Couldn’t confirm the merge", text: "Check the PR on GitHub before trying again.", failure: true },
   create_failed: { head: () => "Pushed, but the PR didn't open", text: "GitHub CLI couldn't open or read the PR.", failure: true },
 };
 const COMMAND: Partial<Record<PullRequestStop, string>> = {
@@ -84,7 +97,7 @@ function Progress({ text }: { text: string }) {
 function PushJob({ task, job }: { task: TaskView; job: PullRequestJob }) {
   const canAct = useCanAct(task);
   const role = useStore(task.app.store, (s) => task.app.aloneRole(task.id, s)?.name ?? "the role");
-  if (job.working || job.stop === null) return <Progress text={`Pushing ${job.branch} to ${job.remote}…`} />;
+  if (job.working || job.stop === null) return <Progress text={job.merging ? "Merging PR…" : `Pushing ${job.branch} to ${job.remote}…`} />;
   const stop = STOP[job.stop];
   const command = COMMAND[job.stop];
   const ask = job.stop === "push_rejected" || job.stop === "push_failed";
@@ -95,7 +108,7 @@ function PushJob({ task, job }: { task: TaskView; job: PullRequestJob }) {
       {command ? (
         <CopyButton text={() => command} tip="Copy command" label={`Copy ${command}`} class="command-copy"><code>{command}</code></CopyButton>
       ) : null}
-      {ask ? (
+      {job.merging ? null : ask ? (
         <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()}
           onClick={() => task.askAboutPush(pushQuestion(job, stop.head(job), stop.text))}>Ask {role}</Button>
       ) : (
@@ -108,10 +121,10 @@ function PushJob({ task, job }: { task: TaskView; job: PullRequestJob }) {
 }
 
 // The fixed message Ask <role> sends: what stopped the push, Git's lines, and
-// that the user opens the PR again after the role's turn.
+// ask the role to retry publication without merging.
 export function pushQuestion(job: PullRequestJob, head: string, text: string): string {
   const lines = job.text ? `\n\n${job.text}` : "";
-  return `${text ? `${head}: ${text}` : head}${lines}\n\nGet ${job.branch} ready to push to ${job.remote ?? "the remote"}, commit it, and end your turn. Then I'll open the PR again.`;
+  return `${text ? `${head}: ${text}` : head}${lines}\n\nResolve the push failure, push ${job.branch} to ${job.remote ?? "the remote"}, and open the PR without merging it.`;
 }
 
 // Files Bremen commits first: one line that opens to their paths.

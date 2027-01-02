@@ -1838,13 +1838,10 @@ impl AppHost {
             Request::PullRequestPlan { task_id, session } => {
                 self.check_view(task_id, &session)?;
                 self.ensure_idle_for_pull_request(task_id)?;
-                self.pull_requests.pending.remove(&task_id);
-                let plan = self
-                    .store
-                    .pull_request_plan(task_id, &app_core::PullRequestTools::user())?;
-                let reply = serde_json::to_value(&plan)?;
-                self.pull_requests.pending.insert(task_id, (session, plan));
-                Ok(reply)
+                Ok(serde_json::to_value(self.store.pull_request_plan(
+                    task_id,
+                    &app_core::PullRequestTools::user(),
+                )?)?)
             }
             Request::PullRequestOpen {
                 task_id,
@@ -1854,25 +1851,10 @@ impl AppHost {
             } => {
                 self.check_view(task_id, &session)?;
                 self.ensure_idle_for_pull_request(task_id)?;
-                let (owner, issued) = self
-                    .pull_requests
-                    .pending
-                    .remove(&task_id)
-                    .context("Review the push plan again.")?;
-                ensure!(
-                    owner == session
-                        && serde_json::to_value(&issued)? == serde_json::to_value(&plan)?,
-                    "The push plan changed. Review it again."
-                );
                 let tools = app_core::PullRequestTools::user();
                 let plan = self
                     .store
-                    .commit_for_pull_request(task_id, &issued, &title, &tools)?;
-                if !issued.uncommitted.is_empty() {
-                    let reply = json!({ "plan": plan });
-                    self.pull_requests.pending.insert(task_id, (session, plan));
-                    return Ok(reply);
-                }
+                    .commit_for_pull_request(task_id, &plan, &title, &tools)?;
                 let directory = self
                     .store
                     .git_workspace(task_id)?
@@ -1883,7 +1865,29 @@ impl AppHost {
                     self.directory.join("tasks.sqlite"),
                     directory,
                     plan,
-                    title,
+                    crate::pull_requests::Action::Open(title),
+                    tools,
+                );
+                Ok(json!({ "job": job }))
+            }
+            Request::PullRequestMerge {
+                task_id,
+                session,
+                plan,
+                number,
+            } => {
+                self.check_view(task_id, &session)?;
+                self.ensure_idle_for_pull_request(task_id)?;
+                let tools = app_core::PullRequestTools::user();
+                let plan = self
+                    .store
+                    .reviewed_pull_request(task_id, &plan, number, &tools)?;
+                let job = self.pull_requests.start(
+                    task_id,
+                    self.directory.join("tasks.sqlite"),
+                    self.store.task(task_id)?.workspace,
+                    plan,
+                    crate::pull_requests::Action::Merge(number),
                     tools,
                 );
                 Ok(json!({ "job": job }))
