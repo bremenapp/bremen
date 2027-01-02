@@ -6,7 +6,7 @@ import { providers, usageKey } from "../app/usage";
 import { useStore } from "../app/store";
 import type { ProviderUsage, TaskPullRequest } from "../native/types";
 import { native } from "../native/host";
-import { modal, showDialog } from "./Modal";
+import { showNotice } from "./Modal";
 
 // Status marks differ by shape, so they read in grayscale and with any color
 // blindness. Work in progress: an arc that turns while it is shown. CSS turns
@@ -307,12 +307,7 @@ export async function copyText(text: string, button?: HTMLButtonElement): Promis
     await native.copy(text);
     copied = true;
   } catch {
-    if (!button && !modal.state.card) {
-      void showDialog({
-        title: "Copy failed", message: "Try copying the text again.",
-        buttons: [{ id: "ok", label: "OK", kind: "primary", role: "default" }],
-      });
-    }
+    if (!button) showNotice("Copy failed", "Try copying the text again.");
   }
   if (!button) return;
   button.removeAttribute("aria-busy");

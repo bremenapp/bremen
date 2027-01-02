@@ -28,7 +28,7 @@ import { useContext, useLayoutEffect, useRef } from "preact/hooks";
 import { citedAttempt, type CitedCall } from "../app/callLinks";
 import type { PathMatcher, PathTarget } from "../app/paths";
 import { Store, useStore } from "../app/store";
-import { native } from "../native/host";
+import { openWebLink } from "./openPath";
 import { copyText, lineWidth } from "./common";
 
 for (const [name, language] of Object.entries({
@@ -264,7 +264,7 @@ export function openLinks(event: MouseEvent, links: PathLinks | null = null, cal
     if (attempt !== null) calls?.open(attempt);
     return;
   }
-  void native.openURL((link as HTMLAnchorElement).href);
+  openWebLink((link as HTMLAnchorElement).href);
 }
 
 export const Markdown = memo(function Markdown({ text, keepLines = true, streaming = false, class: extra }: {

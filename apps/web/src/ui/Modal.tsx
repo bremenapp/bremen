@@ -51,6 +51,15 @@ export function showDialog(spec: DialogSpec): Promise<string> {
   });
 }
 
+// A late failure must not replace a sheet where the user is editing text.
+export function showNotice(title: string, message: string): void {
+  if (modal.state.card) return;
+  void showDialog({
+    title, message,
+    buttons: [{ id: "ok", label: "OK", kind: "secondary", role: "default" }],
+  });
+}
+
 // Cancel or one destructive action, as the native confirm did.
 export function confirm(title: string, message: string, action: string, perform: () => void): void {
   void showDialog({

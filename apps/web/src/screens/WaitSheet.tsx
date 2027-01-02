@@ -421,6 +421,11 @@ function OutsideChangesChoices({ task }: { task: TaskView }) {
 
 // ---- A platform's question or an MCP server's form --------------------------
 
+function webLink(url: string): string | null {
+  if (!/^https?:\/\//i.test(url)) return null;
+  try { return new URL(url).href; } catch { return null; }
+}
+
 // An MCP server asking the user for input mid-task. The server's text is
 // untrusted and shown verbatim. A form sends only the fields the user
 // entered; defaults are hints, never implicit answers. A link opens only in
@@ -432,30 +437,41 @@ function ElicitationCard({ task, detail, respond, enabled }: {
   const params = at(detail, "params");
   const server = text(at(params, "serverName"));
   const url = text(at(params, "url"));
-  const link = text(at(params, "mode")) === "url" && /^https?:\/\//i.test(url) ? url : null;
+  const isLink = text(at(params, "mode")) === "url";
+  const [launch, setLaunch] = useState<"idle" | "opening" | "failed">("idle");
+  const link = isLink ? webLink(url) : null;
   const fields = parseFields(at(params, "requestedSchema"));
   const complete = fields.every((f) => !f.required || answered(draft.values.get(f.name)));
   const message = text(at(params, "message"));
   const set = (name: string, value: FieldValue) => change((d) => { d.values.set(name, value); });
   const send = () => {
-    if (link && !draft.opened) {
-      void native.openURL(link);
-      change((d) => { d.opened = true; });
+    if (isLink && !draft.opened) {
+      if (!link || launch === "opening") return;
+      setLaunch("opening");
+      void native.openURL(link).then(() => {
+        change(d => { d.opened = true; });
+        setLaunch("idle");
+      }, () => setLaunch("failed"));
       return;
     }
-    respond("accept", link ? null : formContent(fields, draft.values));
+    respond("accept", isLink ? null : formContent(fields, draft.values));
   };
   return (
     <div class="sheet-body" aria-disabled={!enabled}>
-      <div class="sheet-question clamp-4">{message || (link ? "Link requested" : "Input requested")}</div>
+      <div class="sheet-question clamp-4">{message || (isLink ? "Link requested" : "Input requested")}</div>
       {server ? <div class="sheet-from">From the {server} MCP server</div> : null}
-      {link ? <Copyable text={link}><div class="sheet-block selectable"><span class="clamp-2">{link}</span></div></Copyable> : (
+      {isLink ? <>
+        {url && <Copyable text={url}><div class="sheet-block selectable"><span class="clamp-2">{url}</span></div></Copyable>}
+        {!link ? <div role="alert">This request needs an HTTP or HTTPS link.</div>
+          : launch === "failed" && <div role="alert">Couldn’t open the link. Try again or decline the request.</div>}
+      </> : (
         <div class="form-fields">
           {fields.map((field) => <FormField key={field.name} field={field} value={draft.values.get(field.name)} set={(v) => set(field.name, v)} />)}
         </div>
       )}
       <SheetFooter skip={() => respond("decline")} skipTitle="Decline"
-        title={link ? (draft.opened ? "Done" : "Open Link") : "Send"} enabled={enabled && (link !== null || complete)} answer={send} />
+        title={isLink ? (draft.opened ? "Done" : "Open Link") : "Send"}
+        enabled={enabled && (isLink ? !!link && launch !== "opening" : complete)} answer={send} />
     </div>
   );
 }
