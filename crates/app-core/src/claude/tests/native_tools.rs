@@ -69,6 +69,10 @@ fn task_lead_and_roles_exclude_their_overlapping_builtin_tools() {
             let mut session = connect(&mut p);
             let args = launch_args(&p);
             assert_eq!(
+                args.iter().any(|arg| arg == "--disable-slash-commands"),
+                !inherit || lead || role,
+            );
+            assert_eq!(
                 disallowed_arg(&p),
                 if lead {
                     Some(claude::native::LEAD_DISALLOWED_TOOLS.join(","))
@@ -1826,6 +1830,7 @@ fn inherited_skills_keep_platform_configuration_across_turns() {
         "allowed-tools: Bash",
     ] {
         let mut p = Project::new();
+        crate::task_plan::mark_alone(&p.store.db, p.task.id).unwrap();
         p.mode("native-skill");
         let directory = p.root.path().join(".claude/skills/app-fixture-skill");
         fs::create_dir_all(&directory).unwrap();

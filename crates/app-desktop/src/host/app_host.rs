@@ -48,7 +48,7 @@ pub(super) struct Settings {
     pub(super) starter_version: u32,
     #[serde(default)]
     pub(super) new_task_defaults: NewTaskDefaults,
-    #[serde(default)]
+    #[serde(default, rename = "chat_execution")]
     pub(super) task_execution: app_core::TaskSettings,
     pub(super) runtime: RuntimeConfig,
     /// Connection-time overrides, including windows not yet reported.
@@ -250,6 +250,14 @@ impl AppHost {
                 let saved_version = value.get("version").and_then(Value::as_u64);
                 if saved_version > Some(u64::from(SETTINGS_VERSION)) {
                     return Err(NewerSettings { saved_version }.into());
+                }
+                // The old preference defaulted to true, so it cannot establish
+                // consent for new chats. Existing tasks have their own copy.
+                if let Some(previous) = value
+                    .as_object_mut()
+                    .and_then(|v| v.remove("task_execution"))
+                {
+                    serde_json::from_value::<app_core::TaskSettings>(previous)?;
                 }
                 let legacy_catalog = value
                     .as_object_mut()

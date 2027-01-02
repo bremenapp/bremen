@@ -22,7 +22,7 @@ const done = { kind: "done", reason: "completed", label: null, detail: null, res
 const quick = { id: "role-1", name: "Quick", symbol: "cursor" };
 const plan = (extra: Record<string, unknown> = {}) => ({
   branch: "bremen/1", base: "main", remote: null, head: "abc123", base_head: "def456", commits: 1,
-  uncommitted: ["notes.txt"], moved_on: false, pushed: false, kept: false, ...extra,
+  uncommitted: ["notes.txt"], moved_on: false, kept: false, ...extra,
 });
 
 async function screen(row: Record<string, unknown>, merging: Record<string, unknown> | null | (() => Record<string, unknown>)) {
@@ -48,11 +48,10 @@ async function screen(row: Record<string, unknown>, merging: Record<string, unkn
 }
 
 test("a task without a remote asks to merge into main instead of the message box, then shows the merge", async () => {
-  const { host, model, card, merged } = await screen({}, plan({ moved_on: true }));
+  const { host, model, card, merged } = await screen({}, plan());
   assert.match(text(card.querySelector(".result-branch")), /bremen\/1\s*local branch · no remote/);
   const ask = card.querySelector(".decision-card");
   assert.match(text(ask), /Bring it into main\?\s*no remote, so no PR/);
-  assert.match(text(ask), /Bremen first rebases the branch onto main, which moved on\./);
   assert.match(text(ask), /1 file not committed · Bremen commits them as “Add a greeting”/);
   assert.equal(card.querySelector(".message-box"), null);
 
@@ -71,21 +70,17 @@ test("a task without a remote asks to merge into main instead of the message box
   assert.equal(card.querySelector(".decision-card"), null);
 });
 
-test("a conflicting rebase names the files and asks the Lead to resolve them", async () => {
+test("a moved base asks the Lead to update and check only the task branch", async () => {
   const { host, card } = await screen({}, plan({ moved_on: true }));
-  await click([...all(card, "button")].find((b) => text(b) === "Merge into main"));
-  await host.reply("merge_into_main", { stop: "conflict", files: ["src/a.ts", "README.md"], text: null });
-  await waitFor(() => /Rebasing onto main conflicts/.test(text(card.querySelector(".decision-card"))), "conflict");
-  assert.match(text(card.querySelector(".decision-card")), /src\/a\.ts, README\.md/);
-  await click([...all(card, "button")].find((b) => text(b) === "Ask Lead to resolve"));
+  await click([...all(card, "button")].find((b) => text(b) === "Ask Lead"));
   const asked = field(host.request("action"), "action") as Record<string, unknown>;
   assert.equal(asked.action, "message");
-  assert.match(String(asked.text), /conflicts in src\/a\.ts, README\.md[\s\S]*merge it into main again/);
+  assert.match(String(asked.text), /Update bremen\/1 .*main.*rerun the relevant checks.*Leave main unchanged/);
 });
 
-test("a pushed branch behind main is not rebased; the card asks the role working alone", async () => {
-  const { card } = await screen({ alone: quick }, plan({ moved_on: true, pushed: true }));
-  assert.match(text(card.querySelector(".decision-card")), /main moved on[\s\S]*bremen\/1 is on a remote, so Bremen won't rebase it/);
+test("a branch behind main asks the role working alone", async () => {
+  const { card } = await screen({ alone: quick }, plan({ moved_on: true }));
+  assert.match(text(card.querySelector(".decision-card")), /main moved on.*update it and rerun the checks/);
   assert.ok([...all(card, "button")].some((b) => text(b) === "Ask Quick"));
   assert.ok(![...all(card, "button")].some((b) => text(b) === "Merge into main"));
   // Without a remote a one-role task merges instead of opening a PR.
@@ -114,9 +109,8 @@ test("a merge refused because main moved reads the plan again, so the card says 
   current = plan({ moved_on: true, base_head: "777aaa" });
   await click([...all(card, "button")].find((b) => text(b) === "Merge into main"));
   await host.fail("merge_into_main", "The branches changed since you chose Merge into main. Choose it again.");
-  await waitFor(() => /first rebases the branch onto main/.test(text(card.querySelector(".decision-card"))), "new plan");
-  await click([...all(card, "button")].find((b) => text(b) === "Merge into main"));
-  assert.equal(field(host.request("merge_into_main"), "plan", "base_head"), "777aaa");
+  await waitFor(() => /main moved on/.test(text(card.querySelector(".decision-card"))), "new plan");
+  assert.ok(![...all(card, "button")].some((b) => text(b) === "Merge into main"));
 });
 
 test("a failed Git read drops the action until sync succeeds", async () => {

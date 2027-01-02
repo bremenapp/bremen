@@ -418,17 +418,7 @@ impl Project {
                 && self.store.report(self.task.id)?.attempts.is_empty(),
             "fixture configuration must precede execution"
         );
-        let mut db = rusqlite::Connection::open(&self.db)?;
-        let tx = db.transaction()?;
-        tx.execute(
-            "UPDATE task_teams SET team_id=?2,revision=?3 WHERE task_id=?1",
-            rusqlite::params![self.task.id, crew.id, crew.revision],
-        )?;
-        tx.execute(
-            "UPDATE checkpoints SET data=json_set(data,'$.team',json(?2)) WHERE task_id=?1",
-            rusqlite::params![self.task.id, serde_json::to_string(&crew)?],
-        )?;
-        tx.commit()?;
+        self.store.pin_fixture_team(self.task.id, crew)?;
         self.task = self.store.task(self.task.id)?;
         Ok(())
     }

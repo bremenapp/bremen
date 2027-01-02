@@ -11,13 +11,9 @@ use super::{flow, Arc, Context, Path, Result, RuntimeSettings, Shared, Store, Ta
 use crate::LeadStopReason;
 use std::time::Duration;
 
-/// Product decision: three automatic resumes in a row without a completed Lead
-/// turn, then the task stops for Try again. A failed metadata read is not a
-/// resume, so an outage never reaches the cap. The count lives in the worker,
-/// so Try again or a message to the stopped task, which start a new worker,
-/// count from zero. A restart never resumes automatically, so the count need
-/// not be saved.
-const MAX_RESUMES: u32 = 3;
+pub(super) use crate::connection_retry::FIRST_RETRY_DELAY;
+use crate::connection_retry::{next_delay, remaining, MAX_RESUMES};
+use std::time::Instant;
 
 /// What the worker does after `wait`.
 pub(super) enum Retry {
@@ -29,12 +25,6 @@ pub(super) enum Retry {
     GaveUp,
 }
 
-/// The first wait before account metadata is read again. Each failed read
-/// doubles the wait, up to `MAX_RETRY_DELAY`.
-pub(super) const FIRST_RETRY_DELAY: Duration =
-    crate::provider_io::test_scaled(Duration::from_secs(1));
-const MAX_RETRY_DELAY: Duration = crate::provider_io::test_scaled(Duration::from_secs(30));
-
 // A session-start timeout has already waited for the local CLI. Probe the
 // account immediately once, then retain the normal backoff on any failure.
 fn initial_pause(reason: LeadStopReason, resumes: u32, delay: Duration) -> Duration {
@@ -43,10 +33,6 @@ fn initial_pause(reason: LeadStopReason, resumes: u32, delay: Duration) -> Durat
     } else {
         delay
     }
-}
-
-fn next_delay(delay: Duration) -> Duration {
-    (delay * 2).min(MAX_RETRY_DELAY)
 }
 
 struct RetryState(Arc<Shared>);
@@ -116,7 +102,9 @@ pub(super) fn wait(
         .unwrap_or(LeadStopReason::Disconnected);
     let mut pause = initial_pause(reason, *resumes, delay);
     *retry_delay = next_delay(*retry_delay);
+    let since = Instant::now();
     loop {
+        pause = pause.min(remaining(since.elapsed()));
         {
             let mut state = shared.lock();
             if state.closed || state.cancelling {
@@ -133,7 +121,8 @@ pub(super) fn wait(
                 .expect("Runtime state must not be poisoned")
                 .0;
         }
-        if cancelled(&shared) || !eligible(&store, task_id)? {
+        if remaining(since.elapsed()).is_zero() || cancelled(&shared) || !eligible(&store, task_id)?
+        {
             return Ok(Retry::Stop);
         }
         let saved = store
@@ -161,7 +150,10 @@ pub(super) fn wait(
         // following execution still performs its normal model/account admission.
         match client.probe_connection(&mut store, &workspace) {
             Ok(()) => {
-                if cancelled(&shared) || !eligible(&store, task_id)? {
+                if remaining(since.elapsed()).is_zero()
+                    || cancelled(&shared)
+                    || !eligible(&store, task_id)?
+                {
                     return Ok(Retry::Stop);
                 }
                 if *resumes >= MAX_RESUMES {

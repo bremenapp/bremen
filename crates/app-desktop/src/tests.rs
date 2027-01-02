@@ -4302,8 +4302,14 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
         &fs::read(p.root.path().join("settings.json"))?,
         0,
     )?;
+    let codex = done["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["provider"] == "codex")
+        .unwrap();
     assert_eq!(
-        done["connections"][0]["inheritance"],
+        codex["inheritance"],
         done["connection_checks"][0]["inheritance"]
     );
     assert!(!root.join("turn-requests").exists());
@@ -4532,6 +4538,8 @@ fn legacy_cli_settings_migrate_without_deleting_active_executable_or_task() -> R
     let mut saved: Value = serde_json::from_slice(&fs::read(&settings_path)?)?;
     saved["runtime"]["clients"][0]["executable"] = json!(installed);
     saved["previous_clients"] = json!([original]);
+    saved.as_object_mut().unwrap().remove("chat_execution");
+    saved["task_execution"] = json!({"inherit_cli_extensions":true});
     saved["runtime"]["policy"]
         .as_object_mut()
         .unwrap()
@@ -4549,6 +4557,13 @@ fn legacy_cli_settings_migrate_without_deleting_active_executable_or_task() -> R
     );
     let migrated: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
     assert!(migrated.get("previous_clients").is_none());
+    assert!(!reopened.settings.task_execution.inherit_cli_extensions);
+    assert!(
+        reopened
+            .store
+            .task_settings(p.task.id)?
+            .inherit_cli_extensions
+    );
 
     assert!(!p.root.path().join("cli/releases.json").exists());
     for op in [

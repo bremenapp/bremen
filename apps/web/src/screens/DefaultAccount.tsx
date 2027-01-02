@@ -13,7 +13,7 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
     return (
       <div class="dialog" role="alertdialog" aria-label="Change the default account?">
         <div class="dialog-title">Change the default account?</div>
-        <div class="dialog-message">Review replacements that keep your current settings. They apply only while this account is the default.</div>
+        <div class="dialog-message">Review replacements for new tasks. Existing tasks keep their accounts and models.</div>
         <div class="default-choices">
           {choices.map((choice, index) => (
             <div class="dialog-message" key={index}>
@@ -32,7 +32,7 @@ export function reviewDefault(missing: readonly MissingModelChoice[], accept: (c
                 </select>
               ) : <div>No compatible replacement. Cancel to adjust the affected roles first.</div>}
               <details open={choice.affected.length <= 5}>
-                <summary>Affected roles, teams and tasks ({choice.affected.length})</summary>
+                <summary>Affected roles and teams ({choice.affected.length})</summary>
                 {choice.affected.map((label) => <div key={label}>{label}</div>)}
               </details>
             </div>

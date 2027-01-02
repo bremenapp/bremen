@@ -650,7 +650,7 @@ impl Store {
             .context("Lead has not proposed a team yet")?;
         ensure!(!approval.roles.is_empty(), "Keep at least one role");
         let reference = task.crew.context("The task has no team")?;
-        let mut config = crate::crews::revision(&tx, reference)?.config;
+        let mut config = crate::crews::task_revision(&tx, task_id, reference)?.config;
         // Read only when a new role needs a free name.
         let mut saved: Option<Vec<RoleRevision>> = None;
         let mut seen = config.saved_role_ids();

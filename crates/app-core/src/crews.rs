@@ -641,12 +641,33 @@ fn active(db: &Connection, id: i64) -> Result<CrewRef> {
 }
 
 pub(crate) fn revision(db: &Connection, reference: CrewRef) -> Result<CrewRevision> {
+    resolved_revision(db, reference, &crate::accounts::AccountDefaults::read(db)?)
+}
+
+pub(crate) fn task_revision(
+    db: &Connection,
+    task: i64,
+    reference: CrewRef,
+) -> Result<CrewRevision> {
+    let saved: String = db.query_row(
+        "SELECT account_defaults FROM task_teams WHERE task_id=?1",
+        [task],
+        |r| r.get(0),
+    )?;
+    resolved_revision(db, reference, &serde_json::from_str(&saved)?)
+}
+
+fn resolved_revision(
+    db: &Connection,
+    reference: CrewRef,
+    defaults: &crate::accounts::AccountDefaults,
+) -> Result<CrewRevision> {
     let (data, saved_ms): (String, Option<i64>) = db.query_row(
         "SELECT r.data,t.saved_ms FROM team_revisions r JOIN teams t ON t.id=r.team_id WHERE r.team_id=?1 AND r.revision=?2",
         params![reference.id, reference.revision],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let config = decode_config(db, &data)?;
+    let config = decode_config(db, &data, defaults)?;
     Ok(CrewRevision {
         reference,
         config,
@@ -663,14 +684,18 @@ fn saved_ms(db: &Connection, team: i64) -> Result<Option<i64>> {
     )
 }
 
-fn decode_config(db: &Connection, data: &str) -> Result<CrewConfig> {
+fn decode_config(
+    db: &Connection,
+    data: &str,
+    defaults: &crate::accounts::AccountDefaults,
+) -> Result<CrewConfig> {
     let value: serde_json::Value = serde_json::from_str(data)?;
     let mut config: CrewConfig = if value.get("role_bindings").is_some() {
-        crate::roles::restore_composition(db, serde_json::from_value(value)?)?
+        crate::roles::restore_composition(db, serde_json::from_value(value)?, defaults)?
     } else {
         serde_json::from_value(value)?
     };
-    crate::accounts::each_model(&mut config, crate::accounts::resolver(db)?);
+    crate::accounts::each_model(&mut config, |model| defaults.resolve(model));
     Ok(config)
 }
 
@@ -711,13 +736,14 @@ pub(crate) fn fixture(db: &Connection) -> Result<CrewRef> {
 }
 
 pub(crate) fn attach(db: &Connection, task: i64, crew: CrewRef) -> Result<()> {
-    let config = revision(db, crew)?.config;
+    let defaults = crate::accounts::AccountDefaults::read(db)?;
+    let config = resolved_revision(db, crew, &defaults)?.config;
     crate::roles::require_lead(&config)?;
     ensure!(
         config.roles.iter().all(|r| !r.effort_requires_selection),
         "choose a supported effort for each role before creating a task"
     );
-    db.execute("INSERT INTO task_teams(task_id,team_id,revision) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET team_id=excluded.team_id,revision=excluded.revision", params![task, crew.id, crew.revision])?;
+    db.execute("INSERT INTO task_teams(task_id,team_id,revision,account_defaults) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id) DO UPDATE SET team_id=excluded.team_id,revision=excluded.revision,account_defaults=excluded.account_defaults", params![task, crew.id, crew.revision, serde_json::to_string(&defaults)?])?;
     Ok(())
 }
 
@@ -795,6 +821,7 @@ pub(crate) fn bind_assignment(
 
 impl Store {
     pub fn saved_crews(&self) -> Result<Vec<CrewRevision>> {
+        let defaults = crate::accounts::AccountDefaults::read(&self.db)?;
         let mut query = self.db.prepare("SELECT t.id,t.revision,r.data,t.saved_ms FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 ORDER BY t.id")?;
         let rows = query.query_map([], |row| {
             Ok((
@@ -810,11 +837,25 @@ impl Store {
             let (reference, data, saved_ms) = row?;
             Ok(CrewRevision {
                 reference,
-                config: decode_config(&self.db, &data)?,
+                config: decode_config(&self.db, &data, &defaults)?,
                 saved_ms,
             })
         })
         .collect()
+    }
+
+    /// Fixtures create the task before connecting accounts. Bind their final
+    /// team and its account choices together, just as task creation does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pin_fixture_team(&mut self, id: i64, crew: CrewRef) -> Result<()> {
+        let tx = self.db.transaction()?;
+        attach(&tx, id, crew)?;
+        tx.execute(
+            "UPDATE checkpoints SET data=json_set(data,'$.team',json(?2)) WHERE task_id=?1",
+            params![id, serde_json::to_string(&crew)?],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Tests' default team, made on first use.

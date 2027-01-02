@@ -623,7 +623,7 @@ test("folder reads coalesce and a late failure cannot overwrite a newer choice o
   assert.ok(model.store.state.projectInfo);
 });
 
-test("switching the default reloads the open team's account even at the same revision", async () => {
+test("switching the default leaves the open team on its saved account", async () => {
   const host = quiet(setup());
   const model = await opened(host, home({ default_accounts: {openai:"personal"} }));
   model.openTask(1);
@@ -631,7 +631,8 @@ test("switching the default reloads the open team's account even at the same rev
   const before = host.sentCount("task_execution");
   host.auto.home = () => home({ default_accounts: {openai:"work"} });
   model.refreshHome();
-  await waitFor(() => host.sentCount("task_execution") > before, "refresh the team");
+  await waitFor(() => model.store.state.home?.default_accounts?.openai === "work", "new default");
+  assert.equal(host.sentCount("task_execution"), before);
 });
 
 test("a chosen folder loses stale Git details when missing and is read again on return", async () => {
@@ -907,7 +908,7 @@ test("an unnamed role survives a cancelled quit without sending an invalid save"
   await host.reply("update_role", { ...role, definition: { ...definition, name: "Writer", instructions: "Not finished" } });
 });
 
-test("a new default refreshes an open chat and supersedes an older read", async () => {
+test("a new default keeps the account of an open chat during a pending read", async () => {
   const host = quiet(setup());
   const data = (account: string) => home({
     default_accounts: { openai: account },
@@ -924,13 +925,10 @@ test("a new default refreshes an open chat and supersedes an older read", async 
     id: "lead", name: "Lead", model: { provider: "openai", account, product: "p", model: account }, effort: "medium",
   }]);
   await host.reply("task_execution", reply("a"));
-  assert.equal(pane(model).store.state.taskCrew, null);
-  await waitFor(() => host.count("task_execution") > 0, "refresh default account");
-  await host.reply("task_execution", reply("b"));
-  assert.deepEqual(leadMember(pane(model).store.state.taskCrew)?.model, reply("b").members[0]?.model);
+  assert.deepEqual(leadMember(pane(model).store.state.taskCrew)?.model, reply("a").members[0]?.model);
   model.refreshHome();
   await host.reply("home", data("b"));
-  assert.equal(host.sentCount("task_execution"), 2);
+  assert.equal(host.sentCount("task_execution"), 1);
   assert.equal(host.sentCount("chat_settings"), 0);
 });
 

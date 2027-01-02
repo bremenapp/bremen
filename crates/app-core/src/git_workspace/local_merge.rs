@@ -1,10 +1,7 @@
 //! Merge into main for a task whose repository has no remote: Bremen brings
 //! the task branch into its local starting branch. Files left uncommitted are
-//! committed first with the task title. When the starting branch moved on,
-//! the branch is rebased onto it in the task's worktree, unless the branch was
-//! pushed somewhere, which Bremen does not rewrite. A rebase that conflicts is
-//! aborted and everything, the commit Bremen made included, goes back as it
-//! was. The starting branch then fast-forwards: through `git merge --ff-only`
+//! committed first with the task title. A moved base requires a new review.
+//! Bremen fast-forwards through `git merge --ff-only`
 //! where it is checked out, which keeps the user's other local changes and is
 //! refused only when they touch the merged files, or by moving the ref. The
 //! worktree is removed after the merge, and the next message continues on a
@@ -35,8 +32,6 @@ pub struct MergePlan {
     pub uncommitted: Vec<String>,
     /// The starting branch has commits the task branch lacks.
     pub moved_on: bool,
-    /// The branch exists on a remote, so Bremen does not rebase it.
-    pub pushed: bool,
     /// The user chose Keep the branch at this commit.
     pub kept: bool,
 }
@@ -45,11 +40,8 @@ pub struct MergePlan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MergeStop {
-    /// The starting branch moved on and the task branch was pushed, so it is
-    /// not rebased.
+    /// Update and check the task branch before asking again.
     MovedOn,
-    /// Rebasing onto the starting branch conflicted in `files`.
-    Conflict,
     /// The checkout of the starting branch has uncommitted changes to `files`,
     /// which the merge changes too.
     LocalChanges,
@@ -147,16 +139,6 @@ impl Store {
             )?
             .status
             .success();
-        let suffix = format!("/{branch}");
-        let pushed = stdout(
-            &tools.git(
-                directory,
-                &["for-each-ref", "--format=%(refname)", "refs/remotes"],
-            )?,
-            "Reading remote branches",
-        )?
-        .lines()
-        .any(|r| r.ends_with(&suffix));
         let kept = flow.and_then(|f| f.kept_branch).as_deref() == Some(head.as_str());
         Ok(Some(MergePlan {
             remote: branch_remote(directory, &branch, &base, tools)?,
@@ -167,7 +149,6 @@ impl Store {
             commits,
             uncommitted,
             moved_on,
-            pushed,
             kept,
         }))
     }
@@ -209,7 +190,15 @@ impl Store {
         let directory = workspace.directory;
         let lock = Lock::acquire(self)?;
         let git = |args: &[&str]| tools.git(&directory, args);
-        let mut head = now.head.clone();
+        let stop = |stop, files, text| MergeOutcome {
+            stop: Some(stop),
+            files,
+            text,
+        };
+        if now.moved_on {
+            return Ok(stop(MergeStop::MovedOn, Vec::new(), None));
+        }
+        let mut merged = now.head.clone();
         if !now.uncommitted.is_empty() {
             let message = title.trim();
             ensure!(!message.is_empty(), "The task has no title to commit with");
@@ -218,16 +207,10 @@ impl Store {
                 &git(&["commit", "--quiet", "-m", message])?,
                 "Committing the files",
             )?;
-            head = stdout(&git(&["rev-parse", "HEAD"])?, "Reading the commit")?;
+            merged = stdout(&git(&["rev-parse", "HEAD"])?, "Reading the commit")?;
         }
-        // Puts the branch back at what the user saw, the files Bremen
-        // committed uncommitted again.
-        let restore = |git: &dyn Fn(&[&str]) -> Result<std::process::Output>| -> Result<()> {
-            stdout(
-                &git(&["reset", "--quiet", "--hard", &head])?,
-                "Restoring the branch",
-            )?;
-            if head != now.head {
+        let restore = || -> Result<()> {
+            if merged != now.head {
                 stdout(
                     &git(&["reset", "--quiet", "--mixed", &now.head])?,
                     "Restoring the files",
@@ -235,40 +218,6 @@ impl Store {
             }
             Ok(())
         };
-        let stop = |stop, files, text| MergeOutcome {
-            stop: Some(stop),
-            files,
-            text,
-        };
-        let rebased = now.moved_on;
-        if rebased {
-            if now.pushed {
-                restore(&git)?;
-                return Ok(stop(MergeStop::MovedOn, Vec::new(), None));
-            }
-            let rebase = git(&[
-                "rebase",
-                "--quiet",
-                "--no-autostash",
-                &format!("refs/heads/{}", now.base),
-            ])?;
-            if !rebase.status.success() {
-                let conflicted = git(&["diff", "--name-only", "--diff-filter=U"])?;
-                let files: Vec<String> = String::from_utf8_lossy(&conflicted.stdout)
-                    .lines()
-                    .map(str::to_owned)
-                    .collect();
-                let text = tail(&rebase);
-                let _ = git(&["rebase", "--abort"]);
-                restore(&git)?;
-                return Ok(if files.is_empty() {
-                    stop(MergeStop::Failed, files, text)
-                } else {
-                    stop(MergeStop::Conflict, files, None)
-                });
-            }
-        }
-        let merged = stdout(&git(&["rev-parse", "HEAD"])?, "Reading the branch")?;
         let reference = format!("refs/heads/{}", now.base);
         let fast_forward = match checkout_of(&directory, &reference, tools)? {
             Some(checkout) => {
@@ -287,7 +236,7 @@ impl Store {
                     .map(str::to_owned)
                     .collect();
                 if !overlap.is_empty() {
-                    restore(&git)?;
+                    restore()?;
                     return Ok(stop(MergeStop::LocalChanges, overlap, None));
                 }
                 tools.git(&checkout, &["merge", "--quiet", "--ff-only", &merged])?
@@ -296,14 +245,14 @@ impl Store {
         };
         if !fast_forward.status.success() {
             let text = tail(&fast_forward);
-            restore(&git)?;
+            restore()?;
             return Ok(stop(MergeStop::Failed, Vec::new(), text));
         }
         drop(lock);
         let value = LocalMerge {
             base: now.base.clone(),
             commit: merged,
-            rebased,
+            rebased: false,
             merged_ms: crate::store::now()?,
             continued: false,
         };

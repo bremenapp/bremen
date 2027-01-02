@@ -7,18 +7,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 /// Desktop execution preferences copied once when a task is created.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TaskSettings {
     pub inherit_cli_extensions: bool,
-}
-
-impl Default for TaskSettings {
-    fn default() -> Self {
-        Self {
-            inherit_cli_extensions: true,
-        }
-    }
 }
 
 pub(crate) fn install(db: &Connection) -> Result<()> {
@@ -48,7 +40,9 @@ impl Store {
             .optional()?;
         saved
             .map(|data| Ok(serde_json::from_str(&data)?))
-            .unwrap_or_else(|| Ok(TaskSettings::default()))
+            .unwrap_or(Ok(TaskSettings {
+                inherit_cli_extensions: true,
+            }))
     }
 
     /// Pin a headless task before its first execution; desktop creation pins in its transaction.

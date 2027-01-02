@@ -75,13 +75,13 @@ test("a missing model needs confirmation before switching the default", async ()
   const screen = await draw(<><SettingsScreen model={model} /><ModalHost /></>);
   const button = (label: string) => all(screen, "button").find((b) => text(b) === label)!;
   await click(button("Make default"));
-  const choice = { product: "codex", model: "model-a", model_offered: true, affected: ["Task #42 · Lead"], alternatives: ["model-b"], replacement: null };
+  const choice = { product: "codex", model: "model-a", model_offered: true, affected: ["Team · Lead"], alternatives: ["model-b"], replacement: null };
   await host.reply("set_default_account", { missing_models: [choice] });
   await update(() => {});
   assert.match(text(screen.querySelector(".dialog")), /model-a/);
   assert.equal(model.store.state.home?.default_accounts?.openai, "personal");
-  assert.match(text(screen.querySelector(".dialog")), /Task #42 · Lead/);
-  assert.match(text(screen.querySelector(".dialog")), /current settings/);
+  assert.match(text(screen.querySelector(".dialog")), /Team · Lead/);
+  assert.match(text(screen.querySelector(".dialog")), /Existing tasks keep their accounts and models/);
   assert.match(text(screen.querySelector(".dialog")), /saved effort or speed/);
   const select = () => screen.querySelector("select[aria-label='Replacement for model-a']") as HTMLSelectElement;
   assert.equal(select().value, "model-b");

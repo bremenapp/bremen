@@ -154,6 +154,7 @@ mod task_recap;
 pub use task_recap::TaskRecap;
 mod running_command;
 pub use running_command::RunningCommand;
+mod connection_retry;
 mod lead_stop_reason;
 mod quit_stop;
 pub use quit_stop::QuitStop;

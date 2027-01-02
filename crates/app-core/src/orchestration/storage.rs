@@ -652,8 +652,11 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = writable(&tx, task_id)?;
-        let crew =
-            crate::crews::revision(&tx, task.crew.context("Select a team before starting")?)?;
+        let crew = crate::crews::task_revision(
+            &tx,
+            task_id,
+            task.crew.context("Select a team before starting")?,
+        )?;
         ensure!(
             crew.config.orchestrator.as_deref() == Some(bootstrap.role.as_str()),
             "Bootstrap must use the configured lead"

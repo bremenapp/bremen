@@ -1,6 +1,6 @@
 //! Merge into main for a task in a repository without a remote: what the
 //! card names, the merge into the local starting branch (checked out in the
-//! user's folder or not), the rebase when it moved on, and every stop leaving
+//! user's folder or not), a stop when it moved on, and every stop leaving
 //! both branches and the files as they were.
 use super::creation::task_with_workflow;
 use super::*;
@@ -112,7 +112,7 @@ fn merge_into_main_brings_the_commits_and_uncommitted_files_and_removes_the_work
 }
 
 #[test]
-fn a_main_that_moved_on_is_rebased_onto_and_the_merge_says_so() {
+fn a_moved_base_requires_a_branch_update_and_fresh_approval() {
     let mut f = Fixture::new();
     f.role_commits("greeting.txt", "hello\n", "Add a greeting");
     // main moves on in a folder where it is not checked out.
@@ -121,7 +121,12 @@ fn a_main_that_moved_on_is_rebased_onto_and_the_merge_says_so() {
     f.source_git(&["add", "other.txt"]);
     f.source_git(&["commit", "--quiet", "-m", "Other work"]);
     f.source_git(&["branch", "--force", "main", "elsewhere"]);
-    assert!(f.plan().unwrap().moved_on);
+    let before = f.plan().unwrap();
+    assert!(before.moved_on);
+    assert_eq!(f.merge("Greet").stop, Some(MergeStop::MovedOn));
+    assert_eq!(f.plan().unwrap(), before);
+    f.role_git(&["rebase", "main"]);
+    assert!(!f.plan().unwrap().moved_on);
 
     let outcome = f.merge("Greet");
     assert_eq!(outcome.stop, None, "{outcome:?}");
@@ -129,11 +134,11 @@ fn a_main_that_moved_on_is_rebased_onto_and_the_merge_says_so() {
         f.source_git(&["log", "--format=%s", "-3", "main"]),
         "Add a greeting\nOther work\nbase"
     );
-    assert!(f.local_merge().unwrap().rebased);
+    assert!(!f.local_merge().unwrap().rebased);
 }
 
 #[test]
-fn a_conflicting_rebase_is_undone_and_names_the_files() {
+fn a_moved_base_leaves_uncommitted_files_untouched() {
     let mut f = Fixture::new();
     f.role_commits("tracked.txt", "task\n", "Change tracked");
     fs::write(f.directory().join("notes.txt"), "draft\n").unwrap();
@@ -143,8 +148,8 @@ fn a_conflicting_rebase_is_undone_and_names_the_files() {
     let main = f.source_git(&["rev-parse", "main"]);
 
     let outcome = f.merge("Greet");
-    assert_eq!(outcome.stop, Some(MergeStop::Conflict), "{outcome:?}");
-    assert_eq!(outcome.files, ["tracked.txt"]);
+    assert_eq!(outcome.stop, Some(MergeStop::MovedOn), "{outcome:?}");
+    assert!(outcome.files.is_empty());
     // Both branches and the uncommitted file are as the card showed them.
     assert_eq!(f.source_git(&["rev-parse", "main"]), main);
     let after = f.plan().unwrap();

@@ -522,7 +522,7 @@ pub(crate) fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
 fn decode_role(db: &Connection, data: &str) -> Result<RoleRevision> {
     let mut role: RoleRevision = store::decode(data.to_owned())?;
     if let Some(model) = role.definition.model.as_mut() {
-        crate::accounts::resolver(db)?(model);
+        crate::accounts::AccountDefaults::read(db)?.resolve(model);
     }
     Ok(role)
 }
@@ -883,21 +883,25 @@ pub(crate) struct SavedComposition {
     pub instructions: String,
 }
 
-pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> Result<CrewConfig> {
+pub(crate) fn restore_composition(
+    db: &Connection,
+    saved: SavedComposition,
+    defaults: &crate::accounts::AccountDefaults,
+) -> Result<CrewConfig> {
     let mut config = CrewConfig::try_new(saved.name)?;
     config.instructions = saved.instructions;
     config.orchestrator = saved.orchestrator;
     config.roles.clear();
     config.functions.clear();
     for member in saved.role_bindings {
-        let role = decode_role(
-            db,
-            &db.query_row(
-                "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
-                params![member.role.id, member.role.revision],
-                |r| r.get::<_, String>(0),
-            )?,
-        )?;
+        let mut role: RoleRevision = store::decode(db.query_row(
+            "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
+            params![member.role.id, member.role.revision],
+            |r| r.get(0),
+        )?)?;
+        if let Some(model) = role.definition.model.as_mut() {
+            defaults.resolve(model);
+        }
         ensure!(
             member.functions.len() == role.definition.functions.len(),
             "Team role functions changed"

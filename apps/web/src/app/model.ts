@@ -885,7 +885,6 @@ export class AppModel {
     if (order < this.homeOrder) return;
     this.homeOrder = order;
     const wasMissing = this.folderMissing(this.s.project);
-    const defaultsChanged = !sameJSON(this.s.home?.default_accounts, home.default_accounts);
     providers.connections = home.connections ?? [];
     this.set({ home, storage: this.storageSnapshot(home.storage, order), older: this.olderAfterHome(home) });
     for (const key of this.usageStartErrors.keys()) {
@@ -903,7 +902,6 @@ export class AppModel {
         || (project && !this.s.projectInfo && !this.s.projectError && !this.folderMissing(project))) {
       this.selectProject(project, false);
     }
-    if (defaultsChanged) for (const pane of this.s.panes) pane.refreshTeam();
     // The Dock badge and the menu bar item count tasks waiting for the user;
     // running work keeps the Mac awake and shows in the menu bar item.
     this.publishStatus(home);

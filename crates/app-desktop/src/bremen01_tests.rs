@@ -618,7 +618,7 @@ fn native_contract_matches_the_page() -> Result<()> {
     let path = p.root.path().join("core-contract.json");
     let changes = host.store.workspace_changes(p.task.id)?;
     assert!(changes.updating);
-    let isolated_home = host.dispatch(Request::SetTaskExtensions { enabled: false })?;
+    let enabled_home = host.dispatch(Request::SetTaskExtensions { enabled: true })?;
     // Use a real interrupted checkout quote. The transport wait fixture reuses
     // the real snapshot shape without starting another model or network call.
     init_creation_project(&p)?;
@@ -650,7 +650,7 @@ fn native_contract_matches_the_page() -> Result<()> {
         serde_json::to_vec(&json!({
             "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
             "trash":host.dispatch(Request::Trash { before: None })?,
-            "isolated_home":isolated_home,
+            "enabled_home":enabled_home,
             "changes":changes, "call_snapshots":call_snapshots, "call_diff":call_diff, "call_files":call_files, "workspace_restore":workspace_restore,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
             "reconnecting":reconnecting,"pushed":pushed,"workspace_retry":workspace_retry,
@@ -1052,7 +1052,7 @@ fn claude_lead_whose_first_turn_never_starts_retries_on_a_new_process() -> Resul
     let client = p.fixture(FixtureProvider::Claude)?;
     let mut host = AppHost::open(p.root.path())?;
     host.dispatch(Request::Connect {
-        client: Client::new(Provider::Claude, client.executable),
+        client: client.configured(),
         workspace: Some(p.workspace.clone()),
         max_percent: 90.0,
         limits: BTreeMap::new(),
@@ -1525,15 +1525,17 @@ fn extension_setting_defaults_persists_and_is_pinned_at_creation() -> Result<()>
     old_settings
         .as_object_mut()
         .unwrap()
-        .remove("task_execution");
+        .remove("chat_execution");
     assert!(
-        serde_json::from_value::<Settings>(old_settings)?
+        !serde_json::from_value::<Settings>(old_settings)?
             .task_execution
             .inherit_cli_extensions
     );
-    assert!(host.home(None)?["task_execution"]["inherit_cli_extensions"]
-        .as_bool()
-        .unwrap());
+    assert!(
+        !host.home(None)?["task_execution"]["inherit_cli_extensions"]
+            .as_bool()
+            .unwrap()
+    );
     assert!(host.store.task_settings(p.task.id)?.inherit_cli_extensions);
     host.dispatch(Request::SetTaskExtensions { enabled: false })?;
     let creation = host.dispatch(Request::NewTask {
