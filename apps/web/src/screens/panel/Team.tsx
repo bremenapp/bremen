@@ -50,15 +50,17 @@ export function TeamPanel({ view }: { view: TaskView }) {
         const opens = !role.lead && role.calls.length > 0;
         // The Lead's mark breathes; a working role's row is also filled.
         const lit = role.working && !role.lead;
+        const tokens = role.tokens === null ? null : tokenCount(role.tokens);
         const line = (
           <span class="team-line">
             <RoleTile symbol={role.symbol ?? "nodes"} size={14} working={role.working} bare />
             <span class="team-name">{role.name}</span>
             <span class="spacer" />
-            <span class="team-tokens">{role.tokens ? tokenCount(role.tokens) : "–"}</span>
+            <span class="team-tokens">{tokens ?? "–"}</span>
           </span>
         );
-        const label = `${role.name}, ${role.tokens ? `${tokenCount(role.tokens)} tokens` : "not started"}`;
+        const usage = tokens !== null ? `${tokens} tokens` : role.calls.length ? "tokens not reported" : "not started";
+        const label = [role.name, role.working && "working", usage].filter(Boolean).join(", ");
         return (
           <div key={role.id} class={`team-role${lit ? " working" : ""}`}>
             {opens ? (

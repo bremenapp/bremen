@@ -29,7 +29,7 @@ export interface TeamRole {
   readonly model: ModelIdentity | null;
   readonly effort: Effort | null;
   readonly lead: boolean;
-  readonly tokens: number;
+  readonly tokens: number | null;
   readonly working: boolean;
   readonly calls: readonly TeamCall[];
   // The latest call's last reported prompt and the model's window; null until
@@ -90,7 +90,8 @@ export function teamRoles(
       effort: member?.effort ?? items.at(-1)?.attempt.assignment.selection?.effort ?? null,
       lead: member?.lead ?? items.some((item) => item.attempt.parent_attempt == null),
       context: latestContext(items),
-      tokens: calls.reduce((sum, call) => sum + call.tokens, 0),
+      tokens: items.some(item => item.usage.some(m => m.input_tokens != null || m.output_tokens != null))
+        ? calls.reduce((sum, call) => sum + call.tokens, 0) : null,
       working: calls.some((call) => call.working),
       calls,
     };
