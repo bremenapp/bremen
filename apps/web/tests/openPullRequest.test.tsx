@@ -210,3 +210,19 @@ test("an unconfirmed destination requires a fresh plan before another push", asy
   assert.match(text(card), /Push to fork/);
   assert.equal(host.sentCount("open_pull_request"), 0);
 });
+
+
+test("the footer follows the last PR while preserving each PR row", async () => {
+  const earlier = { number: 8, url: "https://github.com/o/r/pull/8", state: "merged", base: "old-base", merged_ms: 1 };
+  for (const state of ["open", "draft", "closed", null, "merged"]) {
+    const latest = { number: 9, url: "https://github.com/o/r/pull/9", state, base: "release", merged_ms: null };
+    const { card } = await screen(() => ({ tasks: [task(1, { status: done, pull_requests: [earlier, latest] })] }));
+    assert.equal(all(card, ".result-pr").length, 2);
+    assert.equal(card.querySelector(".result-archive") !== null, state === "merged");
+    if (state === "merged") {
+      assert.match(text(card.querySelector(".result-foot")), /^Merged into release\s*Archive/);
+    } else {
+      assert.equal(card.querySelector(".result-merged"), null);
+    }
+  }
+});
