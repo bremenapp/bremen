@@ -1243,7 +1243,7 @@ fn a_chat_whose_promotion_failed_still_hands_over_to_the_lead() {
 }
 
 #[test]
-fn git_writers_get_the_same_pr_fields_as_open_pr() -> Result<()> {
+fn git_writers_leave_publication_to_the_host() -> Result<()> {
     let mut p = Project::new();
     let (task, _) = task_with_workflow(&mut p)?;
     let crew = p.store.task_crew_revision(task.id)?;
@@ -1255,12 +1255,8 @@ fn git_writers_get_the_same_pr_fields_as_open_pr() -> Result<()> {
     let instructions = |assignment: &crate::Assignment| {
         crate::orchestration::session_instructions_in(&p.store, task.id, assignment, &crew.config)
     };
-    let command = format!(
-        "gh pr view <PR URL> --json {}",
-        crate::publication::PR_FIELDS
-    );
-    assert!(instructions(&assignment)?.contains(&command));
+    assert!(instructions(&assignment)?.contains("Do not push"));
     assignment.writes_workspace = false;
-    assert!(!instructions(&assignment)?.contains(&command));
+    assert!(!instructions(&assignment)?.contains("Do not push"));
     Ok(())
 }

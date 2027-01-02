@@ -1,18 +1,12 @@
-// Open PR's card above the message box, for a task where one role works
-// alone: what the push sends and where (the commits, the files Bremen commits
-// first, Git's command), Allow push and Keep local. Once allowed it follows
-// Home's job for the task: pushing, then the PR on the result card, or why it
-// stopped with what to do: a command to copy, Try again, or Ask <role>.
+// Commit locally first. Only the next card can authorize the displayed SHA.
 import { useState } from "preact/hooks";
 import { counted } from "../app/format";
 import { commitTitle } from "../app/text";
 import type { TaskView } from "../app/taskView";
 import { useStore } from "../app/store";
 import type { PullRequestJob, PullRequestPlan, PullRequestStop } from "../native/types";
-import { Button, Chevron, Copyable, CopyButton, Glyph, Icon, ProblemMark, Spinner } from "../ui/common";
-import { modal } from "../ui/Modal";
-import { composingKey } from "../ui/sendsOnReturn";
-import { useCanAct, useFocusedKey, usePushCard } from "./paneHooks";
+import { Button, Chevron, Copyable, CopyButton, Glyph, ProblemMark, Spinner } from "../ui/common";
+import { useCanAct, usePushCard } from "./paneHooks";
 
 export function PushCard({ task }: { task: TaskView }) {
   const card = usePushCard(task);
@@ -37,37 +31,28 @@ export function PushCard({ task }: { task: TaskView }) {
   return <PushAsk task={task} plan={card} remote={card.remote} />;
 }
 
-// The new commit has no ID yet. HEAD names it after the listed files are committed.
 function gitArg(value: string): string {
   return /^[\w./:-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-// Product decision: the push is asked like a role's push (E11): where the
-// commits go and how many, Git's command, Allow push and Keep local. Files
-// Bremen commits first are one line that opens to their paths.
 function PushAsk({ task, plan, remote }: { task: TaskView; plan: PullRequestPlan; remote: string }) {
   const canAct = useCanAct(task);
   const title = useStore(task.app.store, (s) => {
     const row = task.app.taskRow(task.id, s);
     return row ? commitTitle(row) : "";
   });
-  const commits = plan.commits.length + (plan.uncommitted.length > 0 ? 1 : 0);
+  const prepare = plan.uncommitted.length > 0;
+  const action = prepare ? "Commit locally" : "Allow push";
   const allow = () => { if (canAct) task.allowPush(title); };
-  useFocusedKey((event) => {
-    const target = event.target as HTMLElement | null;
-    if (event.key !== "Enter" || event.defaultPrevented || modal.state.card !== null || composingKey(event)
-      || event.metaKey || target?.closest("input, textarea, button")) return;
-    event.preventDefault();
-    allow();
-  });
+  const destination = plan.repository ?? remote;
+  const ref = gitArg(`${plan.head}:refs/heads/${plan.branch}`);
   return (
-    <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Push to {remote} and open a PR</span></>}
-      text={`Pushes ${counted(commits, "commit")} and opens a PR into ${plan.base}.`}
-      block={`git push --porcelain ${gitArg(remote)} ${gitArg(`${plan.uncommitted.length ? "HEAD" : plan.head}:refs/heads/${plan.branch}`)}`}
+    <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">{prepare ? "Commit before pushing" : `Push to ${destination} and open a PR`}</span></>}
+      text={prepare ? "Review the commit before anything is pushed." : `Pushes ${counted(plan.commits.length, "commit")} and opens a PR into ${plan.base}.`}
+      block={prepare ? undefined : `git push --porcelain --no-follow-tags --recurse-submodules=no -- ${gitArg(remote)} ${ref}`}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
-      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip="Allow push ↩" onClick={allow}>
-        <span>Allow push</span>
-        <Icon name="return" size={10} />
+      <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} key={action} onClick={allow}>
+        <span>{action}</span>
       </Button>
       <Button tactile="ghost" class="card-tertiary" onClick={() => task.closePullRequest()}>Keep local</Button>
     </Card>

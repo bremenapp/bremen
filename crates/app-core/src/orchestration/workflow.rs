@@ -22,7 +22,6 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::fmt::Write;
 use std::time::{Duration, Instant};
 pub(super) const POLL: Duration = Duration::from_millis(50);
 /// How long a provider may take to end its turn after Stop. Past it the run
@@ -1215,10 +1214,7 @@ pub(crate) fn session_instructions_in(
             .git_workspace(task_id)?
             .is_some_and(|git| git.worktree.is_some())
     {
-        let fields = crate::publication::PR_FIELDS;
-        write!(rules, "\nAfter creating or merging a pull request with gh, record its status for Bremen by running `gh pr view <PR URL> --json {fields}` as a standalone command.")?;
-        let fetch = crate::git_protection::FETCH_TIP.join(" ");
-        write!(rules, "\nTo check or integrate a remote branch, run `git {fetch} <remote> <branch>` and use FETCH_HEAD before the next fetch. This keeps shared remote-tracking refs unchanged.")?;
+        rules.push_str("\nWork locally, including tests and commits. Commands have no network access. Do not push, open or merge a PR. When ready, tell the user to review the commit in Bremen’s Open PR card. Report any checks that need network access.");
     }
     Ok(format!(
         "{rules}\n{}",

@@ -104,7 +104,7 @@ test("Keep the branch stops asking and brings back the message box", async () =>
 test("a task with a remote is not asked to merge", async () => {
   const { card } = await screen({}, plan({ remote: "origin" }));
   assert.equal(card.querySelector(".decision-card"), null);
-  assert.equal(card.querySelector(".result-branch"), null);
+  assert.ok(card.querySelector(".result-open-pr"));
 });
 
 test("a merge refused because main moved reads the plan again, so the card says what Merge now does", async () => {

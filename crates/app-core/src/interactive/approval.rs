@@ -27,20 +27,13 @@ impl State {
                 session,
                 response,
                 instructions,
-                for_task,
                 ..
             } => {
                 let approval = prompt
                     .approval
                     .as_ref()
                     .context("Choose a native approval option for this request")?;
-                let response = if for_task {
-                    approval
-                        .allowed_for_task()
-                        .context("Allow for this task covers only a push or a PR request")?
-                } else {
-                    approval.choice_response(&response)?
-                };
+                let response = approval.choice_response(&response)?;
                 if let Some(text) = instructions.filter(|text| !text.trim().is_empty()) {
                     ensure!(
                         response.decision == ApprovalDecision::Decline,
@@ -52,9 +45,6 @@ impl State {
                         &text,
                         None,
                     )?;
-                }
-                if for_task {
-                    crate::push_permission::allow(&store.db, task_id)?;
                 }
                 response
             }

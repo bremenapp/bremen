@@ -3612,10 +3612,10 @@ fn claude_task_extensions_preserve_team_tools_and_permissions_in_both_modes() ->
         let init: serde_json::Value =
             serde_json::from_str(&evidence(&p, Provider::Claude, "initialize")?)?;
         assert_eq!(init["sdkMcpServers"], json!(["app_team"]));
-        assert_eq!(settings["enabledPlugins"]["fixture@marketplace"], inherit);
+        assert_eq!(settings["enabledPlugins"]["fixture@marketplace"], false);
         assert_eq!(settings["hooks"], user_settings["hooks"]);
         assert_eq!(settings["env"], user_settings["env"]);
-        assert!(settings.get("disableAllHooks").is_none());
+        assert_eq!(settings["disableAllHooks"], true);
         assert_eq!(settings["sandbox"]["enabled"], true);
         assert!(settings["sandbox"]["filesystem"]["denyWrite"]
             .as_array()
@@ -3637,10 +3637,9 @@ fn claude_task_extensions_preserve_team_tools_and_permissions_in_both_modes() ->
             "--setting-sources" | "--safe-mode" | "--restricted"
         )));
         for flag in ["--strict-mcp-config", "--disable-slash-commands"] {
-            assert_eq!(args.iter().any(|arg| arg == flag), !inherit);
+            assert!(args.iter().any(|arg| arg == flag));
         }
-        assert_eq!(peer.join("plugin-list-cwd").exists(), !inherit);
-        if !inherit {
+        {
             assert_eq!(
                 fs::read_to_string(peer.join("plugin-list-cwd"))?,
                 p.workspace.canonicalize()?.to_str().unwrap()
@@ -3996,14 +3995,12 @@ fn auto_team_approval(which: Provider) -> Result<()> {
     )?;
     assert_eq!(rejected, 1);
 
-    // Approve once: the new role joins the library under a free name, and the
-    // card's Allow line lets the task's roles push and open a PR.
+    // Approve once: the new role joins the library under a free name.
     let approval: flow::TeamApproval = serde_json::from_value(json!({"roles":[
         {"proposed":0,"model":model,"effort":effort},
-        {"proposed":1,"model":model,"effort":effort}],"allow_push":true}))?;
+        {"proposed":1,"model":model,"effort":effort}]}))?;
     let missing: flow::TeamApproval = serde_json::from_value(json!({"roles":[
-        {"proposed":1,"model":{"provider":"none","account":"none","product":"none","model":"none"},"effort":effort}],
-        "allow_push":true}))?;
+        {"proposed":1,"model":{"provider":"none","account":"none","product":"none","model":"none"},"effort":effort}]}))?;
     assert!(p
         .store
         .approve_team(p.task.id, flow.revision, &missing, &models.catalog)
@@ -4015,10 +4012,8 @@ fn auto_team_approval(which: Provider) -> Result<()> {
             .all(|r| r.definition.name != "Design 2"),
         "a failed approval saves nothing"
     );
-    assert!(!p.store.task_push_allowed(p.task.id)?);
     p.store
         .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
-    assert!(p.store.task_push_allowed(p.task.id)?);
     let revision = p.store.workflow(p.task.id)?.unwrap().revision;
     assert!(p
         .store

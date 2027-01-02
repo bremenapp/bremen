@@ -69,10 +69,10 @@ fn key(group: usize) -> String {
 /// Adds the hooks, their trust state and the question feature. `hooks.state`
 /// is an inline table because Codex splits a dotted `-c` key at every dot,
 /// including the dots in the keys. Codex merges hook state per key across
-/// layers, so the user's own entries remain.
-pub(super) fn apply(spec: &mut ProcessCommand) {
+/// layers. List disabled user hooks and trusted guards in the same override.
+pub(super) fn apply(spec: &mut ProcessCommand, disabled: &[String]) {
     let mut groups = Vec::new();
-    let mut state = Vec::new();
+    let mut state = disabled.to_vec();
     for (group, g) in GUARDS.iter().enumerate() {
         groups.push(format!(
             "{{matcher=\"{}\",hooks=[{{type=\"command\",command=\"{}\",timeout={TIMEOUT_SECONDS}}}]}}",

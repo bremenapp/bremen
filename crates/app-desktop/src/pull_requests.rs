@@ -28,6 +28,7 @@ pub(crate) struct PullRequestJob {
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct PullRequests {
+    pub(crate) pending: BTreeMap<i64, (String, PullRequestPlan)>,
     jobs: Arc<Mutex<BTreeMap<i64, PullRequestJob>>>,
     next: Arc<Mutex<u64>>,
 }

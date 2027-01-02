@@ -253,7 +253,7 @@ function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectio
           many={clients.length > 1} running={checkForAccount(running, client)} />
       ))}
       {extensions ? (
-        <Row title="Use my Claude Code plugins, skills and MCP" note="Applies to new tasks">
+        <Row title="Use my Claude Code plugins, skills and MCP" note="Applies to new tasks outside Git repositories">
           <Switch label="Use my Claude Code plugins, skills and MCP" on={inherit} disabled={s.busy || s.home === null}
             change={(on) => model.setTaskExtensions(on)} />
         </Row>

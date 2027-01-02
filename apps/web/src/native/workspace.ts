@@ -1,16 +1,18 @@
 import { arr, bool, int, lit, nullable, obj, oneOf, optional, str, type Infer } from "./schema";
 
-// Open PR for a task where one role works alone, read from its worktree:
+// Open PR for a team or solo task, read from its worktree:
 // the branch, the starting branch the PR goes into, the remote (nil without
 // one), the branch's commit, the commits the remote lacks by subject (newest
 // first) and the files Bremen commits first, by path. Git's ignored files are
 // not among them.
 export const PullRequestPlan = obj({
+  review: str,
   branch: str,
   base: str,
   remote: nullable(str),
   // Fingerprint of the approved push URLs. Never expose the URLs to the page.
   push_target: nullable(str),
+  repository: nullable(str),
   head: str,
   commits: arr(str),
   uncommitted: arr(str),
@@ -35,7 +37,7 @@ export const PullRequestJob = obj({
   text: nullable(str),
 });
 export type PullRequestJob = Infer<typeof PullRequestJob>;
-export const OpenPullRequestReply = obj({ job: int });
+export const OpenPullRequestReply = oneOf(obj({ job: int }), obj({ plan: PullRequestPlan }));
 // What Merge into main would bring into the local starting branch. remote: a
 // PR's remote; the card asks to merge only without one. commits: the branch's
 // commits the starting branch lacks. uncommitted: files Bremen commits first,

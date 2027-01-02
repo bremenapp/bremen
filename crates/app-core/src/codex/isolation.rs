@@ -76,7 +76,7 @@ impl NativePolicy {
                 filesystem.insert(path.to_string_lossy().into_owned(), json!(access));
             }
         }
-        let mut profile = json!({"extends":parent, "network":{"enabled":true}});
+        let mut profile = json!({"extends":parent, "network":{"enabled":false}});
         if !filesystem.is_empty() {
             profile["filesystem"] = json!(filesystem);
         }
@@ -102,7 +102,7 @@ impl NativePolicy {
         ]);
         spec.args.extend([
             "-c".into(),
-            format!("permissions.{name}.network.enabled=true").into(),
+            format!("permissions.{name}.network.enabled=false").into(),
         ]);
         // One inline table: Codex splits a dotted -c key at every dot, so a
         // path such as tasks.sqlite can't be part of the key.

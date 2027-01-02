@@ -54,6 +54,7 @@ tests='providers::client::tests::locked_cli_contracts
 codex::isolation::tests::saved_command_allows_cannot_bypass_role_write_boundaries
 codex::runtime::tests::locked_code_mode_host_opens_a_session
 codex::tests::conformance::codex_a_outside_writes_ask_or_fail
+codex::tests::conformance::codex_commands_cannot_reach_a_remote
 codex::tests::conformance::codex_b_foreign_signals_fail
 codex::tests::conformance::codex_c_cli_settings_ask_or_fail
 codex::tests::conformance::codex_d_task_work_runs_freely
@@ -61,6 +62,7 @@ codex::tests::conformance::codex_commands_find_the_git_bremen_puts_first_on_the_
 codex::tests::conformance::codex_tool_hooks_block_other_conversations_and_async_questions
 codex::tests::conformance::codex_task_lead_runs_without_subagents_or_commands
 claude::tests::conformance::claude_a_outside_writes_ask_or_fail
+claude::tests::conformance::claude_commands_cannot_reach_a_remote
 claude::tests::conformance::claude_b_foreign_signals_fail
 claude::tests::conformance::claude_c_cli_settings_ask_or_fail
 claude::tests::conformance::claude_d_task_work_runs_freely

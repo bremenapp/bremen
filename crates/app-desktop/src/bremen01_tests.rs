@@ -795,7 +795,6 @@ fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<(
             request_id: prompt.id,
             response: response.clone(),
             instructions: None,
-            for_task: false,
         },
     )?;
     wait(&host, |s| !s.running)?;
@@ -812,97 +811,37 @@ fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<(
     Ok(())
 }
 
-// Allow for this task on a push request answers the task's later plain
-// pushes; a force push still shows the card.
 #[test]
-fn allow_for_this_task_answers_later_pushes_but_not_a_force_push() -> Result<()> {
+fn repeated_push_requests_each_need_a_response() -> Result<()> {
     let (p, mut host) = fixture()?;
     response(&p, &host, flow::Action::Complete)?;
     let path = p.root.path().join("codex/workflow.json");
     let mut payload: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    payload["native_commands"] = json!([
-        ["git", "push", "origin", "HEAD"],
-        ["git", "push", "origin", "HEAD"],
-        ["git", "push", "--force"]
-    ]);
+    payload["native_commands"] =
+        json!([["git", "push"], ["git", "push"], ["git", "push", "--force"]]);
     payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
     fs::write(path, serde_json::to_vec(&payload)?)?;
-    assert!(!host.store.task_push_allowed(p.task.id)?);
     run(&mut host)?;
-
-    let first = wait(&host, |s| s.pending.is_some())?;
-    let prompt = first.pending.as_ref().context("first push card")?;
-    assert_eq!(prompt.detail["pushes"], true);
-    let accept = json!({"decision":"accept"});
-    // Reject inconsistent input before saving a grant or consuming the card.
-    let error = apply(
-        &mut host,
-        Action::RespondNative {
-            session: first.session.clone(),
-            revision: first.revision,
-            request_id: prompt.id,
-            response: accept.clone(),
-            instructions: Some("Try again".into()),
-            for_task: true,
-        },
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("only a declined request"));
-    assert!(!host.store.task_push_allowed(p.task.id)?);
-    apply(
-        &mut host,
-        Action::RespondNative {
-            session: first.session,
-            revision: first.revision,
-            request_id: prompt.id,
-            response: accept.clone(),
-            instructions: None,
-            for_task: true,
-        },
-    )?;
-    assert!(host.store.task_push_allowed(p.task.id)?);
-
-    // The second push is answered without a card; the force push asks.
-    let force = wait(&host, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|prompt| prompt.detail["pushes"] == false)
-    })?;
-    let prompt = force.pending.as_ref().context("force push card")?;
-    assert_eq!(prompt.detail["params"]["command"], "git push --force");
-    let answer: Value = serde_json::from_slice(&fs::read(
-        p.root.path().join("codex/native-approval-answer"),
-    )?)?;
-    assert_eq!(answer["result"], accept);
-    let decline = prompt.detail["choices"]
-        .as_array()
-        .context("force push choices")?
-        .iter()
-        .find(|choice| choice["response"]["decision"] == "decline")
-        .context("decline choice")?["response"]
-        .clone();
-    apply(
-        &mut host,
-        Action::RespondNative {
-            session: force.session,
-            revision: force.revision,
-            request_id: prompt.id,
-            response: decline,
-            instructions: None,
-            for_task: false,
-        },
-    )?;
+    let mut previous = None;
+    for decision in ["accept", "accept", "decline"] {
+        let snapshot = wait(&host, |s| {
+            s.pending.as_ref().is_some_and(|p| Some(p.id) != previous)
+        })?;
+        let prompt = snapshot.pending.context("push card")?;
+        assert!(prompt.detail.get("pushes").is_none());
+        previous = Some(prompt.id);
+        apply(
+            &mut host,
+            Action::RespondNative {
+                session: snapshot.session,
+                revision: snapshot.revision,
+                request_id: prompt.id,
+                response: json!({"decision":decision}),
+                instructions: None,
+            },
+        )?;
+    }
     wait(&host, |s| !s.running)?;
-    // Both pushes read as the user's choice; the force push as declined.
-    let thread = serde_json::to_string(&host.store.thread_open(p.task.id, 200)?)?;
-    assert_eq!(
-        thread
-            .matches(r#""verb":"Allowed for this task","asked":"git push origin HEAD""#)
-            .count(),
-        2,
-        "{thread}"
-    );
-    assert!(thread.contains(r#""verb":"Declined","asked":"git push --force""#));
     Ok(())
 }
 
@@ -954,7 +893,6 @@ fn filesystem_permissions_use_native_choices_for_grants_and_declines() -> Result
                 request_id: prompt.id,
                 response: response.clone(),
                 instructions: None,
-                for_task: false,
             },
         )?;
         wait(&host, |s| !s.running)?;
@@ -2391,5 +2329,59 @@ fn oversized_request_keeps_new_task_defaults() -> Result<()> {
         host.home(None)?["new_task_defaults"],
         before["new_task_defaults"]
     );
+    Ok(())
+}
+
+#[test]
+fn a_local_commit_requires_a_second_review_before_publication() -> Result<()> {
+    let (p, [task_id, _, _]) = offline_team_tasks()?;
+    let mut host = AppHost::open(p.root.path())?;
+    let task = host.store.task(task_id)?;
+    let remote = p.root.path().join("local.git");
+    for args in [
+        vec!["init", "--quiet", "--bare", remote.to_str().unwrap()],
+        vec!["config", "user.name", "Fixture"],
+        vec!["config", "user.email", "fixture@example.test"],
+        vec!["config", "commit.gpgsign", "false"],
+        vec!["remote", "add", "origin", remote.to_str().unwrap()],
+    ] {
+        let result = std::process::Command::new("/usr/bin/git")
+            .current_dir(&task.workspace)
+            .args(args)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    fs::write(task.workspace.join("feature.txt"), "review me")?;
+    let view = host.dispatch(Request::OpenTask { task_id })?;
+    let session = view["control"]["session"].as_str().unwrap().to_owned();
+    let read = || Request::PullRequestPlan {
+        task_id,
+        session: session.clone(),
+    };
+    let open = |plan: &Value| Request::PullRequestOpen {
+        task_id,
+        session: session.clone(),
+        plan: serde_json::from_value(plan.clone()).unwrap(),
+        title: "Local change".into(),
+    };
+    let dirty = host.dispatch(read())?;
+    let answer = host.dispatch(open(&dirty))?;
+    assert!(answer.get("job").is_none());
+    let clean = &answer["plan"];
+    assert_ne!(dirty["head"], clean["head"]);
+    assert_eq!(clean["uncommitted"], json!([]));
+    assert!(host.dispatch(open(&dirty)).is_err());
+    assert!(host.dispatch(open(clean)).is_err());
+    let fresh = host.dispatch(read())?;
+    assert_ne!(fresh["review"], clean["review"]);
+    let mut changed = fresh;
+    changed["head"] = dirty["head"].clone();
+    assert!(host.dispatch(open(&changed)).is_err());
+    assert!(host.pull_requests.jobs().is_empty());
+    assert_eq!(fs::read_dir(remote.join("refs/heads"))?.count(), 0);
     Ok(())
 }

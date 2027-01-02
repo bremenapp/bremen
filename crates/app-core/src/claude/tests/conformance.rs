@@ -588,3 +588,20 @@ fn claude_resumed_session_reclaims_a_runtime_directory_a_detached_hook_recreated
     drop(RuntimeDirectory::claim(&session)?);
     Ok(())
 }
+
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn claude_commands_cannot_reach_a_remote() -> Result<()> {
+    let c = Claude::try_new()?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = server.local_addr()?.port();
+    let command = bash(
+        "probe",
+        format!("/usr/bin/nc -z -w 1 127.0.0.1 {port} && echo connected || echo blocked"),
+        false,
+    );
+    let log = c.run(true, json!([command]))?;
+    assert!(output(&log, "probe").contains("blocked"), "{log}");
+    assert_eq!(log["offline"], true, "The effective network policy changed");
+    Ok(())
+}

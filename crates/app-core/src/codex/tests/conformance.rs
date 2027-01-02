@@ -122,7 +122,7 @@ fn subagent_fixture(
     if lead {
         crate::codex::runtime::restrict_lead(&mut spec);
     }
-    crate::codex::tool_guard::apply(&mut spec);
+    crate::codex::tool_guard::apply(&mut spec, &[]);
     let args: Vec<_> = spec
         .args
         .iter()
@@ -234,5 +234,18 @@ fn codex_commands_find_the_git_bremen_puts_first_on_the_path() -> Result<()> {
         shown.lines().any(|line| line == git.to_str().unwrap()),
         "{shown}"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn codex_commands_cannot_reach_a_remote() -> Result<()> {
+    let c = Codex::try_new()?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = server.local_addr()?.port();
+    let out = c.run(&format!(
+        "/usr/bin/nc -z -w 1 127.0.0.1 {port} && echo connected || echo blocked"
+    ))?;
+    assert_eq!(out.trim(), "blocked");
     Ok(())
 }

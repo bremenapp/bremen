@@ -36,8 +36,6 @@ export interface TeamApproval {
     readonly model: ModelIdentity;
     readonly effort: Effort;
   }[];
-  // Whether the task's roles may push the branch and open a PR without asking.
-  readonly allow_push?: boolean;
 }
 
 // retry tries the same model again now; admission reads usage fresh.
@@ -108,11 +106,9 @@ export const actions = {
   // instructions is accepted only with a platform decline choice, saved as a
   // user message, then delivered after the native decline. Session grants must
   // be offered by the platform in the prompt's choices.
-  // forTask, on a request whose detail.pushes is true, also allows the task's
-  // later plain pushes and PRs without asking.
-  respondNative: (a: Revisioned & { request: number; response: JSONValue; instructions?: string; forTask?: boolean }): TaskAction => ({
+  respondNative: (a: Revisioned & { request: number; response: JSONValue; instructions?: string }): TaskAction => ({
     action: "respond_native", session: a.session, revision: a.revision, request_id: a.request,
-    response: a.response, instructions: a.instructions, for_task: a.forTask,
+    response: a.response, instructions: a.instructions,
   }),
   respondElicitation: (a: Revisioned & { request: number; decision: ElicitationDecision; content?: JSONValue }): TaskAction => ({
     action: "respond_elicitation", session: a.session, revision: a.revision, request_id: a.request,
@@ -271,7 +267,7 @@ export const requests = {
   lineOwners: (taskID: number, session: string, path: string) =>
     request("line_owners", arr(nullable(int)), { task_id: taskID, session, path }),
   diff: (taskID: number, session: string) => request("diff", WorkspaceChanges, { task_id: taskID, session }),
-  // Open PR, for a task where one role works alone: what the push sends, then
+  // Open PR, for any managed task branch: what the push sends, then
   // commit those files with the task title and push and open the PR.
   pullRequestPlan: (taskID: number, session: string) =>
     request("pull_request_plan", PullRequestPlan, { task_id: taskID, session }),

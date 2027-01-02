@@ -66,10 +66,9 @@ fn rules(path: &Path, suffix: &str, into: &mut std::collections::BTreeSet<String
     Ok(())
 }
 
-/// Work inside the task, reads and network run without asking; edits outside
+/// Work inside the task and reads run without asking; edits outside
 /// the task come to the host as approval requests, since the app fixes the
-/// permission mode to `auto`. A `work` run also asks before leaving the
-/// command sandbox. Any other purpose keeps the task and its Git metadata
+/// permission mode to `auto`. Commands stay offline in the sandbox. Any other purpose keeps the task and its Git metadata
 /// unwritten. `runtime` is this run's temporary directory. Returns the forced
 /// permission rules for [`verify`].
 pub(super) fn apply(
@@ -87,18 +86,13 @@ pub(super) fn apply(
         + 1;
     let mut settings: Value =
         serde_json::from_str(spec.args[index].to_str().context("invalid settings")?)?;
-    // Network stays as open as before the sandbox: an empty allowlist would
-    // ask per host (a classifier call in auto mode), and Go clients such as
-    // gh need the system trust service to verify TLS. A sandboxed command runs
-    // without a permission check (a classifier call in auto mode); Claude Code
-    // 2.1.325 turned that default off.
     let mut sandbox = json!({
         "enabled": true,
         "failIfUnavailable": true,
         "autoAllowBashIfSandboxed": true,
-        "allowUnsandboxedCommands": writes,
-        "network": {"allowedDomains": ["*"]},
-        "enableWeakerNetworkIsolation": true,
+        "allowUnsandboxedCommands": false,
+        "network": {"allowedDomains": [], "deniedDomains": ["*"]},
+        "enableWeakerNetworkIsolation": false,
     });
     let mut allow: std::collections::BTreeSet<String> =
         ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
@@ -139,6 +133,7 @@ pub(super) fn apply(
         sandbox["filesystem"] = json!({"denyWrite": unwritten});
         json!({"deny": ["Edit", "Write", "NotebookEdit"], "allow": allow})
     };
+    settings["disableAllHooks"] = json!(true);
     settings["sandbox"] = sandbox;
     settings["permissions"] = permissions.clone();
     spec.args[index] = serde_json::to_string(&settings)?.into();
@@ -169,7 +164,7 @@ pub(super) fn verify(
         "Claude Code's sandbox is not enabled for this run"
     );
     ensure!(
-        flag("unsandboxed_fallback") == Some(writes),
+        flag("unsandboxed_fallback") == Some(false),
         "Claude Code's sandbox fallback does not match this run"
     );
     let denied = dialog
