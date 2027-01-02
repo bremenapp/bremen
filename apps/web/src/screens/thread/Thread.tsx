@@ -11,8 +11,8 @@ import { appliedRewind, byLead, FOLLOWING, leadTurns, rewound, replyAttempts, sh
 import type { QueuedRoleData, RoleIdentity, RoleSymbol } from "../../native/types";
 import { controlsIn, editable } from "../../ui/focus";
 import { RoleTile } from "../../ui/RoleTile";
-import { Spinner } from "../../ui/common";
-import { call, native } from "../../native/host";
+import { Spinner, copyText } from "../../ui/common";
+import { call } from "../../native/host";
 import { requests } from "../../native/requests";
 import { FindBar, FindMatches } from "./FindBar";
 import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
@@ -486,9 +486,9 @@ export function Thread({ task, alone, openRole, result }: {
       const drawnText = selection.toString();
       const lead = aloneNow.current?.name ?? "Lead";
       call(requests.threadMarkdown(task.id, lead)).then(
-        (reply) => native.copy(reply.markdown),
+        (reply) => copyText(reply.markdown),
         // The drawn rows rather than nothing.
-        () => native.copy(drawnText),
+        () => copyText(drawnText),
       );
     };
     document.addEventListener("keydown", selectAll);

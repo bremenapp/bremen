@@ -181,6 +181,9 @@
 .copy-button, .line-icon { width: 22px; height: 22px; display: inline-grid; place-items: center; color: var(--fog); }
 .copy-button:hover, .line-icon:hover, .line-icon:focus-visible { color: var(--ink); }
 .copy-host { position: relative; }
+.copy-button[data-copy-result] > svg { display: none; }
+.copy-button[data-copy-result="success"]::after { content: "✓"; }
+.copy-button[data-copy-result="failure"]::after { content: "!"; font-weight: 700; }
 .copy-button.corner { position: absolute; top: 4px; right: 4px; background: var(--paper); border-radius: var(--radius-s); }
 /* A terminal command with its copy mark, as a Mark Line's fix. */
 .copy-button.command-copy { width: auto; height: 22px; padding: 0 6px; display: inline-flex; gap: 6px; border-radius: var(--radius-s);

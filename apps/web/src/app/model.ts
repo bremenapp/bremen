@@ -227,9 +227,9 @@ export interface AppState {
   readonly archive: ArchiveReply | null;
   // A saved record, in a modal card over the window.
   readonly detail: Detail | null;
+  // Next role minute, usage reset or fade. Display changes never request readings.
+  readonly statusChangeAt: number | null;
   // Accounts whose usage the core is reading, or that were just asked for.
-  // Next reset or fade. Display changes never replace the core's readings.
-  readonly usageChangeAt: number | null;
   readonly usageAsked: readonly string[];
   // The provider whose connection check was just asked for, until the host answers.
   readonly connectionAsked: string | null;
@@ -273,7 +273,7 @@ export class AppModel {
     errorOpensSettings: false, projectError: false, screen: "work", firstRun: null, sidebarHidden: remembered(SIDEBAR_HIDDEN), settingsSection: "general", teamsOpen: null, floatNew: false, newTaskAsked: 0, note: null, drafted: [], seen: {}, panes: [], focus: 0,
     workspaceRetries: new Map(), crews: null, crewLoadFailed: false, records: null, newRequest: "", choicesMade: false, newChoice: AUTO, project: "", base: "",
     projectInfo: null, importing: [], newAttachments: [], creation: null, startNotices: {}, trash: null, dismissedPush: {}, archiveFailed: false, trashRead: null, archive: null, detail: null,
-    usageChangeAt: null, usageAsked: [], connectionAsked: null, visible: true, active: true,
+    statusChangeAt: null, usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
   private get s(): AppState {
     return this.store.state;
@@ -570,7 +570,8 @@ export class AppModel {
   private publishStatus(home: HomeReply): void {
     const now = Date.now();
     const readings = this.activeUsage();
-    let next = Infinity;
+    const { tasks, nextChange } = menuBarTasks(home, now);
+    let next = nextChange;
     for (const reading of readings) {
       for (const window of reading.windows) {
         if (!measured(window)) continue;
@@ -579,9 +580,9 @@ export class AppModel {
         if (window.resets_ms != null && window.resets_ms > now) next = Math.min(next, window.resets_ms);
       }
     }
-    const usageChangeAt = Number.isFinite(next) ? next : null;
-    if (usageChangeAt !== this.s.usageChangeAt) {
-      this.set({ usageChangeAt });
+    const statusChangeAt = Number.isFinite(next) ? next : null;
+    if (statusChangeAt !== this.s.statusChangeAt) {
+      this.set({ statusChangeAt });
       this.scheduleRefresh();
     }
     const usage: MenuBarUsage[] = this.platformUsage(readings).flatMap((reading) => {
@@ -593,7 +594,7 @@ export class AppModel {
         windows: windows.map((w) => Math.min(100, Math.max(0, w.used_percent))),
       }];
     });
-    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home, now), usage);
+    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, tasks, usage);
   }
   // Connected accounts of a usage provider (openai, anthropic, google).
   accounts(provider: string): ClientConfiguration[] {
@@ -792,13 +793,13 @@ export class AppModel {
     const deadlines = RefreshTimer.due([this.homeRefresh, this.storageRefresh]);
     const usage = this.usage.next(this.s);
     if (usage !== null) deadlines.push(usage);
-    if (s.usageChangeAt !== null) deadlines.push(performance.now() + s.usageChangeAt - Date.now());
+    if (s.statusChangeAt !== null) deadlines.push(performance.now() + s.statusChangeAt - Date.now());
     // At most one outstanding read of each scope. Failed reads back off
     // independently; a missing task view cannot freeze the app summary.
     this.refreshTimer.schedule(deadlines, () => {
       const s = this.s;
       if (!s.opened || s.closing || s.busy) return;
-      if (s.home && s.usageChangeAt !== null && s.usageChangeAt <= Date.now()) this.publishStatus(s.home);
+      if (s.home && s.statusChangeAt !== null && s.statusChangeAt <= Date.now()) this.publishStatus(s.home);
       if (s.visible && s.active) this.refreshUsage(this.usage.scheduled(this.s));
       if (this.homeRefresh.ready) this.readHome();
       if (this.storageRefresh.ready) this.readStorage();

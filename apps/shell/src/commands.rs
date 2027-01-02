@@ -185,8 +185,10 @@ pub fn allow_preview(root: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn copy_text(text: String) {
-    native::pasteboard::write_string(&text);
+pub fn copy_text(text: String) -> Result<(), String> {
+    native::pasteboard::write_string(&text)
+        .then_some(())
+        .ok_or_else(|| "Could not copy to the clipboard.".to_owned())
 }
 
 /// The window only hides: closing would drop the page and its state. The first

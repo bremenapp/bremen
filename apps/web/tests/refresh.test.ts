@@ -545,3 +545,23 @@ test("Home, storage and task reads keep the most recent storage status in either
   assert.equal(model.store.state.storage?.error, null);
   assert.equal(model.store.state.home?.response_needed, 3);
 });
+
+test("a hidden window updates the menu role time without another core read", async t => {
+  const advance = pageClock(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const host = quiet(setup());
+  const model = await opened(host, home({
+    notification_tasks: [{ id: 1, request: "Build", status: { kind: "running" } }],
+    working_roles: { "1": [{ attempt_id: 1, role: { id: "r2", name: "Coding", symbol: "code" }, started_ms: now }] },
+  }));
+  model.visibility(false, false);
+  const detail = () => (shell.calls.findLast(c => c.cmd === "set_status")?.args.tasks as
+    { running: { detail: string }[] }).running[0]?.detail;
+  assert.equal(detail(), "Coding · 1m");
+  const reads = host.sent.length;
+  now += 90_000;
+  await advance(90_000);
+  assert.equal(detail(), "Coding · 2m");
+  assert.equal(host.sent.length, reads);
+});

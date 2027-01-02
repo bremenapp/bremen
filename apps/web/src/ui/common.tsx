@@ -6,6 +6,7 @@ import { providers, usageKey } from "../app/usage";
 import { useStore } from "../app/store";
 import type { ProviderUsage, TaskPullRequest } from "../native/types";
 import { native } from "../native/host";
+import { modal, showDialog } from "./Modal";
 
 // Status marks differ by shape, so they read in grayscale and with any color
 // blindness. Work in progress: an arc that turns while it is shown. CSS turns
@@ -292,6 +293,48 @@ export function useNow(interval: number, on = true): number {
   return now;
 }
 
+// Markdown buttons are rendered as HTML. Give them and the component below
+// the same feedback, only once macOS has answered.
+const clearCopyFeedback = new WeakMap<HTMLButtonElement, () => void>();
+export async function copyText(text: string, button?: HTMLButtonElement): Promise<void> {
+  if (button) {
+    if (button.hasAttribute("aria-busy")) return;
+    clearCopyFeedback.get(button)?.();
+    button.setAttribute("aria-busy", "true");
+  }
+  let copied = false;
+  try {
+    await native.copy(text);
+    copied = true;
+  } catch {
+    if (!button && !modal.state.card) {
+      void showDialog({
+        title: "Copy failed", message: "Try copying the text again.",
+        buttons: [{ id: "ok", label: "OK", kind: "primary", role: "default" }],
+      });
+    }
+  }
+  if (!button) return;
+  button.removeAttribute("aria-busy");
+  const tip = button.dataset.tip;
+  const description = button.getAttribute("aria-description");
+  button.dataset.copyResult = copied ? "success" : "failure";
+  button.dataset.tip = copied ? "Copied" : "Copy failed";
+  button.setAttribute("aria-description", button.dataset.tip);
+  function reset() {
+    if (!button) return;
+    clearTimeout(timer);
+    clearCopyFeedback.delete(button);
+    delete button.dataset.copyResult;
+    if (tip) button.dataset.tip = tip;
+    else delete button.dataset.tip;
+    if (description) button.setAttribute("aria-description", description);
+    else button.removeAttribute("aria-description");
+  }
+  const timer = setTimeout(reset, 1500);
+  clearCopyFeedback.set(button, reset);
+}
+
 // Copies text and shows a check for a moment. Every text the reader can copy
 // has one. `reveal` shows it only while the pointer is over its `.copy-host`
 // or focus is in it, for text that repeats down a list; `corner` sets it in
@@ -300,18 +343,12 @@ export function useNow(interval: number, on = true): number {
 export function CopyButton({ text, tip = "Copy", label = tip, reveal = false, corner = false, class: extra, children }: {
   text: () => string; tip?: string; label?: string; reveal?: boolean; corner?: boolean; class?: string; children?: ComponentChildren;
 }) {
-  const [done, setDone] = useState(false);
-  useEffect(() => {
-    if (!done) return;
-    const timer = setTimeout(() => setDone(false), 1500);
-    return () => clearTimeout(timer);
-  }, [done]);
   return (
     <Button tactile={children ? "row" : "ghost"} class={`copy-button${reveal ? " reveal" : ""}${corner ? " corner" : ""}${extra ? ` ${extra}` : ""}`}
-      tip={done ? "Copied" : tip} aria-label={label}
-      onClick={(event) => { event.stopPropagation(); void native.copy(text()); setDone(true); }}>
+      tip={tip} aria-label={label}
+      onClick={(event) => { event.stopPropagation(); void copyText(text(), event.currentTarget); }}>
       {children}
-      <Icon name={done ? "checkmark" : "copy"} size={children ? 11 : 12} />
+      <Icon name="copy" size={children ? 11 : 12} />
     </Button>
   );
 }

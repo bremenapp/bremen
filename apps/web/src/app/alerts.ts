@@ -205,15 +205,18 @@ export class TaskAlerts {
 // the ones the Dock badge counts; their detail is why they wait. A running
 // task's detail is the newest role at work and for how long, when this page of
 // Home has it.
-export function menuBarTasks(home: HomeReply, now: number): MenuBarTasks {
+export function menuBarTasks(home: HomeReply, now: number): { tasks: MenuBarTasks; nextChange: number } {
+  let nextChange = Infinity;
   const waiting = home.notification_tasks.flatMap((row): MenuBarTask[] => row.status?.attention
     ? [{ id: row.id, title: rowTitle(row), detail: statusLabel(row.status), mark: row.status.attention }]
     : []);
   const running = home.notification_tasks.filter(row => row.status?.kind === "running" || row.status?.kind === "stopping").map((row): MenuBarTask => {
     const role = home.working_roles?.[String(row.id)]?.at(-1);
     const minutes = role ? Math.max(1, Math.round((now - role.started_ms) / 60_000)) : 0;
+    // The displayed minute rounds up at the half minute, with a minimum of one.
+    if (role?.role) nextChange = Math.min(nextChange, role.started_ms + (minutes + 0.5) * 60_000);
     const detail = role?.role ? `${role.role.name} · ${minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`}` : statusLabel(row.status);
     return { id: row.id, title: rowTitle(row), mark: "arc", detail };
   });
-  return { waiting, running };
+  return { tasks: { waiting, running }, nextChange };
 }

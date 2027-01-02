@@ -73,11 +73,11 @@ pub mod pasteboard {
     };
     use objc2_foundation::{NSDictionary, NSString, NSURL};
 
-    pub fn write_string(text: &str) {
+    pub fn write_string(text: &str) -> bool {
         let board = NSPasteboard::generalPasteboard();
         board.clearContents();
         // SAFETY: the type is AppKit's own string type constant.
-        unsafe { board.setString_forType(&NSString::from_str(text), NSPasteboardTypeString) };
+        unsafe { board.setString_forType(&NSString::from_str(text), NSPasteboardTypeString) }
     }
     /// Copied files, as absolute paths.
     pub fn file_paths() -> Vec<String> {

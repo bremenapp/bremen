@@ -29,7 +29,7 @@ import { citedAttempt, type CitedCall } from "../app/callLinks";
 import type { PathMatcher, PathTarget } from "../app/paths";
 import { Store, useStore } from "../app/store";
 import { native } from "../native/host";
-import { lineWidth } from "./common";
+import { copyText, lineWidth } from "./common";
 
 for (const [name, language] of Object.entries({
   bash, css, diff, go, java, javascript, json, kotlin, markdown, python, rust, shell, sql, swift, typescript, xml, yaml,
@@ -249,12 +249,10 @@ export function openLinks(event: MouseEvent, links: PathLinks | null = null, cal
     links.open({ path: path.dataset.path, line: path.dataset.line ? Number(path.dataset.line) : null });
     return;
   }
-  const copy = target?.closest?.("[data-copy-code]");
+  const copy = target?.closest?.<HTMLButtonElement>("[data-copy-code]");
   if (copy) {
     const code = copy.parentElement?.querySelector("pre code")?.textContent ?? "";
-    void native.copy(code.replace(/\n$/, ""));
-    copy.setAttribute("data-tip", "Copied");
-    setTimeout(() => copy.setAttribute("data-tip", "Copy"), 1500);
+    void copyText(code.replace(/\n$/, ""), copy);
     return;
   }
   const link = target?.closest?.("a[href]");
