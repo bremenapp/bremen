@@ -227,6 +227,9 @@ fn managed(provider: &str) -> Result<()> {
     )?;
     assert!(fs::read_to_string(f.workspace.join(".user-push-input"))?
         .contains(&format!("refs/heads/{branch}")));
+    // Fast-forwards to the base would also bypass the user's merge decision.
+    f.denies(provider, &["push", "origin", "HEAD:main"])?;
+    f.denies(provider, &["push", "origin", "HEAD:other"])?;
     f.succeeds(provider, &["reset", "--hard", "HEAD^"])?;
     f.succeeds(
         provider,
@@ -405,7 +408,7 @@ fn check_current_folder_keeps_local_git_writable_and_remote_hook(provider: &str)
     git(&f.source, &["branch", "current-folder-local"])?;
     f.succeeds(provider, &["branch", "-D", "current-folder-local"])?;
     f.denies(provider, &["push", "--delete", "origin", "other"])?;
-    f.succeeds(provider, &["push", "--delete", "origin", "main"])?;
+    f.denies(provider, &["push", "--delete", "origin", "main"])?;
     Ok(())
 }
 
@@ -683,15 +686,8 @@ fn git_before_2_31_on_the_path_keeps_the_remote_guard() -> Result<()> {
         &f.source,
         &["rev-parse", "--verify", "refs/remotes/origin/other"],
     )?;
-    // The user's own pre-push hook still runs after the guard.
     git(&f.source, &["commit", "--allow-empty", "-m", "task"])?;
-    let pushed = run(&["push", "origin", "main"])?;
-    ensure!(
-        pushed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pushed.stderr)
-    );
-    assert!(fs::read_to_string(f.source.join(".user-push-input"))?.contains("refs/heads/main"));
+    assert!(!run(&["push", "origin", "main"])?.status.success());
     Ok(())
 }
 

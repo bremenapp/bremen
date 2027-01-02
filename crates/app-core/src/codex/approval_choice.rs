@@ -2,17 +2,6 @@ use crate::providers::{ApprovalChoice, ApprovalDecision, ApprovalResponse};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
-pub(super) fn requires_network(params: &Value) -> bool {
-    params.pointer("/permissions/network/enabled") == Some(&Value::Bool(true))
-        || params.pointer("/additionalPermissions/network/enabled") == Some(&Value::Bool(true))
-        || params
-            .get("networkApprovalContext")
-            .is_some_and(|v| !v.is_null())
-        || params["proposedNetworkPolicyAmendments"]
-            .as_array()
-            .is_some_and(|v| !v.is_empty())
-}
-
 pub(crate) fn choices(method: &str, params: &Value) -> Vec<ApprovalChoice> {
     let mut result = Vec::new();
     let mut push = |label: &str, answered: &'static str, response: Value| {
@@ -47,6 +36,26 @@ pub(crate) fn choices(method: &str, params: &Value) -> Vec<ApprovalChoice> {
                         json!({"decision":{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":amendment}}}),
                     );
                 }
+                if let Some(amendments) = params["proposedNetworkPolicyAmendments"].as_array() {
+                    for amendment in amendments {
+                        let (label, done) = if amendment["action"] == "deny" {
+                            (
+                                "Deny and save this network rule",
+                                "Denied and saved the network rule",
+                            )
+                        } else {
+                            (
+                                "Allow and save this network rule",
+                                "Allowed and saved the network rule",
+                            )
+                        };
+                        push(
+                            label,
+                            done,
+                            json!({"decision":{"applyNetworkPolicyAmendment":{"network_policy_amendment":amendment}}}),
+                        );
+                    }
+                }
             }
             if let Some(available) = params["availableDecisions"].as_array() {
                 result.retain(|choice| available.contains(&choice.response["decision"]));
@@ -72,13 +81,6 @@ pub(crate) fn choices(method: &str, params: &Value) -> Vec<ApprovalChoice> {
             }
         }
         _ => {}
-    }
-    if requires_network(params) {
-        result.retain(|c| {
-            c.response["decision"] == "decline"
-                || c.response["decision"] == "cancel"
-                || c.response["permissions"] == json!({})
-        });
     }
     result
 }
@@ -114,9 +116,9 @@ mod tests {
     use super::*;
     #[test]
     fn choices_echo_only_the_platforms_proposed_grants() -> Result<()> {
-        let params = json!({"proposedExecpolicyAmendment":["git","status"]});
+        let params = json!({"proposedExecpolicyAmendment":["git","push"],"proposedNetworkPolicyAmendments":[{"host":"example.com","action":"allow"}]});
         let options = choices("item/commandExecution/requestApproval", &params);
-        assert_eq!(options.len(), 5);
+        assert_eq!(options.len(), 6);
         for option in options {
             assert_eq!(
                 response(
@@ -136,8 +138,8 @@ mod tests {
         .is_err());
         let permissions = json!({"permissions":{"network":{"enabled":true}}});
         let options = choices("item/permissions/requestApproval", &permissions);
-        assert_eq!(options.len(), 1);
-        assert_eq!(options[0].response["permissions"], json!({}));
+        assert_eq!(options.len(), 3);
+        assert_eq!(options[1].response["scope"], "session");
         assert!(response(
             "item/permissions/requestApproval",
             &permissions,

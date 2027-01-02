@@ -6,11 +6,10 @@ import { arr, bool, int, lit, nullable, obj, oneOf, optional, str, type Infer } 
 // first) and the files Bremen commits first, by path. Git's ignored files are
 // not among them.
 export const PullRequestPlan = obj({
-  review: str,
   branch: str,
   base: str,
   remote: nullable(str),
-  // Fingerprint of the approved push URLs. Never expose the URLs to the page.
+  // Fingerprint of the planned push URLs. Never expose the URLs to the page.
   push_target: nullable(str),
   repository: nullable(str),
   head: str,
@@ -22,7 +21,7 @@ export type PullRequestPlan = Infer<typeof PullRequestPlan>;
 // refused the branch (it is ahead, or a rule). push_failed: any other push
 // failure. gh_missing, gh_signed_out: pushed, but no GitHub CLI or no account
 // signed in to it. create_failed: pushed, but gh could not open or read the PR.
-export const PullRequestStop = lit("no_remote", "destination_changed", "push_rejected", "push_failed", "gh_missing", "gh_signed_out", "create_failed");
+export const PullRequestStop = lit("no_remote", "destination_changed", "push_rejected", "push_failed", "gh_missing", "gh_signed_out", "create_failed", "merge_failed");
 export type PullRequestStop = Infer<typeof PullRequestStop>;
 // A task's latest Open PR, until the next starts. working while Git and gh
 // run; then stop and Git's or gh's last lines, or no stop once the PR shows
@@ -33,11 +32,13 @@ export const PullRequestJob = obj({
   branch: str,
   remote: nullable(str),
   working: bool,
+  // True only for a user-confirmed GitHub merge.
+  merging: optional(bool),
   stop: nullable(PullRequestStop),
   text: nullable(str),
 });
 export type PullRequestJob = Infer<typeof PullRequestJob>;
-export const OpenPullRequestReply = oneOf(obj({ job: int }), obj({ plan: PullRequestPlan }));
+export const OpenPullRequestReply = obj({ job: int });
 // What Merge into main would bring into the local starting branch. remote: a
 // PR's remote; the card asks to merge only without one. commits: the branch's
 // commits the starting branch lacks. uncommitted: files Bremen commits first,

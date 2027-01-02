@@ -593,11 +593,6 @@ impl CodexAttempt {
         {
             self.interrupt(store, Outcome::Cancelled)?;
         }
-        if decision == ApprovalDecision::Approve
-            && super::approval_choice::requires_network(&request.params)
-        {
-            decision = ApprovalDecision::Decline;
-        }
         // Native commands retain the named read-only profile, including after
         // sandbox failure. Patch and additional grants cannot broaden a review.
         if !self.assignment.writes_workspace

@@ -1,5 +1,5 @@
 // Open PR on a one-role task's result card (E26): the branch heads the card,
-// Open PR asks to push like a role's push (E11) with the files Bremen commits
+// Open PR shows the destination with the files Bremen commits
 // first, and the card follows the push until the PR line replaces the branch,
 // or says why it stopped with what to do.
 import { all, click, draw, text, update } from "./support/dom";
@@ -13,7 +13,7 @@ import { PushCard } from "../src/screens/PushCard";
 
 const done = { kind: "done", reason: "completed", label: null, detail: null, resets_ms: null };
 const quick = { id: "role-1", name: "Quick", symbol: "cursor" };
-const plan = { review: "issued", repository: null, branch: "bremen/1", base: "main", remote: "origin", push_target: "target", head: "abc123", commits: [], uncommitted: ["README.md", "notes.txt"] };
+const plan = { repository: null, branch: "bremen/1", base: "main", remote: "origin", push_target: "target", head: "abc123", commits: [], uncommitted: ["README.md", "notes.txt"] };
 const job = (extra: Record<string, unknown>) => ({ id: 4, task_id: 1, branch: "bremen/1", remote: "origin", working: false, stop: null, text: null, ...extra });
 
 async function screen(homeExtra: () => Record<string, unknown>) {
@@ -29,7 +29,7 @@ async function screen(homeExtra: () => Record<string, unknown>) {
   return { host, model, card };
 }
 
-test("Open PR asks to push the branch, lists the files Bremen commits, and follows the push", async () => {
+test("Open PR shows the branch, lists the files Bremen commits, and follows the push", async () => {
   let extra: Record<string, unknown> = { tasks: [task(1, { alone: quick, status: done, title: "Add a greeting" })] };
   const { host, model, card } = await screen(() => extra);
   // Before a PR, the branch heads the card and Open PR ends it.
@@ -41,7 +41,7 @@ test("Open PR asks to push the branch, lists the files Bremen commits, and follo
   assert.deepEqual(field(host.request("pull_request_plan"), "task_id"), 1);
   await host.reply("pull_request_plan", plan);
   const push = card.querySelector(".push-card");
-  assert.match(text(push), /Commit before pushing/);
+  assert.match(text(push), /Push bremen\/1 to origin/);
   assert.doesNotMatch(text(push), /git push|Allow push/);
   // The uncommitted files are one line that opens to their paths.
   assert.match(text(push), /2 files not committed · Bremen commits them as “Add a greeting”/);
@@ -49,19 +49,15 @@ test("Open PR asks to push the branch, lists the files Bremen commits, and follo
   await click(card.querySelector(".push-files-head"));
   assert.deepEqual(all(card, ".push-file").map(text), ["README.md", "notes.txt"]);
 
-  await click([...all(card, "button")].find((b) => text(b) === "Commit locally"));
+  await click([...all(card, "button")].find((b) => text(b) === "Commit and open PR"));
   assert.match(text(card), /Opening PR/);
   assert.doesNotMatch(text(card), /Keep local|Allow push/);
   pane(model).closePullRequest();
   assert.equal(pane(model).store.state.pullRequest, "submitting");
-  pane(model).allowPush("Duplicate");
+  pane(model).publishBranch("Duplicate");
   assert.equal(host.sentCount("open_pull_request"), 1);
   const sent = host.request("open_pull_request");
   assert.deepEqual([field(sent, "plan", "head"), field(sent, "title")], ["abc123", "Add a greeting"]);
-  await host.reply("open_pull_request", { plan: { ...plan, head: "def456", uncommitted: [], commits: ["Add a greeting"] } });
-  assert.match(text(card), /def456:refs\/heads\/bremen\/1/);
-  await click(all(card, "button").find(b => text(b) === "Allow push"));
-  assert.equal(field(host.request("open_pull_request"), "plan", "head"), "def456");
   extra = { ...extra, pull_request_jobs: [job({ working: true })] };
   await host.reply("open_pull_request", { job: 4 });
   await update(() => model.refreshHome());
@@ -76,7 +72,7 @@ test("Open PR asks to push the branch, lists the files Bremen commits, and follo
   await click([...all(card, "button")].find((b) => text(b) === "Ask Quick"));
   const asked = field(host.request("action"), "action") as Record<string, unknown>;
   assert.equal(asked.action, "message");
-  assert.match(String(asked.text), /origin refused the push[\s\S]*\[rejected\] bremen\/1 \(fetch first\)[\s\S]*open the PR again/);
+  assert.match(String(asked.text), /origin refused the push[\s\S]*\[rejected\] bremen\/1 \(fetch first\)[\s\S]*open the PR without merging it/);
 });
 
 test("without GitHub CLI's sign-in the branch is pushed and the card offers the command and Try again", async () => {
@@ -84,7 +80,7 @@ test("without GitHub CLI's sign-in the branch is pushed and the card offers the 
   const { host, card } = await screen(() => extra);
   await click(card.querySelector(".result-open-pr"));
   await host.reply("pull_request_plan", plan);
-  await click([...all(card, "button")].find((b) => text(b) === "Commit locally"));
+  await click([...all(card, "button")].find((b) => text(b) === "Commit and open PR"));
   extra = { ...extra, pull_request_jobs: [job({ stop: "gh_signed_out" })] };
   await host.reply("open_pull_request", { job: 4 });
   await waitFor(() => /Pushed bremen\/1 to origin/.test(text(card.querySelector(".push-card"))), "pushed");
@@ -113,7 +109,7 @@ test("a push refused because the files changed reads the plan again for the card
   const { host, card } = await screen(() => extra);
   await click(card.querySelector(".result-open-pr"));
   await host.reply("pull_request_plan", plan);
-  await click([...all(card, "button")].find((b) => text(b) === "Commit locally"));
+  await click([...all(card, "button")].find((b) => text(b) === "Commit and open PR"));
   await host.fail("open_pull_request", "The task's files changed since you chose Open PR. Choose it again.");
   await host.reply("pull_request_plan", { ...plan, head: "def456", uncommitted: ["README.md", "notes.txt", "more.txt"] });
   await waitFor(() => /3 files not committed/.test(text(card.querySelector(".push-card"))), "new plan");
@@ -127,7 +123,7 @@ test("a task the role never named commits and opens its PR as the first line cut
   await host.reply("pull_request_plan", plan);
   const short = "Fix the refund rounding so that partial refunds on discounted orders…";
   assert.match(text(card.querySelector(".push-card")), new RegExp(`Bremen commits them as “${short}”`));
-  await click([...all(card, "button")].find((b) => text(b) === "Commit locally"));
+  await click([...all(card, "button")].find((b) => text(b) === "Commit and open PR"));
   assert.equal(field(host.request("open_pull_request"), "title"), short);
 });
 
@@ -144,16 +140,16 @@ test("a refused plan cannot be approved while refreshing or after a failed read"
   const button = (label: string) => all(card, "button").find(b => text(b) === label);
   await click(card.querySelector(".result-open-pr"));
   await host.reply("pull_request_plan", plan);
-  await click(button("Commit locally"));
+  await click(button("Commit and open PR"));
   await host.fail("open_pull_request", "Files changed");
-  assert.equal(button("Allow push"), undefined);
+  assert.equal(button("Push and open PR"), undefined);
   await host.fail("pull_request_plan", "offline");
-  assert.equal(button("Allow push"), undefined);
+  assert.equal(button("Push and open PR"), undefined);
   await click(button("Try again"));
   await host.reply("pull_request_plan", { ...plan, base: "release", uncommitted: [] });
   assert.match(text(card), /opens a PR into release/);
   assert.match(text(card), /abc123:refs\/heads/);
-  assert.ok(button("Allow push"));
+  assert.ok(button("Push and open PR"));
   assert.equal(host.sentCount("open_pull_request"), 1);
 });
 
@@ -210,7 +206,7 @@ test("an unconfirmed destination requires a fresh plan before another push", asy
   assert.match(text(card), /Nothing was pushed/);
   await click(all(card, "button").find(b => text(b) === "Try again"));
   await host.reply("pull_request_plan", { ...plan, remote: "fork" });
-  assert.match(text(card), /Commit before pushing/);
+  assert.match(text(card), /Push bremen\/1 to fork/);
   assert.equal(host.sentCount("open_pull_request"), 0);
 });
 
@@ -228,4 +224,29 @@ test("the footer follows the last PR while preserving each PR row", async () => 
       assert.equal(card.querySelector(".result-merged"), null);
     }
   }
+});
+
+test("only Merge PR submits the reviewed commit, once", async () => {
+  const pr = { number: 8, url: "https://github.com/o/r/pull/8", state: "open", base: "main" };
+  const { host, card, model } = await screen(() => ({ tasks: [task(1, { status: done, pull_requests: [pr] })] }));
+  const button = (label: string) => all(card, "button").find(b => text(b) === label);
+  const review = async () => {
+    await click(button("Review merge"));
+    await host.reply("pull_request_plan", { ...plan, repository: "github.com/o/r", uncommitted: [] });
+    assert.match(text(card), /Merge PR #8 into main/);
+    assert.match(text(card), /abc123/);
+  };
+  await review();
+  await click(button("Cancel"));
+  assert.equal(host.sentCount("merge_pull_request"), 0);
+  await review();
+  await click(button("Merge PR"));
+  pane(model).confirmMerge();
+  assert.equal(host.sentCount("merge_pull_request"), 1);
+  const sent = host.request("merge_pull_request");
+  assert.equal(field(sent, "number"), 8);
+  assert.equal(field(sent, "plan", "head"), "abc123");
+  assert.equal(host.sentCount("open_pull_request"), 0);
+  await host.fail("merge_pull_request", "The PR changed");
+  assert.equal(button("Merge PR"), undefined);
 });

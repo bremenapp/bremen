@@ -1243,7 +1243,7 @@ fn a_chat_whose_promotion_failed_still_hands_over_to_the_lead() {
 }
 
 #[test]
-fn git_writers_leave_publication_to_the_host() -> Result<()> {
+fn only_git_writers_can_publish_and_all_roles_leave_merging_to_the_user() -> Result<()> {
     let mut p = Project::new();
     let (task, _) = task_with_workflow(&mut p)?;
     let crew = p.store.task_crew_revision(task.id)?;
@@ -1255,8 +1255,12 @@ fn git_writers_leave_publication_to_the_host() -> Result<()> {
     let instructions = |assignment: &crate::Assignment| {
         crate::orchestration::session_instructions_in(&p.store, task.id, assignment, &crew.config)
     };
-    assert!(instructions(&assignment)?.contains("Do not push"));
+    let writer = instructions(&assignment)?;
+    assert!(writer.contains("You may push the task branch"));
+    assert!(writer.contains("Do not merge a PR"));
     assignment.writes_workspace = false;
-    assert!(!instructions(&assignment)?.contains("Do not push"));
+    let reader = instructions(&assignment)?;
+    assert!(!reader.contains("You may push"));
+    assert!(reader.contains("Do not merge a PR"));
     Ok(())
 }

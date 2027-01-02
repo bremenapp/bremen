@@ -1,16 +1,21 @@
-//! Open PR's push and `gh pr create`, run in the background so the screen
+//! Opening and merging PRs, run in the background so the screen
 //! stays responsive while Git and GitHub answer. The host commits first, on
 //! its own thread; the job pushes, opens or finds the PR, keeps it with the
 //! task, and Home reports each task's latest job until the next one starts.
 //! While a job works, its task takes no new work, so the branch Bremen pushes
-//! is the one the user allowed and the PR lands on an idle task.
+//! matches the plan and the PR lands on an idle task.
 use app_core::{PullRequestOpening, PullRequestPlan, PullRequestStop, PullRequestTools, Store};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// One Open PR as Home reports it: working, or how it ended.
+pub(crate) enum Action {
+    Open(String),
+    Merge(u64),
+}
+
+/// One PR operation as Home reports it: working, or how it ended.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct PullRequestJob {
     /// Names this job, so a card follows its own and not an older one.
@@ -19,6 +24,7 @@ pub(crate) struct PullRequestJob {
     pub branch: String,
     pub remote: Option<String>,
     pub working: bool,
+    pub merging: bool,
     /// Where it stopped; none once working ends with the PR shown.
     pub stop: Option<PullRequestStop>,
     /// Git's or gh's last lines for a stop.
@@ -28,7 +34,6 @@ pub(crate) struct PullRequestJob {
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct PullRequests {
-    pub(crate) pending: BTreeMap<i64, (String, PullRequestPlan)>,
     jobs: Arc<Mutex<BTreeMap<i64, PullRequestJob>>>,
     next: Arc<Mutex<u64>>,
 }
@@ -43,7 +48,7 @@ impl PullRequests {
             .collect()
     }
 
-    /// Whether Bremen is pushing this task's branch or opening its PR now.
+    /// Whether a PR job is running for this task.
     pub(crate) fn working(&self, task_id: i64) -> bool {
         self.jobs
             .lock()
@@ -52,14 +57,14 @@ impl PullRequests {
             .is_some_and(|job| job.working)
     }
 
-    /// Push the committed plan and open its PR on a thread; answers the job's id.
+    /// Run the requested PR operation in the background and return its job ID.
     pub(crate) fn start(
         &self,
         task_id: i64,
         database: PathBuf,
         directory: PathBuf,
         plan: PullRequestPlan,
-        title: String,
+        action: Action,
         tools: PullRequestTools,
     ) -> u64 {
         let id = {
@@ -67,7 +72,14 @@ impl PullRequests {
             *next += 1;
             *next
         };
+        let merging = matches!(action, Action::Merge(_));
+        let failure = if merging {
+            PullRequestStop::MergeFailed
+        } else {
+            PullRequestStop::CreateFailed
+        };
         let job = PullRequestJob {
+            merging,
             id,
             task_id,
             branch: plan.branch.clone(),
@@ -108,10 +120,19 @@ impl PullRequests {
                 jobs,
                 task_id,
                 id,
-                stop: Some(PullRequestStop::CreateFailed),
+                stop: Some(failure),
                 text: None,
             };
-            let opening = PullRequestOpening::run(&directory, &plan, &title, &tools);
+            let opening = match action {
+                Action::Open(title) => PullRequestOpening::run(&directory, &plan, &title, &tools),
+                Action::Merge(number) => match PullRequestOpening::merge(&plan, number, &tools) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        finish.text = Some(format!("{error:#}"));
+                        return;
+                    }
+                },
+            };
             finish.stop = opening.stop;
             finish.text = opening.text;
             if let Some(observed) = opening.observed {
@@ -122,7 +143,7 @@ impl PullRequests {
                         "pull_request",
                         "task {task_id}: could not keep the PR: {error:#}"
                     );
-                    finish.stop = Some(PullRequestStop::CreateFailed);
+                    finish.stop = Some(failure);
                     finish.text = Some(format!("{error:#}"));
                 }
             }

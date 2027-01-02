@@ -1209,15 +1209,20 @@ pub(crate) fn session_instructions_in(
     } else {
         prompt::session_rules(assignment, crew)?
     };
-    if assignment.writes_workspace
-        && store
-            .git_workspace(task_id)?
-            .is_some_and(|git| git.worktree.is_some())
-    {
-        rules.push_str("\nWork locally, including tests and commits. Do not push, open or merge a PR. When ready, tell the user to review the commit in Bremen’s Open PR card.");
+    if let Some(git) = store.git_workspace(task_id)? {
+        if let Some(worktree) = git.worktree.filter(|_| assignment.writes_workspace) {
+            use std::fmt::Write;
+            write!(rules,
+                "\nYou may push the task branch {} and open its PR without asking when the task calls for it. After opening or updating the PR, run gh pr view <url> --json {} as a separate command so Bremen can display it.",
+                worktree.branch, crate::publication::PR_FIELDS
+            )?;
+        } else {
+            rules.push_str("\nDo not publish changes from this role.");
+        }
     }
+    rules.push_str("\nNever push to main or the base branch. Do not merge a PR, enable auto-merge or merge into the base branch. Leave merging to the user in Bremen.");
     Ok(format!(
-        "{rules}\nCommands can reach only the public npm and crates.io registries. Report checks that need other destinations or a local listener.\n{}",
+        "{rules}\n{}",
         crate::task_port::instruction(task_id)
     ))
 }

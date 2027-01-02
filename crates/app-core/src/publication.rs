@@ -1,5 +1,5 @@
 //! Provider-observed PR results attached by the lead from any role's commands.
-//! Open PR records the host's approved push and PR using the same parser.
+//! The host records opened and merged PRs using the same parser.
 //! A missing merge time is looked up separately so no active workflow
 //! conflicts with it.
 use crate::store;

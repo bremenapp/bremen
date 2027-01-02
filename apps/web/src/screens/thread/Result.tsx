@@ -122,7 +122,8 @@ function ResultFooter({ task, merged, local, pr, opens }: {
   const asking = usePushCard(task) !== null;
   const pushing = task.pushing();
   const saving = saveState(row ?? null, crew);
-  if (!row || (!merged && !saving && !opens)) return null;
+  const review = !merged && pr?.state === "open" && task.store.state.workspace?.branch;
+  if (!row || (!merged && !saving && !opens && !review)) return null;
   const archive = () => task.app.archiveTasks([row.id]);
   return (
     <div class="result-foot">
@@ -130,6 +131,11 @@ function ResultFooter({ task, merged, local, pr, opens }: {
         {[base ? `Merged into ${base}` : "Merged", at !== null ? ago(at, now) : null].filter(Boolean).join(" · ")}</span> : null}
       <span class="spacer" />
       {saving ? <SaveTeam task={task} crew={saving} name={rowTitle(row)} class="result-save" disabled={busy} /> : null}
+      {review && pr ? (
+        <Button tactile="solid" disabled={!canAct || asking} onClick={() => task.openPullRequest(pr.number)}>
+          Review merge
+        </Button>
+      ) : null}
       {opens ? (
         <Button tactile="solid" class="result-open-pr" disabled={!canAct || asking}
           onClick={() => task.openPullRequest()}>

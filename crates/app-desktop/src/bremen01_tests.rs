@@ -2333,7 +2333,7 @@ fn oversized_request_keeps_new_task_defaults() -> Result<()> {
 }
 
 #[test]
-fn a_local_commit_requires_a_second_review_before_publication() -> Result<()> {
+fn open_pr_rechecks_the_plan_then_commits_and_pushes_in_one_job() -> Result<()> {
     let (p, [task_id, _, _]) = offline_team_tasks()?;
     let mut host = AppHost::open(p.root.path())?;
     let task = host.store.task(task_id)?;
@@ -2369,19 +2369,26 @@ fn a_local_commit_requires_a_second_review_before_publication() -> Result<()> {
         title: "Local change".into(),
     };
     let dirty = host.dispatch(read())?;
+    let mut changed = dirty.clone();
+    changed["head"] = json!("stale");
+    assert!(host.dispatch(open(&changed)).is_err());
+    assert!(host.pull_requests.jobs().is_empty());
     let answer = host.dispatch(open(&dirty))?;
-    assert!(answer.get("job").is_none());
-    let clean = &answer["plan"];
+    assert!(answer["job"].is_number());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while host.pull_requests.working(task_id) {
+        ensure!(Instant::now() < deadline, "Open PR did not finish");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let clean = host.dispatch(read())?;
     assert_ne!(dirty["head"], clean["head"]);
     assert_eq!(clean["uncommitted"], json!([]));
     assert!(host.dispatch(open(&dirty)).is_err());
-    assert!(host.dispatch(open(clean)).is_err());
-    let fresh = host.dispatch(read())?;
-    assert_ne!(fresh["review"], clean["review"]);
-    let mut changed = fresh;
-    changed["head"] = dirty["head"].clone();
-    assert!(host.dispatch(open(&changed)).is_err());
-    assert!(host.pull_requests.jobs().is_empty());
-    assert_eq!(fs::read_dir(remote.join("refs/heads"))?.count(), 0);
+    let head = std::process::Command::new("/usr/bin/git")
+        .current_dir(&remote)
+        .args(["rev-parse", clean["branch"].as_str().unwrap()])
+        .output()?;
+    assert!(head.status.success());
+    assert_eq!(String::from_utf8(head.stdout)?.trim(), clean["head"]);
     Ok(())
 }

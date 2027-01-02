@@ -96,7 +96,7 @@ esac
             .pull_request_plan(self.task.id, &self.tools())
             .unwrap()
     }
-    /// The card's Allow push: commit, then push and open the PR.
+    /// The card's Open PR action: commit, then push and open the PR.
     fn allow(&mut self, title: &str) -> PullRequestOpening {
         let plan = self.plan();
         let plan = self
@@ -376,4 +376,100 @@ fn github_plan_names_the_destination_without_credentials() {
         assert_eq!(plan.repository.as_deref(), Some("github.com/org/project"));
         assert!(!serde_json::to_string(&plan).unwrap().contains("secret"));
     }
+}
+
+#[test]
+fn merge_only_the_recorded_pr_at_the_confirmed_branch_and_head() {
+    let mut f = Fixture::new();
+    f.p.git(&[
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        "https://github.com/org/project.git",
+    ]);
+    let plan = f.plan();
+    let pr = serde_json::json!({
+        "url":"https://github.com/org/project/pull/8","number":8,"state":"OPEN",
+        "headRefName":plan.branch,"headRefOid":plan.head,"baseRefName":plan.base,
+        "isDraft":false,"isCrossRepository":false
+    });
+    let tools = f.tools();
+    assert!(f
+        .p
+        .store
+        .reviewed_pull_request(f.task.id, &plan, 8, &tools)
+        .is_err());
+    f.p.store
+        .record_opened_pull_request(f.task.id, &pr.to_string())
+        .unwrap();
+    assert!(f
+        .p
+        .store
+        .reviewed_pull_request(f.task.id, &plan, 7, &tools)
+        .is_err());
+    let reviewed =
+        f.p.store
+            .reviewed_pull_request(f.task.id, &plan, 8, &tools)
+            .unwrap();
+    let gh = f.bin.join("gh");
+    let view = f.bin.join("pr.json");
+    fs::write(
+        &gh,
+        format!(
+            r#"#!/bin/sh
+case "$1" in
+  pr) cat '{}' ;;
+  api) echo "$*" >> '{}'; echo '{{"merged":true}}' ;;
+  *) exit 1 ;;
+esac
+"#,
+            view.display(),
+            f.log().display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    for (field, value) in [
+        ("baseRefName", serde_json::json!("release")),
+        ("headRefName", serde_json::json!("other")),
+        ("headRefOid", serde_json::json!(HEAD)),
+        ("isDraft", serde_json::json!(true)),
+        ("isCrossRepository", serde_json::json!(true)),
+        ("state", serde_json::json!("CLOSED")),
+    ] {
+        let mut changed = pr.clone();
+        changed[field] = value;
+        fs::write(&view, changed.to_string()).unwrap();
+        assert!(
+            PullRequestOpening::merge(&reviewed, 8, &tools).is_err(),
+            "{field}"
+        );
+        assert!(!f.log().exists());
+    }
+    fs::write(&view, pr.to_string()).unwrap();
+    let result = PullRequestOpening::merge(&reviewed, 8, &tools).unwrap();
+    let merged = result.observed.unwrap();
+    assert_eq!(
+        crate::publication::observation(0, 0, &merged)
+            .unwrap()
+            .pr
+            .state,
+        "merged"
+    );
+    assert_eq!(
+        fs::read_to_string(f.log()).unwrap().trim(),
+        format!(
+            "api --hostname github.com --method PUT repos/org/project/pulls/8/merge -f sha={}",
+            plan.head
+        )
+    );
+    f.p.store
+        .record_opened_pull_request(f.task.id, &merged)
+        .unwrap();
+    assert!(f
+        .p
+        .store
+        .reviewed_pull_request(f.task.id, &plan, 8, &tools)
+        .is_err());
 }

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod push_result;
+const PUSH_REJECTION: &str = "App: ";
 pub(crate) use push_result::refresh as refresh_push;
 pub use push_result::{PushOutcome, PushResult};
 
@@ -144,18 +145,10 @@ input=$(mktemp "${{TMPDIR:-/tmp}}/app-push.XXXXXX")
 trap 'rm -f "$input"' EXIT HUP INT TERM
 cat > "$input"
 while read -r local_ref local_oid remote_ref remote_oid; do
-    [ "$remote_ref" = {branch} ] && continue
-    case "$local_oid" in
-        *[!0]*) ;;
-        *) echo "App: cannot delete another Git reference: $remote_ref" >&2; exit 1 ;;
-    esac
-    case "$remote_oid" in
-        *[!0]*)
-            if ! git merge-base --is-ancestor "$remote_oid" "$local_oid"; then
-                echo "App: cannot replace another Git reference: $remote_ref" >&2
-                exit 1
-            fi ;;
-    esac
+    if [ "$remote_ref" != {branch} ] || [ "$remote_ref" = refs/heads/main ]; then
+        echo "{PUSH_REJECTION}cannot push to $remote_ref from this task" >&2
+        exit 1
+    fi
 done < "$input"
 if [ -x {original} ]; then
     {original} "$@" < "$input"
@@ -322,18 +315,6 @@ fi
     }
 
     pub fn environment(&self, spec: &mut ProcessCommand) -> Result<()> {
-        for key in [
-            "GH_TOKEN",
-            "GH_ENTERPRISE_TOKEN",
-            "GITHUB_TOKEN",
-            "GITHUB_ENTERPRISE_TOKEN",
-            "GIT_ASKPASS",
-            "SSH_ASKPASS",
-            "SSH_AUTH_SOCK",
-        ] {
-            spec.env.remove(std::ffi::OsStr::new(key));
-            spec.env_remove.push(key.into());
-        }
         if !self.managed() {
             require_hooks_path(
                 &spec
