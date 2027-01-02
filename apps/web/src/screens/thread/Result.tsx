@@ -49,6 +49,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const checks = useStore(task.store, (s) => s.resultChecks);
   if (!stopped || row?.status?.kind !== "done") return null;
   const prs = row.pull_requests;
+  const lastPr = prs.at(-1) ?? null;
   const changed = files ?? [];
   const outcome = push?.outcome;
   const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
@@ -96,8 +97,8 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
       <CheckRows task={task} changed={changed.length > 0} />
       {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile}
         checked={checks !== null} /> : null}
-      <ResultFooter task={task} merged={local !== null || prs.some((pr) => pr.state === "merged")} local={local}
-        pr={prs.findLast((pr) => pr.state === "merged") ?? null} opens={opens} />
+      <ResultFooter task={task} merged={local !== null || lastPr?.state === "merged"} local={local}
+        pr={lastPr} opens={opens} />
     </div>
   );
 }
