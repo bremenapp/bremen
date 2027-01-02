@@ -171,7 +171,7 @@ function Subscriptions({ model }: { model: AppModel }) {
   const ready = [...providers].map((p) => connections.find((c) => c.provider === p)?.display_name ?? p);
   return (
     <>
-      {firstRun && !ready.length ? <p class="settings-lead">Connect one to start. Bremen downloads what you need when you connect. Your existing tools stay unchanged.</p> : null}
+      {firstRun && !ready.length ? <p class="settings-lead">Connect one to start. Bremen downloads only the tool you choose and leaves your installation unchanged. If you’re signed in through the command line, Bremen uses that account. Otherwise, your browser opens for sign-in.</p> : null}
       {connected.map((info) => <ProviderBox key={info.provider} model={model} info={info} />)}
       {firstRun ? null : <AutomaticUpdates model={model} />}
       {open.length > 0 && firstRun ? (

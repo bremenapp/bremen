@@ -31,6 +31,11 @@ const copy = (fields: Partial<CliCopy>): CliCopy => ({
 test("Subscriptions shows actions and progress without version numbers", () => {
   assert.equal(cliCopyLine(copy({ version: null, installing: { version: "0.173.0", received: 180_000_000, total: 290_000_000 } }), true),
     "Preparing connection · 180 of 290 MB");
+  const installing = { version: "0.174.0", received: 170_807_300, total: 170_807_300 };
+  assert.equal(cliCopyLine(copy({ version: null, installing: { ...installing, received: installing.total - 1 } }), true),
+    "Preparing connection · 170 of 171 MB");
+  assert.equal(cliCopyLine(copy({ version: null, installing }), true), "Finishing setup");
+  assert.equal(cliCopyLine(copy({ installing }), true), "Preparing update");
   assert.equal(cliCopyLine(copy({}), true), "");
   assert.equal(cliCopyLine(copy({ version: null }), true), "");
   assert.equal(cliCopyLine(copy({}), false), "");

@@ -52,7 +52,7 @@ export function SignInLine({ model, progress, disabled = false }: { model: AppMo
     return (
       <span class="connection-running sign-in-running">
         <Spinner size={11} />
-        <span>Finish signing in in your browser</span>
+        <span>Continue in your browser</span>
         <Button tactile="ghost" class="settings-action" disabled={disabled} onClick={again}>Open again</Button>
         <Button tactile="ghost" class="settings-action" disabled={disabled} onClick={() => model.cancelSignIn(progress.provider)}>Cancel</Button>
       </span>

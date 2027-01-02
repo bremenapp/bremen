@@ -48,7 +48,7 @@ You can also download `Bremen.dmg` from [Releases](https://github.com/bremenapp/
 
 ## First task
 
-1. In Subscriptions, click **Connect** for Claude Code or Codex and sign in. One account is enough.
+1. In Subscriptions, click **Connect** for either Claude (Claude Code) or ChatGPT (Codex). If you’re already signed in through that CLI on this Mac, Bremen uses that account. If your browser opens, sign in and return to Bremen.
 2. Click **Choose a folder**. Select a project and click **Use this folder**, or click **Continue without a folder** to let Bremen create one.
 3. Describe the goal in New task. Leave **Auto** selected to have the Lead propose a team.
 

@@ -48,7 +48,7 @@ curl -fsSL https://github.com/bremenapp/bremen/releases/latest/download/install.
 
 ## 첫 작업
 
-1. Subscriptions에서 Claude Code나 Codex 중 하나의 **Connect**를 누르고 로그인한다. 계정은 하나면 된다.
+1. Subscriptions에서 Claude(Claude Code)나 ChatGPT(Codex) 중 하나의 **Connect**를 누른다. 이 Mac에서 해당 CLI에 이미 로그인했다면 그 계정으로 연결된다. 브라우저가 열리면 로그인을 마치고 Bremen으로 돌아온다.
 2. **Choose a folder**를 누른다. 프로젝트를 선택하고 **Use this folder**를 누르거나, Bremen이 폴더를 만들도록 **Continue without a folder**를 누른다.
 3. New task에 목표를 적는다. **Auto**를 그대로 두면 Lead가 팀을 제안한다.
 
