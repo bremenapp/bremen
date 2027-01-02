@@ -116,13 +116,14 @@
 /* Product decision: Archive puts the two lists' segment on the left and a
    220pt search field on the right, 24pt over the box; a row is two lines
    beside its list's mark, with Restore and the second action at the end. */
-.settings-lists { margin: 24px 0 20px; display: flex; align-items: center; }
+.settings-lists { position: sticky; top: 0; z-index: 1; background: var(--sheet); padding: 12px 0; margin: 12px 0 8px;
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .settings-search { width: 220px; height: 28px; padding: 0 10px; box-sizing: border-box; display: flex; align-items: center; gap: 7px;
   border: 1px solid var(--field-edge); border-radius: var(--radius-s); background: var(--card); color: var(--fog); }
 .settings-search input { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: var(--ink); font: 12px var(--text); }
 .settings-search input::-webkit-search-cancel-button { display: none; }
 .settings-search:focus-within { box-shadow: 0 0 0 2px var(--focus-ring); }
-.archive-row { min-height: 60px; gap: 10px; }
+.archive-row { min-height: 60px; gap: 10px; scroll-margin-top: 60px; }
 .archive-mark { width: 24px; flex: none; display: grid; place-items: center; color: var(--quiet); }
 .archive-empty { font-size: 14px; color: var(--fog); }
 .archive-path { flex: 1; overflow-wrap: anywhere; font-size: 12px; user-select: text; }

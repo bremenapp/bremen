@@ -1,4 +1,5 @@
 import { useLayoutEffect } from "preact/hooks";
+import { composingKey } from "./sendsOnReturn";
 
 // The controls the keyboard reaches inside an element, in order: the modal's
 // first stop and the thread's last drawn one.
@@ -44,6 +45,19 @@ export function radioKey(key: string, at: number, count: number, wrap: boolean):
   const step = key === "ArrowDown" || key === "ArrowRight" ? 1 : key === "ArrowUp" || key === "ArrowLeft" ? -1 : 0;
   if (step === 0) return null;
   return wrap ? (at + step + count) % count : Math.min(count - 1, Math.max(0, at + step));
+}
+
+export function moveRadio(event: KeyboardEvent): void {
+  const target = event.target as HTMLElement | null;
+  const group = target?.closest<HTMLElement>('[role="radiogroup"]');
+  if (event.defaultPrevented || composingKey(event) || !group || !target?.matches('[role="radio"]') || event.metaKey || event.ctrlKey || event.altKey) return;
+  const all = [...group.querySelectorAll<HTMLElement>('[role="radio"]')];
+  const next = radioKey(event.key, all.indexOf(target), all.length, true);
+  if (next === null) return;
+  event.preventDefault();
+  // The radio's own press chooses, as a click would.
+  all[next]?.click();
+  all[next]?.focus();
 }
 
 export function controlsIn(root: ParentNode, within = ""): HTMLElement[] {

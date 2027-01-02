@@ -30,7 +30,7 @@ import { LimitCard } from "./LimitCard";
 import { useCanAct, useFocusedKey, useSheetDraft } from "./paneHooks";
 import type { TaskView } from "../app/taskView";
 import { announce } from "../ui/announce";
-import { radioKey, radioStop, sheetAnswer } from "../ui/focus";
+import { moveRadio, radioStop, sheetAnswer } from "../ui/focus";
 import { tipped } from "../ui/tips";
 
 
@@ -541,18 +541,6 @@ function UserInputCard({ task, format, detail, respond, enabled }: {
     return { question, id: key(question), options, own: format === "question" || flag(at(question, "isOther")) || options.length === 0 };
   });
   const choose = (id: string, label: string) => set(id, { kind: "choice", value: label });
-  const arrows = (event: KeyboardEvent) => {
-    const target = event.target as HTMLElement | null;
-    const group = target?.closest<HTMLElement>('[role="radiogroup"]');
-    if (!group || !target?.matches('[role="radio"]') || event.metaKey || event.ctrlKey || event.altKey) return;
-    const all = [...group.querySelectorAll<HTMLElement>('[role="radio"]')];
-    const next = radioKey(event.key, all.indexOf(target), all.length, true);
-    if (next === null) return;
-    event.preventDefault();
-    // The radio's own press chooses, as a click would.
-    all[next]?.click();
-    all[next]?.focus();
-  };
   useFocusedKey((event) => {
     if (!numberKeyFree(event)) return;
     const inside = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-question]");
@@ -576,7 +564,7 @@ function UserInputCard({ task, format, detail, respond, enabled }: {
     group?.querySelectorAll<HTMLElement>('[role="radio"]')[number]?.focus();
   });
   return (
-    <div class="sheet-body" ref={card} aria-disabled={!enabled} onKeyDown={arrows}>
+    <div class="sheet-body" ref={card} aria-disabled={!enabled} onKeyDown={moveRadio}>
       {asked.map(({ question, id, options, own }, index) => {
         const value = draft.values.get(id);
         const chosen = value?.kind === "choice" ? options.findIndex((option) => option.label === value.value) : -1;

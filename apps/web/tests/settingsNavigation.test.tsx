@@ -39,6 +39,8 @@ test("Archive and Trash both match the displayed folder", async () => {
   await click(all(screen, ".segment")[1]);
   assert.equal(rows().length, 1);
   assert.match(rows()[0]!, /Notes/);
+  assert.ok(screen.querySelector('[aria-label="Restore Notes"]'));
+  assert.ok(screen.querySelector('[aria-label="Delete Notes permanently…"]'));
   assert.ok(rows().every((row) => row.includes("demo")));
 });
 
@@ -64,7 +66,17 @@ test("both deletion prompts explain cleanup and Trash shows paths even when the 
     assert.match(message, /unfinished checkouts/);
     assert.match(message, /files it can't verify/);
     assert.equal(host.count("delete_trashed"), 0);
-    await click(button(action === "Delete…" ? "Delete" : "Cancel"));
+    if (action === "Empty Trash…") {
+      const cancel = button("Cancel")!;
+      cancel.focus();
+      const composing = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true });
+      await update(() => { cancel.dispatchEvent(composing); });
+      assert.ok(cancel.isConnected, "Escape belongs to the input method during composition");
+      const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      await update(() => { cancel.dispatchEvent(key); });
+      assert.equal(key.defaultPrevented, false, "the focused Cancel button owns Enter");
+      await click(cancel);
+    } else await click(button("Delete"));
   }
   assert.equal(host.request("delete_trashed").task_id, 3);
   await host.reply("delete_trashed", { next_before: null, tasks: [] });
@@ -113,7 +125,7 @@ test("Trash searches unread pages, retries failures and restores the browsing cu
   assert.match(text(screen), /Earlier/);
   assert.equal(screen.querySelector(".archive-empty-trash"), null);
   assert.match(text(screen), /Delete…/);
-  assert.ok(screen.querySelector('[aria-label="Restore"]'));
+  assert.ok(screen.querySelector('[aria-label^="Restore "]'));
   assert.equal(more(), null);
   await type(screen.querySelector(".settings-search input"), "");
   assert.ok(screen.querySelector(".archive-empty-trash"));
@@ -159,7 +171,7 @@ test("a confirmed deletion stays unavailable if refreshing its older page fails"
   await host.reply("delete_trashed", page(2));
   await host.fail("trash", "offline");
   await waitFor(() => text(screen).includes("Try again"));
-  assert.deepEqual(all(screen, '[aria-label="Restore"]').map(b => b.hasAttribute("disabled")), [false, true]);
+  assert.deepEqual(all(screen, '[aria-label^="Restore "]').map(b => b.hasAttribute("disabled")), [false, true]);
   assert.deepEqual(all(screen, ".archive-row .settings-quiet-action").map(b => b.hasAttribute("disabled")), [false, true]);
 });
 
@@ -203,7 +215,7 @@ test("restoring a search result keeps the other matches and the browsing cursor"
   const titles = () => all(screen, ".archive-row .settings-line-title").map(text);
   await waitFor(() => titles().length === 3);
   delete host.auto.trash;
-  await click(all(screen, '[aria-label="Restore"]')[1]);
+  await click(all(screen, '[aria-label^="Restore "]')[1]);
   await host.reply("restore_task", home({ tasks: [task(2)] }));
   await waitFor(() => !model.store.state.busy);
   assert.deepEqual(titles(), ["Task 3", "Task 1"]);
@@ -332,7 +344,7 @@ test("an open Trash disables restore and delete when the task expires", async (t
   t.mock.timers.enable({ apis: ["setTimeout"] });
   page.tasks[0]!.expires_ms = Date.now() + 60_000;
   await host.reply("trash", page);
-  const restore = () => screen.querySelector('[aria-label="Restore"]');
+  const restore = () => screen.querySelector('[aria-label^="Restore "]');
   await waitFor(() => !!restore());
   assert.equal(restore()?.hasAttribute("disabled"), false);
   elapsed = 60_000;
@@ -359,8 +371,12 @@ test("Archive and Trash restore their own position after switching or clearing a
   scroll.scrollTop = 240;
   await type(input, "Task");
   assert.equal(scroll.scrollTop, 0);
+  scroll.scrollTop = 80;
+  await type(input, "Task 2");
+  assert.equal(scroll.scrollTop, 0);
   await click(tabs[0]);
-  await type(input, "");
+  await click(screen.querySelector('[aria-label="Clear search"]'));
+  assert.ok(document.activeElement === input);
   assert.equal(scroll.scrollTop, 120);
   await click(tabs[1]);
   assert.equal(scroll.scrollTop, 240);

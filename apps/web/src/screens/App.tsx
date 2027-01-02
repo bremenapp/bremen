@@ -14,6 +14,7 @@ import { ChooserHost } from "../ui/Chooser";
 import { ModalHost } from "../ui/Modal";
 import { Caught } from "../ui/Caught";
 import { StartupFailureScreen } from "./StartupFailure";
+import { composingKey } from "../ui/sendsOnReturn";
 import { useLayerFocus } from "../ui/focus";
 
 export function App({ model }: { model: AppModel }) {
@@ -75,7 +76,7 @@ function FloatingNewTask({ model }: { model: AppModel }) {
   return (
     <div class="float-layer" ref={layer} role="dialog" aria-label="New task" onKeyDown={(event) => {
       // An Escape that closed the @ list or a chooser stays there.
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || composingKey(event)) return;
       event.preventDefault();
       model.closeNewTask();
     }}>

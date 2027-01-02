@@ -137,11 +137,12 @@ export function ModalHost() {
   useEffect(() => {
     if (!card) return;
     const key = (event: KeyboardEvent) => {
-      // Escape cancels and Return presses the default button, as in a native dialog.
+      // A focused button handles Return itself, including Cancel.
+      if (event.defaultPrevented || composingKey(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         dismiss();
-      } else if (event.key === "Enter" && !composingKey(event)) {
+      } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
         const button = document.querySelector<HTMLButtonElement>(".modal-card [data-default]");
         if (button) {
           event.preventDefault();

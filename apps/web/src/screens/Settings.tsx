@@ -20,6 +20,7 @@ import { reviewDefault } from "./DefaultAccount";
 import { ConnectionProblemLine, ConnectionRunning, SignInLine } from "../ui/ConnectionProblemLine";
 import { MarkLine } from "../ui/MarkLine";
 import { showMenu } from "../ui/menu";
+import { composingKey } from "../ui/sendsOnReturn";
 import { Segments } from "../ui/Segments";
 import { tipped } from "../ui/tips";
 import { SETTINGS_SECTIONS, SETTINGS_SECTION_INFO } from "../app/settingsSections";
@@ -193,7 +194,7 @@ function Subscriptions({ model }: { model: AppModel }) {
 function ReadyBox({ model, ready, waiting }: { model: AppModel; ready: string[]; waiting: string[] }) {
   useEffect(() => {
     const enter = (event: KeyboardEvent) => {
-      if (event.key !== "Enter" || event.defaultPrevented || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+      if (event.key !== "Enter" || composingKey(event) || event.defaultPrevented || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
       const target = event.target;
       if (target instanceof HTMLElement && target.closest("input, textarea, button, [contenteditable]")) return;
       event.preventDefault();
@@ -503,6 +504,7 @@ function ArchiveSection({ model }: { model: AppModel }) {
     return () => model.releaseArchive();
   }, [model]);
   const needle = query.trim().toLocaleLowerCase();
+  const searchLabel = list === "trash" ? "Search Trash" : "Search archived tasks";
   const search = useRef<HTMLInputElement>(null);
   const previousTop = useRef({ archive: 0, trash: 0 });
   const searching = needle !== "";
@@ -512,21 +514,25 @@ function ArchiveSection({ model }: { model: AppModel }) {
   useLayoutEffect(() => {
     const scroll = search.current?.closest(".page-scroll");
     if (scroll) scroll.scrollTop = searching ? 0 : previousTop.current[list];
-  }, [list, searching]);
+  }, [list, needle]);
   return (
     <>
       <div class="settings-lists">
         <Segments value={list} choose={next => { rememberTop(); setList(next); }}
           options={[["archive", archived == null ? "Archived" : `Archived ${archived}`], ["trash", trashed == null ? "Trash" : `Trash ${trashed}${trash?.next_before != null ? "+" : ""}`]]} />
         <span class="spacer" />
-        <label class="settings-search">
+        <div class="settings-search">
           <Icon name="magnifier" size={11} />
-          <input ref={search} type="search" placeholder={list === "trash" ? "Search Trash" : "Search archived tasks"} aria-label="Search"
+          <input ref={search} type="search" placeholder={searchLabel} aria-label={searchLabel}
             value={query} onInput={({ currentTarget }) => {
               rememberTop();
               setQuery(currentTarget.value);
             }} />
-        </label>
+          {query && <IconAction icon="xmark" title="Clear search" onClick={() => {
+            setQuery("");
+            search.current?.focus();
+          }} />}
+        </div>
       </div>
       {list === "archive" ? <Archive model={model} needle={needle} />
         : <Trash model={model} needle={needle} trash={trash} />}
@@ -569,14 +575,14 @@ function Archive({ model, needle }: { model: AppModel; needle: string }) {
       {error}
       <div class="settings-box">
         {rows.map(({ row: task, title, folder, requestOnly }) => (
-          <div key={task.id} class="settings-line archive-row">
+          <div key={task.id} class="settings-line archive-row" role="group" aria-label={`${title} · ${folder}`}>
             <span class="archive-mark"><Icon name="archive" size={12} /></span>
             <span class="settings-line-text">
               <span class="settings-line-title" {...tipped(task.title ?? task.request)}>{title}</span>
               <span class="settings-line-note">{requestOnly && "Matches request · "}{archiveNote(task, folder, archive.archived_ms[String(task.id)])}</span>
             </span>
-            <IconAction icon="refresh" title="Unarchive" disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
-            <IconAction icon="trash" title="Move to Trash" disabled={blocked} onClick={() => model.trashTask(task.id)} />
+            <IconAction icon="refresh" title={`Unarchive ${title}`} disabled={blocked} onClick={() => model.archiveTasks([task.id], false)} />
+            <IconAction icon="trash" title={`Move ${title} to Trash`} disabled={blocked} onClick={() => model.trashTask(task.id)} />
           </div>
         ))}
       </div>
@@ -681,14 +687,14 @@ function TrashRow({ model, match, now }: { model: AppModel; match: Match<Deleted
   else if (!daysLeft) left = <span class="red">removing soon</span>;
   else left = <span class={daysLeft <= 7 ? "red" : undefined}>deleted in {counted(daysLeft, "day")}</span>;
   return (
-    <div class="settings-line archive-row">
+    <div class="settings-line archive-row" role="group" aria-label={`${title} · ${folder}`}>
       <span class="archive-mark"><Icon name="trash" size={12} /></span>
       <span class="settings-line-text">
         <span class="settings-line-title" {...tipped(row.title ?? row.task.request)}>{title}</span>
         <span class="settings-line-note">{requestOnly && "Matches request · "}{folder} · Moved to Trash {day(row.deleted_ms)} · {left}</span>
       </span>
-      <IconAction icon="refresh" title="Restore" disabled={blocked || removing} onClick={() => model.restoreTask(row.task.id)} />
-      <Button tactile="ghost" class="settings-quiet-action" disabled={blocked || removing}
+      <IconAction icon="refresh" title={`Restore ${title}`} disabled={blocked || removing} onClick={() => model.restoreTask(row.task.id)} />
+      <Button tactile="ghost" class="settings-quiet-action" aria-label={`Delete ${title} permanently…`} disabled={blocked || removing}
         onClick={() => confirm(`Delete “${title}” permanently?`, `Folder: ${folder}. ${PERMANENT_DELETION}`, "Delete", () => model.deleteTrashed(row.task.id))}>Delete…</Button>
     </div>
   );
