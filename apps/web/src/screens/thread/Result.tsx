@@ -12,7 +12,7 @@ import { hasOpenOrMergedPR, rowTitle } from "../../app/text";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct, usePushCard, usePushing } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
-import { native } from "../../native/host";
+import { openWebLink } from "../../ui/openPath";
 import type { CallRun, FileChange, LocalMerge, PushResult, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, useNow } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
@@ -74,7 +74,7 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
         </div>
       ) : null}
       {prs.map((pr) => (
-        <button key={pr.url} type="button" class="tactile row result-pr" onClick={() => void native.openURL(pr.url)}
+        <button key={pr.url} type="button" class="tactile row result-pr" onClick={() => openWebLink(pr.url)}
           aria-description="Opens on GitHub">
           <PullRequestGlyph state={pr.state ?? null} size={13} />
           {pr.state === "draft" ? <span>Draft</span> : null}

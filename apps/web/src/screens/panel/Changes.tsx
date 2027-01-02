@@ -19,7 +19,7 @@ import { useStore } from "../../app/store";
 import type { TaskView } from "../../app/taskView";
 import { roleFiles, teamRoles, type RoleFile, type TeamRole } from "../../app/teamRoles";
 import { fileSignature, isViewed, marksFor, setViewed, viewed } from "../../app/viewed";
-import { call, native } from "../../native/host";
+import { call } from "../../native/host";
 import { requests } from "../../native/requests";
 import type { AttemptFileList, FileChange, RoleSymbol } from "../../native/types";
 import { DiffView, type LineRole } from "../../ui/DiffView";
@@ -27,7 +27,7 @@ import { FileCounts, FileRow } from "../../ui/FileRow";
 import { FilePreview, PreviewFailure, usePreview } from "../../ui/FilePreview";
 import { RoleTile } from "../../ui/RoleTile";
 import { Segments } from "../../ui/Segments";
-import { Button, Copyable, CopyButton, Icon } from "../../ui/common";
+import { Button, Copyable, CopyButton, Icon, copyText } from "../../ui/common";
 import { openPath } from "../../ui/openPath";
 import { showMenu } from "../../ui/menu";
 import { tipped } from "../../ui/tips";
@@ -368,8 +368,8 @@ function FileBar({ path, context, back, patch, children }: {
       {patch == null ? <CopyButton text={() => path} tip="Copy path" /> : (
         <Button tactile="ghost" class="copy-button" tip="Copy path or diff" aria-label="Copy"
           onClick={(event) => showMenu(event, [
-            { title: "Copy path", run: () => void native.copy(path) },
-            { title: "Copy diff", run: () => void native.copy(patch) },
+            { title: "Copy path", run: () => void copyText(path) },
+            { title: "Copy diff", run: () => void copyText(patch) },
           ])}>
           <Icon name="copy" size={12} />
         </Button>

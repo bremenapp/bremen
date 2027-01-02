@@ -141,7 +141,7 @@ test("the menu bar lists tasks the badge counts and running tasks by name", () =
       row(8, { kind: "stopped", reason: "interrupted" }),
     ],
   }) as unknown as HomeReply;
-  assert.deepEqual(menuBarTasks(value, 0), {
+  assert.deepEqual(menuBarTasks(value, 0).tasks, {
     waiting: [
       { id: 1, title: "Ship 1", mark: "turn", detail: statusLabel(value.notification_tasks[0]!.status) },
       { id: 2, title: "Ship 2", mark: "error", detail: statusLabel(value.notification_tasks[1]!.status) },
@@ -161,8 +161,8 @@ test("a running task's menu bar detail is its newest role and how long it has wo
       { attempt_id: 2, role: { id: 2, name: "Coding" }, started_ms: 60_000 },
     ] },
   }) as unknown as HomeReply;
-  assert.equal(menuBarTasks(value, 60_000 + 75 * 60_000).running[0]!.detail, "Coding · 1h 15m");
-  assert.equal(menuBarTasks(value, 60_000 + 4 * 60_000).running[0]!.detail, "Coding · 4m");
+  assert.equal(menuBarTasks(value, 60_000 + 75 * 60_000).tasks.running[0]!.detail, "Coding · 1h 15m");
+  assert.equal(menuBarTasks(value, 60_000 + 4 * 60_000).tasks.running[0]!.detail, "Coding · 4m");
 });
 
 // Tasks stopped by the same provider, account and window.

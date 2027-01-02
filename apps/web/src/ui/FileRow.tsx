@@ -2,8 +2,7 @@
 import { basename, dirname } from "../app/format";
 import { statusLetter } from "../app/diff";
 import type { FileChange } from "../native/types";
-import { native } from "../native/host";
-import { Icon } from "./common";
+import { Icon, copyText } from "./common";
 import { showMenu } from "./menu";
 
 // The letter is the file's Git status, green for an added file and red for a
@@ -20,7 +19,7 @@ export function FileRow({ file, open, viewed = false, selected = false, path = f
     <button type="button" class={`file-row ${file.status}${path ? " path" : ""}${viewed ? " viewed" : ""}${selected ? " selected" : ""}`} onClick={open}
       onContextMenu={(event) => showMenu(event, [
         { title: "Open", run: open },
-        { title: "Copy path", run: () => void native.copy(file.display_path) },
+        { title: "Copy path", run: () => void copyText(file.display_path) },
       ])}
       data-tip={file.display_path} aria-current={selected ? "true" : undefined} aria-description={viewed ? "Viewed" : undefined}>
       <span class="file-letter">{viewed ? <Icon name="checkmark" size={10} /> : statusLetter(file.status)}</span>

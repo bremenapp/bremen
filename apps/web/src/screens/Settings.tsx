@@ -352,7 +352,7 @@ function AddLine({ model, info, firstRun = false }: { model: AppModel; info: Pro
 function AccountLine({ model, info, client, many, running }: {
   model: AppModel; info: ProviderConnectionInfo; client: ClientConfiguration; many: boolean; running: CLIConnectionProgress | null;
 }) {
-  const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked", "usageChangeAt", "usageAsked"]);
+  const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked", "statusChangeAt", "usageAsked"]);
   const name = info.cli_name;
   const usage = client.account != null
     ? model.activeUsage(s).find((u) => u.provider === info.usage_provider && u.account === client.account) : undefined;
