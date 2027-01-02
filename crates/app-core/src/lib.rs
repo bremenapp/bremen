@@ -47,8 +47,6 @@ pub mod folder_access;
 #[cfg(target_os = "macos")]
 mod git_protection;
 #[cfg(target_os = "macos")]
-pub use git_protection::{PushOutcome, PushResult};
-#[cfg(target_os = "macos")]
 mod git_workspace;
 #[cfg(target_os = "macos")]
 pub use git_workspace::{

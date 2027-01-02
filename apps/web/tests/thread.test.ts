@@ -78,6 +78,16 @@ test("each finished turn gets its time, words and files; a running turn gets not
   assert.equal(stopped.get("l3")?.markdown, "On it.");
 });
 
+test("a past turn keeps its own rewind target after a team takes over", () => {
+  const store = new ThreadStore();
+  const solo = lead("solo", 2, "Fixed", 1, 2);
+  Object.assign(solo.value.lead._0, { rewindRole: "Quick" });
+  store.apply(batch([userItem("u", 1, "Fix"), solo, userItem("v", 3, "Review"), lead("team", 4, "Done", 3, 4)]), "open");
+  const facts = turnFacts(store.items, false);
+  assert.equal(facts.get("solo")?.rewindRole, "Quick");
+  assert.equal(facts.get("team")?.rewindRole, null);
+});
+
 test("a turn rewinds from the first run that started after its message, never from a run an earlier turn began", () => {
   // The second message came while run 7 worked: the journal keeps it where it
   // arrived, so run 7's later part shows under it, before the run it started.

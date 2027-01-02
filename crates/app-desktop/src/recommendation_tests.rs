@@ -185,14 +185,7 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
         .exists());
     let before = serde_json::to_value(&filled)?;
     drop(host);
-    let mut host = AppHost::open(p.root.path())?;
-    assert_eq!(serde_json::to_value(host.store.roles()?)?, before);
-    // Existing settings without the initialization marker are initialized once.
-    host.settings.role_defaults_initialized = false;
-    host.save_settings(&host.settings)?;
-    drop(host);
     let host = AppHost::open(p.root.path())?;
-    assert!(host.settings.role_defaults_initialized);
     assert_eq!(serde_json::to_value(host.store.roles()?)?, before);
     let initial = tempfile::tempdir()?;
     let mut uninitialized = AppHost::open(initial.path())?;
@@ -203,7 +196,6 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
         .all(|r| r.definition.model.is_none()));
     uninitialized.settings.runtime.clients = host.settings.runtime.clients.clone();
     uninitialized.settings.runtime.catalog = host.settings.runtime.catalog.clone();
-    uninitialized.settings.role_defaults_initialized = false;
     uninitialized.save_settings(&uninitialized.settings)?;
     drop(uninitialized);
     let initialized = AppHost::open(initial.path())?;
@@ -212,12 +204,11 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
         .roles()?
         .iter()
         .all(|r| r.definition.model.is_some()));
-    assert!(initialized.settings.role_defaults_initialized);
     Ok(())
 }
 
 #[test]
-fn a_second_provider_refreshes_only_untouched_automatic_roles() -> Result<()> {
+fn a_second_provider_keeps_existing_models_even_on_untouched_roles() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut host = AppHost::open(root.path())?;
     host.settings.runtime.clients = vec![client(Provider::Claude)];
@@ -277,13 +268,8 @@ fn a_second_provider_refreshes_only_untouched_automatic_roles() -> Result<()> {
         after
             .iter()
             .find(|r| r.definition.name == "Coding")
-            .unwrap()
-            .definition
-            .model
-            .as_ref()
-            .unwrap()
-            .model,
-        "gpt-6.1-sol"
+            .unwrap(),
+        coding
     );
     assert_eq!(
         serde_json::to_value(

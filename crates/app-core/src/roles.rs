@@ -2,7 +2,7 @@
 //! advances only saved crews, never the snapshots already selected by tasks.
 //! A crew's own instructions, model and effort for a role (`RoleOverride`) are
 //! laid over the shared definition by `customize`, so they outlast edits to the
-//! shared role.
+//! shared role. New Auto roles belong to their task until Save team.
 use crate::store;
 use crate::store::Store;
 use crate::{
@@ -14,8 +14,9 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn install_recommendations(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS automatic_role_models(role_id INTEGER PRIMARY KEY REFERENCES roles(id),revision INTEGER NOT NULL);")?;
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    store::add_column_if_missing(db, "roles", "private_task", "INTEGER REFERENCES tasks(id)")?;
+    db.execute_batch("DROP TABLE IF EXISTS automatic_role_models;")?;
     Ok(())
 }
 
@@ -505,16 +506,16 @@ pub(crate) fn fill_descriptions(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Every role not deleted, at its current revision.
+/// Every library role at its current revision.
 pub(crate) fn library(db: &Connection) -> Result<Vec<RoleRevision>> {
-    db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?
+    db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 AND a.private_task IS NULL ORDER BY a.id")?
         .query_map([], |r| r.get::<_, String>(0))?
         .map(|r| decode_role(db, &r?))
         .collect()
 }
 
 pub(crate) fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
-    decode_role(db, &db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1 AND a.deleted=0", [id], |r| r.get::<_, String>(0)).context("role is missing or deleted")?)
+    decode_role(db, &db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1 AND a.deleted=0 AND a.private_task IS NULL", [id], |r| r.get::<_, String>(0)).context("role is missing or deleted")?)
 }
 
 /// A saved role whose model follows its subscription's default runs on that
@@ -955,10 +956,13 @@ pub(crate) fn saved_copy(db: &Connection, source: &CrewConfig, name: String) -> 
     let mut bindings = Vec::new();
     let mut kept = Kept::new();
     for member in &source.roles {
-        let role = current(
-            db,
-            member.definition.context("Team role has no definition")?.id,
+        let id = member.definition.context("Team role has no definition")?.id;
+        // Publish only roles in the saved team. A failed save rolls this back.
+        db.execute(
+            "UPDATE roles SET private_task=NULL WHERE id=?1 AND private_task IS NOT NULL",
+            [id],
         )?;
+        let role = current(db, id)?;
         bindings.push(RoleBinding {
             role: role.reference,
             required: member.required,
@@ -1275,24 +1279,6 @@ impl Store {
         Ok(role)
     }
 
-    /// Record the exact revision automatically assigned by a connection or
-    /// Restore defaults. Any later user edit invalidates this ownership.
-    pub fn update_role_recommendation(
-        &mut self,
-        expected: RoleRef,
-        definition: RoleDefinition,
-        catalog: &[ModelCapabilities],
-    ) -> Result<RoleRevision> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let role = update_role_in(&tx, expected, definition, catalog)?;
-        tx.execute("INSERT INTO automatic_role_models(role_id,revision) VALUES(?1,?2) ON CONFLICT(role_id) DO UPDATE SET revision=excluded.revision", params![role.reference.id,role.reference.revision])?;
-        refresh_role_crews(&tx, std::slice::from_ref(&role))?;
-        tx.commit()?;
-        Ok(role)
-    }
-
     /// Save role membership; execution settings belong to the selected roles.
     pub fn create_crew_from_roles(
         &mut self,
@@ -1417,9 +1403,7 @@ impl Store {
         Ok(crew)
     }
 
-    /// Refresh untouched automatic choices. Older assignments without recorded
-    /// provenance and unsupported saved models are preserved; equality to a
-    /// recommendation proves no intent.
+    /// Connecting a provider only fills empty built-in roles.
     #[cfg(target_os = "macos")]
     pub fn fill_recommended_roles(
         &mut self,
@@ -1427,15 +1411,7 @@ impl Store {
         catalog: &[ModelCapabilities],
     ) -> Result<()> {
         for role in self.roles()? {
-            let automatic: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM automatic_role_models WHERE role_id=?1 AND revision=?2)",params![role.reference.id,role.reference.revision],|r|r.get(0))?;
-            if role
-                .definition
-                .model
-                .as_ref()
-                .is_some_and(|model| crate::providers::Provider::for_model(model).is_none())
-                || (role.definition.model.is_some() && !automatic)
-                || role.definition.requires_computer_use
-            {
+            if role.definition.model.is_some() || role.definition.requires_computer_use {
                 continue;
             }
             let Some(choice) = role
@@ -1447,7 +1423,7 @@ impl Store {
             };
             let mut definition = role.definition.clone();
             definition.model = choice.model.clone();
-            if automatic || definition.effort.is_none() {
+            if definition.effort.is_none() {
                 definition.effort = choice.effort.clone();
             }
             if definition == role.definition {
@@ -1473,13 +1449,7 @@ impl Store {
             )
             .is_ok()
             {
-                if automatic || role.reference.revision == 1 {
-                    self.update_role_recommendation(role.reference, definition, catalog)?;
-                } else {
-                    // Filling an empty model does not take ownership of effort
-                    // or instructions the user already edited.
-                    self.update_role(role.reference, definition, catalog)?;
-                }
+                self.update_role(role.reference, definition, catalog)?;
             }
         }
         Ok(())

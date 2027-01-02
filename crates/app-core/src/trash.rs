@@ -463,6 +463,9 @@ impl Store {
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [id])?;
         }
+        // Save team clears private_task, so shared roles and their history stay.
+        tx.execute("DELETE FROM role_revisions WHERE role_id IN (SELECT id FROM roles WHERE private_task=?1)", [id])?;
+        tx.execute("DELETE FROM roles WHERE private_task=?1", [id])?;
         tx.execute("DELETE FROM tasks WHERE id=?1", [id])?;
         if let Some(reference) = composition {
             let disposable: bool = tx.query_row("SELECT ad_hoc=1 AND NOT EXISTS(SELECT 1 FROM task_teams WHERE team_id=?1) FROM teams WHERE id=?1", [reference.id], |r| r.get(0))?;
@@ -547,6 +550,30 @@ mod tests {
         store
             .create_chat_task_notified("chat", &crew, &crate::TaskSettings::default(), |_| {})
             .unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn purging_a_task_removes_only_its_private_roles() {
+        let (_root, mut store, task) = fixture();
+        let before = store.roles().unwrap();
+        let mut definition = before[0].definition.clone();
+        definition.name = "Temporary".into();
+        definition.model = None;
+        let private = store.create_role(definition, &[]).unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE roles SET private_task=?1 WHERE id=?2",
+                rusqlite::params![task.id, private.reference.id],
+            )
+            .unwrap();
+        assert_eq!(store.roles().unwrap(), before);
+        store.trash_task(task.id).unwrap();
+        expire(&store, task.id);
+        store.purge_task_with_clients(task.id, &[]).unwrap();
+        assert!(store.role_revision(private.reference).is_err());
+        assert_eq!(store.roles().unwrap(), before);
     }
 
     #[cfg(target_os = "macos")]

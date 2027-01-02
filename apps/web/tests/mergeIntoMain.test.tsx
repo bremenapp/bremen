@@ -25,7 +25,7 @@ const plan = (extra: Record<string, unknown> = {}) => ({
   uncommitted: ["notes.txt"], moved_on: false, kept: false, ...extra,
 });
 
-async function screen(row: Record<string, unknown>, merging: Record<string, unknown> | null | (() => Record<string, unknown>)) {
+async function screen(row: Record<string, unknown>, merging: Record<string, unknown> | null | (() => Record<string, unknown>), file = "README.md") {
   const host = setup();
   let shown = view();
   const syncs: unknown[] = [];
@@ -35,14 +35,14 @@ async function screen(row: Record<string, unknown>, merging: Record<string, unkn
   };
   Object.assign(host.auto, {
     home: () => home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }),
-    storage: () => storage(), task_execution: () => execution(), diff: () => changes("README.md"),
+    storage: () => storage(), task_execution: () => execution(), diff: () => changes(file),
     poll: () => shown,
   });
   const model = await opened(host, home({ tasks: [task(1, { status: done, title: "Add a greeting", ...row })] }));
   model.openTask(1);
   await host.reply("open_task", shown);
   await waitFor(() => pane(model).store.state.merge !== null || !!pane(model).store.state.gitError || merging === null, "merge plan");
-  await waitFor(() => (pane(model).store.state.changes?.files.length ?? 0) > 0, "changes");
+  await waitFor(() => pane(model).store.state.changes?.files.length === (file ? 1 : 0), "changes");
   const card = await draw(<><Result task={pane(model)} openFile={() => {}} /><Bottom task={pane(model)} /></>);
   return { host, model, card, syncs, merged: (extra: Record<string, unknown>) => { shown = view([], extra); } };
 }
@@ -94,6 +94,13 @@ test("Keep the branch stops asking and brings back the message box", async () =>
   await host.reply("keep_branch", null);
   await waitFor(() => card.querySelector(".decision-card") === null, "kept");
   assert.ok(card.querySelector(".message-box"));
+});
+
+test("the branch compares the last observed remote tip with the current commit", async () => {
+  for (const [tip, label] of [["abc123", "last seen on origin"], ["def456", "differs from origin"]]) {
+    const { card } = await screen({}, plan({ remote: "origin", tracked_head: tip, uncommitted: [] }), "");
+    assert.ok(text(card.querySelector(".result-branch")).includes(label!));
+  }
 });
 
 test("a task with a remote is not asked to merge", async () => {

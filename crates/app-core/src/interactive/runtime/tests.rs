@@ -500,14 +500,13 @@ fn task_close_attempts_both_owners_when_cancellation_and_terminal_receipts_fail(
 }
 
 #[test]
-fn a_limit_answer_goes_to_the_tasks_stopped_by_the_same_cause() -> Result<()> {
+fn a_limit_answer_only_changes_the_selected_task() -> Result<()> {
     let (_root, original, mut flow) = super::super::tests::fixture()?;
     let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let workspace = app.store.task(original.task_id)?.workspace;
     let model = |account: &str, name: &str| json!({"provider":"fixture","account":account,"product":"fixture","model":name});
     let instead = model("local", "instead");
-    // The asking task and another on the same model switch; one stopped on
-    // another model of the same account waits; another account's keeps its question.
+    // Notifications group related limits. Only the selected task switches.
     let mut tasks = Vec::new();
     for (account, stopped) in [
         ("local", "stopped"),
@@ -572,14 +571,6 @@ fn a_limit_answer_goes_to_the_tasks_stopped_by_the_same_cause() -> Result<()> {
     );
     let mut asking = app.open_task(tasks[0])?;
     let current = asking.snapshot()?;
-    assert_eq!(
-        current
-            .same_cause_limits
-            .iter()
-            .map(|other| other.task_id)
-            .collect::<Vec<_>>(),
-        tasks[1..3]
-    );
     let choice = crate::LimitChoice::Switch {
         model: serde_json::from_value(instead)?,
         effort: Some(crate::Effort::ModelDefined),
@@ -591,7 +582,6 @@ fn a_limit_answer_goes_to_the_tasks_stopped_by_the_same_cause() -> Result<()> {
             revision: current.revision,
             workflow_revision: current.workflow_revision,
             choice,
-            same_cause: true,
         },
     )?;
     let switched = |id: i64| -> Result<bool> {
@@ -601,9 +591,9 @@ fn a_limit_answer_goes_to_the_tasks_stopped_by_the_same_cause() -> Result<()> {
             .iter()
             .any(|change| change.model.model == "instead"))
     };
-    assert!(switched(tasks[0])? && switched(tasks[1])?);
+    assert!(switched(tasks[0])? && !switched(tasks[1])?);
     assert!(!switched(tasks[2])? && !switched(tasks[3])?);
-    assert!(app.store.limit_question(tasks[2])?.unwrap().waiting);
+    assert!(!app.store.limit_question(tasks[2])?.unwrap().waiting);
     assert!(!app.store.limit_question(tasks[3])?.unwrap().waiting);
     app.shutdown()?;
     Ok(())
@@ -647,7 +637,7 @@ fn switching_accounts_for_stopped_calls_keeps_the_default() -> Result<()> {
     }
     let mut asking = app.open_task(tasks[0])?;
     let current = asking.snapshot()?;
-    let answer = |account: &str, same_cause| Action::AnswerLimit {
+    let answer = |account: &str| Action::AnswerLimit {
         session: current.session.clone(),
         revision: current.revision,
         workflow_revision: current.workflow_revision,
@@ -655,11 +645,10 @@ fn switching_accounts_for_stopped_calls_keeps_the_default() -> Result<()> {
             model: serde_json::from_value(model(account, "stopped")).unwrap(),
             effort: Some(crate::Effort::ModelDefined),
         },
-        same_cause,
     };
     // Selecting the same account would not resolve the limit.
-    assert!(app.apply(&mut asking, answer("local", false)).is_err());
-    app.apply(&mut asking, answer("second", true))?;
+    assert!(app.apply(&mut asking, answer("local")).is_err());
+    app.apply(&mut asking, answer("second"))?;
     assert_eq!(
         app.store
             .default_accounts()?
@@ -675,12 +664,12 @@ fn switching_accounts_for_stopped_calls_keeps_the_default() -> Result<()> {
         Ok(request.model.account)
     };
     assert_eq!(pending(tasks[0])?, "second");
-    assert_eq!(pending(tasks[1])?, "second");
+    assert_eq!(pending(tasks[1])?, "local");
     assert_eq!(pending(tasks[2])?, "local");
     assert!(app.store.limit_question(tasks[0])?.is_none());
-    assert!(app.store.limit_question(tasks[1])?.is_none());
-    assert!(app.store.limit_question(tasks[2])?.unwrap().waiting);
-    for id in &tasks[..2] {
+    assert!(app.store.limit_question(tasks[1])?.is_some());
+    assert!(!app.store.limit_question(tasks[2])?.unwrap().waiting);
+    for id in &tasks[..1] {
         assert_eq!(
             app.store
                 .task_model_changes(*id)?

@@ -54,8 +54,6 @@ pub(super) struct Settings {
     /// Connection-time overrides, including windows not yet reported.
     #[serde(default)]
     pub(super) quota_overrides: BTreeMap<String, BTreeMap<String, BTreeMap<String, f64>>>,
-    #[serde(default)]
-    pub(super) role_defaults_initialized: bool,
     pub(super) projects: Vec<PathBuf>,
     #[serde(default)]
     pub(super) project_preferences: BTreeMap<PathBuf, ProjectPreferences>,
@@ -113,7 +111,6 @@ impl Default for Settings {
                 },
             },
             quota_overrides: BTreeMap::new(),
-            role_defaults_initialized: false,
             projects: vec![],
             project_preferences: BTreeMap::new(),
             notifications: NotificationPreferences::default(),
@@ -259,6 +256,9 @@ impl AppHost {
                 {
                     serde_json::from_value::<app_core::TaskSettings>(previous)?;
                 }
+                if let Some(settings) = value.as_object_mut() {
+                    settings.remove("role_defaults_initialized");
+                }
                 let legacy_catalog = value
                     .as_object_mut()
                     .context("Invalid app settings format")?
@@ -287,7 +287,7 @@ impl AppHost {
                 })?;
                 (settings, migrated_catalog || legacy_clients)
             } else {
-                (Settings::default(), false)
+                (Settings::default(), true)
             };
             ensure!(
                 result.0.version == SETTINGS_VERSION,
@@ -424,10 +424,6 @@ impl AppHost {
             }
         }
         host.fill_recommended_roles()?;
-        if !host.settings.role_defaults_initialized {
-            host.settings.role_defaults_initialized = true;
-            host.save_settings(&host.settings)?;
-        }
         host.check_cli_versions();
         Ok(host)
     }
@@ -1691,13 +1687,11 @@ impl AppHost {
                     definition.model = choice.model.clone();
                     definition.effort = choice.effort.clone();
                 }
-                Ok(serde_json::to_value(
-                    self.store.update_role_recommendation(
-                        expected,
-                        definition,
-                        &self.settings.runtime.catalog,
-                    )?,
-                )?)
+                Ok(serde_json::to_value(self.store.update_role(
+                    expected,
+                    definition,
+                    &self.settings.runtime.catalog,
+                )?)?)
             }
             Request::DeleteRole { expected } => {
                 self.store.delete_role(expected)?;

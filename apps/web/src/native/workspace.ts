@@ -51,6 +51,8 @@ export const MergePlan = obj({
   remote: nullable(str),
   head: str,
   base_head: str,
+  // Last observed remote tip, from the local tracking ref.
+  tracked_head: optional(nullable(str)),
   commits: int,
   uncommitted: arr(str),
   moved_on: bool,

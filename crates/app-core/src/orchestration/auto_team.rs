@@ -55,7 +55,7 @@ pub struct TeamProposal {
 /// A library role pinned at proposal time, or a new role the Lead invented.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposedRole {
-    /// None for a new role, saved to the library only on approval.
+    /// None for a new role, kept in this task until Save team.
     pub role: Option<RoleRef>,
     pub name: String,
     /// What the role does, in one line: a saved role's own, or the Lead's for
@@ -324,11 +324,9 @@ fn run_text(model: Option<&ModelId>, effort: Option<&Effort>) -> String {
 
 /// Product decision: the Lead may give any proposed role a connected model
 /// and an effort it offers, as the user could on the proposal card. The card
-/// starts from them and the user may still change them. An approval keeps a
-/// saved role's own values and saves a new role on the approved ones. What
-/// the card cannot hold is refused, so the Lead can tell the user in the same
-/// turn. `saved` is None for a new role, which the approval saves with no
-/// model, effort or speed of its own.
+/// starts from them and the user may still change them. A saved role keeps
+/// its defaults. A new role uses the approved settings in this task until
+/// the user saves the team.
 fn card_run(
     name: &str,
     saved: Option<&RoleDefinition>,
@@ -583,12 +581,14 @@ pub struct ApprovedRole {
     pub effort: Effort,
 }
 
-// A new role whose name a saved role already uses gets the next free number.
-fn free_name(library: &[RoleRevision], wanted: &str) -> String {
+// Include earlier task-only additions as well as saved roles.
+fn free_name(library: &[RoleRevision], team: &CrewConfig, wanted: &str) -> String {
     let taken = |name: &str| {
         library
             .iter()
-            .any(|r| crate::crews::same_role_name(&r.definition.name, name))
+            .map(|r| &r.definition.name)
+            .chain(team.roles.iter().map(|r| &r.name))
+            .any(|n| crate::crews::same_role_name(n, name))
     };
     if !taken(wanted) {
         return wanted.to_owned();
@@ -601,7 +601,7 @@ fn free_name(library: &[RoleRevision], wanted: &str) -> String {
 
 impl Store {
     /// Fix the approved team, or the approved additions, as the task's team
-    /// copy and save new roles to the library, in one transaction, only at the
+    /// copy with its own new roles, in one transaction, only at the
     /// proposal boundary: the Lead waits, alone or while its roles still work.
     /// Those roles keep the team revision they started under. A saved team is
     /// never changed: its first addition makes the task a private copy.
@@ -684,15 +684,18 @@ impl Store {
                             model: Some(item.model.clone()),
                             effort: Some(item.effort.clone()),
                             speed: Default::default(),
-                            name: free_name(library, &new.name),
+                            name: free_name(library, &config, &new.name),
                             description: new.description.clone(),
                             instructions: new.instructions.clone(),
                             functions: vec![],
                         },
                         catalog,
                     )?;
+                    tx.execute(
+                        "UPDATE roles SET private_task=?1 WHERE id=?2",
+                        rusqlite::params![task_id, role.reference.id],
+                    )?;
                     created.push(role.reference);
-                    library.push(role.clone());
                     role
                 }
                 _ => bail!("Choose a proposed role or a saved role"),

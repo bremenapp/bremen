@@ -588,7 +588,7 @@ export function Thread({ task, alone, openRole, result }: {
                 {row}
                 {/* The finished task's own card lists its changed files; the last turn leaves them to it. */}
                 <TurnFooter facts={doneShown && entry.id === lastTurn ? { ...facts, files: [] } : facts} card={card}>
-                  {alone && facts.attempt !== null ? <RewindTurn task={task} attempt={facts.attempt} role={alone.name} asked={facts.asked} /> : null}
+                  {facts.rewindRole && facts.attempt !== null ? <RewindTurn task={task} attempt={facts.attempt} role={facts.rewindRole} asked={facts.asked} /> : null}
                 </TurnFooter>
               </Fragment>
             );

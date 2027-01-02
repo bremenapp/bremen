@@ -4,8 +4,7 @@
 //! object store. A `git` placed first on the role's PATH (`git.sh`) points Git
 //! at the task's own store when it runs in the task's worktree; Bremen imports
 //! the task's commits (`git_workspace::task_objects`). The system Git called
-//! by path in the worktree cannot write objects there. That `git` also records
-//! how each push ended, which Bremen saves for the page (`push_result`).
+//! by path in the worktree cannot write objects there.
 //! The remote guard reaches a role's Git through `GIT_CONFIG_PARAMETERS`, which
 //! every Git version with `core.hooksPath` (2.9 and later) reads. Outside an
 //! app-managed worktree the role runs the first `git` on its PATH, so a role
@@ -20,10 +19,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-mod push_result;
 const PUSH_REJECTION: &str = "App: ";
-pub(crate) use push_result::refresh as refresh_push;
-pub use push_result::{PushOutcome, PushResult};
 
 /// Fetch a single tip into this worktree's `FETCH_HEAD` without moving shared refs.
 #[cfg(test)]

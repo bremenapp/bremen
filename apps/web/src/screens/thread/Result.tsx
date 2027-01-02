@@ -13,7 +13,7 @@ import type { TaskView } from "../../app/taskView";
 import { useCanAct, usePushCard, usePushing } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { openWebLink } from "../../ui/openPath";
-import type { CallRun, FileChange, LocalMerge, PushResult, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
+import type { CallRun, FileChange, LocalMerge, RoleIdentity, RoleSymbol, TaskPullRequest, WorkspaceRestoreStatus } from "../../native/types";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, PullRequestGlyph, Spinner, useNow } from "../../ui/common";
 import { CommentEditor } from "../../ui/Comments";
 import { FileCounts, FileRow } from "../../ui/FileRow";
@@ -43,18 +43,15 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
   const files = useStore(task.store, (s) => s.changes?.files);
   const branch = useStore(task.store, (s) => s.workspace?.branch ?? null);
   const shown = useStore(task.panel, (p) => (p.open && p.file && "path" in p.file ? p.file.path : null));
-  const push = useStore(task.store, (s) => s.control?.push ?? null);
   const local = useStore(task.store, (s) => s.control?.local_merge ?? null);
-  const noRemote = useStore(task.store, (s) => s.merge?.plan.remote === null);
+  const plan = useStore(task.store, (s) => s.merge?.plan);
+  const noRemote = plan?.remote === null;
   const checks = useStore(task.store, (s) => s.resultChecks);
   if (!stopped || row?.status?.kind !== "done") return null;
   const prs = row.pull_requests;
   const lastPr = prs.at(-1) ?? null;
   const changed = files ?? [];
-  const outcome = push?.outcome;
-  const failedPush = push && outcome && outcome !== "ok" ? { outcome, text: push.text } : null;
-  const failedCreate = checks?.pr_create_failed && prs.length === 0;
-  if (!gitError && prs.length === 0 && changed.length === 0 && !failedPush && !failedCreate && !checks?.tests.length && !checks?.review) return null;
+  if (!plan?.commits && !gitError && prs.length === 0 && changed.length === 0 && !checks?.tests.length && !checks?.review) return null;
   // Product decision (E26): a team or solo role in a worktree can open a
   // PR. Until one is open or merged, the branch heads the card, as in E28, and
   // Open PR ends it; the PR line then takes the branch's place.
@@ -88,12 +85,6 @@ function ResultCard({ task, openFile }: { task: TaskView; openFile: (path: strin
       {gitError && <div class="result-push" role="alert">{gitError.text}
         <Button tactile="ghost" onClick={() => task.retryGit()}>{gitError.sync ? "Retry Git sync" : "Retry merge check"}</Button>
       </div>}
-      {failedPush ? (
-        <div class="result-push">
-          <PushLine outcome={failedPush.outcome} text={failedPush.text} />
-        </div>
-      ) : null}
-      {failedCreate ? <div class="row result-check failed"><ProblemMark /><span>Couldn’t create the pull request</span></div> : null}
       <CheckRows task={task} changed={changed.length > 0} />
       {changed.length > 0 ? <ChangedFiles files={changed} branch={headed ? null : branch} shown={shown} open={openFile}
         checked={checks !== null} /> : null}
@@ -155,6 +146,9 @@ function ResultFooter({ task, merged, local, pr, opens }: {
 // until pushed, then on the remote an Open PR pushed it to; without a remote,
 // local, then merged into the starting branch.
 function BranchHead({ task, branch, where }: { task: TaskView; branch: string; where: string | null }) {
+  const plan = useStore(task.store, (s) => s.merge?.plan);
+  const tracked = plan?.branch === branch && plan.remote && plan.tracked_head
+    ? (plan.head === plan.tracked_head ? `last seen on ${plan.remote}` : `differs from ${plan.remote}`) : null;
   const pushed = useStore(task.app.store, () => {
     const job = task.app.pullRequestJob(task.id);
     return job && job.branch === branch && !job.working && job.stop !== null && ["gh_missing", "gh_signed_out", "create_failed"].includes(job.stop)
@@ -165,7 +159,7 @@ function BranchHead({ task, branch, where }: { task: TaskView; branch: string; w
       <span class="fog"><Glyph kind="branch" size={13} /></span>
       <span class="result-branch-name">{branch}</span>
       <span class="spacer" />
-      <span class="result-branch-where">{where ?? (pushed ? `on ${pushed}` : "local branch")}</span>
+      <span class="result-branch-where">{where ?? tracked ?? (pushed ? `on ${pushed}` : "local branch")}</span>
     </div>
   );
 }
@@ -219,24 +213,6 @@ export function askSaveTeam(task: TaskView, crew: TaskCrew, name: string): void 
   askName("Save this team", "Save", (value) => task.app.saveTaskTeam(task.id, value), { initial: name, body });
 }
 
-// Product decision: a push that failed is a Mark Line under the pull requests,
-// named by how it failed, with Git's own lines after it to open and copy.
-const PUSH_FAILED: Record<Exclude<PushResult["outcome"], "ok">, string> = {
-  behind: "Push behind the remote",
-  rejected: "Push rejected",
-  no_remote: "No remote to push to",
-  detached: "Push from no branch",
-  other: "Push failed",
-};
-function PushLine({ outcome, text }: { outcome: keyof typeof PUSH_FAILED; text: string | null }) {
-  return (
-    <MarkLine title={PUSH_FAILED[outcome]} text={text ?? ""}>
-      {text ? <CopyButton text={() => text} tip="Copy error" /> : null}
-    </MarkLine>
-  );
-}
-
-// Product decision: up to five files show; the rest wait in Changes.
 const SHOWN_FILES = 5;
 // Product decision (E12, T2): each test runner and Review’s result
 // take a row above the files, with the check on them, signed at the right

@@ -883,6 +883,46 @@ fn interleaved_role_files_keep_paths_and_counts_across_segments() {
 }
 
 #[test]
+fn historical_rewinds_follow_the_start_snapshot_on_pages_and_updates() {
+    let (_root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    let mut old = chapter_fixture(1, "lead", None);
+    old.ended_ms = Some(2);
+    old.role_name = Some("Quick".into());
+    let mut next = chapter_fixture(2, "lead", None);
+    next.ended_ms = Some(3);
+    page.chapters = vec![old, next];
+    page.entries.extend([
+        row_fixture(2, 1, TimelineKind::Answer, "Solo"),
+        row_fixture(3, 2, TimelineKind::Answer, "Team"),
+    ]);
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    for (id, commit) in [(1, Some("saved")), (2, None)] {
+        let data = serde_json::json!({"attempt_id":id,"workspace_snapshot":{"phase":"start","commit":commit}});
+        store
+            .db
+            .execute(
+                "INSERT INTO checkpoints(task_id,data) VALUES(?1,?2)",
+                rusqlite::params![task, data.to_string()],
+            )
+            .unwrap();
+    }
+    for items in [
+        store.thread_open(task, 40).unwrap().items,
+        store.thread_changes(task, 0).unwrap().items,
+    ] {
+        let roles: Vec<_> = items
+            .iter()
+            .filter_map(|item| match &item.value {
+                Item::Lead { lead } => Some((lead.attempt_id, lead.rewind_role.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(roles, [(1, Some("Quick")), (2, None)]);
+    }
+}
+
+#[test]
 fn a_cited_attempt_finds_its_role_call_in_this_task_only() {
     let (root, store, task) = project();
     let mut page = store.timeline(task, None, 40).unwrap();

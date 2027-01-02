@@ -21,8 +21,6 @@ pub struct ResultChecks {
     pub latest_edit_ms: Option<i64>,
     /// Distinguish missing command evidence from unrecognized commands.
     pub has_finished_commands: bool,
-    /// The last standalone gh pr create failed. A chain has no per-step exit.
-    pub pr_create_failed: bool,
     /// One per runner, preferring current failures to narrower successes.
     pub tests: Vec<TestRun>,
     pub review: Option<ReviewCheck>,
@@ -133,7 +131,6 @@ impl Store {
         let mut scopes = std::collections::HashMap::new();
         let mut runs: Vec<TestRun> = Vec::new();
         let mut has_finished_commands = false;
-        let mut pr_create_failed = false;
         while let Some(row) = rows.next()? {
             let tool_id = row.get(0)?;
             let run: AgentToolRun = store::decode(row.get(1)?)?;
@@ -164,16 +161,6 @@ impl Store {
                 run.status == AgentToolStatus::Completed && exit_code.is_none_or(|code| code == 0);
             let text = output.as_deref().unwrap_or("");
             let steps = crate::orchestration::command_steps(&command);
-            if let [(_, step)] = steps.as_slice() {
-                let mut words = step.split_whitespace();
-                if words.next().and_then(|w| w.rsplit('/').next()) == Some("gh")
-                    && words.next() == Some("pr")
-                    && words.next() == Some("create")
-                    && !words.any(|w| matches!(w, "-h" | "--help"))
-                {
-                    pr_create_failed = !finished;
-                }
-            }
             let labels: Vec<_> = steps
                 .iter()
                 .filter_map(|(_, step)| test_label(step))
@@ -278,7 +265,6 @@ impl Store {
             tests,
             review,
             has_finished_commands,
-            pr_create_failed,
         })
     }
 }

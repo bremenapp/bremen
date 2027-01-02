@@ -87,13 +87,8 @@ pub struct Snapshot {
     pub limit_question: Option<crate::LimitQuestion>,
     /// The limit a waiting task waits on, so the wait can name its model and window.
     pub waiting_limit: Option<crate::LimitQuestion>,
-    /// Other tasks waiting on a limit with the same cause, which one answer
-    /// can also go to.
-    pub same_cause_limits: Vec<crate::SameCauseLimit>,
     pub native_plan: Option<crate::NativePlan>,
     pub pending_messages: usize,
-    /// The last `git push` in the task's app-managed worktree.
-    pub push: Option<crate::PushResult>,
     /// Merge into main brought the branch into the local starting branch;
     /// cleared once the next message continues on a new branch.
     pub local_merge: Option<crate::LocalMerge>,
@@ -130,10 +125,6 @@ impl TaskController {
             && flow.active.is_none()
             && matches!(task.state, TaskState::Ready | TaskState::Waiting);
         let limit = store.limit_question(self.task_id)?;
-        let same_cause_limits = match &limit {
-            Some(question) => crate::limits::same_cause(&store.db, self.task_id, question)?,
-            None => Vec::new(),
-        };
         // The Lead's question can be answered while only its roles still work.
         let roles_only =
             !state.closed && !state.cancelling && crate::store::roles_only(&store.db, &task)?;
@@ -310,7 +301,6 @@ impl TaskController {
             },
             question,
             waiting_limit: limit.clone().filter(|question| question.waiting),
-            same_cause_limits,
             limit_question: limit.filter(|question| !question.waiting),
             native_plan: if state.running && !state.recovering {
                 crate::native_plan::native_plan(&store.db, &flow)?
@@ -320,7 +310,6 @@ impl TaskController {
             pending_messages,
             paused_for: flow.paused_for,
             direct_exchanges: flow::direct_exchanges(&flow),
-            push: flow.push,
             local_merge: flow.local_merge.filter(|m| !m.continued),
             pull_requests: flow.pull_requests,
         })

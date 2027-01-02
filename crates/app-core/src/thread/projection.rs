@@ -399,6 +399,7 @@ impl Input {
             };
             Item::Lead {
                 lead: Lead {
+                    rewind_role: None,
                     attempt_id: chapter.attempt_id,
                     model: chapter.source.model.clone(),
                     provider: chapter.source.provider.clone(),

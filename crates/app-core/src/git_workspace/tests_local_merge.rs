@@ -165,6 +165,24 @@ fn a_moved_base_leaves_uncommitted_files_untouched() {
 }
 
 #[test]
+fn the_plan_follows_the_tracking_ref_without_a_push_record() {
+    let f = Fixture::new();
+    f.source_git(&["remote", "add", "origin", "."]);
+    f.role_commits("file", "one", "first");
+    let plan = f.plan().unwrap();
+    assert_eq!(plan.tracked_head, None);
+    f.source_git(&[
+        "update-ref",
+        &format!("refs/remotes/origin/{}", plan.branch),
+        &plan.head,
+    ]);
+    assert_eq!(f.plan().unwrap().tracked_head.as_ref(), Some(&plan.head));
+    f.role_commits("file", "two", "second");
+    let next = f.plan().unwrap();
+    assert_ne!(next.tracked_head, Some(next.head));
+}
+
+#[test]
 fn a_pushed_branch_is_not_rewritten_when_main_moved_on() {
     let mut f = Fixture::new();
     f.role_commits("greeting.txt", "hello\n", "Add a greeting");

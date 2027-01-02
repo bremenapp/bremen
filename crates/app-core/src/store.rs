@@ -882,7 +882,7 @@ impl std::error::Error for NewerStore {}
 fn install_tables(db: &Connection) -> Result<()> {
     crate::task_plan::install(db)?;
     crate::task_settings::install(db)?;
-    crate::roles::install_recommendations(db)?;
+    crate::roles::install(db)?;
     install_holders(db)?;
     install_terminal_index(db)?;
     crate::running_command::install(db)?;
