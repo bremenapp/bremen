@@ -20,6 +20,7 @@ pub use compatibility::{
 pub(crate) mod launcher;
 pub use launcher::{user_path, AUTOUPDATER};
 pub(crate) mod metadata_probe;
+pub(crate) mod network;
 mod properties;
 pub(crate) mod quota_hold;
 mod state;

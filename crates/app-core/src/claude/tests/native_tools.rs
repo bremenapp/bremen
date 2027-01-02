@@ -768,7 +768,7 @@ fn native_read_only_assignment_denies_edits_and_launches_a_task_denying_sandbox(
     assert_eq!(
         settings["sandbox"],
         json!({"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,
-               "network":{"allowedDomains":[],"deniedDomains":["*"]},"enableWeakerNetworkIsolation":false,
+               "network":{"allowedDomains":crate::providers::network::REGISTRIES},"enableWeakerNetworkIsolation":false,
                "filesystem":{"denyWrite":[p.task.workspace]}})
     );
     let deny = settings["permissions"]["deny"].as_array().unwrap();
@@ -801,7 +801,7 @@ fn work_assignment_asks_before_leaving_the_sandbox_or_editing_user_settings() {
     assert_eq!(
         settings["sandbox"],
         json!({"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,
-               "network":{"allowedDomains":[],"deniedDomains":["*"]},"enableWeakerNetworkIsolation":false})
+               "network":{"allowedDomains":crate::providers::network::REGISTRIES},"enableWeakerNetworkIsolation":false})
     );
     let ask = settings["permissions"]["ask"].as_array().unwrap();
     assert!(ask.contains(&json!("Bash(dangerouslyDisableSandbox:true)")));
@@ -826,6 +826,7 @@ fn work_assignment_asks_before_leaving_the_sandbox_or_editing_user_settings() {
 #[test]
 fn a_boundary_the_cli_does_not_apply_stops_the_run_before_any_turn() {
     for (mode, reason) in [
+        ("extra-network-host", "allowed network destinations"),
         ("managed-sandbox-off", "sandbox is not enabled"),
         ("managed-rules-only", "ignore the app's permission rules"),
         (

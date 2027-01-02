@@ -72,7 +72,7 @@ pub(crate) fn environment(spec: &mut ProcessCommand, task_id: i64) {
 pub(crate) fn instruction(task_id: i64) -> String {
     let first = port(task_id);
     let last = first + SPAN - 1;
-    format!("Dev servers: use ports {first}–{last} (${ENV}).")
+    format!("For dev servers the user runs, use ports {first}–{last} (${ENV}).")
 }
 
 /// The task's development server, as the browser opens it.

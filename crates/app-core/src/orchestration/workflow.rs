@@ -1214,10 +1214,10 @@ pub(crate) fn session_instructions_in(
             .git_workspace(task_id)?
             .is_some_and(|git| git.worktree.is_some())
     {
-        rules.push_str("\nWork locally, including tests and commits. Commands have no network access. Do not push, open or merge a PR. When ready, tell the user to review the commit in Bremen’s Open PR card. Report any checks that need network access.");
+        rules.push_str("\nWork locally, including tests and commits. Do not push, open or merge a PR. When ready, tell the user to review the commit in Bremen’s Open PR card.");
     }
     Ok(format!(
-        "{rules}\n{}",
+        "{rules}\nCommands can reach only the public npm and crates.io registries. Report checks that need other destinations or a local listener.\n{}",
         crate::task_port::instruction(task_id)
     ))
 }

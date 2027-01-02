@@ -394,7 +394,9 @@ for argument in sys.argv:
     name, key, value = match.groups()
     permission_profile = permissions.setdefault(name, {})
     if key == 'extends': permission_profile[key] = json.loads(value)
-    elif key == 'network.enabled': permission_profile['network'] = {'enabled':json.loads(value)}
+    elif key == 'network.domains':
+        permission_profile.setdefault('network', {})['domains'] = {json.loads(k): json.loads(v) for k,v in re.findall(r'("[^"]+")=("[^"]+")', value)}
+    elif key.startswith('network.'): permission_profile.setdefault('network', {})[key.split('.')[1]] = json.loads(value)
     elif key == 'filesystem':
         permission_profile['filesystem'] = {json.loads(k): json.loads(v) for k, v in re.findall(r'("(?:[^"\\]|\\.)*")=("[^"]*")', value)}
     elif key.startswith('filesystem'):
