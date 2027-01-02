@@ -87,7 +87,7 @@ export const STATUS_LABEL: Record<TaskStatusLabel, { title: string; fallback: st
 // The steps of a worktree creation, as the core reports them.
 // In order: the words while it runs, then the words when it fails there.
 export const CREATION_STAGES = {
-  prepare: ["Preparing the branch", "Couldn't prepare the branch"],
+  prepare: ["Preparing the workspace", "Couldn't prepare the workspace"],
   checkout: ["Writing files", "Couldn't write the files"],
   start_lead: ["Starting Lead", "Couldn't start Lead"],
 } as const;

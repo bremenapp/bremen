@@ -299,7 +299,7 @@ test("VoiceOver hears each step once, an interrupting failure and the start, not
   const created = { task_id: 1, view: taskView("created"), home: start, run_error: null };
   await host.reply("poll_task_creation", creation("c1", "ready", { result: created }));
   assert.deepEqual(heard, [
-    ["Preparing the branch", false], ["Writing files", false], ["Starting Lead", false], ["Started New task", false],
+    ["Preparing the workspace", false], ["Writing files", false], ["Starting Lead", false], ["Started New task", false],
   ]);
 
   // A full disk interrupts with the failure's title.
@@ -320,7 +320,7 @@ test("VoiceOver hears each step once, an interrupting failure and the start, not
   await host.reply("cancel_task_creation", creation("c3", "stopping"));
   model.changed(every(Scope.task));
   await host.reply("poll_task_creation", creation("c3", "cancelled"));
-  assert.deepEqual(heard, [["Preparing the branch", false], ["Stopping", false]]);
+  assert.deepEqual(heard, [["Preparing the workspace", false], ["Stopping", false]]);
 });
 
 test("a creation is heard again only for a new step, a new creation or a new state", () => {

@@ -1378,7 +1378,8 @@ test("the final UTF-8 size is checked before creating a receipt or saving a queu
 
 test("restoring an archived task refreshes Archive without reopening it in Home", async () => {
   const host = quiet(setup());
-  const model = await opened(host);
+  const heard: string[] = [];
+  const model = await opened(host, home(), text => heard.push(text));
   model.openSettings("archive");
   model.refreshArchive();
   await host.reply("archive", { tasks: [task(5, { title: "Review" })], archived_ms: { 5: 100 } });
@@ -1390,6 +1391,7 @@ test("restoring an archived task refreshes Archive without reopening it in Home"
   await host.reply("trash", { tasks: [trashRow(5)], next_before: null });
   model.restoreTask(5);
   await host.reply("restore_task", home());
+  assert.equal(heard.at(-1), "Restored task from Trash");
   assert.equal(host.count("archive"), 1);
   await host.reply("archive", { tasks: [task(5)], archived_ms: { 5: 100 } });
   assert.deepEqual(model.store.state.archive?.tasks.map(row => row.id), [5]);
@@ -1400,11 +1402,13 @@ test("restoring an archived task refreshes Archive without reopening it in Home"
 
 test("partial unarchive leaves Undo only for the tasks still archived", async () => {
   const host = quiet(setup());
-  const model = await opened(host);
+  const heard: string[] = [];
+  const model = await opened(host, home(), text => heard.push(text));
   model.setNote({ kind: "archived", ids: [1, 2, 3], name: "3 tasks" });
   model.archiveTasks([1, 2, 3], false);
   await host.reply("archive_task", { archived: false });
   await host.fail("archive_task", "Unavailable");
+  assert.equal(heard.at(-1), "Unarchived 1 task");
   assert.deepEqual(model.store.state.note, { kind: "archived", ids: [2, 3], name: "2 tasks" });
 });
 

@@ -13,11 +13,11 @@ const coding = { provider: "openai", account: "a", product: "codex", model: "gpt
 const actionOf = (request: unknown) => field(request, "action") as Record<string, unknown>;
 const button = (root: HTMLElement, title: string) => all(root, "button").find((b) => text(b) === title);
 
-async function sheet(control: Record<string, unknown>) {
+async function sheet(control: Record<string, unknown>, view: Record<string, unknown> = {}) {
   const host = quiet(setup());
   const model = await opened(host);
   model.openTask(1);
-  await host.reply("open_task", taskView("auto", control));
+  await host.reply("open_task", taskView("auto", control, view));
   return { host, card: await draw(<WaitSheet task={pane(model)} />) };
 }
 
@@ -81,4 +81,13 @@ test("a request the permission can't cover, such as a force push, has no Allow f
   const { card } = await sheet(push(false));
   assert.equal(button(card, "Allow for this task"), undefined);
   assert.ok(button(card, "Allow push"));
+});
+
+test("a team without a branch starts without offering or granting push permission", async () => {
+  const { host, card } = await sheet(proposal, { workspace: { mode: "current", project: "/tmp/chat", path: "/tmp/chat" } });
+  assert.equal(card.querySelector(".proposal-push"), null);
+  await click(button(card, "Start with this team"));
+  const sent = actionOf(host.request("action"));
+  assert.equal(sent.action, "approve_team");
+  assert.equal(Object.hasOwn(sent.team as object, "allow_push"), false);
 });

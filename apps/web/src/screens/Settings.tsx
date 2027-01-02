@@ -309,7 +309,10 @@ function AutomaticUpdates({ model }: { model: AppModel }) {
 function AddLine({ model, info, firstRun = false }: { model: AppModel; info: ProviderConnectionInfo; firstRun?: boolean }) {
   const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const check = connectionCheck(s.home, info.provider);
-  const problem = connectionProblem(s, info.provider, null);
+  // Connect starts browser sign-in for a new subscription. Cancelling it
+  // leaves the original signed-out check, not an expired account.
+  const checked = connectionProblem(s, info.provider, null);
+  const problem = checked?.failure?.kind === "signed_out" ? null : checked;
   const signIn = signInFor(s.home, info.provider, null);
   const check_ = () => model.connect(info.provider);
   // E84: on the first run, a CLI already signed in on this Mac is the obvious Connect.
