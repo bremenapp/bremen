@@ -64,9 +64,6 @@ export const LimitQuestion = obj({
   reason: str,
   models: arr(ModelCapability),
   waiting: bool,
-  // The stopped model was chosen for this task alone; a new default account
-  // would not move the role, so the card does not offer one.
-  chosen_for_task: optional(bool),
 });
 export type LimitQuestion = Infer<typeof LimitQuestion>;
 
@@ -81,7 +78,6 @@ export const SameCauseLimit = obj({
   models: arr(ModelIdentity),
   resets_ms: int,
   waiting: bool,
-  chosen_for_task: optional(bool),
 });
 export type SameCauseLimit = Infer<typeof SameCauseLimit>;
 

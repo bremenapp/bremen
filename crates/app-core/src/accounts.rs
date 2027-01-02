@@ -5,7 +5,8 @@
 //! follows the default. Reading a saved role or team fills the default in, so
 //! every call and its history run on a named account; saving one empties an
 //! account equal to the default again. A replacement selected when switching
-//! accounts applies only while that account remains the default.
+//! accounts applies to new tasks. Each task keeps the account and replacement
+//! choices in effect when it took its team.
 use crate::store::Store;
 use crate::{CrewConfig, ModelId, Preference, RoleRef};
 use anyhow::{ensure, Result};
@@ -40,6 +41,33 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
             product TEXT NOT NULL, model TEXT NOT NULL, replacement TEXT NOT NULL,
             PRIMARY KEY(provider,product,model))",
     )?;
+    store_task_defaults(db)?;
+    Ok(())
+}
+
+// Backfill once before any account can change, including tasks in Trash.
+fn store_task_defaults(db: &Connection) -> Result<()> {
+    let installed: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_teams') WHERE name='account_defaults')",
+        [],
+        |row| row.get(0),
+    )?;
+    if installed {
+        return Ok(());
+    }
+    let tx = db
+        .is_autocommit()
+        .then(|| db.unchecked_transaction())
+        .transpose()?;
+    let snapshot = serde_json::to_string(&AccountDefaults::read(db)?)?;
+    crate::store::add_column_if_missing(db, "task_teams", "account_defaults", "TEXT")?;
+    db.execute(
+        "UPDATE task_teams SET account_defaults=?1 WHERE account_defaults IS NULL",
+        [snapshot],
+    )?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -65,33 +93,44 @@ pub(crate) fn defaults(db: &Connection) -> Result<Defaults> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// Resolve a saved role or team once, including any replacements the user chose.
-pub(crate) fn resolver(db: &Connection) -> Result<impl FnMut(&mut ModelId)> {
-    let accounts = defaults(db)?;
-    let choices = db
-        .prepare_cached("SELECT provider,product,model,replacement FROM default_model_choices")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(move |model: &mut ModelId| {
+/// Default-dependent parts of a team revision. Explicit model choices stay
+/// in the revision and task-only overrides are still applied last.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct AccountDefaults {
+    accounts: Defaults,
+    choices: Vec<(String, String, String, String)>,
+}
+
+impl AccountDefaults {
+    pub(crate) fn read(db: &Connection) -> Result<Self> {
+        let accounts = defaults(db)?;
+        let choices = db
+            .prepare_cached("SELECT provider,product,model,replacement FROM default_model_choices")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Self { accounts, choices })
+    }
+
+    pub(crate) fn resolve(&self, model: &mut ModelId) {
         if !model.account.is_empty() {
             return;
         }
-        if let Some(account) = accounts.get(&model.provider) {
+        if let Some(account) = self.accounts.get(&model.provider) {
             model.account.clone_from(account);
-            if let Some((_, _, _, replacement)) = choices.iter().find(|(p, product, m, _)| {
+            if let Some((_, _, _, replacement)) = self.choices.iter().find(|(p, product, m, _)| {
                 p == &model.provider && product == &model.product && m == &model.model
             }) {
                 model.model.clone_from(replacement);
             }
         }
-    })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,15 +386,6 @@ impl Store {
                 check(format!("Team · {} · {name}", team.config.name), prefs);
             }
         }
-        {
-            let mut tasks = tx.prepare("SELECT task_id FROM task_teams WHERE task_id NOT IN (SELECT task_id FROM task_trash) ORDER BY task_id")?;
-            for id in tasks.query_map([], |row| row.get::<_, i64>(0))? {
-                let id = id?;
-                for (name, prefs) in self.task_crew_revision(id)?.config.model_choices()? {
-                    check(format!("Task #{id} · {name}"), prefs);
-                }
-            }
-        }
         // A replacement affects every follower of this model. Intersect
         // their effort and speed requirements before checking the name.
         let mut missing: Vec<_> = missing
@@ -581,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn a_running_task_takes_a_new_default_from_its_next_call() {
+    fn existing_tasks_keep_their_account_and_new_tasks_use_the_replacement() {
         let root = tempfile::tempdir().unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
         let role = store.default_crew().unwrap().config.roles[0]
@@ -623,6 +653,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(accounts(&store), ["personal"]);
+        // Upgrade a database created before per-task account selection.
+        store
+            .db
+            .execute_batch("ALTER TABLE task_teams DROP COLUMN account_defaults")
+            .unwrap();
+        super::install(&store.db).unwrap();
         assert!(store
             .change_default_account("openai", "company", &catalog(&["company"]), None)
             .unwrap()
@@ -637,7 +673,7 @@ mod tests {
                 .unwrap()
         };
         let mut preview = change(None).unwrap();
-        assert!(preview[0]
+        assert!(!preview[0]
             .affected
             .iter()
             .any(|s| s.starts_with(&format!("Task #{task} ·"))));
@@ -661,7 +697,7 @@ mod tests {
         );
         assert_eq!(accounts(&store), ["personal"]);
         assert!(change(Some(&preview)).is_none());
-        let models = || {
+        let models = |store: &Store| {
             store
                 .task_crew_revision(task)
                 .unwrap()
@@ -669,17 +705,29 @@ mod tests {
                 .selected_models()
                 .unwrap()
         };
-        assert!(models()
+        assert!(models(&store).contains(&model("personal")));
+        let next_space = tempfile::tempdir().unwrap();
+        let next = store.create_task("new", next_space.path()).unwrap().id;
+        let next_models = || {
+            store
+                .task_crew_revision(next)
+                .unwrap()
+                .config
+                .selected_models()
+                .unwrap()
+        };
+        assert!(next_models()
             .iter()
             .any(|m| m.model == "other" && m.account == "company"));
         store
             .change_default_account("openai", "personal", &catalog(&["personal"]), None)
             .unwrap();
-        assert!(models().contains(&model("personal")));
-        // Make default and Command-K change the account the task's next call
-        // is built on; a call already running keeps its own assignment.
+        assert!(models(&store).contains(&model("personal")));
+        assert!(next_models()
+            .iter()
+            .any(|m| m.model == "other" && m.account == "company"));
         store.set_default_account("openai", "company").unwrap();
-        assert_eq!(accounts(&store), ["company"]);
+        assert_eq!(accounts(&store), ["personal"]);
     }
 
     #[test]

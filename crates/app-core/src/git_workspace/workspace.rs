@@ -2120,7 +2120,7 @@ pub(crate) fn ensure_no_nested_git(root: &Path) -> Result<()> {
 
 /// Remove `directory` when it is empty. Returns whether nothing is there now;
 /// a folder with anything in it is left alone.
-fn remove_if_empty(directory: &Path) -> Result<bool> {
+pub(super) fn remove_if_empty(directory: &Path) -> Result<bool> {
     match fs::remove_dir(directory) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
@@ -2341,6 +2341,17 @@ fn ensure_record_removable(value: &GitWorkspace, purging: bool) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn ensure_unshared(db: &rusqlite::Connection, value: &GitWorkspace) -> Result<()> {
+    let shared: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id<>?1 AND (workspace=?2 OR substr(workspace,1,length(?2)+1)=?2||'/' OR substr(?2,1,length(workspace)+1)=workspace||'/'))", params![value.task_id,value.directory.to_str()], |r| r.get(0))?;
+    ensure!(!shared, "Another task is using this folder");
+    let shared_git: bool = db.query_row("WITH paths(path) AS (SELECT json_extract(data,'$.worktree.common_directory') FROM git_workspaces WHERE task_id<>?1 UNION ALL SELECT json_extract(data,'$.worktree.git_directory') FROM git_workspaces WHERE task_id<>?1) SELECT EXISTS(SELECT 1 FROM paths WHERE path=?2 OR substr(path,1,length(?2)+1)=?2||'/')", params![value.task_id,value.directory.to_str()], |r| r.get(0))?;
+    ensure!(
+            !shared_git,
+            "The workspace contains another task's Git repository and cannot be cleaned up automatically"
+        );
+    Ok(())
+}
+
 fn ensure_same_folder(value: &GitWorkspace) -> Result<()> {
     ensure!(
         identity(&value.directory)? == value.directory_identity,
@@ -2384,7 +2395,7 @@ fn archived_outside_trash(db: &Connection, id: i64) -> Result<bool> {
 /// starting commit and no checkout has it. A branch at any other commit, such
 /// as one a retry of a restore made at the task's last work, stays. A failure
 /// leaves the branch, like any other branch the purge keeps.
-fn delete_start_branch(
+pub(super) fn delete_start_branch(
     value: &GitWorkspace,
     branch: &str,
     run: impl Fn(&[&str]) -> Result<Vec<u8>>,
@@ -2526,13 +2537,7 @@ impl Store {
                 && value.directory.parent() == Some(manager.as_path()),
             "This is not an app-managed workspace"
         );
-        let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id<>?1 AND (workspace=?2 OR substr(workspace,1,length(?2)+1)=?2||'/' OR substr(?2,1,length(workspace)+1)=workspace||'/'))", params![id,value.directory.to_str()], |r| r.get(0))?;
-        ensure!(!shared, "Another task is using this folder");
-        let shared_git: bool = tx.query_row("WITH paths(path) AS (SELECT json_extract(data,'$.worktree.common_directory') FROM git_workspaces WHERE task_id<>?1 UNION ALL SELECT json_extract(data,'$.worktree.git_directory') FROM git_workspaces WHERE task_id<>?1) SELECT EXISTS(SELECT 1 FROM paths WHERE path=?2 OR substr(path,1,length(?2)+1)=?2||'/')", params![id,value.directory.to_str()], |r| r.get(0))?;
-        ensure!(
-            !shared_git,
-            "The workspace contains another task's Git repository and cannot be cleaned up automatically"
-        );
+        ensure_unshared(&tx, &value)?;
         // The durable purging marker blocks restore and direct workspace reuse;
         // the Git lock also excludes creating another managed reference. The
         // hold keeps terminals and runs out of a checkout that Archive or a

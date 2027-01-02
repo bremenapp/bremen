@@ -1142,8 +1142,8 @@ export class TaskView {
       if (current()) this.set({ merge: null, gitError: { sync: false, text: message(error) } });
     });
   }
-  // Merge into main: commit the listed files with the task title, rebase if
-  // the starting branch moved on, and fast-forward it.
+  // Merge into main: commit the listed files with the task title, then
+  // fast-forward the starting branch if it has no new commits.
   mergeIntoMain(title: string): void {
     const control = this.s.control;
     const card = this.s.merge;
@@ -1274,8 +1274,7 @@ export class TaskView {
 
   // ---- Team and chat models -----------------------------------------------------
 
-  // Saving a team and changing default accounts can change the resolved
-  // members without changing the task's pinned revision.
+  // Saving a team can change the displayed membership without changing the pinned revision.
   refreshTeam(): void {
     const session = this.s.control?.session;
     this.executionVersion++;

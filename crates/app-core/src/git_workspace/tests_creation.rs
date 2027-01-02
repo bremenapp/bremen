@@ -1115,12 +1115,37 @@ fn a_purge_keeps_a_start_branch_that_moved() {
 fn a_task_whose_worktree_add_failed_can_be_tried_again_and_purged() {
     let mut p = Project::new();
     let id = failed_add(&mut p);
-    // The branch of the finished checkout stays, like any task's.
     let kept = format!("  {}\n", try_again(&mut p, id));
+    assert_eq!(managed_folders(&p), 1);
+    assert_eq!(task_branches(&p), kept.replacen("  ", "+ ", 1));
+    assert!(p
+        .store
+        .workspace_retry_info(id)
+        .unwrap()
+        .preserved_paths
+        .is_empty());
     assert_eq!(purge(&mut p, id), Vec::<String>::new());
     assert_eq!(managed_folders(&p), 0);
     assert_eq!(task_branches(&p), kept);
     assert_eq!(registrations(&p), 1);
+}
+
+#[test]
+fn retry_keeps_a_file_added_after_the_preview() {
+    let mut p = Project::new();
+    let id = failed_add(&mut p);
+    let retry = p.store.workspace_retry_info(id).unwrap().retry.unwrap();
+    assert!(retry.preserved_path.is_none());
+    let old = p.store.task(id).unwrap().workspace;
+    fs::write(old.join(".notes"), "draft").unwrap();
+    p.store
+        .retry_git_workspace(id, &retry.token, &control())
+        .unwrap();
+    assert_eq!(fs::read_to_string(old.join(".notes")).unwrap(), "draft");
+    assert_eq!(
+        p.store.workspace_retry_info(id).unwrap().preserved_paths,
+        [old]
+    );
 }
 
 #[test]

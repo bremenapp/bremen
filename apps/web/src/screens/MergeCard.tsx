@@ -31,7 +31,7 @@ export function MergeCard({ task }: { task: TaskView }) {
   });
   const asked = useStore(task.app.store, (s) => task.app.aloneRole(task.id, s)?.name ?? "Lead");
   const path = useStore(task.store, (s) => s.workspace?.path ?? null);
-  const blocked = card !== null && card.stop === null && card.plan.moved_on && card.plan.pushed;
+  const blocked = card !== null && card.stop === null && card.plan.moved_on;
   const merge = () => { if (canAct && card && card.stop === null && !blocked) task.mergeIntoMain(title); };
   useFocusedKey((event) => {
     const target = event.target as HTMLElement | null;
@@ -54,17 +54,16 @@ export function MergeCard({ task }: { task: TaskView }) {
   if (blocked || stop?.stop === "moved_on") {
     return (
       <Card failure head={<span class="card-who">{plan.base} moved on</span>}
-        text={`${plan.branch} is on a remote, so Bremen won't rebase it. Ask ${asked} to bring ${plan.base}'s changes into it.`}>
-        {ask(`Ask ${asked}`, mergeQuestion(plan, "moved_on", []))}
+        text={`${plan.branch} needs the latest changes from ${plan.base}. Ask ${asked} to update it and rerun the checks before you approve the merge.`}>
+        {ask(`Ask ${asked}`, mergeQuestion(plan))}
         {keep}
         {editor}
       </Card>
     );
   }
-  if (stop !== null && stop.stop !== null) return <MergeStopped task={task} plan={plan} stop={stop} asked={asked} keep={keep} editor={editor} ask={ask} />;
+  if (stop !== null && stop.stop !== null) return <MergeStopped task={task} plan={plan} stop={stop} keep={keep} editor={editor} />;
   return (
     <Card head={<><Glyph kind="branch" size={12} /><span class="card-who">Bring it into {plan.base}?</span><span class="spacer" /><span class="card-meta">no remote, so no PR</span></>}
-      text={plan.moved_on ? `Bremen first rebases the branch onto ${plan.base}, which moved on.` : undefined}
       extra={<UncommittedFiles paths={plan.uncommitted} title={title} />}>
       <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} tip={`Merge into ${plan.base} ↩`} onClick={merge}>
         <span>Merge into {plan.base}</span>
@@ -76,13 +75,9 @@ export function MergeCard({ task }: { task: TaskView }) {
   );
 }
 
-// Product decision: a conflict names its files in one line and asks the Lead
-// (or the role) to resolve it; local changes in the starting branch name the
-// files the user commits or stashes before Try again.
-function MergeStopped({ task, plan, stop, asked, keep, editor, ask }: {
-  task: TaskView; plan: MergePlan; stop: MergeOutcome; asked: string;
+function MergeStopped({ task, plan, stop, keep, editor }: {
+  task: TaskView; plan: MergePlan; stop: MergeOutcome;
   keep: preact.ComponentChildren; editor: preact.ComponentChildren;
-  ask: (label: string, text: string) => preact.ComponentChildren;
 }) {
   const canAct = useCanAct(task);
   const title = useStore(task.app.store, (s) => {
@@ -92,14 +87,6 @@ function MergeStopped({ task, plan, stop, asked, keep, editor, ask }: {
   const files = stop.files.join(", ");
   const again = <Button tactile="solid" class="card-primary" disabled={!canAct} why={task.whyNot()} onClick={() => task.mergeIntoMain(title)}>Try again</Button>;
   switch (stop.stop) {
-    case "conflict":
-      return (
-        <Card failure head={<span class="card-who">Rebasing onto {plan.base} conflicts</span>} text={files}>
-          {ask(`Ask ${asked} to resolve`, mergeQuestion(plan, "conflict", stop.files))}
-          {keep}
-          {editor}
-        </Card>
-      );
     case "local_changes":
       return (
         <Card failure head={<span class="card-who">Your {plan.base} has uncommitted changes</span>}
@@ -118,12 +105,6 @@ function MergeStopped({ task, plan, stop, asked, keep, editor, ask }: {
   }
 }
 
-// The fixed message Ask sends: why the merge stopped and that the user merges
-// again after the turn.
-export function mergeQuestion(plan: MergePlan, stop: "moved_on" | "conflict", files: readonly string[]): string {
-  const why = stop === "conflict"
-    ? `Rebasing ${plan.branch} onto ${plan.base} conflicts in ${files.join(", ")}.`
-    : `${plan.base} moved on since ${plan.branch} started, and ${plan.branch} is on a remote, so Bremen won't rebase it.`;
-  const fix = stop === "conflict" ? `rebase ${plan.branch} onto ${plan.base}, resolve the conflicts` : `bring ${plan.base}'s changes into ${plan.branch}`;
-  return `${why}\n\nPlease ${fix}, commit, and end your turn. Then I'll merge it into ${plan.base} again.`;
+function mergeQuestion(plan: MergePlan): string {
+  return `Update ${plan.branch} with the latest changes from ${plan.base}. Resolve any conflicts, commit the changes, rerun the relevant checks and report the results. Leave ${plan.base} unchanged. I'll review and approve the merge.`;
 }

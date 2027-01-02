@@ -62,7 +62,7 @@ export function installShell(): FakeShell {
 // The smallest valid host replies, to build on in a test.
 export function home(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    task_execution: { inherit_cli_extensions: true },
+    task_execution: { inherit_cli_extensions: false },
     message_limit_bytes: 16 * 1024,
     connections: [],
     connection: null,

@@ -43,8 +43,8 @@ export const OpenPullRequestReply = obj({ job: int });
 // PR's remote; the card asks to merge only without one. commits: the branch's
 // commits the starting branch lacks. uncommitted: files Bremen commits first,
 // as Open PR lists them. moved_on: the starting branch has commits the branch
-// lacks, so Bremen rebases first. pushed: the branch is on a remote, so it is
-// not rebased. kept: the user chose Keep the branch at this commit.
+// lacks. Update the task branch and check it again before merging.
+// kept: the user chose Keep the branch at this commit.
 export const MergePlan = obj({
   branch: str,
   base: str,
@@ -54,16 +54,15 @@ export const MergePlan = obj({
   commits: int,
   uncommitted: arr(str),
   moved_on: bool,
-  pushed: bool,
   kept: bool,
 });
 export type MergePlan = Infer<typeof MergePlan>;
 // Where Merge into main stopped, with both branches and the files as they
-// were. moved_on: the starting branch moved on and the branch was pushed.
-// conflict: rebasing conflicted in files. local_changes: the starting
+// were. moved_on: the starting branch moved on.
+// local_changes: the starting
 // branch's checkout has uncommitted changes to files the merge changes.
 // failed: Git refused some other way, its lines in text.
-export const MergeStop = lit("moved_on", "conflict", "local_changes", "failed");
+export const MergeStop = lit("moved_on", "local_changes", "failed");
 export type MergeStop = Infer<typeof MergeStop>;
 export const MergeOutcome = obj({
   stop: nullable(MergeStop),

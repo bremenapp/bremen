@@ -22,18 +22,26 @@ impl Provider {
     pub fn inheritance(self, inherit_extensions: bool) -> Vec<InheritanceItem> {
         ["user_instructions", "project_instructions", "skills", "plugins", "mcp", "hooks"]
             .into_iter()
-            .map(|item| InheritanceItem {
-                item: item.into(),
-                state: if self == Provider::Claude && !inherit_extensions && matches!(item, "skills" | "plugins" | "mcp") {
-                    InheritanceState::Isolated
-                } else {
-                    InheritanceState::Inherited
-                },
-                reason: match item {
-                    "skills" | "plugins" | "mcp" if self == Provider::Claude && !inherit_extensions => Some("Disabled for new tasks in Settings. User instructions, settings and their hooks still load."),
-                    "mcp" | "plugins" => Some("Uses configured platform integrations. External service charges are outside the app's model usage caps and are unreported unless the service provides them."),
+            .map(|item| {
+                let isolated = match item {
+                    "hooks" => true,
+                    "plugins" | "mcp" if self == Provider::Codex => true,
+                    "skills" | "plugins" | "mcp" => self == Provider::Claude && !inherit_extensions,
+                    _ => false,
+                };
+                let reason = match item {
+                    "hooks" => Some("Bremen does not run personal hooks."),
+                    _ if self == Provider::Codex && isolated => Some("Bremen disables personal Codex integrations."),
+                    _ if isolated => Some("Off for new chats. Git tasks always disable Claude extensions."),
+                    "mcp" | "plugins" => Some("Only available in one-role chats without Git. External service charges are outside the app's model usage caps."),
+                    "skills" if self == Provider::Claude => Some("Only available in one-role chats without Git."),
                     _ => None,
-                }.map(str::to_owned),
+                };
+                InheritanceItem {
+                    item: item.into(),
+                    state: if isolated { InheritanceState::Isolated } else { InheritanceState::Inherited },
+                    reason: reason.map(str::to_owned),
+                }
             }).collect()
     }
 }
@@ -41,34 +49,38 @@ impl Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn disabled_extensions_keep_instructions_hooks_and_codex_inherited() {
-        for provider in Provider::ALL {
-            for item in provider.inheritance(false) {
-                let isolated = provider == Provider::Claude
-                    && matches!(item.item.as_str(), "skills" | "plugins" | "mcp");
-                assert_eq!(item.state == InheritanceState::Isolated, isolated);
-                assert!(!isolated || item.reason.is_some());
-            }
-        }
-    }
 
     #[test]
-    fn native_connections_preserve_platform_customizations_and_explain_cost_scope() {
+    fn the_extension_switch_only_affects_claude_chat_integrations() {
         for provider in Provider::ALL {
-            let items = provider.inheritance(true);
-            assert_eq!(items.len(), 6);
-            assert!(items
-                .iter()
-                .all(|item| item.state == InheritanceState::Inherited));
-            let extension_items = items
-                .iter()
-                .filter(|item| matches!(item.item.as_str(), "mcp" | "plugins"));
-            for item in extension_items {
-                assert!(item
-                    .reason
-                    .as_deref()
-                    .is_some_and(|r| r.contains("outside the app's model usage caps")));
+            for enabled in [false, true] {
+                let items = provider.inheritance(enabled);
+                let isolated: Vec<_> = items
+                    .iter()
+                    .filter(|i| i.state == InheritanceState::Isolated)
+                    .map(|i| {
+                        assert!(i.reason.is_some());
+                        i.item.as_str()
+                    })
+                    .collect();
+                let expected = match provider {
+                    Provider::Claude if enabled => vec!["hooks"],
+                    Provider::Claude => vec!["skills", "plugins", "mcp", "hooks"],
+                    Provider::Codex => vec!["plugins", "mcp", "hooks"],
+                };
+                assert_eq!(isolated, expected);
+                if enabled && provider == Provider::Claude {
+                    for item in items
+                        .iter()
+                        .filter(|i| matches!(i.item.as_str(), "plugins" | "mcp"))
+                    {
+                        assert!(item
+                            .reason
+                            .as_deref()
+                            .unwrap()
+                            .contains("outside the app's model usage caps"));
+                    }
+                }
             }
         }
     }

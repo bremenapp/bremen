@@ -35,10 +35,10 @@ check(decline, "a decline choice");
 
 const home = validate(HomeReply, fixtures.home);
 validate(requests.trash().reply, fixtures.trash);
-check(home.task_execution.inherit_cli_extensions, "extensions inherited by default");
-const isolatedHome = validate(HomeReply, fixtures.isolated_home);
-check(!isolatedHome.task_execution.inherit_cli_extensions, "extensions isolated after the switch");
-const claude = isolatedHome.connections?.find((c) => c.provider === "claude");
+check(!home.task_execution.inherit_cli_extensions, "extensions off by default");
+const enabledHome = validate(HomeReply, fixtures.enabled_home);
+check(enabledHome.task_execution.inherit_cli_extensions, "extensions on after the switch");
+const claude = home.connections?.find((c) => c.provider === "claude");
 check(claude, "a Claude connection");
 check(
   claude.inheritance.filter((i) => ["skills", "plugins", "mcp"].includes(i.item)).every((i) => i.state === "isolated"),

@@ -12,6 +12,7 @@ use super::workflow::{
 };
 use super::{observe, storage, Action, Activity, Host, Status, Workflow};
 use crate::changes::{ChangeKind, ChangeSubscription};
+use crate::connection_retry::{next_delay, remaining, FIRST_RETRY_DELAY, MAX_RESUMES};
 use crate::kqueue::Kqueue;
 use crate::provider_io::OutputWait;
 use crate::providers::Terminal;
@@ -44,17 +45,6 @@ pub fn observe_role_waits() -> mpsc::Receiver<mpsc::Receiver<Instant>> {
     ROLE_WAITS.set(Some(send));
     receive
 }
-
-/// Product decision: a role whose connection dropped checks its account again
-/// after 1 second, doubling up to 30 seconds as the Lead does, and gives up
-/// after 10 minutes offline with a failure the user can retry (E64).
-const OFFLINE_FIRST: Duration = crate::provider_io::test_scaled(Duration::from_secs(1));
-const OFFLINE_MAX: Duration = crate::provider_io::test_scaled(Duration::from_secs(30));
-const OFFLINE_LIMIT: Duration = crate::provider_io::test_scaled(Duration::from_secs(600));
-/// Product decision: as for the Lead, a call continues at most three times in
-/// a row; a CLI that keeps failing while its account answers then fails the
-/// call.
-const MAX_CONTINUES: u32 = 3;
 
 /// A role call waiting for its connection.
 struct Offline {
@@ -731,7 +721,7 @@ impl<'a, H: Host> Pool<'a, H> {
     /// A role call that lost its connection waits for it instead of failing,
     /// unless the user stopped it, its cleanup is unconfirmed, its process
     /// was killed or exited with an error, or it already continued
-    /// `MAX_CONTINUES` times in a row.
+    /// `MAX_RESUMES` times in a row.
     fn goes_offline(
         &mut self,
         store: &Store,
@@ -742,7 +732,7 @@ impl<'a, H: Host> Pool<'a, H> {
     ) -> Result<bool> {
         let id = live.id();
         if !crate::LeadStopReason::retryable_error(error)
-            || continues >= MAX_CONTINUES
+            || continues >= MAX_RESUMES
             || self.cancelled_quietly(store, flow)
             || store::holds(&store.db, id, flow.task_id)?
             || store.attempt(id)?.outcome == Some(crate::Outcome::Cancelled)
@@ -761,7 +751,7 @@ impl<'a, H: Host> Pool<'a, H> {
         flow.offline_roles.push(super::OfflineRole {
             attempt_id: id,
             since_ms: store::now()?,
-            retry_at_ms: Some(store::now()?.saturating_add(OFFLINE_FIRST.as_millis() as i64)),
+            retry_at_ms: Some(store::now()?.saturating_add(FIRST_RETRY_DELAY.as_millis() as i64)),
             continued_in: None,
             restarted: false,
         });
@@ -771,8 +761,8 @@ impl<'a, H: Host> Pool<'a, H> {
             parent,
             writes: live.attempt.assignment.writes_workspace,
             since: now,
-            due: now + OFFLINE_FIRST,
-            delay: OFFLINE_FIRST,
+            due: now + FIRST_RETRY_DELAY,
+            delay: FIRST_RETRY_DELAY,
             probe: None,
             continues,
             last_error: format!("{error:#}"),
@@ -800,6 +790,16 @@ impl<'a, H: Host> Pool<'a, H> {
         }
         let mut changed = false;
         for mut waiting in std::mem::take(&mut self.offline) {
+            if remaining(waiting.since.elapsed()).is_zero() {
+                let error = anyhow::anyhow!(
+                    "{} stayed offline for 10 minutes: {}",
+                    waiting.request.role,
+                    waiting.last_error
+                );
+                self.give_up(flow, &waiting, error);
+                changed = true;
+                continue;
+            }
             if let Some(probe) = &waiting.probe {
                 let answer = match probe.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => {
@@ -846,16 +846,6 @@ impl<'a, H: Host> Pool<'a, H> {
                 }
             }
             if waiting.probe.is_none() && Instant::now() >= waiting.due {
-                if waiting.since.elapsed() >= OFFLINE_LIMIT {
-                    let error = anyhow::anyhow!(
-                        "{} stayed offline for 10 minutes: {}",
-                        waiting.request.role,
-                        waiting.last_error
-                    );
-                    self.give_up(flow, &waiting, error);
-                    changed = true;
-                    continue;
-                }
                 if let Err(error) = waiting.request.refresh_model(store, flow.task_id) {
                     self.give_up(flow, &waiting, error);
                     changed = true;
@@ -879,7 +869,7 @@ impl<'a, H: Host> Pool<'a, H> {
     }
 
     fn reschedule(&self, flow: &mut Workflow, waiting: &mut Offline) -> Result<()> {
-        waiting.delay = (waiting.delay * 2).min(OFFLINE_MAX);
+        waiting.delay = next_delay(waiting.delay).min(remaining(waiting.since.elapsed()));
         waiting.due = Instant::now() + waiting.delay;
         let at = store::now()?.saturating_add(waiting.delay.as_millis() as i64);
         if let Some(record) = record_of(flow, waiting.attempt_id) {

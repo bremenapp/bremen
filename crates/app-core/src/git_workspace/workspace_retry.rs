@@ -1,10 +1,14 @@
 //! Explicit retry of an interrupted checkout. The user confirms a token over the
 //! checked record and commit; the retry then gives the task a new path and
-//! branch. The old record stays in `git_workspace_retries`, which also lists a
+//! branch. An empty, unregistered preparation is discarded. Other records stay
+//! in `git_workspace_retries`, which also lists a
 //! checkout that a continuation after a merge left in place, until a purge
 //! removes those checkouts with the task. The commit to check out is kept apart
 //! from `source_head`, the base of the task's whole diff.
-use super::workspace::{identity, load, metadata, relative, retired_commit, save, validate};
+use super::workspace::{
+    delete_start_branch, ensure_unshared, identity, load, metadata, relative, remove_if_empty,
+    retired_commit, save, validate,
+};
 use super::{GitCreationControl, GitCreationPhase, Lock};
 use crate::{store, GitWorkspacePhase, Store, Task};
 use anyhow::{ensure, Context, Result};
@@ -60,6 +64,29 @@ pub(super) fn save_previous(db: &Connection, row: i64, value: &crate::GitWorkspa
     )?;
     Ok(())
 }
+// Only an empty folder from a failed initial preparation can be discarded.
+// A checkout or restore may contain edits, including ignored files.
+fn unused(db: &Connection, value: &crate::GitWorkspace, manager: &std::path::Path) -> bool {
+    value.phase == GitWorkspacePhase::Preparing
+        && !value.retired
+        && value.worktree.is_none()
+        && value.directory.parent() == Some(manager)
+        && value.directory.file_name().and_then(|n| n.to_str()) == Some(value.owner_token.as_str())
+        && ensure_unshared(db, value).is_ok()
+        && crate::terminal::ensure_workspace_idle(&value.directory).is_ok()
+        && match std::fs::read_dir(&value.directory) {
+            Ok(mut entries) => {
+                entries.next().is_none()
+                    && identity(&value.directory).is_ok_and(|id| id == value.directory_identity)
+            }
+            Err(error) => {
+                error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(&value.directory)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            }
+        }
+}
+
 impl Store {
     pub fn workspace_retry_info(&self, task_id: i64) -> Result<WorkspaceRetryInfo> {
         self.task(task_id)?;
@@ -130,7 +157,9 @@ impl Store {
             );
             Some(WorkspaceRetry {
                 token,
-                preserved_path: exists.then_some(value.directory),
+                preserved_path: (exists
+                    && !unused(&self.db, &value, &self.path.with_extension("workspaces")))
+                .then_some(value.directory),
                 checkout_commit: commit,
                 previous_branch: value.worktree.map(|w| w.branch),
             })
@@ -193,7 +222,7 @@ impl Store {
         let manager = self.path.with_extension("workspaces").canonicalize()?;
         let directory = tempfile::Builder::new()
             .prefix("task-")
-            .tempdir_in(manager)?;
+            .tempdir_in(&manager)?;
         let mut next = old.clone();
         next.directory = directory.path().to_owned();
         next.directory_identity = identity(&next.directory)?;
@@ -230,7 +259,13 @@ impl Store {
             [task_id],
             |r| r.get(0),
         )?;
-        keep_previous(&tx, &old)?;
+        // remove_dir fails if a file appeared since the preview.
+        let discarded = preview.preserved_path.is_none()
+            && unused(&tx, &old, &manager)
+            && remove_if_empty(&old.directory).unwrap_or(false);
+        if !discarded {
+            keep_previous(&tx, &old)?;
+        }
         crate::quit_stop::forget(&tx, task_id)?;
         tx.execute(
             "UPDATE tasks SET workspace=?2,state=?3 WHERE id=?1",
@@ -245,6 +280,13 @@ impl Store {
         control.record_task(Some(task_id));
         tx.commit()?;
         let _ = directory.keep();
+        if discarded {
+            if let Some(branch) = &old.planned_branch {
+                delete_start_branch(&old, branch, |args| {
+                    metadata(&lock, &old.source, false, args)
+                });
+            }
+        }
         self.prepare_git(&lock, &mut next, &selected)?;
         control.phase(GitCreationPhase::Ready)?;
         self.task(task_id)

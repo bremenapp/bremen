@@ -227,7 +227,7 @@ function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectio
   const clients = s.home?.clients.filter((c) => c.provider === info.provider) ?? [];
   const check = connectionCheck(s.home, info.provider);
   const running = connectionRunning(check) ? check : null;
-  const inherit = s.home?.task_execution.inherit_cli_extensions ?? true;
+  const inherit = s.home?.task_execution.inherit_cli_extensions ?? false;
   // Only Claude inherits CLI extensions; its switch is the box's last line.
   const extensions = info.provider === "claude" && clients.some((c) => c.account != null);
   // E10: Add account signs a new account in beside these; its sign-in waits
@@ -253,7 +253,7 @@ function ProviderBox({ model, info }: { model: AppModel; info: ProviderConnectio
           many={clients.length > 1} running={checkForAccount(running, client)} />
       ))}
       {extensions ? (
-        <Row title="Use my Claude Code plugins, skills and MCP" note="Applies to new tasks outside Git repositories">
+        <Row title="Use my Claude Code plugins, skills and MCP" note="Only for new one-role chats without Git. Hooks stay off.">
           <Switch label="Use my Claude Code plugins, skills and MCP" on={inherit} disabled={s.busy || s.home === null}
             change={(on) => model.setTaskExtensions(on)} />
         </Row>

@@ -902,8 +902,9 @@ impl ClaudeAttempt {
         if !disallowed.is_empty() {
             native::restrict_tools(&mut spec, &disallowed);
         }
-        let inherit_extensions = store.git_write_directories(attempt.task_id)?.is_empty()
-            && store.task_settings(attempt.task_id)?.inherit_cli_extensions;
+        let inherit_extensions = store.task_settings(attempt.task_id)?.inherit_cli_extensions
+            && store.is_standalone_chat(attempt.task_id)?
+            && store.git_write_directories(attempt.task_id)?.is_empty();
         if !inherit_extensions {
             native::isolate_extensions(&mut spec, &store.task(attempt.task_id)?.workspace)?;
         }
